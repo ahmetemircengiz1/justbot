@@ -27,6 +27,24 @@ def make_strong_secrets() -> dict[str, str]:
     return {name: secrets.token_hex(32) for name in SECRET_FIELDS}
 
 
+@pytest.fixture(autouse=True)
+def network_lock(request: pytest.FixtureRequest):
+    """No test reaches the network unless marked `live` (ARC-001). Swallowed attempts still fail the test."""
+    if request.node.get_closest_marker("live"):
+        yield None
+        return
+    from tests.network_lock import NetworkLock
+
+    lock = NetworkLock()
+    lock.install()
+    try:
+        yield lock
+    finally:
+        lock.uninstall()
+    if lock.attempts and not request.node.get_closest_marker("network_lock_probe"):
+        pytest.fail("test attempted network access: " + "; ".join(lock.attempts[:5]))
+
+
 @pytest.fixture
 def strong_secrets() -> dict[str, str]:
     return make_strong_secrets()

@@ -12,6 +12,9 @@ HTTPS = {
     "public_api_origin": "https://api.example.edu",
     "public_chat_origin": "https://chat.example.edu",
     "public_panel_origin": "https://panel.example.edu",
+    "provider_mode": "real",
+    "llm_model_id": "test-llm-001",
+    "embedding_model_id": "test-embedding-001",
 }
 
 
@@ -94,3 +97,15 @@ def _isolate_from_env(monkeypatch: pytest.MonkeyPatch) -> None:
     for key in list(os.environ):
         if key.upper().startswith("POSTGRES_") or key.upper() == "JUSTBOT_ENV":
             monkeypatch.delenv(key)
+
+
+def test_fake_providers_refused_outside_local() -> None:
+    values = {**HTTPS, "provider_mode": "fake"}
+    with pytest.raises(ValidationError, match="only allowed in local/test"):
+        Settings(justbot_env=Environment.STAGING, **values, **make_strong_secrets())
+
+
+@pytest.mark.parametrize("alias", ["gemini-flash-latest", "LATEST", "", "default", " padded-001"])
+def test_model_aliases_refused(alias: str) -> None:
+    with pytest.raises(ValidationError):
+        Settings(justbot_env=Environment.PROD, **{**HTTPS, "llm_model_id": alias}, **make_strong_secrets())

@@ -94,6 +94,23 @@ class Settings(BaseSettings):
     postgres_max_overflow: int = Field(default=10, ge=0, le=200)
     postgres_statement_timeout_ms: int = Field(default=15_000, ge=100)
 
+    # Providers (ARC-001). `fake` is for local/test only; staging/prod must use real adapters.
+    provider_mode: Literal["fake", "real"] = "fake"
+    llm_model_id: str = ""
+    embedding_model_id: str = "gemini-embedding-001"
+    embedding_dim: Literal[768] = 768
+
+    @model_validator(mode="after")
+    def _providers_match_environment(self) -> Settings:
+        if self.provider_mode == "fake" and self.justbot_env not in (Environment.LOCAL, Environment.TEST):
+            raise ValueError("PROVIDER_MODE=fake is only allowed in local/test")
+        if self.provider_mode == "real":
+            from app.providers.base import check_model_id
+
+            check_model_id(self.llm_model_id)
+            check_model_id(self.embedding_model_id)
+        return self
+
     def database_url(self) -> URL:
         from app.db_roles import APP_ROLE
 
