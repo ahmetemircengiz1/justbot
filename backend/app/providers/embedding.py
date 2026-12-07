@@ -19,8 +19,10 @@ class EmbeddingTask(StrEnum):
 
 def l2_normalize(values: Sequence[float]) -> Vector:
     """Unit-length copy. Scales by the largest magnitude first so tiny or huge values neither underflow nor overflow."""
+    if not all(math.isfinite(v) for v in values):
+        raise ValueError("cannot normalize a vector with NaN or infinite components")
     peak = max((abs(v) for v in values), default=0.0)
-    if not math.isfinite(peak) or peak == 0.0:
+    if peak == 0.0:
         raise ValueError("cannot normalize a zero or non-finite vector")
     scaled = [v / peak for v in values]
     norm = math.sqrt(math.fsum(v * v for v in scaled))

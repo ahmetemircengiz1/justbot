@@ -24,6 +24,13 @@ def create_app(settings: Settings | None = None, providers: Providers | None = N
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+        # Built first: a failure here must not leave the DB pool or HTTP client open.
+        app.state.providers = providers if providers is not None else build_providers(settings)
+
+        async def providers_ready() -> bool:
+            return app.state.providers is not None
+
+        app.state.health_checks.setdefault("providers", providers_ready)
         await http.start_client(
             settings.outbound_allowed_hosts,
             settings.outbound_timeout_seconds,
@@ -36,7 +43,6 @@ def create_app(settings: Settings | None = None, providers: Providers | None = N
             statement_timeout_ms=settings.postgres_statement_timeout_ms,
         )
         app.state.db = db
-        app.state.providers = providers or build_providers(settings)
         app.state.health_checks.setdefault("postgres", db.ping)
         try:
             yield

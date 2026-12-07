@@ -7,6 +7,7 @@ small closed set of kinds; callers decide fallback by kind, never by message.
 
 from __future__ import annotations
 
+import re
 from enum import StrEnum
 
 
@@ -42,7 +43,10 @@ def check_model_id(model_id: str) -> str:
     """Model ids are pinned to an exact version: no aliases such as `...-latest` (CON-028)."""
     if not model_id or model_id != model_id.strip():
         raise ValueError("model id must be a non-empty exact identifier")
-    parts = model_id.lower().replace("_", "-").split("-")
-    if "latest" in parts or model_id.lower() in {"default", "auto"}:
+    parts = [p for p in re.split(r"[^a-z0-9]+", model_id.lower()) if p]
+    if not parts or "latest" in parts or model_id.lower() in {"default", "auto"}:
         raise ValueError(f"model id {model_id!r} is an alias; pin an exact version")
+    if not any(c.isdigit() for c in parts[-1]):
+        # e.g. `gemini-2.0-flash` floats to the newest stable build; `...-001` or a dated preview is pinned.
+        raise ValueError(f"model id {model_id!r} has no version suffix; pin an exact version")
     return model_id

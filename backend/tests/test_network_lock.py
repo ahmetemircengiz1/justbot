@@ -91,3 +91,36 @@ asyncio_default_fixture_loop_scope = function
     result = pytester.runpytest_inprocess("-p", "no:cacheprovider")
     result.assert_outcomes(passed=1, errors=1)  # the body passes; the lock fails it at teardown
     result.stdout.fnmatch_lines(["*test attempted network access*example.com*"])
+
+
+@pytest.mark.parametrize("call", ["gethostbyname", "gethostbyname_ex", "gethostbyaddr"])
+def test_legacy_resolvers_are_blocked(network_lock, call: str) -> None:
+    with pytest.raises(NetworkBlocked):
+        getattr(socket, call)("example.com")
+
+
+def test_udp_send_is_blocked(network_lock) -> None:
+    sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    try:
+        with pytest.raises(NetworkBlocked):
+            sock.sendto(b"\x00", ("8.8.8.8", 53))
+    finally:
+        sock.close()
+
+
+async def test_datagram_endpoint_is_blocked(network_lock) -> None:
+    import asyncio
+
+    loop = asyncio.get_running_loop()
+    with pytest.raises(NetworkBlocked):
+        await loop.create_datagram_endpoint(asyncio.DatagramProtocol, remote_addr=("8.8.8.8", 53))
+
+
+def test_configured_infrastructure_host_is_allowed() -> None:
+    from tests.network_lock import NetworkLock, _is_local_address, _is_local_host
+
+    lock = NetworkLock(allowed_hosts=("Postgres", "127.0.0.1"))  # not installed: checks the allowlist only
+    assert _is_local_host("postgres", lock.extra)
+    assert _is_local_address(("postgres", 5432), lock.extra)
+    assert not _is_local_host("generativelanguage.googleapis.com", lock.extra)
+    assert not _is_local_address(("8.8.8.8", 53), lock.extra)

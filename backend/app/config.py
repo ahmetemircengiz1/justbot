@@ -98,7 +98,6 @@ class Settings(BaseSettings):
     provider_mode: Literal["fake", "real"] = "fake"
     llm_model_id: str = ""
     embedding_model_id: str = "gemini-embedding-001"
-    embedding_dim: Literal[768] = 768
 
     @model_validator(mode="after")
     def _providers_match_environment(self) -> Settings:

@@ -30,14 +30,15 @@ def test_fold_is_idempotent(text: str) -> None:
     assert fold(fold(text)) == fold(text)
 
 
-@given(st.lists(st.floats(allow_nan=False, allow_infinity=False), min_size=1, max_size=50))
+@given(st.lists(st.floats(), min_size=1, max_size=50))
 @example([8.671050098613742e-231])  # squares underflowed to zero before the fix
 @example([1e300, 1e300])  # squares overflow without scaling
+@example([1.0, float("nan")])  # NaN after the first element slipped past max()
 def test_normalize_unit_length_or_value_error(values: list[float]) -> None:
     try:
         out = l2_normalize(values)
     except ValueError:
-        assert all(v == 0 for v in values)
+        assert all(v == 0 for v in values) or not all(math.isfinite(v) for v in values)
         return
     assert math.isclose(math.fsum(x * x for x in out), 1.0, rel_tol=1e-9)
 

@@ -35,7 +35,7 @@ def network_lock(request: pytest.FixtureRequest):
         return
     from tests.network_lock import NetworkLock
 
-    lock = NetworkLock()
+    lock = NetworkLock(allowed_hosts=_infrastructure_hosts())
     lock.install()
     try:
         yield lock
@@ -43,6 +43,29 @@ def network_lock(request: pytest.FixtureRequest):
         lock.uninstall()
     if lock.attempts and not request.node.get_closest_marker("network_lock_probe"):
         pytest.fail("test attempted network access: " + "; ".join(lock.attempts[:5]))
+
+
+def _infrastructure_hosts() -> tuple[str, ...]:
+    """Hosts the suite may reach: the configured Postgres and Redis (env or repo .env), nothing else."""
+    from urllib.parse import urlsplit
+
+    from app.config import DatabaseAdminSettings
+
+    env_file = REPO_ENV_FILE if REPO_ENV_FILE.exists() else None
+    hosts = [DatabaseAdminSettings(_env_file=env_file, justbot_env="test").postgres_host]
+    redis_url = os.environ.get("REDIS_URL") or _dotenv_value(env_file, "REDIS_URL")
+    if redis_url:
+        hosts.append(urlsplit(redis_url).hostname or "")
+    return tuple(h for h in hosts if h)
+
+
+def _dotenv_value(env_file: Path | None, key: str) -> str | None:
+    if env_file is None:
+        return None
+    for line in env_file.read_text(encoding="utf-8").splitlines():
+        if line.startswith(f"{key}="):
+            return line.split("=", 1)[1].split("#", 1)[0].strip() or None
+    return None
 
 
 @pytest.fixture

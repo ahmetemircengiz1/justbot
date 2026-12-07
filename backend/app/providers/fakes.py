@@ -85,6 +85,17 @@ class FakeResponse:
     fail_after_chunks: int | None = None
     error: ProviderError | None = None
 
+    @property
+    def chunk_count(self) -> int:
+        size = max(1, self.chunk_chars)
+        return -(-len(self.text) // size)
+
+    def __post_init__(self) -> None:
+        if self.fail_after_chunks is not None and not 0 <= self.fail_after_chunks <= self.chunk_count:
+            raise ValueError(
+                f"fail_after_chunks={self.fail_after_chunks} can never trigger: the text has {self.chunk_count} chunk(s)"
+            )
+
 
 Responder = Callable[[LLMRequest], FakeResponse]
 

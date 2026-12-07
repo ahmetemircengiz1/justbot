@@ -2,14 +2,20 @@
 
 from __future__ import annotations
 
+import logging
 from dataclasses import dataclass
 
+from fastapi import Request
+
 from app.config import Settings
+from app.errors import ProblemError
 from app.providers.embedding import EmbeddingProvider
 from app.providers.human_check import HumanCheck
 from app.providers.llm import LLMProvider
 from app.providers.mailer import Mailer
 from app.providers.reranker import Reranker
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -33,8 +39,19 @@ def fake_providers() -> Providers:
     )
 
 
-def build_providers(settings: Settings) -> Providers:
+def build_providers(settings: Settings) -> Providers | None:
+    """Fakes in local/test. Real adapters (Gemini, reranker service, SMTP, Turnstile) arrive with M3-M5;
+    until then real mode starts without providers: features that need them answer 503 and
+    /health/deep reports `providers: fail`, instead of the whole service refusing to boot."""
     if settings.provider_mode == "fake":
         return fake_providers()
-    # Real adapters (Gemini LLM + embedding, reranker service, SMTP, Turnstile) arrive with M3-M5.
-    raise NotImplementedError("PROVIDER_MODE=real has no adapters yet")
+    logger.warning("providers_unavailable mode=real reason=no_adapters")
+    return None
+
+
+def require_providers(request: Request) -> Providers:
+    """Route dependency for anything that calls an external model or service."""
+    providers: Providers | None = getattr(request.app.state, "providers", None)
+    if providers is None:
+        raise ProblemError(503, "service_degraded")
+    return providers

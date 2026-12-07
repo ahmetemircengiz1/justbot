@@ -149,7 +149,26 @@ def test_pinned_model_ids_accepted(model_id: str) -> None:
     assert check_model_id(model_id) == model_id
 
 
-@pytest.mark.parametrize("model_id", ["gemini-flash-latest", "gemini_latest", "auto", "", " x"])
+@pytest.mark.parametrize(
+    "model_id", ["gemini-flash-latest", "gemini_latest", "gemini-flash@latest", "gemini.latest", "gemini-2.0-flash", "auto", "", " x"]
+)
 def test_alias_model_ids_refused(model_id: str) -> None:
     with pytest.raises(ValueError):
         check_model_id(model_id)
+
+
+@pytest.mark.parametrize(("text", "fail_after"), [("short", 3), ("", 1)])
+def test_fake_response_refuses_injection_that_can_never_fire(text: str, fail_after: int) -> None:
+    with pytest.raises(ValueError, match="can never trigger"):
+        FakeResponse(text=text, chunk_chars=12, fail_after_chunks=fail_after)
+
+
+async def test_fake_llm_failure_on_last_chunk_still_raises() -> None:
+    llm = FakeLLM(responses=[FakeResponse(text="abcd", chunk_chars=2, fail_after_chunks=2)])
+    with pytest.raises(ProviderError):
+        await llm.generate(request())
+
+
+def test_normalize_rejects_nan_anywhere() -> None:
+    with pytest.raises(ValueError):
+        l2_normalize([1.0, float("nan")])
