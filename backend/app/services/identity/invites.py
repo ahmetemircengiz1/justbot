@@ -25,7 +25,7 @@ import uuid
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 
-from sqlalchemy import delete, select, text, update
+from sqlalchemy import delete, or_, select, text, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -127,6 +127,50 @@ async def _has_owner(s: AsyncSession, institution_id: uuid.UUID) -> bool:
     return found.first() is not None
 
 
+@dataclass(frozen=True)
+class _Checked:
+    address: str
+    institution_name: str
+
+
+def _checked_address(email: str, role: str) -> str:
+    if role not in MEMBER_ROLES:
+        raise ProblemError(400, "invalid_request")
+    try:
+        return normalize_email(email)
+    except ValueError:
+        raise ProblemError(400, "invalid_request") from None
+
+
+async def _check(
+    s: AsyncSession, institution_id: uuid.UUID, address: str, *, first_owner_only: bool, lock: bool
+) -> _Checked:
+    """The rules for a new invite; with `lock`, under the institution row lock (serializes
+    invites, suspension and domain changes of one institution)."""
+    query = select(Institution.name, Institution.status, Institution.allowed_email_domains).where(
+        Institution.id == institution_id
+    )
+    institution = (await s.execute(query.with_for_update() if lock else query)).first()
+    if institution is None:
+        raise _not_found()
+    if institution.status != "active":
+        raise ProblemError(409, "conflict")
+    if not email_allowed(address, institution.allowed_email_domains):
+        raise ProblemError(400, "invalid_request")
+    if first_owner_only and await _has_owner(s, institution_id):
+        raise ProblemError(409, "conflict")
+    return _Checked(address, institution.name)
+
+
+async def check_invite(
+    db: Database, institution_id: uuid.UUID, email: str, role: str, actor: Actor, *, first_owner_only: bool
+) -> _Checked:
+    """Read-only pre-check, so a mail is sent only for an invite that will be stored."""
+    address = _checked_address(email, role)
+    async with tenant_session(db, institution_id, user_id=actor.user_id) as s:
+        return await _check(s, institution_id, address, first_owner_only=first_owner_only, lock=False)
+
+
 async def store_invite(
     db: Database,
     institution_id: uuid.UUID,
@@ -137,41 +181,30 @@ async def store_invite(
     first_owner_only: bool,
     now: datetime,
     ip_hash: str | None,
+    token: str | None = None,
 ) -> StoredInvite:
-    """Validate and store an invite with its audit entry, in one transaction.
+    """Check again under the institution lock and store an invite with its audit entry.
 
     Works for the app role (tenant policies) and for the maintenance role
     (manage.py). A new invite replaces any earlier unused one for the same
-    address, so the old link stops working."""
-    if role not in MEMBER_ROLES:
-        raise ProblemError(400, "invalid_request")
-    try:
-        address = normalize_email(email)
-    except ValueError:
-        raise ProblemError(400, "invalid_request") from None
-    token, digest = new_invite_token()
+    address; with `first_owner_only` (platform staff) it replaces every open
+    owner invite of the institution, so staff can never have two owners
+    pending at once."""
+    address = _checked_address(email, role)
+    if token is None:
+        token, digest = new_invite_token()
+    else:
+        digest = invite_token_digest(token)
+        assert digest is not None
     invite_public_id = public_id("inv")
     expires_at = now + INVITE_TTL
     async with tenant_session(db, institution_id, user_id=actor.user_id) as s:
-        institution = (
-            await s.execute(
-                select(Institution.name, Institution.status, Institution.allowed_email_domains)
-                .where(Institution.id == institution_id)
-                .with_for_update()
-            )
-        ).first()
-        if institution is None:
-            raise _not_found()
-        if institution.status != "active":
-            raise ProblemError(409, "conflict")
-        if not email_allowed(address, institution.allowed_email_domains):
-            raise ProblemError(400, "invalid_request")
-        if first_owner_only and await _has_owner(s, institution_id):
-            raise ProblemError(409, "conflict")
+        checked = await _check(s, institution_id, address, first_owner_only=first_owner_only, lock=True)
+        replaced = Invite.email == address
+        if first_owner_only:
+            replaced = or_(replaced, Invite.role == "owner")
         await s.execute(
-            delete(Invite).where(
-                Invite.institution_id == institution_id, Invite.email == address, Invite.used_at.is_(None)
-            )
+            delete(Invite).where(Invite.institution_id == institution_id, Invite.used_at.is_(None), replaced)
         )
         s.add(
             Invite(
@@ -197,7 +230,7 @@ async def store_invite(
             metadata={"role": role},
             ip_hash=ip_hash,
         )
-        return StoredInvite(invite_public_id, expires_at, token, address, institution.name)
+        return StoredInvite(invite_public_id, expires_at, token, address, checked.institution_name)
 
 
 class InviteService:
@@ -242,6 +275,26 @@ class InviteService:
         if self._mailer is None:
             logger.error("invite_refused_without_mailer")
             raise ProblemError(503, "service_degraded")
+        # Order: check, mail, then store under the lock. A failed mail changes nothing (an
+        # earlier link keeps working); a rule that changed in between makes the store refuse
+        # and the mailed link answer 404. No transaction is held while the mail server answers.
+        checked = await check_invite(
+            self._db, institution_id, email, role, actor, first_owner_only=first_owner_only
+        )
+        now = self._clock()
+        token, _ = new_invite_token()
+        message = invite_message(
+            to=checked.address,
+            institution_name=checked.institution_name,
+            role=role,
+            link=self.link(token),
+            expires_at=now + INVITE_TTL,
+        )
+        try:
+            await self._mailer.send(message)
+        except ProviderError as exc:
+            logger.error("invite_mail_failed kind=%s", exc.kind.value)
+            raise ProblemError(503, "service_degraded") from None
         stored = await store_invite(
             self._db,
             institution_id,
@@ -249,22 +302,10 @@ class InviteService:
             role,
             actor,
             first_owner_only=first_owner_only,
-            now=self._clock(),
+            now=now,
             ip_hash=self._sessions.ip_key(ip),
+            token=token,
         )
-        # After the commit: no transaction is held while the mail server answers.
-        message = invite_message(
-            to=stored.email,
-            institution_name=stored.institution_name,
-            role=role,
-            link=self.link(stored.token),
-            expires_at=stored.expires_at,
-        )
-        try:
-            await self._mailer.send(message)
-        except ProviderError as exc:
-            logger.error("invite_mail_failed kind=%s invite=%s", exc.kind.value, stored.public_id)
-            raise ProblemError(503, "service_degraded") from None
         return CreatedInvite(stored.public_id, stored.expires_at)
 
     # --- acceptance -------------------------------------------------------------------
@@ -397,7 +438,22 @@ class InviteService:
             raise ProblemError(409, "conflict") from None
 
     async def _claim_invite(self, s: AsyncSession, invite: _Resolved, now: datetime) -> str:
-        """Mark the invite used if it still is usable; 404 if a racing acceptance won."""
+        """Mark the invite used if it still is usable; 404 if a racing acceptance won, or if the
+        institution was suspended or the domain removed since `_resolve` (the share lock makes a
+        concurrent suspension or domain change wait for this transaction, or this one for it)."""
+        institution = (
+            await s.execute(
+                select(Institution.status, Institution.allowed_email_domains)
+                .where(Institution.id == invite.institution_id)
+                .with_for_update(read=True)
+            )
+        ).first()
+        if (
+            institution is None
+            or institution.status != "active"
+            or not email_allowed(invite.email, institution.allowed_email_domains)
+        ):
+            raise _not_found()
         claimed = (
             await s.execute(
                 update(Invite)

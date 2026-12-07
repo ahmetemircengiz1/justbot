@@ -38,6 +38,12 @@ MIN_SECRET_LENGTH = 32
 MIN_SECRET_ENTROPY_BITS = 128.0
 
 
+def check_origin(value: str) -> str:
+    if not value.startswith(("https://", "http://")) or value.endswith("/"):
+        raise ValueError("origin must be scheme://host[:port] without a trailing slash")
+    return value
+
+
 class WeakSecretError(ValueError):
     """A required secret is missing, a placeholder, or too weak for this environment."""
 
@@ -234,9 +240,7 @@ class Settings(BaseSettings):
     @field_validator("public_api_origin", "public_chat_origin", "public_panel_origin")
     @classmethod
     def _origin_shape(cls, value: str) -> str:
-        if not value.startswith(("https://", "http://")) or value.endswith("/"):
-            raise ValueError("origin must be scheme://host[:port] without a trailing slash")
-        return value
+        return check_origin(value)
 
     @field_validator("outbound_allowed_hosts")
     @classmethod
@@ -294,6 +298,20 @@ class DatabaseAdminSettings(BaseSettings):
     postgres_maint_password: SecretStr = SecretStr("")
     # For links printed by operator commands (manage.py invite).
     public_panel_origin: str = "http://localhost:8082"
+
+    @field_validator("public_panel_origin")
+    @classmethod
+    def _panel_origin_shape(cls, value: str) -> str:
+        return check_origin(value)
+
+    def panel_origin_for_links(self) -> str:
+        """An invite link is a credential: outside local/test it must point at the real https
+        panel. Checked only by the command that prints links, so the migration job needs no origin."""
+        if self.justbot_env not in (Environment.LOCAL, Environment.TEST) and not self.public_panel_origin.startswith(
+            "https://"
+        ):
+            raise WeakSecretError("PUBLIC_PANEL_ORIGIN must be set to the https panel origin outside local/test")
+        return self.public_panel_origin
 
     def require(self, *names: str) -> DatabaseAdminSettings:
         """Fail unless the named passwords are present (and strong outside local/test)."""

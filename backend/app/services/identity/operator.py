@@ -18,7 +18,7 @@ from app.ids import PLATFORM_INSTITUTION_ID
 from app.models import Institution, PlatformStaff, User
 from app.models.identity import STAFF_ROLES
 from app.services.audit.chain import record as audit_record
-from app.services.identity.domains import normalize_domains
+from app.services.identity.domains import normalize_domains, normalize_email
 from app.services.identity.invites import Actor, StoredInvite, store_invite
 
 SYSTEM = Actor(user_id=None, public_id=None, kind="system")
@@ -64,7 +64,12 @@ async def invite_by_slug(db: Database, slug: str, email: str, role: str, now: da
 
 
 async def _user_by_email(s, email: str):
-    return (await s.execute(select(User.id, User.public_id).where(User.email == email))).first()
+    """Looked up in the same normalized form invites store addresses in."""
+    try:
+        address = normalize_email(email)
+    except ValueError:
+        raise OperatorError("not a valid e-mail address") from None
+    return (await s.execute(select(User.id, User.public_id).where(User.email == address))).first()
 
 
 async def grant_staff(db: Database, email: str, role: str, now: datetime) -> None:

@@ -513,3 +513,106 @@ async def test_operator_bootstraps_the_first_staff_member(panel_app, http, clock
         "AND institution_id = '00000000-0000-7000-8000-000000000001' ORDER BY chain_index DESC LIMIT 3"
     )
     assert {r["actor_type"] for r in systems} == {"system"}
+
+
+# --- review regressions -------------------------------------------------------------------------
+
+
+async def test_staff_can_never_have_two_owner_invites_open(panel_app, http, clock, superuser_conn, gate_open) -> None:
+    """Regression: two owner invites to different addresses both seated an owner."""
+    staff = await make_staff(panel_app, http, clock, superuser_conn)
+    d = domain()
+    iid = await active_institution(http, staff, [d])
+    first = await invite_owner(http, panel_app, staff, iid, f"a@{d}")
+    second = await invite_owner(http, panel_app, staff, iid, f"b@{d}")
+    assert_problem(await accept(http, first), 404)
+    assert (await accept(http, second)).status_code == 201
+    assert_problem(await call(http, "POST", f"/institutions/{iid}/owner-invites", staff.access, {"email": f"c@{d}"}), 409)
+    owners = await superuser_conn.fetchval(
+        "SELECT count(*) FROM memberships m JOIN institutions i ON i.id = m.institution_id WHERE i.public_id = $1 AND m.role = 'owner'",
+        iid,
+    )
+    assert owners == 1
+
+
+async def test_failed_resend_keeps_the_earlier_link_working(panel_app, http, clock, superuser_conn, gate_open) -> None:
+    """Regression: a resend whose mail failed had already deleted the delivered invite."""
+    staff = await make_staff(panel_app, http, clock, superuser_conn)
+    d = domain()
+    iid = await active_institution(http, staff, [d])
+    delivered = await invite_owner(http, panel_app, staff, iid, f"keep@{d}")
+    mailer = panel_app.state.mailer
+    mailer.injection.fail_with = ProviderError(ProviderErrorKind.UNAVAILABLE, "fake-mailer")
+    try:
+        resend = await call(http, "POST", f"/institutions/{iid}/owner-invites", staff.access, {"email": f"keep@{d}"})
+    finally:
+        mailer.injection.fail_with = None
+    assert_problem(resend, 503)
+    assert (await accept(http, delivered)).status_code == 201
+
+
+async def test_staff_policies_do_not_widen_a_tenant_session(panel_app, superuser_conn, app_db) -> None:
+    """Regression: inside a tenant session, a staff member saw and could update every institution."""
+    from sqlalchemy import text
+
+    from app.db import tenant_session
+    from app.ids import PLATFORM_INSTITUTION_ID
+
+    admin = await make_user(panel_app)
+    await superuser_conn.execute("INSERT INTO platform_staff (user_id, role) VALUES ($1, 'admin')", admin)
+    other = uuid.uuid4()
+    await superuser_conn.execute(
+        "INSERT INTO institutions (id, public_id, name, slug, status) VALUES ($1, $2, 'Other', $3, 'active')",
+        other,
+        "inst_" + uuid.uuid4().hex[:22],
+        f"other-{other.hex[:12]}",
+    )
+    async with tenant_session(app_db, PLATFORM_INSTITUTION_ID, user_id=admin) as s:
+        assert (await s.execute(text("SELECT count(*) FROM institutions"))).scalar_one() == 1
+        touched = await s.execute(text("UPDATE institutions SET name = name WHERE slug <> 'platform' RETURNING id"))
+        assert touched.all() == []
+
+
+async def test_acceptance_rechecks_the_institution_in_its_transaction(panel_app, http, clock, superuser_conn, gate_open, monkeypatch) -> None:
+    """Regression: a suspension between the token check and the claim still created the account."""
+    staff = await make_staff(panel_app, http, clock, superuser_conn)
+    d = domain()
+    iid = await active_institution(http, staff, [d])
+    token = await invite_owner(http, panel_app, staff, iid, f"slow@{d}")
+    passwords = panel_app.state.passwords
+    real_hash = passwords.hash
+
+    async def hash_then_suspend(password: str) -> str:
+        hashed = await real_hash(password)
+        await superuser_conn.execute("UPDATE institutions SET status = 'suspended' WHERE public_id = $1", iid)
+        return hashed
+
+    monkeypatch.setattr(passwords, "hash", hash_then_suspend)
+    assert_problem(await accept(http, token), 404)
+    assert await superuser_conn.fetchval("SELECT count(*) FROM users WHERE email = $1", f"slow@{d}") == 0
+
+
+async def test_operator_finds_accounts_by_normalized_address(panel_app, http, clock, maint_db, gate_open) -> None:
+    from app.services.identity import operator
+
+    d = domain()
+    await operator.set_platform_domains(maint_db, [d], clock())
+    stored = await operator.invite_by_slug(maint_db, "platform", f"norm@{d}", "owner", clock())
+    assert (await accept(http, stored.token)).status_code == 201
+    await operator.grant_staff(maint_db, f"  norm@{d.upper()} ", "support", clock())
+    assert await operator.revoke_staff(maint_db, f"norm@{d.upper()}") is True
+    with pytest.raises(operator.OperatorError):
+        await operator.grant_staff(maint_db, "not an address", "support", clock())
+
+
+def test_operator_links_need_the_https_panel_outside_local() -> None:
+    from app.config import DatabaseAdminSettings, Environment, WeakSecretError
+
+    with pytest.raises(WeakSecretError):
+        DatabaseAdminSettings(justbot_env=Environment.PROD, public_panel_origin="http://localhost:8082").panel_origin_for_links()
+    with pytest.raises(ValueError):
+        DatabaseAdminSettings(justbot_env=Environment.LOCAL, public_panel_origin="https://panel.example/")
+    prod = DatabaseAdminSettings(justbot_env=Environment.PROD, public_panel_origin="https://panel.example")
+    assert prod.panel_origin_for_links() == "https://panel.example"
+    # The migration job builds the same settings without any origin: that must keep working.
+    assert DatabaseAdminSettings(justbot_env=Environment.PROD).public_panel_origin

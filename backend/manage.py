@@ -71,10 +71,11 @@ async def _operator(settings: DatabaseAdminSettings, args: argparse.Namespace) -
             domains = await operator.set_platform_domains(db, args.domains, now)
             logger.info("platform_domains_set count=%d", len(domains))
         elif args.command == "invite":
+            origin = settings.panel_origin_for_links()  # before anything is stored
             stored = await operator.invite_by_slug(db, args.institution, args.email, args.role, now)
             logger.info("invite_created invite=%s", stored.public_id)
             # stdout, not the log: the operator copies it once.
-            print(invite_link(settings.public_panel_origin, stored.token))  # noqa: T201 - operator terminal
+            print(invite_link(origin, stored.token))  # noqa: T201 - operator terminal
         elif args.command == "grant-staff":
             await operator.grant_staff(db, args.email, args.role, now)
             logger.info("staff_granted role=%s", args.role)

@@ -110,6 +110,8 @@ services:
       POSTGRES_OWNER_PASSWORD: ${POSTGRES_OWNER_PASSWORD:?set in .env}
       POSTGRES_APP_PASSWORD: ${POSTGRES_APP_PASSWORD:?set in .env}
       POSTGRES_MAINT_PASSWORD: ${POSTGRES_MAINT_PASSWORD:?set in .env}
+      # Links printed by `manage.py invite` (run through this service) point here.
+      PUBLIC_PANEL_ORIGIN: ${PUBLIC_PANEL_ORIGIN}
     tmpfs: ["/tmp:size=16m"]
     mem_limit: 256m
     cpus: 0.5
