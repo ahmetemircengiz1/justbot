@@ -19,6 +19,7 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
 from app.errors import ProblemError
+from app.security.route_auth import auth_dependency
 
 logger = logging.getLogger(__name__)
 router = APIRouter(tags=["health"])
@@ -36,6 +37,7 @@ class DeepHealthOut(BaseModel):
     checks: dict[str, str]
 
 
+@auth_dependency
 async def require_internal_token(request: Request, x_internal_token: str | None = Header(default=None)) -> None:
     """Auth dependency for monitoring-only routes."""
     expected = request.app.state.settings.health_deep_token.get_secret_value()
@@ -63,7 +65,12 @@ async def health() -> HealthOut:
     return HealthOut(status="ok")
 
 
-@router.get("/health/deep", response_model=DeepHealthOut, dependencies=[Depends(require_internal_token)])
+@router.get(
+    "/health/deep",
+    response_model=DeepHealthOut,
+    dependencies=[Depends(require_internal_token)],
+    responses={503: {"model": DeepHealthOut, "description": "At least one dependency is unhealthy."}},
+)
 async def health_deep(request: Request) -> JSONResponse:
     checks: dict[str, HealthCheck] = request.app.state.health_checks
     names = list(checks)

@@ -36,6 +36,7 @@ async def test_staging_starts_without_adapters_and_reports_degraded() -> None:
 
     @router.get("/needs-llm")
     async def needs_llm(providers: Providers = Depends(require_providers)) -> dict[str, str]:
+        # PUBLIC ENDPOINT: test-only route that exercises the provider dependency.
         return {"model": providers.llm.model_id}
 
     app.include_router(router)

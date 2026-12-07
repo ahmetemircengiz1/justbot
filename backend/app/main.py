@@ -7,13 +7,14 @@ from contextlib import AsyncExitStack, asynccontextmanager
 
 from fastapi import FastAPI
 
-from app.config import Settings, get_settings
+from app.config import Environment, Settings, get_settings
 from app.db import create_database
 from app.errors import install_error_handlers
 from app.logging_setup import configure_logging
 from app.middleware import RequestContextMiddleware
 from app.providers import Providers, build_providers
 from app.redis_client import create_redis, redis_ping
+from app.security.route_auth import route_auth_violations
 from app.routers import health
 from app.services import http
 
@@ -25,6 +26,7 @@ def create_app(settings: Settings | None = None, providers: Providers | None = N
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+        _enforce_route_auth(app, settings)
         # Built first: a failure here must not leave the DB pool or HTTP client open.
         app.state.providers = providers if providers is not None else build_providers(settings)
 
@@ -77,4 +79,16 @@ def create_app(settings: Settings | None = None, providers: Providers | None = N
         csp_exempt_prefixes=("/docs",) if docs else (),
     )
     app.include_router(health.router)
+    _enforce_route_auth(app, settings)
     return app
+
+
+def _enforce_route_auth(app: FastAPI, settings: Settings) -> None:
+    """Default-deny (SEC-001): outside local/test an unprotected route stops the boot.
+    Runs in create_app and again at lifespan startup, so routes added after
+    create_app are checked too. Locally the route table test reports instead."""
+    if settings.justbot_env in (Environment.LOCAL, Environment.TEST):
+        return
+    problems = route_auth_violations(app)
+    if problems:
+        raise RuntimeError("unprotected routes: " + "; ".join(problems))
