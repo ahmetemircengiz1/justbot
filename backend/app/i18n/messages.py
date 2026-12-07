@@ -30,6 +30,10 @@ PROBLEM_TITLES: dict[str, dict[Lang, str]] = {
     "not_found": {"tr": "Kayıt bulunamadı.", "en": "Not found."},
     "method_not_allowed": {"tr": "Bu yöntem desteklenmiyor.", "en": "This method is not supported."},
     "conflict": {"tr": "İstek mevcut durumla çakışıyor.", "en": "The request conflicts with the current state."},
+    "last_owner": {
+        "tr": "Kurumun son sahibi (Owner) düşürülemez ya da çıkarılamaz; önce başka bir Owner atayın.",
+        "en": "The institution's last owner cannot be demoted or removed; appoint another owner first.",
+    },
     "payload_too_large": {"tr": "Gönderilen veri çok büyük.", "en": "The payload is too large."},
     "unsupported_type": {"tr": "Bu dosya türü desteklenmiyor.", "en": "This file type is not supported."},
     "rate_limited": {"tr": "Çok fazla istek gönderildi, lütfen biraz bekleyin.", "en": "Too many requests, please wait a moment."},

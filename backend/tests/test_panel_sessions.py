@@ -493,7 +493,8 @@ async def test_ip_is_stored_only_as_keyed_hash(panel_app, http) -> None:
     first = await start(panel_app, uid, ip="203.0.113.5")
     await do_refresh(http, first.refresh_token)
     key = derive_key(panel_app.state.settings.session_secret.get_secret_value(), IP_HASH_PURPOSE)
-    rows = sorted(await family_rows(panel_app, uid), key=lambda r: r.created_at)
+    # The frozen clock gives both rows one timestamp: order by rotation (the rotated row came first).
+    rows = sorted(await family_rows(panel_app, uid), key=lambda r: r.rotated_at is None)
     expected = [hmac.new(key, ip.encode(), hashlib.sha256).hexdigest() for ip in ("203.0.113.5", "198.51.100.20")]
     assert [r.ip_hash for r in rows] == expected
     for row in rows:

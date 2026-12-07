@@ -1,0 +1,268 @@
+"""Institution membership: which institution a panel request acts on, roles, members (SEC-002, SEC-049).
+
+- `resolve` reads the caller's membership of the institution named in the
+  path, on every request: a lowered role takes effect on the next request.
+- Every change to members serializes on the institution row (`FOR UPDATE`),
+  re-reads the actor's own role inside that transaction, and counts owners
+  only after the lock is held (a fresh READ COMMITTED snapshot), so two
+  concurrent demotions can never leave the institution without an owner.
+- Ids are public ids (`usr_…`, `inv_…`); anything not in this institution is 404.
+"""
+
+from __future__ import annotations
+
+import uuid
+from dataclasses import dataclass
+from datetime import datetime
+
+from sqlalchemy import delete, func, select, update
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.clock import Clock
+from app.db import Database, tenant_session, user_session
+from app.errors import ProblemError
+from app.ids import is_public_id
+from app.models import Institution, Invite, Membership, User
+from app.models.identity import MEMBER_ROLES
+from app.services.audit.chain import record as audit_record
+from app.services.auth.sessions import SessionPrincipal
+from app.services.identity.invites import Actor
+
+
+@dataclass(frozen=True)
+class TenantPrincipal:
+    """The caller of a tenant-scoped panel request: session, institution, role (from the DB)."""
+
+    session: SessionPrincipal
+    user_id: uuid.UUID
+    user_public_id: str
+    institution_id: uuid.UUID
+    institution_public_id: str
+    role: str
+
+    @property
+    def actor(self) -> Actor:
+        return Actor(self.user_id, self.user_public_id, "user")
+
+
+@dataclass(frozen=True)
+class MyInstitution:
+    public_id: str
+    name: str
+    status: str
+    role: str
+
+
+@dataclass(frozen=True)
+class MemberView:
+    public_id: str
+    email: str
+    role: str
+    joined_at: datetime
+    totp_enabled: bool
+
+
+@dataclass(frozen=True)
+class OpenInvite:
+    public_id: str
+    email: str
+    role: str
+    expires_at: datetime
+
+
+def _not_found() -> ProblemError:
+    return ProblemError(404, "not_found")
+
+
+class MemberService:
+    def __init__(self, db: Database, clock: Clock) -> None:
+        self._db = db
+        self._clock = clock
+
+    # --- context -----------------------------------------------------------------------
+
+    async def my_institutions(self, principal: SessionPrincipal) -> list[MyInstitution]:
+        async with user_session(self._db, principal.user_id) as s:
+            rows = (
+                await s.execute(
+                    select(Institution.public_id, Institution.name, Institution.status, Membership.role)
+                    .join(Membership, Membership.institution_id == Institution.id)
+                    .where(Membership.user_id == principal.user_id)
+                    .order_by(Institution.name, Institution.public_id)
+                )
+            ).all()
+        return [MyInstitution(r.public_id, r.name, r.status, r.role) for r in rows]
+
+    async def resolve(self, principal: SessionPrincipal, institution_public_id: str) -> TenantPrincipal:
+        """The caller's membership of that institution; 404 if none, 403 if it is not active."""
+        if not is_public_id(institution_public_id, "inst"):
+            raise _not_found()
+        async with user_session(self._db, principal.user_id) as s:
+            row = (
+                await s.execute(
+                    select(Institution.id, Institution.status, Membership.role, User.public_id.label("user_public_id"))
+                    .join(Membership, Membership.institution_id == Institution.id)
+                    .join(User, User.id == Membership.user_id)
+                    .where(Membership.user_id == principal.user_id, Institution.public_id == institution_public_id)
+                )
+            ).first()
+        if row is None:
+            raise _not_found()
+        if row.status != "active":
+            raise ProblemError(403, "forbidden")
+        return TenantPrincipal(
+            principal, principal.user_id, row.user_public_id, row.id, institution_public_id, row.role
+        )
+
+    # --- reads ---------------------------------------------------------------------------
+
+    async def list_members(self, ctx: TenantPrincipal) -> list[MemberView]:
+        async with tenant_session(self._db, ctx.institution_id, user_id=ctx.user_id) as s:
+            rows = (
+                await s.execute(
+                    select(User.public_id, User.email, Membership.role, Membership.created_at, User.totp_enabled_at)
+                    .join(User, User.id == Membership.user_id)
+                    .where(Membership.institution_id == ctx.institution_id)
+                    .order_by(Membership.created_at, User.public_id)
+                )
+            ).all()
+        return [MemberView(r.public_id, r.email, r.role, r.created_at, r.totp_enabled_at is not None) for r in rows]
+
+    async def list_invites(self, ctx: TenantPrincipal) -> list[OpenInvite]:
+        now = self._clock()
+        async with tenant_session(self._db, ctx.institution_id, user_id=ctx.user_id) as s:
+            rows = (
+                await s.execute(
+                    select(Invite.public_id, Invite.email, Invite.role, Invite.expires_at)
+                    .where(
+                        Invite.institution_id == ctx.institution_id,
+                        Invite.used_at.is_(None),
+                        Invite.expires_at > now,
+                    )
+                    .order_by(Invite.expires_at, Invite.public_id)
+                )
+            ).all()
+        return [OpenInvite(r.public_id, r.email, r.role, r.expires_at) for r in rows]
+
+    # --- changes -----------------------------------------------------------------------------
+
+    async def _lock(self, s: AsyncSession, ctx: TenantPrincipal) -> None:
+        """Serialize member changes of the institution and re-check the actor is still an owner."""
+        locked = (
+            await s.execute(
+                select(Institution.status).where(Institution.id == ctx.institution_id).with_for_update()
+            )
+        ).scalar_one_or_none()
+        if locked is None:
+            raise _not_found()
+        if locked != "active":
+            raise ProblemError(403, "forbidden")
+        own = (
+            await s.execute(
+                select(Membership.role).where(
+                    Membership.institution_id == ctx.institution_id, Membership.user_id == ctx.user_id
+                )
+            )
+        ).scalar_one_or_none()
+        if own != "owner":
+            raise ProblemError(403, "forbidden")
+
+    @staticmethod
+    async def _member(s: AsyncSession, ctx: TenantPrincipal, member_public_id: str):
+        if not is_public_id(member_public_id, "usr"):
+            raise _not_found()
+        row = (
+            await s.execute(
+                select(Membership.id, Membership.role, Membership.created_at, User.id.label("user_id"), User.email, User.totp_enabled_at)
+                .join(User, User.id == Membership.user_id)
+                .where(Membership.institution_id == ctx.institution_id, User.public_id == member_public_id)
+            )
+        ).first()
+        if row is None:
+            raise _not_found()
+        return row
+
+    @staticmethod
+    async def _owner_count(s: AsyncSession, institution_id: uuid.UUID) -> int:
+        return (
+            await s.execute(
+                select(func.count())
+                .select_from(Membership)
+                .where(Membership.institution_id == institution_id, Membership.role == "owner")
+            )
+        ).scalar_one()
+
+    async def change_role(self, ctx: TenantPrincipal, member_public_id: str, role: str, *, ip_hash: str | None) -> MemberView:
+        if role not in MEMBER_ROLES:
+            raise ProblemError(400, "invalid_request")
+        now = self._clock()
+        async with tenant_session(self._db, ctx.institution_id, user_id=ctx.user_id) as s:
+            await self._lock(s, ctx)
+            member = await self._member(s, ctx, member_public_id)
+            if member.role != role:
+                if member.role == "owner" and await self._owner_count(s, ctx.institution_id) <= 1:
+                    raise ProblemError(409, "last_owner")
+                await s.execute(
+                    update(Membership).where(Membership.id == member.id).values(role=role, updated_at=now)
+                )
+                await audit_record(
+                    s,
+                    institution_id=ctx.institution_id,
+                    actor_type="user",
+                    actor_id=ctx.user_public_id,
+                    action="member.role_changed",
+                    target=member_public_id,
+                    metadata={"from": member.role, "to": role},
+                    ip_hash=ip_hash,
+                )
+        return MemberView(member_public_id, member.email, role, member.created_at, member.totp_enabled_at is not None)
+
+    async def remove(self, ctx: TenantPrincipal, member_public_id: str, confirm_email: str, *, ip_hash: str | None) -> None:
+        async with tenant_session(self._db, ctx.institution_id, user_id=ctx.user_id) as s:
+            await self._lock(s, ctx)
+            member = await self._member(s, ctx, member_public_id)
+            # API-061: the destructive action names its target; checked on the server too.
+            if confirm_email.strip().lower() != member.email.lower():
+                raise ProblemError(400, "invalid_request")
+            if member.role == "owner" and await self._owner_count(s, ctx.institution_id) <= 1:
+                raise ProblemError(409, "last_owner")
+            await s.execute(delete(Membership).where(Membership.id == member.id))
+            await audit_record(
+                s,
+                institution_id=ctx.institution_id,
+                actor_type="user",
+                actor_id=ctx.user_public_id,
+                action="member.removed",
+                target=member_public_id,
+                metadata={"role": member.role},
+                ip_hash=ip_hash,
+            )
+
+    async def revoke_invite(self, ctx: TenantPrincipal, invite_public_id: str, *, ip_hash: str | None) -> None:
+        if not is_public_id(invite_public_id, "inv"):
+            raise _not_found()
+        async with tenant_session(self._db, ctx.institution_id, user_id=ctx.user_id) as s:
+            await self._lock(s, ctx)
+            removed = (
+                await s.execute(
+                    delete(Invite)
+                    .where(
+                        Invite.institution_id == ctx.institution_id,
+                        Invite.public_id == invite_public_id,
+                        Invite.used_at.is_(None),
+                    )
+                    .returning(Invite.role)
+                )
+            ).first()
+            if removed is None:
+                raise _not_found()
+            await audit_record(
+                s,
+                institution_id=ctx.institution_id,
+                actor_type="user",
+                actor_id=ctx.user_public_id,
+                action="invite.revoked",
+                target=invite_public_id,
+                metadata={"role": removed.role},
+                ip_hash=ip_hash,
+            )

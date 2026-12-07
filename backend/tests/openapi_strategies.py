@@ -95,10 +95,14 @@ def operations(doc: dict[str, Any]) -> list[tuple[str, str, dict[str, Any]]]:
 
 
 @st.composite
-def requests(draw: st.DrawFn, doc: dict[str, Any], known_header_values: dict[str, list[str]]) -> GeneratedRequest:
-    """One request against one operation of the schema."""
-    ops = operations(doc)
-    method, template, op = draw(st.sampled_from(ops))
+def requests(
+    draw: st.DrawFn,
+    doc: dict[str, Any],
+    known_header_values: dict[str, list[str]],
+    operation: tuple[str, str, dict[str, Any]] | None = None,
+) -> GeneratedRequest:
+    """One request against one operation of the schema (a given one, or any)."""
+    method, template, op = operation if operation is not None else draw(st.sampled_from(operations(doc)))
     if draw(st.integers(0, 9)) == 0:
         method = draw(st.sampled_from(METHODS))
     path = template
