@@ -10,6 +10,11 @@ DEFAULT_LANG: Lang = "tr"
 PROBLEM_TITLES: dict[str, dict[Lang, str]] = {
     "invalid_request": {"tr": "İstek geçersiz.", "en": "The request is invalid."},
     "invalid_credentials": {"tr": "E-posta veya parola hatalı.", "en": "Incorrect e-mail or password."},
+    "invalid_mfa_code": {"tr": "Doğrulama kodu geçersiz.", "en": "The verification code is invalid."},
+    "step_up_required": {
+        "tr": "Bu işlem için kimliğinizi yeniden doğrulayın.",
+        "en": "Verify your identity again to continue.",
+    },
     "unauthorized": {"tr": "Kimlik doğrulaması gerekli.", "en": "Authentication is required."},
     "forbidden": {"tr": "Bu işlem için yetkiniz yok.", "en": "You are not allowed to do this."},
     "not_found": {"tr": "Kayıt bulunamadı.", "en": "Not found."},

@@ -229,6 +229,21 @@ class SessionService:
         access, access_expires = self._issue_access(found.user_id, found.family_id, now, found.expires_at)
         return IssuedSession(access, access_expires, next_refresh, found.expires_at, rotated.family_public_id)
 
+    async def mark_mfa_verified(self, s, principal: SessionPrincipal, now: datetime) -> None:
+        """Record a passed MFA check on the caller's family, inside the caller's transaction.
+
+        Every live row of the family is stamped, so a refresh racing with this
+        call still hands the new head a verified state."""
+        await s.execute(
+            update(UserSession)
+            .where(
+                UserSession.user_id == principal.user_id,
+                UserSession.family_id == principal.family_id,
+                UserSession.revoked_at.is_(None),
+            )
+            .values(mfa_verified_at=now)
+        )
+
     async def _revoke_on_reuse(self, user_id: uuid.UUID, family_id: uuid.UUID, now: datetime) -> None:
         async with user_session(self._db, user_id) as s:
             await _revoke_family(s, family_id, now, "reuse_detected")

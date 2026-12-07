@@ -16,9 +16,20 @@ from app.middleware import RequestContextMiddleware
 from app.providers import Providers, build_providers
 from app.redis_client import create_redis, redis_ping
 from app.security.route_auth import route_auth_violations
-from app.routers import health, panel_sessions
+from app.routers import health, panel_mfa, panel_sessions
 from app.services import http
-from app.security.keys import IP_HASH_PURPOSE, LOGIN_THROTTLE_PURPOSE, IpHasher, derive_key, resolve_session_secret
+from app.security.keys import (
+    IP_HASH_PURPOSE,
+    LOGIN_THROTTLE_PURPOSE,
+    RECOVERY_CODE_PURPOSE,
+    TOTP_SECRET_PURPOSE,
+    IpHasher,
+    derive_key,
+    resolve_secret,
+    resolve_session_secret,
+)
+from app.services.auth import mfa, totp
+from app.services.auth.mfa import MfaService
 from app.services.auth import login
 from app.services.auth.login import LoginService
 from app.services.auth.passwords import PasswordService
@@ -90,6 +101,7 @@ def create_app(settings: Settings | None = None, providers: Providers | None = N
     )
     app.include_router(health.router)
     app.include_router(panel_sessions.router)
+    app.include_router(panel_mfa.router)
     _enforce_route_auth(app, settings)
     return app
 
@@ -124,6 +136,23 @@ def _build_auth(app: FastAPI, settings: Settings, resources: AsyncExitStack) -> 
         ip_hash=IpHasher(derive_key(secret, IP_HASH_PURPOSE)),
         ip_limit_per_minute=settings.login_ip_limit_per_minute,
         clock=clock,
+    )
+    totp_master = resolve_secret(settings, "totp_encryption_key")
+    app.state.mfa = MfaService(
+        app.state.db,
+        totp.SecretBox(derive_key(totp_master, TOTP_SECRET_PURPOSE)),
+        derive_key(totp_master, RECOVERY_CODE_PURPOSE),
+        app.state.sessions,
+        AccountLockout(
+            app.state.redis,
+            clock,
+            key_prefix=mfa.LOCK_KEY_PREFIX,
+            threshold=mfa.LOCK_THRESHOLD,
+            schedule=mfa.LOCK_SCHEDULE,
+            attempt_window=mfa.ATTEMPT_WINDOW,
+            level_ttl=mfa.LOCK_LEVEL_TTL,
+        ),
+        clock,
     )
 
 

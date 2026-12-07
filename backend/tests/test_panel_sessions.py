@@ -47,7 +47,7 @@ def clock() -> FrozenClock:
 
 async def clear_limits(redis_client) -> None:
     """Tests share one frozen start time, so earlier tests' limiter entries would count."""
-    for pattern in ("rl:*", "login:*"):
+    for pattern in ("rl:*", "login:*", "mfa:*"):
         async for key in redis_client.scan_iter(match=pattern):
             await redis_client.delete(key)
 
