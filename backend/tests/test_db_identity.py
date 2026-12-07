@@ -263,6 +263,8 @@ async def test_public_functions_pin_search_path_and_definers_are_known(app_db: D
         "auth_lookup_refresh",
         "auth_lookup_invite",
         "auth_consume_totp_step",
+        "support_staff_lookup",
+        "support_staff_email",
     }
 
 

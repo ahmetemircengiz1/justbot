@@ -32,3 +32,52 @@ def invite_message(*, to: str, institution_name: str, role: str, link: str, expi
         f"If you did not expect this invitation, ignore this e-mail; do not share the link.\n"
     )
     return MailMessage(to=to, subject="justbot daveti / justbot invitation", text=text, tag="invite")
+
+
+SCOPE_NAMES = {
+    "metadata": {"tr": "üst bilgi (ayarlar, üyeler, bot ve kaynak bilgileri)", "en": "metadata (settings, members, bot and source details)"},
+    "content": {"tr": "içerik (konuşmalar, mesajlar, belgeler dahil)", "en": "content (including conversations, messages, documents)"},
+}
+
+SUPPORT_EVENTS = {
+    "granted": {
+        "subject": "justbot: destek erişimi verildi / support access granted",
+        "tr": "\"{institution}\" kurumunda {staff} adresli platform personeline {scope} kapsamında destek erişimi verildi; izin {expires} tarihine kadar geçerli.",
+        "en": "Support access with {scope_en} scope was granted to platform staff {staff} for \"{institution}\"; it is valid until {expires}.",
+    },
+    "revoked": {
+        "subject": "justbot: destek erişimi iptal edildi / support access revoked",
+        "tr": "\"{institution}\" kurumunda {staff} adresli personelin destek erişimi iptal edildi.",
+        "en": "Support access of staff {staff} for \"{institution}\" was revoked.",
+    },
+    "accessed": {
+        "subject": "justbot: personel kurum verinize erişti / staff accessed your data",
+        "tr": "{staff} adresli platform personeli \"{institution}\" kurumunun verisine {scope} kapsamındaki izinle erişti ({when}). Tüm erişimler denetim kaydında; bu bildirim izin başına saatte en çok bir kez gönderilir.",
+        "en": "Platform staff {staff} accessed data of \"{institution}\" under the {scope_en} grant ({when}). Every access is in the audit log; this notice is sent at most once an hour per grant.",
+    },
+}
+
+
+def support_message(
+    *, to: str, event: str, institution_name: str, staff_email: str, scope: str, at: datetime
+) -> MailMessage:
+    """Owner notices for support access (SEC-051): grant, revocation, access."""
+    texts = SUPPORT_EVENTS[event]
+    names = SCOPE_NAMES[scope]
+    stamp = at.strftime("%Y-%m-%d %H:%M UTC")
+    values = {
+        "institution": institution_name,
+        "staff": staff_email,
+        "scope": names["tr"],
+        "scope_en": names["en"],
+        "expires": stamp,
+        "when": stamp,
+    }
+    text = (
+        "Merhaba,\n\n"
+        + texts["tr"].format(**values)
+        + "\nİzinleri panelde Üyeler > Destek erişimi bölümünden görebilir ve iptal edebilirsiniz.\n\n---\n\nHello,\n\n"
+        + texts["en"].format(**values)
+        + "\nYou can review and revoke grants in the panel under Members > Support access.\n"
+    )
+    return MailMessage(to=to, subject=texts["subject"], text=text, tag=f"support_{event}")

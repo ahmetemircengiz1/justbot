@@ -36,6 +36,16 @@ Platform yönetimi (personel) ayrı önek `/platform/api/*`, ayrı rol, IP allow
 | `POST …/{id}/members/{usr}/remove` | Owner + TOTP; gövdede `confirm_email` (API-061) | Üye çıkarma; son Owner → 409 `last_owner` |
 | `GET/POST …/{id}/invites` | Owner (Owner rolüyle davet + TOTP) | Açık davetler, davet gönderme |
 | `POST …/{id}/invites/{inv}/revoke` | Owner | Açık daveti iptal |
+| `GET …/{id}/support-grants` | Owner | Destek erişim izinleri (etkin ve geçmiş) |
+| `POST …/{id}/support-grants` | Owner + son 10 dk TOTP | Personel e-postası, kapsam (`metadata`/`content`), 1–72 sa, gerekçe (SEC-050) |
+| `POST …/{id}/support-grants/{sag}/revoke` | Owner | İzni iptal; bir sonraki istekte geçersiz |
+
+**Destek erişimi (personel)** (karar: `docs/kararlar/2026-12-07-destek-erisim-izinleri.md`). Platform kapısının arkasında; ayrıca geçerli izin gerekiyor, yoksa 404. Her erişim `support.accessed` olarak denetim kaydına yazılıyor; Owner'lara ilk erişimde ve sonra izin başına saatte en çok bir kez e-posta gidiyor; bildirim gönderilemezse erişim 503 (SEC-051).
+
+| Uç | Yetki | Amaç |
+|---|---|---|
+| `GET /platform/api/support/grants` | personel | Kendisine verilmiş geçerli izinler |
+| `GET /platform/api/support/institutions/{id}/members` | personel + `metadata` izni | Kurumun üyeleri |
 
 ## 2. Genel sözleşme
 
