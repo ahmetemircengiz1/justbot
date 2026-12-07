@@ -8,6 +8,7 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI
 
 from app.config import Settings, get_settings
+from app.db import create_database
 from app.errors import install_error_handlers
 from app.logging_setup import configure_logging
 from app.middleware import RequestContextMiddleware
@@ -27,9 +28,18 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             settings.outbound_timeout_seconds,
             settings.outbound_max_response_bytes,
         )
+        db = create_database(
+            settings.database_url(),
+            pool_size=settings.postgres_pool_size,
+            max_overflow=settings.postgres_max_overflow,
+            statement_timeout_ms=settings.postgres_statement_timeout_ms,
+        )
+        app.state.db = db
+        app.state.health_checks.setdefault("postgres", db.ping)
         try:
             yield
         finally:
+            await db.dispose()
             await http.close_client()
 
     docs = settings.expose_api_docs

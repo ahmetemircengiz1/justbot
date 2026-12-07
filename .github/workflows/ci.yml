@@ -50,21 +50,34 @@ jobs:
         run: python -m pytest -q scripts/tests
 
   backend:
-    name: Backend tests (no DB, no live)
+    name: Backend tests (incl. Postgres, no live)
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
+      - name: Generate throwaway database passwords
+        run: |
+          for name in POSTGRES_SUPERUSER_PASSWORD POSTGRES_OWNER_PASSWORD POSTGRES_APP_PASSWORD POSTGRES_MAINT_PASSWORD; do
+            value="$(python -c 'import secrets; print(secrets.token_urlsafe(32))')"
+            echo "::add-mask::$value"
+            echo "$name=$value" >> "$GITHUB_ENV"
+          done
+      - name: Start Postgres 17 + pgvector
+        run: |
+          docker run -d --name pg -e POSTGRES_PASSWORD="$POSTGRES_SUPERUSER_PASSWORD" -p 127.0.0.1:5432:5432             pgvector/pgvector@sha256:cf134a767f474095eeba57e0117be8e568e011a63f33fbf252f14c9b760f8e6f
+          for i in $(seq 1 30); do docker exec pg pg_isready -h 127.0.0.1 -U postgres -q && break; sleep 2; done
       - name: Install backend dependencies
         run: python -m pip install -r backend/requirements.txt -r backend/requirements-dev.txt
       - name: pytest
         working-directory: backend
         env:
           HYPOTHESIS_PROFILE: ci
-        run: python -m pytest -q -m "not live and not db"
+          POSTGRES_HOST: 127.0.0.1
+          POSTGRES_PORT: "5432"
+        run: python -m pytest -q -m "not live"
 
   secrets:
     name: Secret scan (gitleaks)

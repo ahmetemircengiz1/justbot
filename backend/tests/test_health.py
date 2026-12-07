@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import httpx
+import pytest
 
 
 async def test_liveness_is_public(client: httpx.AsyncClient) -> None:
@@ -59,3 +60,26 @@ async def test_hanging_check_times_out(app, client: httpx.AsyncClient, monkeypat
     r = await client.get("/health/deep", headers={"x-internal-token": token})
     assert r.status_code == 503
     assert r.json()["checks"] == {"postgres": "timeout", "redis": "ok"}
+
+
+@pytest.mark.db
+async def test_deep_health_pings_real_postgres(pg) -> None:
+    from app.config import Environment, Settings
+    from app.main import create_app
+    from tests.conftest import make_strong_secrets
+
+    values = make_strong_secrets()
+    values["postgres_app_password"] = pg.passwords.app
+    settings = Settings(
+        justbot_env=Environment.TEST,
+        postgres_host=pg.superuser["host"],
+        postgres_port=pg.superuser["port"],
+        postgres_db=pg.name,
+        **values,
+    )
+    app = create_app(settings)
+    async with app.router.lifespan_context(app):
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://t") as c:
+            r = await c.get("/health/deep", headers={"x-internal-token": values["health_deep_token"]})
+    assert r.status_code == 200
+    assert r.json()["checks"] == {"postgres": "ok"}

@@ -14,6 +14,7 @@ from typing import Literal
 
 from pydantic import Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+from sqlalchemy.engine import URL
 
 
 class Environment(StrEnum):
@@ -29,6 +30,7 @@ SECRET_FIELDS = (
     "totp_encryption_key",
     "widget_token_secret",
     "health_deep_token",
+    "postgres_app_password",
 )
 PLACEHOLDER_MARKERS = ("change-me", "changeme", "secret", "password", "example", "placeholder", "dummy", "test")
 MIN_SECRET_LENGTH = 32
@@ -82,6 +84,27 @@ class Settings(BaseSettings):
 
     log_level: Literal["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"] = "INFO"
 
+    # The API and workers connect only as the RLS-bound app role (ARC-021). Owner and
+    # maintenance credentials are read by migration/maintenance entry points, never here.
+    postgres_host: str = "127.0.0.1"
+    postgres_port: int = Field(default=5432, ge=1, le=65535)
+    postgres_db: str = "justbot"
+    postgres_app_password: SecretStr = SecretStr("")
+    postgres_pool_size: int = Field(default=10, ge=1, le=200)
+    postgres_max_overflow: int = Field(default=10, ge=0, le=200)
+    postgres_statement_timeout_ms: int = Field(default=15_000, ge=100)
+
+    def database_url(self) -> URL:
+        from app.db_roles import APP_ROLE
+
+        return postgres_url(
+            APP_ROLE,
+            self.postgres_app_password.get_secret_value(),
+            self.postgres_host,
+            self.postgres_port,
+            self.postgres_db,
+        )
+
     @field_validator("public_api_origin", "public_chat_origin", "public_panel_origin")
     @classmethod
     def _origin_shape(cls, value: str) -> str:
@@ -121,6 +144,57 @@ class Settings(BaseSettings):
     @property
     def expose_api_docs(self) -> bool:
         return self.justbot_env in (Environment.LOCAL, Environment.TEST)
+
+
+class DatabaseAdminSettings(BaseSettings):
+    """Credentials for migration and maintenance entry points only (manage.py, alembic/env.py).
+
+    The API process never loads this class, so a compromised API cannot run DDL
+    or cross tenants (ARC-021). Role names are fixed (app.db_roles) because the
+    migrations' policies name them. Each entry point checks only the passwords
+    it actually uses (`require`), so the migration job needs no runtime secrets.
+    """
+
+    model_config = SettingsConfigDict(env_file=None, extra="ignore", case_sensitive=False)
+
+    justbot_env: Environment
+    postgres_host: str = "127.0.0.1"
+    postgres_port: int = Field(default=5432, ge=1, le=65535)
+    postgres_db: str = "justbot"
+    postgres_superuser: str = "postgres"
+    postgres_superuser_password: SecretStr = SecretStr("")
+    postgres_owner_password: SecretStr = SecretStr("")
+    postgres_app_password: SecretStr = SecretStr("")
+    postgres_maint_password: SecretStr = SecretStr("")
+
+    def require(self, *names: str) -> DatabaseAdminSettings:
+        """Fail unless the named passwords are present (and strong outside local/test)."""
+        strict = self.justbot_env not in (Environment.LOCAL, Environment.TEST)
+        problems = []
+        for name in names:
+            value = getattr(self, name).get_secret_value()
+            problem = secret_problem(value) if strict else (None if value else "missing")
+            if problem:
+                problems.append(f"{name.upper()}: {problem}")
+        if problems:
+            raise WeakSecretError("refusing to run: " + "; ".join(problems))
+        return self
+
+    def owner_url(self, database: str | None = None) -> URL:
+        from app.db_roles import OWNER_ROLE
+
+        return postgres_url(
+            OWNER_ROLE,
+            self.postgres_owner_password.get_secret_value(),
+            self.postgres_host,
+            self.postgres_port,
+            database or self.postgres_db,
+        )
+
+
+def postgres_url(user: str, password: str, host: str, port: int, database: str) -> URL:
+    """Build an asyncpg URL without string formatting, so odd characters in passwords are safe."""
+    return URL.create("postgresql+asyncpg", username=user, password=password, host=host, port=port, database=database)
 
 
 @lru_cache(maxsize=1)

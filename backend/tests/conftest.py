@@ -18,12 +18,13 @@ hypothesis_settings.register_profile("ci", max_examples=200, derandomize=True, d
 hypothesis_settings.register_profile("deep", max_examples=5000, deadline=None)
 hypothesis_settings.load_profile(os.environ.get("HYPOTHESIS_PROFILE", "ci"))
 
-SECRET_NAMES = ("session_secret", "key_pepper", "totp_encryption_key", "widget_token_secret", "health_deep_token")
 
 
 def make_strong_secrets() -> dict[str, str]:
     """Fresh random hex secrets per test; never committed, never placeholder-like."""
-    return {name: secrets.token_hex(32) for name in SECRET_NAMES}
+    from app.config import SECRET_FIELDS
+
+    return {name: secrets.token_hex(32) for name in SECRET_FIELDS}
 
 
 @pytest.fixture
@@ -52,3 +53,170 @@ async def client(app) -> AsyncIterator[httpx.AsyncClient]:
     transport = httpx.ASGITransport(app=app, raise_app_exceptions=False)
     async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as c:
         yield c
+
+
+# ---------------------------------------------------------------------------
+# Database fixtures (@pytest.mark.db). One throwaway database per test session,
+# bootstrapped with the real roles and migrated with Alembic as the owner role.
+# Credentials come from the environment, falling back to the repo `.env` (local dev).
+# ---------------------------------------------------------------------------
+
+REPO_ENV_FILE = Path(__file__).resolve().parents[2] / ".env"
+
+
+def _db_admin_settings():
+    from app.config import DatabaseAdminSettings
+
+    env_file = REPO_ENV_FILE if REPO_ENV_FILE.exists() else None
+    settings = DatabaseAdminSettings(_env_file=env_file, justbot_env="test")
+    try:
+        settings.require(
+            "postgres_superuser_password", "postgres_owner_password", "postgres_app_password", "postgres_maint_password"
+        )
+    except ValueError as exc:
+        _no_database(f"database credentials missing ({exc})")
+    return settings
+
+
+def _no_database(reason: str) -> None:
+    """CI must run the db tests; a developer without a local Postgres gets an explicit skip."""
+    message = f"{reason}; see README 'Yerel veritabani'"
+    if os.environ.get("CI", "").lower() == "true":
+        pytest.fail(message)
+    pytest.skip(message)
+
+
+def _run(coro):
+    import asyncio
+
+    return asyncio.run(coro)
+
+
+@pytest.fixture(scope="session")
+def pg():
+    """Yields a namespace with URLs for the throwaway test database; dropped afterwards."""
+    import types
+
+    import asyncpg
+    from alembic import command
+    from alembic.config import Config
+
+    from app.config import postgres_url
+    from app.db_roles import APP_ROLE, MAINT_ROLE, OWNER_ROLE, RolePasswords, ensure_database, ensure_roles, ensure_schema_privileges
+
+    admin = _db_admin_settings()
+    name = f"justbot_test_{secrets.token_hex(4)}"
+    su = {
+        "host": admin.postgres_host,
+        "port": admin.postgres_port,
+        "user": admin.postgres_superuser,
+        "password": admin.postgres_superuser_password.get_secret_value(),
+    }
+    passwords = RolePasswords(
+        owner=admin.postgres_owner_password.get_secret_value(),
+        app=admin.postgres_app_password.get_secret_value(),
+        maint=admin.postgres_maint_password.get_secret_value(),
+    )
+
+    async def setup() -> None:
+        conn = await asyncpg.connect(database="postgres", **su)
+        try:
+            await ensure_roles(conn, passwords)
+            await ensure_database(conn, name)
+        finally:
+            await conn.close()
+        conn = await asyncpg.connect(database=name, **su)
+        try:
+            await ensure_schema_privileges(conn)
+        finally:
+            await conn.close()
+
+    async def teardown() -> None:
+        conn = await asyncpg.connect(database="postgres", **su)
+        try:
+            await conn.execute(f'DROP DATABASE IF EXISTS "{name}" WITH (FORCE)')
+        finally:
+            await conn.close()
+
+    def url(user: str, password: str, database: str = name):
+        return postgres_url(user, password, admin.postgres_host, admin.postgres_port, database)
+
+    def alembic_config(database: str = name) -> Config:
+        cfg = Config(str(Path(__file__).resolve().parents[1] / "alembic.ini"))
+        cfg.attributes["url"] = url(OWNER_ROLE, passwords.owner, database)
+        return cfg
+
+    try:
+        _run(setup())
+    except (OSError, asyncpg.PostgresError) as exc:
+        _no_database(f"cannot reach Postgres at {admin.postgres_host}:{admin.postgres_port} ({type(exc).__name__})")
+    command.upgrade(alembic_config(), "head")
+    try:
+        yield types.SimpleNamespace(
+            name=name,
+            superuser=su,
+            app_url=url(APP_ROLE, passwords.app),
+            maint_url=url(MAINT_ROLE, passwords.maint),
+            owner_url=url(OWNER_ROLE, passwords.owner),
+            url=url,
+            alembic_config=alembic_config,
+            passwords=passwords,
+            create_database=lambda db: _run(_create_empty_database(su, passwords, db)),
+            drop_database=lambda db: _run(_drop_database(su, db)),
+        )
+    finally:
+        _run(teardown())
+
+
+async def _create_empty_database(su, passwords, database: str) -> None:
+    import asyncpg
+
+    from app.db_roles import ensure_database, ensure_schema_privileges
+
+    conn = await asyncpg.connect(database="postgres", **su)
+    try:
+        await ensure_database(conn, database)
+    finally:
+        await conn.close()
+    conn = await asyncpg.connect(database=database, **su)
+    try:
+        await ensure_schema_privileges(conn)
+    finally:
+        await conn.close()
+
+
+async def _drop_database(su, database: str) -> None:
+    import asyncpg
+
+    conn = await asyncpg.connect(database="postgres", **su)
+    try:
+        await conn.execute(f'DROP DATABASE IF EXISTS "{database}" WITH (FORCE)')
+    finally:
+        await conn.close()
+
+
+@pytest.fixture
+async def app_db(pg):
+    from app.db import create_database
+
+    db = create_database(pg.app_url, pool_size=2, max_overflow=0)
+    yield db
+    await db.dispose()
+
+
+@pytest.fixture
+async def maint_db(pg):
+    from app.db import create_database
+
+    db = create_database(pg.maint_url, pool_size=2, max_overflow=0, application_name="justbot-maint")
+    yield db
+    await db.dispose()
+
+
+@pytest.fixture
+async def superuser_conn(pg):
+    import asyncpg
+
+    conn = await asyncpg.connect(database=pg.name, **pg.superuser)
+    yield conn
+    await conn.close()

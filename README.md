@@ -14,6 +14,22 @@ uv pip install -r requirements-tools.txt --python .venv/Scripts/python.exe   # L
 .venv/Scripts/python scripts/verify_local.py --all
 ```
 
+### Yerel veritabanı (Postgres 17 + pgvector)
+
+`.env.example`'ı `.env`'e kopyala, `change-me` değerlerinin her birine ayrı rastgele değer ver (`python -c "import secrets; print(secrets.token_urlsafe(48))"`), `JUSTBOT_ENV=local`, `POSTGRES_HOST=127.0.0.1`.
+
+```bash
+docker run -d --name justbot-dev-postgres --restart unless-stopped \
+  -e POSTGRES_PASSWORD="<.env'deki POSTGRES_SUPERUSER_PASSWORD>" -e POSTGRES_DB=justbot \
+  -p 127.0.0.1:5432:5432 -v justbot-dev-pgdata:/var/lib/postgresql/data pgvector/pgvector:pg17
+cd backend
+../.venv/Scripts/python manage.py db-bootstrap --env-file ../.env      # roller, veritabanı, uzantılar (idempotent)
+../.venv/Scripts/python -m alembic -x env_file=../.env upgrade head      # şema (owner rolüyle)
+../.venv/Scripts/python -m pytest -q                                     # db testleri geçici bir veritabanı açıp siler
+```
+
+Docker Compose ile tam geliştirme ortamı issue #4'te gelecek; o zamana kadar bu konteyner yeterli.
+
 Claude Code kancaları `.claude/settings.json` ile kendiliğinden devreye girer. Kurallar: [CLAUDE.md](CLAUDE.md).
 
 ## Spec'ler
