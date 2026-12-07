@@ -18,7 +18,12 @@ from app.redis_client import create_redis, redis_ping
 from app.security.route_auth import route_auth_violations
 from app.routers import health, panel_sessions
 from app.services import http
+from app.security.keys import IP_HASH_PURPOSE, LOGIN_THROTTLE_PURPOSE, IpHasher, derive_key, resolve_session_secret
+from app.services.auth import login
+from app.services.auth.login import LoginService
+from app.services.auth.passwords import PasswordService
 from app.services.auth.sessions import SessionService
+from app.services.limits import AccountLockout, SlidingWindowLimiter
 
 
 def create_app(settings: Settings | None = None, providers: Providers | None = None) -> FastAPI:
@@ -54,11 +59,10 @@ def create_app(settings: Settings | None = None, providers: Providers | None = N
             resources.push_async_callback(db.dispose)
             app.state.db = db
             app.state.health_checks.setdefault("postgres", db.ping)
-            # Read through app.state so tests can freeze or advance the clock after startup.
-            app.state.sessions = SessionService.from_settings(settings, db, lambda: app.state.clock())
             redis = create_redis(settings)
             resources.push_async_callback(redis.aclose)
             app.state.redis = redis
+            _build_auth(app, settings, resources)
 
             async def redis_ready() -> bool:
                 return await redis_ping(redis)
@@ -88,6 +92,39 @@ def create_app(settings: Settings | None = None, providers: Providers | None = N
     app.include_router(panel_sessions.router)
     _enforce_route_auth(app, settings)
     return app
+
+
+def _build_auth(app: FastAPI, settings: Settings, resources: AsyncExitStack) -> None:
+    """Panel auth services. The clock is read through app.state so tests can freeze it."""
+
+    def clock():
+        return app.state.clock()
+
+    secret = resolve_session_secret(settings)
+    passwords = PasswordService.from_settings(settings)
+    resources.callback(passwords.close)
+    app.state.passwords = passwords
+    app.state.sessions = SessionService.from_secret(secret, app.state.db, clock)
+    app.state.limiter = SlidingWindowLimiter(app.state.redis, clock)
+    app.state.login = LoginService(
+        app.state.db,
+        passwords,
+        app.state.sessions,
+        app.state.limiter,
+        AccountLockout(
+            app.state.redis,
+            clock,
+            key_prefix=login.LOCK_KEY_PREFIX,
+            threshold=login.LOCK_THRESHOLD,
+            schedule=login.LOCK_SCHEDULE,
+            attempt_window=login.ATTEMPT_WINDOW,
+            level_ttl=login.LOCK_LEVEL_TTL,
+        ),
+        subject_key=derive_key(secret, LOGIN_THROTTLE_PURPOSE),
+        ip_hash=IpHasher(derive_key(secret, IP_HASH_PURPOSE)),
+        ip_limit_per_minute=settings.login_ip_limit_per_minute,
+        clock=clock,
+    )
 
 
 def _enforce_route_auth(app: FastAPI, settings: Settings) -> None:

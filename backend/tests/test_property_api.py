@@ -66,13 +66,19 @@ def _client(app) -> Iterator[_SyncClient]:
 
 def _fuzz(app, token: str, leaks: list[str]) -> None:
     doc = app.openapi()
+    # Valid CSRF proof is offered often, so state-changing routes are fuzzed past the 403.
+    known = {
+        "x-internal-token": [token],
+        "x-justbot-csrf": ["1"],
+        "origin": [app.state.settings.public_panel_origin],
+    }
     with _client(app) as client:
         assert operations(doc), "schema lists no operations"
 
         @FUZZ
         @given(data=st.data())
         def run(data: st.DataObject) -> None:
-            _check(client, doc, data.draw(requests(doc, {"x-internal-token": [token]})), leaks)
+            _check(client, doc, data.draw(requests(doc, known)), leaks)
 
         run()
 
@@ -110,6 +116,19 @@ def test_api_survives_fuzzing_without_infrastructure(strong_secrets: dict[str, s
 
         async def aclose(self) -> None:
             return None
+
+        # Redis is "down": every limiter call fails, so limited routes must answer 503.
+        def register_script(self, _script: str):
+            async def run(*_args, **_kwargs):
+                raise ConnectionError("simulated redis outage")
+
+            return run
+
+        async def hget(self, *_args, **_kwargs):
+            raise ConnectionError("simulated redis outage")
+
+        async def delete(self, *_args, **_kwargs):
+            raise ConnectionError("simulated redis outage")
 
     monkeypatch.setattr(main_module, "create_database", lambda *a, **k: _Inert())
     monkeypatch.setattr(main_module, "create_redis", lambda *a, **k: _Inert())

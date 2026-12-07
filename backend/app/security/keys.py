@@ -9,11 +9,20 @@ from __future__ import annotations
 
 import hashlib
 import hmac
+import logging
+import secrets
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from app.config import Settings
+
+logger = logging.getLogger(__name__)
 
 HASH_LEN = 32
 
 ACCESS_TOKEN_PURPOSE = "justbot/panel-access-token/v1"
 IP_HASH_PURPOSE = "justbot/ip-hash/v1"
+LOGIN_THROTTLE_PURPOSE = "justbot/login-throttle/v1"
 
 
 class MissingSecretError(ValueError):
@@ -33,6 +42,21 @@ def hkdf_sha256(ikm: bytes, *, info: bytes, salt: bytes = b"", length: int = HAS
         output += block
         counter += 1
     return output[:length]
+
+
+def resolve_session_secret(settings: Settings) -> str:
+    """SESSION_SECRET, or in local/test only a per-call ephemeral one when it is unset.
+
+    Outside local/test an empty secret never gets here: Settings refuses weak secrets.
+    Call once per process and share the result, so all derived keys agree.
+    """
+    from app.config import Environment
+
+    secret = settings.session_secret.get_secret_value()
+    if not secret and settings.justbot_env in (Environment.LOCAL, Environment.TEST):
+        logger.warning("session_secret_missing using_ephemeral_key=true")
+        return secrets.token_urlsafe(48)
+    return secret
 
 
 def derive_key(master_secret: str, purpose: str) -> bytes:

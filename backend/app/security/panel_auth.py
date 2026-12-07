@@ -19,7 +19,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Annotated
 
-from fastapi import Depends, Request, Response
+from fastapi import Depends, Header, Request, Response
 
 from app.errors import ProblemError
 from app.security.route_auth import auth_dependency
@@ -37,12 +37,16 @@ def session_service(request: Request) -> SessionService:
     return request.app.state.sessions
 
 
-async def require_csrf(request: Request) -> None:
-    """Not an auth gate: a second layer under SameSite=Strict for state-changing requests."""
+async def require_csrf(
+    request: Request,
+    x_justbot_csrf: Annotated[str | None, Header()] = None,
+    origin: Annotated[str | None, Header()] = None,
+) -> None:
+    """Not an auth gate: a second layer under SameSite=Strict for state-changing requests.
+    Declared as header parameters so the API schema (and its fuzzer) knows about them."""
     if request.method in SAFE_METHODS:
         return
-    expected_origin = request.app.state.settings.public_panel_origin
-    if request.headers.get(CSRF_HEADER) != CSRF_HEADER_VALUE or request.headers.get("origin") != expected_origin:
+    if x_justbot_csrf != CSRF_HEADER_VALUE or origin != request.app.state.settings.public_panel_origin:
         raise ProblemError(403, "forbidden")
 
 
