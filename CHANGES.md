@@ -4,6 +4,7 @@ Kullanıcıya dönük her değişiklik `## Yayımlanmamış` altına tek satır 
 
 ## Yayımlanmamış
 
+- Kimlik veri modeli: kullanıcılar, üyelikler, davetler, oturumlar, kurtarma kodları, platform personeli ve destek erişimi tabloları; satır düzeyi güvenlik ve sütun düzeyi yetkilerle.
 - Varsayılan-reddet rota kapısı (staging/prod'da korumasız uçla açılış yok) ve tüm API'yi OpenAPI şemasından tarayan property testi.
 - Docker Compose yığını (postgres, redis, migrate, api, worker): sertleştirilmiş konteynerler, `/health/deep` uçtan uca yeşil; iş kuyruğu taskiq.
 - Sağlayıcı arayüzleri (LLM, embedding, reranker, e-posta, bot doğrulama) ve testler için deterministik sahte sürümleri; testlerde dış ağ soket seviyesinde kapalı.

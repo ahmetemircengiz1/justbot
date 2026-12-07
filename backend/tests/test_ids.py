@@ -23,7 +23,7 @@ def test_public_id_shape() -> None:
 
 def test_unknown_prefix_rejected() -> None:
     with pytest.raises(ValueError):
-        public_id("usr")
+        public_id("nope")
 
 
 def test_platform_id_is_fixed() -> None:
