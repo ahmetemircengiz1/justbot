@@ -39,6 +39,22 @@ def fast_settings(**overrides: int) -> Settings:
     return Settings(justbot_env=Environment.TEST, **values)
 
 
+_SERVICES: list[PasswordService] = []
+
+
+def make_service(settings: Settings) -> PasswordService:
+    svc = PasswordService.from_settings(settings)
+    _SERVICES.append(svc)
+    return svc
+
+
+@pytest.fixture(autouse=True)
+def _close_services():
+    yield
+    while _SERVICES:
+        _SERVICES.pop().close()
+
+
 def strong_password() -> str:
     return "Tz-" + secrets.token_urlsafe(16)
 
@@ -101,7 +117,7 @@ def test_policy_never_raises_anything_but_policy_errors(value: str) -> None:
 
 
 async def test_hash_verify_round_trip_and_wrong_password() -> None:
-    svc = PasswordService.from_settings(fast_settings())
+    svc = make_service(fast_settings())
     password = strong_password()
     stored = await svc.hash(password)
     assert stored.startswith("$argon2id$")
@@ -113,7 +129,7 @@ async def test_hash_verify_round_trip_and_wrong_password() -> None:
 
 
 async def test_unicode_forms_verify_the_same() -> None:
-    svc = PasswordService.from_settings(fast_settings())
+    svc = make_service(fast_settings())
     composed = "Çağrı-Şifre-2026é"
     decomposed = unicodedata.normalize("NFD", composed)
     assert composed != decomposed
@@ -122,28 +138,28 @@ async def test_unicode_forms_verify_the_same() -> None:
 
 
 async def test_hash_refuses_policy_violations() -> None:
-    svc = PasswordService.from_settings(fast_settings())
+    svc = make_service(fast_settings())
     with pytest.raises(PasswordPolicyError):
         await svc.hash("qwerty123456")
 
 
 async def test_needs_rehash_after_parameter_change() -> None:
-    old = PasswordService.from_settings(fast_settings())
-    new = PasswordService.from_settings(fast_settings(argon2_time_cost=3))
+    old = make_service(fast_settings())
+    new = make_service(fast_settings(argon2_time_cost=3))
     stored = await old.hash(strong_password())
     assert not old.needs_rehash(stored)
     assert new.needs_rehash(stored)
 
 
 async def test_needs_rehash_and_verify_tolerate_garbage_hashes() -> None:
-    svc = PasswordService.from_settings(fast_settings())
+    svc = make_service(fast_settings())
     for garbage in ("\x80", "$argon2id$v=19$m=1,t=1,p=1$€$€", "", "garbage"):
         assert svc.needs_rehash(garbage)
         assert not await svc.verify(garbage, strong_password())
 
 
 async def test_concurrency_is_capped_and_event_loop_stays_responsive() -> None:
-    svc = PasswordService.from_settings(fast_settings(argon2_max_concurrency=2))
+    svc = make_service(fast_settings(argon2_max_concurrency=2))
     active = peak = 0
     inner = svc.hasher
 
@@ -178,11 +194,83 @@ async def test_concurrency_is_capped_and_event_loop_stays_responsive() -> None:
     assert ticks > 5  # the loop kept running while hashes were computed
 
 
-async def test_dummy_verify_costs_a_real_verify() -> None:
-    svc = PasswordService.from_settings(fast_settings())
-    await svc.dummy_verify()
-    assert svc._dummy_hash is not None and svc._dummy_hash.startswith("$argon2id$")
-    await svc.dummy_verify()
+class _Counting:
+    """Wraps a PasswordHasher and counts calls to verify/hash."""
+
+    def __init__(self, inner) -> None:
+        self.inner = inner
+        self.verifies = 0
+
+    def verify(self, *args):
+        self.verifies += 1
+        return self.inner.verify(*args)
+
+    def __getattr__(self, name: str):
+        return getattr(self.inner, name)
+
+
+async def test_dummy_verify_mirrors_verify_work_for_every_input() -> None:
+    """Regression: an oversized password was refused instantly for real accounts
+    but cost a full Argon2 verify for unknown ones (user enumeration by timing)."""
+    svc = make_service(fast_settings())
+    assert svc._dummy_hash.startswith("$argon2id$")  # prepared at startup, not on first use
+    counting = _Counting(svc.hasher)
+    svc.hasher = counting  # type: ignore[assignment]
+    stored = svc._dummy_hash
+    for password in ("x" * (MAX_BYTES + 1), "Valid-Length-" + LONE_SURROGATE, strong_password()):
+        before = counting.verifies
+        await svc.verify(stored, password)
+        real_cost = counting.verifies - before
+        before = counting.verifies
+        await svc.dummy_verify(password)
+        assert counting.verifies - before == real_cost, password[:10]
+
+
+async def test_cancelled_requests_cannot_exceed_the_concurrency_cap() -> None:
+    """Regression: with a semaphore, a cancelled awaiter freed its slot while its
+    thread kept hashing; a disconnect flood could run unbounded hashes."""
+    svc = make_service(fast_settings(argon2_max_concurrency=2))
+    active = peak = 0
+    inner = svc.hasher
+
+    class Tracking:
+        def hash(self, value: str) -> str:
+            nonlocal active, peak
+            active += 1
+            peak = max(peak, active)
+            try:
+                return inner.hash(value)
+            finally:
+                active -= 1
+
+        def __getattr__(self, name: str):
+            return getattr(inner, name)
+
+    svc.hasher = Tracking()  # type: ignore[assignment]
+    tasks = [asyncio.create_task(svc.hash(strong_password())) for _ in range(12)]
+    await asyncio.sleep(0.005)
+    for task in tasks:
+        task.cancel()
+    await asyncio.gather(*tasks, return_exceptions=True)
+    await asyncio.to_thread(svc.close)  # wait for whatever already started
+    assert peak <= 2
+
+
+def test_breached_list_is_loaded_at_startup() -> None:
+    from app.services.auth import passwords
+
+    passwords._breached_digests.cache_clear()
+    make_service(fast_settings())
+    assert passwords._breached_digests.cache_info().currsize == 1
+
+
+def test_build_script_ignores_a_byte_order_mark(tmp_path: Path) -> None:
+    script = _build_script()
+    src = tmp_path / "list.txt"
+    src.write_bytes(b"\xef\xbb\xbf" + "startfinding\nother-password\n".encode())  # UTF-8 BOM first
+    out = tmp_path / "out.bin"
+    script.main(src, out)
+    assert script.digest("startfinding") in {out.read_bytes()[i : i + 16] for i in range(0, 32, 16)}
 
 
 @settings(max_examples=10, deadline=None)
@@ -190,7 +278,7 @@ async def test_dummy_verify_costs_a_real_verify() -> None:
 @example("\x80")  # found by Hypothesis: a non-ASCII stored hash raised UnicodeEncodeError
 @example(LONE_SURROGATE)
 def test_verify_never_raises_on_arbitrary_input(value: str) -> None:
-    svc = PasswordService.from_settings(fast_settings())
+    svc = make_service(fast_settings())
     assert asyncio.run(svc.verify(value, value)) is False
 
 

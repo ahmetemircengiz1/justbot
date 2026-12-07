@@ -27,7 +27,7 @@ def digest(password: str) -> bytes:
 
 def main(src: Path, out: Path) -> int:
     digests: set[bytes] = set()
-    with src.open("r", encoding="utf-8", errors="strict", newline="") as fh:
+    with src.open("r", encoding="utf-8-sig", errors="strict", newline="") as fh:  # BOM-safe
         for line in fh:
             password = line.rstrip("\r\n")
             if password:

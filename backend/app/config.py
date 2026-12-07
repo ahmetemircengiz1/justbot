@@ -106,8 +106,9 @@ class Settings(BaseSettings):
     redis_password: SecretStr = SecretStr("")
     redis_tls: bool = False
 
-    # Argon2id (SEC-042). Floors follow the OWASP minimum (m >= 19 MiB, t >= 2); the
-    # defaults come from a measurement on target hardware (docs/perf). Concurrent
+    # Argon2id (SEC-042). Floors follow the OWASP minimum (m >= 19 MiB, t >= 2). The
+    # defaults were measured in the dev stack's API container; target hardware is OPEN
+    # until hosting is decided (OPEN-1), see docs/perf/2026-12-07-argon2-parametreleri.md. Concurrent
     # hashes are capped so their memory stays inside the API container budget.
     argon2_time_cost: int = Field(default=3, ge=2, le=10)
     argon2_memory_kib: int = Field(default=65_536, ge=19_456, le=1_048_576)

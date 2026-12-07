@@ -6,9 +6,9 @@
   breached list (NCSC top 100k, stored as digests; case-insensitive).
 - Passwords are NFKC-normalized before hashing and checking (NIST SP 800-63B
   5.1.1.2), so the same password typed on different keyboards verifies.
-- Hashing is CPU and memory heavy: it runs in a worker thread, and a
-  semaphore caps concurrent hashes so a login burst cannot exhaust memory or
-  starve the event loop.
+- Hashing is CPU and memory heavy: it runs on a dedicated thread pool sized to
+  the concurrency cap, so a login burst (or a flood of cancelled requests)
+  cannot exhaust memory or starve the event loop.
 - `verify` never raises for wrong or malformed input; it returns False.
   `dummy_verify` spends the same work for unknown accounts (timing parity).
 """
@@ -18,10 +18,12 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import unicodedata
-from dataclasses import dataclass
+from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
 from enum import StrEnum
 from functools import cache
 from pathlib import Path
+from typing import TypeVar
 
 from argon2 import PasswordHasher, Type
 from argon2.exceptions import InvalidHashError, VerificationError, VerifyMismatchError
@@ -32,6 +34,7 @@ MIN_CHARACTERS = 12
 MAX_BYTES = 128
 BREACHED_LIST_PATH = Path(__file__).with_name("data") / "breached_top100k.bin"
 BREACHED_DIGEST_BYTES = 16
+T = TypeVar("T")
 
 
 class PolicyViolation(StrEnum):
@@ -80,6 +83,10 @@ def _encodable(password: str) -> bool:
     return True
 
 
+def _acceptable_input(password: str) -> bool:
+    return _encodable(password) and _within_byte_limit(password)
+
+
 def _within_byte_limit(password: str) -> bool:
     # Both the input and its normalized form: NFKC can expand some characters.
     return len(password.encode("utf-8", "surrogatepass")) <= MAX_BYTES and (
@@ -99,11 +106,24 @@ def check_policy(password: str) -> None:
         raise PasswordPolicyError(PolicyViolation.BREACHED)
 
 
-@dataclass
 class PasswordService:
-    hasher: PasswordHasher
-    semaphore: asyncio.Semaphore
-    _dummy_hash: str | None = None
+    """Create once at startup (`from_settings` prepares everything up front) and
+    call `close()` on shutdown.
+
+    Hashing runs on a dedicated thread pool whose size is the concurrency cap.
+    A semaphore would not do: a cancelled request (client disconnect) releases
+    it while its thread keeps hashing, so a disconnect flood could run more
+    than the cap and exceed the memory budget. The pool bounds the running
+    threads no matter what happens to the awaiting coroutines, and it is not
+    bound to an event loop.
+    """
+
+    def __init__(self, hasher: PasswordHasher, max_concurrency: int) -> None:
+        self.hasher = hasher
+        self.executor = ThreadPoolExecutor(max_workers=max_concurrency, thread_name_prefix="argon2")
+        # Startup work, so no request pays for it (first-call timing must not differ):
+        self._dummy_hash = hasher.hash("dummy-password-for-timing")
+        _breached_digests()
 
     @classmethod
     def from_settings(cls, settings: Settings) -> PasswordService:
@@ -115,21 +135,23 @@ class PasswordService:
             salt_len=16,
             type=Type.ID,
         )
-        return cls(hasher=hasher, semaphore=asyncio.Semaphore(settings.argon2_max_concurrency))
+        return cls(hasher, settings.argon2_max_concurrency)
+
+    def close(self) -> None:
+        self.executor.shutdown(wait=True, cancel_futures=True)
+
+    async def _run(self, func: Callable[..., T], *args: object) -> T:
+        return await asyncio.get_running_loop().run_in_executor(self.executor, func, *args)
 
     async def hash(self, password: str) -> str:
         """Hash a new password after the policy check; raises PasswordPolicyError."""
         check_policy(password)
-        normalized = normalize(password)
-        async with self.semaphore:
-            return await asyncio.to_thread(self.hasher.hash, normalized)
+        return await self._run(self.hasher.hash, normalize(password))
 
     async def verify(self, stored_hash: str, password: str) -> bool:
-        if not _encodable(password) or not _within_byte_limit(password):
+        if not _acceptable_input(password):
             return False  # refused before any hashing work: oversized input is a cheap DoS lever
-        normalized = normalize(password)
-        async with self.semaphore:
-            return await asyncio.to_thread(self._verify_sync, stored_hash, normalized)
+        return await self._run(self._verify_sync, stored_hash, normalize(password))
 
     def _verify_sync(self, stored_hash: str, normalized: str) -> bool:
         try:
@@ -144,9 +166,7 @@ class PasswordService:
         except (InvalidHashError, UnicodeError, ValueError):
             return True
 
-    async def dummy_verify(self) -> None:
-        """Same cost as a real verify, for unknown accounts (no user enumeration by timing)."""
-        if self._dummy_hash is None:
-            async with self.semaphore:
-                self._dummy_hash = await asyncio.to_thread(self.hasher.hash, "dummy-password-for-timing")
-        await self.verify(self._dummy_hash, "not-the-dummy-password")
+    async def dummy_verify(self, password: str) -> None:
+        """For unknown accounts: exactly the work `verify` would do for this input
+        (including the early refusal), so timing does not reveal whether the account exists."""
+        await self.verify(self._dummy_hash, password)
