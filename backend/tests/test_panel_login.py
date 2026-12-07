@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import uuid
 from datetime import UTC, datetime, timedelta
 
@@ -257,3 +258,77 @@ async def test_login_fails_closed_without_redis(app_without_redis) -> None:
     assert_problem(response, 503)
     assert response.json()["code"] == "service_degraded"
     assert "set-cookie" not in response.headers
+
+
+async def test_parallel_guesses_cannot_outrun_the_lock(panel_app, http, monkeypatch) -> None:
+    """Regression: 50 parallel guesses all passed the lock check before any failure was counted."""
+    _, email = await make_account(panel_app)
+    checked: list[int] = []
+    service = panel_app.state.passwords
+    real_verify = service.verify
+
+    async def counting_verify(stored, password):
+        checked.append(1)
+        return await real_verify(stored, password)
+
+    monkeypatch.setattr(service, "verify", counting_verify)
+    clients = []
+    for i in range(5):
+        transport = httpx.ASGITransport(app=panel_app, raise_app_exceptions=False, client=(f"198.51.100.{40 + i}", 50000))
+        clients.append(httpx.AsyncClient(transport=transport, base_url="https://panel.test"))
+    try:
+        burst = [login(c, email, f"guess number {n:02d}") for c in clients for n in range(10)]
+        responses = await asyncio.gather(*burst)
+    finally:
+        for c in clients:
+            await c.aclose()
+    assert len(checked) <= 5
+    assert sum(r.status_code == 401 for r in responses) <= 5
+    assert sum(r.status_code == 429 for r in responses) >= 45
+    # And the right password is refused while the lock holds.
+    assert (await login(http, email)).status_code == 429
+
+
+@pytest.mark.parametrize("email", ["a" + chr(0) + "b@example.edu.tr", chr(0) * 3 + "@x"])
+async def test_email_with_nul_is_a_generic_401(panel_app, http, email) -> None:
+    """Regression: NUL reached asyncpg and turned into a 500."""
+    response = await login(http, email, "some password here")
+    unknown = await login(http, "nobody-at-all@example.edu.tr", "some password here")
+    assert comparable(response) == comparable(unknown)
+
+
+async def test_email_with_lone_surrogate_is_a_generic_problem(panel_app, http) -> None:
+    # Raw JSON: the escaped lone surrogate is legal JSON text but not encodable UTF-8.
+    body = b'{"email": "\\ud800@example.edu.tr", "password": "some password here"}'
+    response = await http.post(LOGIN, content=body, headers={**CSRF, "content-type": "application/json"})
+    assert_problem(response, 422)
+
+
+def test_lookup_safe_rejects_what_postgres_cannot_take() -> None:
+    from app.services.auth.login import lookup_safe
+
+    assert lookup_safe("owner@example.edu.tr")
+    assert lookup_safe("öğrenci@example.edu.tr")
+    assert not lookup_safe("a" + chr(0) + "b@x.tr")
+    assert not lookup_safe(chr(0xD800) + "@x.tr")
+
+
+async def test_refresh_responses_carry_rate_limit_headers(panel_app, http) -> None:
+    """Regression: only the refused refresh carried RateLimit-* headers (API-004)."""
+    uid, email = await make_account(panel_app)
+    signed_in = await login(http, email)
+    refresh = cookie_value(set_cookies(signed_in)[REFRESH_COOKIE])
+    ok = await http.post("/admin/api/auth/refresh", headers={**CSRF, **cookies(refresh=refresh)})
+    bad = await http.post("/admin/api/auth/refresh", headers={**CSRF, **cookies(refresh="A" * 43)})
+    assert ok.status_code == 204 and bad.status_code == 401
+    assert ok.headers["RateLimit-Limit"] == bad.headers["RateLimit-Limit"] == "30"
+    assert int(ok.headers["RateLimit-Remaining"]) == int(bad.headers["RateLimit-Remaining"]) + 1
+
+
+async def test_login_without_a_client_address_fails_closed(panel_app) -> None:
+    """Regression: a missing peer address put every client into one shared bucket."""
+    from app.errors import ProblemError
+
+    with pytest.raises(ProblemError) as raised:
+        await panel_app.state.login.login("x@example.edu.tr", "some password", ip=None, user_agent=None)
+    assert raised.value.status == 503

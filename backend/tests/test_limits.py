@@ -36,7 +36,13 @@ def fresh_key(prefix: str = "t") -> str:
 
 def lockout(redis_client, clock) -> AccountLockout:
     return AccountLockout(
-        redis_client, clock, threshold=5, schedule=SCHEDULE, failure_window=timedelta(hours=24), level_ttl=timedelta(hours=24)
+        redis_client,
+        clock,
+        key_prefix="test:lock:",
+        threshold=5,
+        schedule=SCHEDULE,
+        attempt_window=timedelta(hours=24),
+        level_ttl=timedelta(hours=24),
     )
 
 
@@ -129,7 +135,7 @@ async def test_unreachable_redis_fails_closed(dead_redis) -> None:
         await SlidingWindowLimiter(dead_redis, clock).hit(fresh_key(), limit=10, window=MINUTE)
     assert raised.value.status == 503 and raised.value.code == "service_degraded"
     locks = lockout(dead_redis, clock)
-    for call in (locks.locked_for_ms("x"), locks.record_failure("x"), locks.clear("x")):
+    for call in (locks.locked_for_ms("x"), locks.reserve("x"), locks.clear("x")):
         with pytest.raises(LimiterUnavailable):
             await call
 
@@ -150,76 +156,81 @@ async def test_wrong_redis_password_fails_closed(redis_settings) -> None:
 # --- lockout ------------------------------------------------------------------
 
 
-async def test_fifth_failure_locks_and_the_lock_escalates(redis_client) -> None:
+async def reserve_n(locks: AccountLockout, subject: str, n: int) -> list[bool]:
+    return [(await locks.reserve(subject)).allowed for _ in range(n)]
+
+
+async def test_fifth_attempt_sets_the_lock_and_the_lock_escalates(redis_client) -> None:
     clock = FrozenClock()
     locks = lockout(redis_client, clock)
     subject = fresh_key("s")
     for expected in SCHEDULE:
-        for _ in range(4):
-            assert await locks.record_failure(subject) == 0
+        assert await reserve_n(locks, subject, 4) == [True] * 4
         assert await locks.locked_for_ms(subject) == 0
-        assert await locks.record_failure(subject) == expected.total_seconds() * 1000
-        assert await locks.locked_for_ms(subject) == expected.total_seconds() * 1000
+        # The fifth attempt still runs, but sets the lock for everything after it.
+        assert (await locks.reserve(subject)).allowed
+        refused = await locks.reserve(subject)
+        assert not refused.allowed and refused.locked_ms == expected.total_seconds() * 1000
         clock.advance(expected - timedelta(milliseconds=1))
         assert await locks.locked_for_ms(subject) == 1
         clock.advance(timedelta(milliseconds=1))
         assert await locks.locked_for_ms(subject) == 0
     # The schedule caps at its last step.
-    for _ in range(5):
-        await locks.record_failure(subject)
+    await reserve_n(locks, subject, 5)
     assert await locks.locked_for_ms(subject) == 60 * 60 * 1000
 
 
-async def test_failures_during_a_lock_do_not_count(redis_client) -> None:
+async def test_refused_attempts_do_not_count(redis_client) -> None:
     clock = FrozenClock()
     locks = lockout(redis_client, clock)
     subject = fresh_key("s")
-    for _ in range(5):
-        await locks.record_failure(subject)
-    for _ in range(20):
-        assert await locks.record_failure(subject) > 0
+    await reserve_n(locks, subject, 5)
+    assert await reserve_n(locks, subject, 20) == [False] * 20
     clock.advance(timedelta(minutes=1))
-    # After the first lock, four new failures are still below the threshold.
-    for _ in range(4):
-        assert await locks.record_failure(subject) == 0
+    assert await reserve_n(locks, subject, 4) == [True] * 4
+    assert await locks.locked_for_ms(subject) == 0
 
 
-async def test_success_clears_failures_and_level(redis_client) -> None:
+async def test_success_clears_attempts_level_and_lock(redis_client) -> None:
     clock = FrozenClock()
     locks = lockout(redis_client, clock)
     subject = fresh_key("s")
-    for _ in range(5):
-        await locks.record_failure(subject)
-    clock.advance(timedelta(minutes=1))
+    await reserve_n(locks, subject, 5)
     await locks.clear(subject)
-    for _ in range(4):
-        await locks.record_failure(subject)
+    assert await locks.locked_for_ms(subject) == 0
+    await reserve_n(locks, subject, 4)
     await locks.clear(subject)
-    for _ in range(4):
-        assert await locks.record_failure(subject) == 0
+    assert await reserve_n(locks, subject, 4) == [True] * 4
     # Level was reset too: the next lock is the first step again.
-    assert await locks.record_failure(subject) == 60_000
+    await locks.reserve(subject)
+    assert await locks.locked_for_ms(subject) == 60_000
 
 
-async def test_level_and_failures_decay_after_a_day(redis_client) -> None:
+async def test_level_and_attempts_decay_after_a_day(redis_client) -> None:
     clock = FrozenClock()
     locks = lockout(redis_client, clock)
     subject = fresh_key("s")
-    for _ in range(5):
-        await locks.record_failure(subject)
+    await reserve_n(locks, subject, 5)
     clock.advance(timedelta(hours=24))
-    for _ in range(4):
-        await locks.record_failure(subject)
+    await reserve_n(locks, subject, 4)
     clock.advance(timedelta(hours=24))
-    # Old failures expired with their window, and the level decayed: one failure, no lock.
-    assert await locks.record_failure(subject) == 0
-    for _ in range(3):
-        await locks.record_failure(subject)
-    assert await locks.record_failure(subject) == 60_000
+    # Old attempts left their window and the level decayed: four more do not lock.
+    await reserve_n(locks, subject, 4)
+    assert await locks.locked_for_ms(subject) == 0
+    await locks.reserve(subject)
+    assert await locks.locked_for_ms(subject) == 60_000
 
 
-async def test_concurrent_failures_lock_exactly_once(redis_client) -> None:
+async def test_parallel_burst_gets_at_most_threshold_attempts(redis_client) -> None:
+    """Regression: checking the lock and counting the failure separately let a burst through."""
     locks = lockout(redis_client, FrozenClock())
     subject = fresh_key("s")
-    results = await asyncio.gather(*(locks.record_failure(subject) for _ in range(5)))
-    assert sorted(results) == [0, 0, 0, 0, 60_000]
+    results = await asyncio.gather(*(locks.reserve(subject) for _ in range(50)))
+    assert sum(r.allowed for r in results) == 5
+    assert all(r.locked_ms == 60_000 for r in results if not r.allowed)
+
+
+def test_lockout_requires_a_key_prefix(redis_client) -> None:
+    with pytest.raises(ValueError):
+        AccountLockout(redis_client, FrozenClock(), key_prefix="", threshold=5, schedule=SCHEDULE,
+                       attempt_window=timedelta(hours=1), level_ttl=timedelta(hours=1))

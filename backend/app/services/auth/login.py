@@ -1,13 +1,17 @@
 """Panel login: e-mail + password, throttled, then the MFA step (SEC-043, SEC-044).
 
 Order matters:
-1. IP limit (10/min, every attempt counts) -> 429.
-2. Account lock (keyed by an HMAC of the e-mail, known or not) -> 429.
-3. Password check; unknown e-mails run a dummy Argon2 verify, so timing and
-   the response are the same whether or not the account exists.
-4. Failure -> counted toward the lock, generic 401 `invalid_credentials`.
-5. Success -> lock state cleared, hash upgraded if parameters changed, and a
-   session opened *without* MFA; the panel then goes to TOTP (#16).
+1. A peer address is required; without one every client would share one
+   bucket, so the request is refused (503) and logged as a misconfiguration.
+2. IP limit (10/min, every attempt counts) -> 429.
+3. Attempt reserved on the account (keyed by an HMAC of the e-mail, known or
+   not) *before* the password check; a locked account -> 429. Reserving first
+   makes the lock hold against parallel guesses: at most 5 checks per lock.
+4. Password check; unknown or unusable e-mails run a dummy Argon2 verify, so
+   timing and the response match whether or not the account exists.
+5. Failure -> generic 401 `invalid_credentials` (the attempt already counted).
+6. Success -> account state cleared, hash upgraded if parameters changed, and
+   a session opened *without* MFA; the panel then goes to TOTP (#16).
 
 Redis being unavailable stops the login with 503 (fail closed, SEC-065).
 """
@@ -35,9 +39,10 @@ from app.services.limits.base import seconds_ceil
 logger = logging.getLogger(__name__)
 
 LOGIN_WINDOW = timedelta(minutes=1)
+LOCK_KEY_PREFIX = "login:acct:"
 LOCK_THRESHOLD = 5
 LOCK_SCHEDULE = (timedelta(minutes=1), timedelta(minutes=5), timedelta(minutes=15), timedelta(minutes=60))
-FAILURE_WINDOW = timedelta(hours=24)
+ATTEMPT_WINDOW = timedelta(hours=24)
 LOCK_LEVEL_TTL = timedelta(hours=24)
 
 _LOOKUP_USER = text(
@@ -49,6 +54,18 @@ _LOOKUP_USER = text(
 class LoginResult:
     session: IssuedSession
     mfa_enrolled: bool
+
+
+def lookup_safe(email: str) -> bool:
+    """Whether the address can be sent to Postgres at all (no NUL, valid UTF-8).
+    Anything else cannot match an account and is handled like an unknown one."""
+    if "\x00" in email:
+        return False
+    try:
+        email.encode("utf-8")
+    except UnicodeEncodeError:
+        return False
+    return True
 
 
 def email_subject(email: str, key: bytes) -> str:
@@ -85,20 +102,25 @@ class LoginService:
         self, email: str, password: str, *, ip: str | None, user_agent: str | None
     ) -> tuple[LoginResult, dict[str, str]]:
         """The session and the RateLimit headers for the response; raises ProblemError otherwise."""
-        decision = await self._limiter.hit(
-            f"login:ip:{self._ip_hash(ip) or 'unknown'}", limit=self._ip_limit, window=LOGIN_WINDOW
-        )
+        ip_key = self._ip_hash(ip)
+        if ip_key is None:
+            logger.error("login_refused_without_client_ip")
+            raise ProblemError(503, "service_degraded")
+        decision = await self._limiter.hit(f"login:ip:{ip_key}", limit=self._ip_limit, window=LOGIN_WINDOW)
         limit_headers = decision.headers()
         if not decision.allowed:
             raise ProblemError(429, "rate_limited", limit_headers)
 
         subject = email_subject(email, self._subject_key)
-        locked_ms = await self._lockout.locked_for_ms(subject)
-        if locked_ms:
-            raise ProblemError(429, "rate_limited", {**limit_headers, "Retry-After": str(seconds_ceil(locked_ms))})
+        reservation = await self._lockout.reserve(subject)
+        if not reservation.allowed:
+            retry = str(seconds_ceil(reservation.locked_ms))
+            raise ProblemError(429, "rate_limited", {**limit_headers, "Retry-After": retry})
 
-        async with unscoped_session(self._db) as s:
-            row = (await s.execute(_LOOKUP_USER, {"email": email})).first()
+        row = None
+        if lookup_safe(email):
+            async with unscoped_session(self._db) as s:
+                row = (await s.execute(_LOOKUP_USER, {"email": email})).first()
         if row is None or not row.password_hash:
             await self._passwords.dummy_verify(password)
             verified = False
@@ -106,7 +128,6 @@ class LoginService:
             verified = await self._passwords.verify(row.password_hash, password)
 
         if not verified:
-            await self._lockout.record_failure(subject)
             raise ProblemError(401, "invalid_credentials", limit_headers)
         if row.status != "active" or not row.email_verified:
             # The password was right, so this reveals nothing to a guesser; still the generic answer.

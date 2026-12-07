@@ -114,9 +114,10 @@ def _build_auth(app: FastAPI, settings: Settings, resources: AsyncExitStack) -> 
         AccountLockout(
             app.state.redis,
             clock,
+            key_prefix=login.LOCK_KEY_PREFIX,
             threshold=login.LOCK_THRESHOLD,
             schedule=login.LOCK_SCHEDULE,
-            failure_window=login.FAILURE_WINDOW,
+            attempt_window=login.ATTEMPT_WINDOW,
             level_ttl=login.LOCK_LEVEL_TTL,
         ),
         subject_key=derive_key(secret, LOGIN_THROTTLE_PURPOSE),

@@ -6,6 +6,7 @@ one of the panel auth dependencies.
 
 from __future__ import annotations
 
+import logging
 from datetime import datetime, timedelta
 from typing import Literal
 
@@ -26,6 +27,7 @@ from app.security.panel_auth import (
     set_session_cookies,
 )
 
+logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/admin/api", tags=["panel-sessions"], dependencies=[Depends(require_csrf)])
 
 PROBLEM = {"description": "Problem details (RFC 9457)"}
@@ -85,20 +87,26 @@ async def login(request: Request, body: LoginIn) -> JSONResponse:
 
 @router.post("/auth/refresh", status_code=204, responses=LIMITED_ERRORS)
 async def refresh(request: Request, token: RefreshCredential) -> Response:
+    ip_key = session_service(request).ip_key(client_ip(request))
+    if ip_key is None:
+        # Without a peer address every client would share one bucket: refuse, fail closed.
+        logger.error("refresh_refused_without_client_ip")
+        raise ProblemError(503, "service_degraded")
     decision = await request.app.state.limiter.hit(
-        f"refresh:ip:{session_service(request).ip_key(client_ip(request))}",
+        f"refresh:ip:{ip_key}",
         limit=request.app.state.settings.refresh_ip_limit_per_minute,
         window=REFRESH_WINDOW,
     )
+    limit_headers = decision.headers()
     if not decision.allowed:
-        raise ProblemError(429, "rate_limited", decision.headers())
+        raise ProblemError(429, "rate_limited", limit_headers)
     service = session_service(request)
     issued = await service.refresh(token, ip=client_ip(request), user_agent=request.headers.get("user-agent"))
     if issued is None:
-        failed = problem_response(request, 401, "unauthorized")
+        failed = problem_response(request, 401, "unauthorized", limit_headers)
         clear_session_cookies(failed)
         return failed
-    response = Response(status_code=204)
+    response = Response(status_code=204, headers=limit_headers)
     set_session_cookies(response, issued, request.app.state.clock())
     return response
 

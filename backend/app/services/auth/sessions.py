@@ -102,9 +102,9 @@ class SessionService:
             clock,
         )
 
-    def ip_key(self, ip: str | None) -> str:
-        """Keyed hash of a client IP for limiter keys; never the raw address."""
-        return self._ip_hash(ip) or "unknown"
+    def ip_key(self, ip: str | None) -> str | None:
+        """Keyed hash of a client IP for limiter keys; never the raw address. None without an IP."""
+        return self._ip_hash(ip)
 
     def _issue_access(self, user_id: uuid.UUID, family_id: uuid.UUID, now: datetime, family_expires: datetime) -> tuple[str, datetime]:
         expires = min(now + ACCESS_TTL, family_expires)
