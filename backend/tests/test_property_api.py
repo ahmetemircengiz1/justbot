@@ -43,7 +43,9 @@ def _check(client: _SyncClient, doc: dict[str, Any], req: GeneratedRequest, leak
     is_documented = str(r.status_code) in documented
     if r.status_code >= 500:
         assert is_documented, f"undocumented {where}"
-    if r.status_code >= 400 and not is_documented and req.method != "HEAD":
+    # 4xx are always generic problems (FastAPI documents 422 itself, so "documented"
+    # cannot exempt it); only a 5xx we document ourselves may carry its own body.
+    if r.status_code >= 400 and not (r.status_code >= 500 and is_documented) and req.method != "HEAD":
         assert r.headers["content-type"].startswith("application/problem+json"), where
         assert "request_id" in r.json(), where
     for secret in leaks:
@@ -178,4 +180,25 @@ def test_fuzzer_catches_a_crashing_endpoint(strong_secrets: dict[str, str]) -> N
         return {}
 
     with pytest.raises(AssertionError, match="/crash -> 500"):
+        _fuzz(app, strong_secrets["health_deep_token"], [])
+
+
+def test_fuzzer_rejects_non_problem_validation_errors(strong_secrets: dict[str, str]) -> None:
+    """A 422 in FastAPI's default shape (echoes input, not problem+json) must turn the test red."""
+    from fastapi.exceptions import RequestValidationError
+    from fastapi.responses import JSONResponse
+
+    app = _unwired_app(strong_secrets)
+
+    async def default_shape(request, exc: Exception) -> JSONResponse:
+        return JSONResponse({"detail": "x"}, status_code=422)
+
+    app.add_exception_handler(RequestValidationError, default_shape)
+
+    @app.get("/typed/{n}")
+    async def typed(n: int) -> dict[str, int]:
+        # PUBLIC ENDPOINT: test-only probe with a typed path parameter.
+        return {"n": n}
+
+    with pytest.raises(AssertionError, match="-> 422"):
         _fuzz(app, strong_secrets["health_deep_token"], [])

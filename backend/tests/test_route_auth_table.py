@@ -142,3 +142,92 @@ def test_raw_starlette_route_is_red() -> None:
     app.add_route("/raw", raw)
     problems = route_auth_violations(app)
     assert len(problems) == 1 and "not a FastAPI APIRoute" in problems[0]
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        '    """Not a # PUBLIC ENDPOINT: reserved for admins only, see docs."""\n    return None\n',
+        '    note = "# PUBLIC ENDPOINT: string literal, not a comment"\n    return None\n',
+        "    x = 1\n    # PUBLIC ENDPOINT: comment after the first statement does not count\n    return None\n",
+        "    def helper() -> None:\n        # PUBLIC ENDPOINT: nested helper comment does not count\n        return None\n\n    return None\n",
+    ],
+)
+def test_marker_outside_a_leading_body_comment_is_ignored(body: str, tmp_path, monkeypatch) -> None:
+    import importlib
+    import sys
+
+    (tmp_path / "fake_marker_mod.py").write_text("async def handler() -> None:\n" + body, encoding="utf-8")
+    monkeypatch.syspath_prepend(str(tmp_path))
+    sys.modules.pop("fake_marker_mod", None)
+    mod = importlib.import_module("fake_marker_mod")
+    app = FastAPI()
+    app.add_api_route("/x", mod.handler)
+    assert len(route_auth_violations(app)) == 1
+
+
+def test_marker_after_docstring_counts() -> None:
+    app = FastAPI()
+
+    @app.get("/legal")
+    async def legal() -> None:
+        """Static legal text."""
+        # PUBLIC ENDPOINT: static legal text shown before login
+        return None
+
+    assert route_auth_violations(app) == []
+
+
+def test_websocket_with_auth_dependency_is_accepted_and_without_is_red() -> None:
+    from fastapi import WebSocket
+
+    @auth_dependency
+    async def gate() -> None:
+        return None
+
+    app = FastAPI()
+
+    @app.websocket("/ws/ok", dependencies=[Depends(gate)])
+    async def ok(ws: WebSocket) -> None:
+        await ws.close()
+
+    @app.websocket("/ws/open")
+    async def open_ws(ws: WebSocket) -> None:
+        await ws.close()
+
+    problems = route_auth_violations(app)
+    assert len(problems) == 1 and "/ws/open" in problems[0]
+
+
+def test_route_added_after_create_app_is_caught_at_startup() -> None:
+    import anyio
+
+    app = production_like_app()
+
+    @app.get("/late")
+    async def late() -> None:
+        return None
+
+    async def start() -> None:
+        async with app.router.lifespan_context(app):
+            pass
+
+    with pytest.raises(RuntimeError, match="/late"):
+        anyio.run(start)
+
+
+def test_gate_is_tied_to_environment_not_docs_flag(monkeypatch: pytest.MonkeyPatch) -> None:
+    from app.config import Settings
+
+    monkeypatch.setattr(Settings, "expose_api_docs", property(lambda self: True))
+    from app.routers import health
+
+    @health.router.get("/health/leak2")
+    async def leak() -> None:
+        return None
+
+    try:
+        with pytest.raises(RuntimeError, match="/health/leak2"):
+            production_like_app()
+    finally:
+        health.router.routes[:] = [r for r in health.router.routes if getattr(r, "path", "") != "/health/leak2"]
