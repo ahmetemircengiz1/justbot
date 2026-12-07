@@ -9,7 +9,7 @@ Durum: **M0 tamam** (spec v1 + repo iskeleti ve süreç). Sıradaki: M1 backend 
 ```bash
 uv venv .venv --python 3.12
 uv pip install -r requirements-tools.txt --python .venv/Scripts/python.exe   # Linux/mac: .venv/bin/python
-.venv/Scripts/python -m pre_commit install --hook-type pre-commit --hook-type pre-push   # ya da: make hooks
+.venv/Scripts/python scripts/install_hooks.py   # pre-commit + pre-push, ASCII dışı yol düzeltmesi dahil (ya da: make hooks)
 .venv/Scripts/python scripts/check_rules.py --all
 .venv/Scripts/python scripts/verify_local.py --all
 ```

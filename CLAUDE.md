@@ -17,7 +17,7 @@ Tüm davranışın kaynağı `docs/specs/00–07`. Bir alana dokunmadan önce il
 1. **Kapı kırmızıysa iş yapılmaz.** SessionStart kancası `python scripts/check_rules.py --all` koşar; kırmızıysa önce onu düzelt.
 2. **Her adım bitince kısa rapor; kritik kararda sor.** Varsayımla ilerleme.
 3. **Dil:** uygulama kodu tamamen İngilizce (tanımlayıcı, yorum, docstring, log `event_name key=value`, test adı, commit, dal). Türkçe yalnızca kullanıcıya görünen metin (i18n TR+EN), `docs/`, `CHANGES.md`, `.claude/rules/`.
-4. **Git:** `main`'e doğrudan commit yok; dal `<feat|fix|chore|refactor|docs|test|spec>/<2-5-kelime>`. Her iş bir issue'ya bağlı (GitHub bağlanana kadar `docs/issues/`). PR gövdesi şablona uyar; **her PR'da `/code-review`** ve sonucu `## Code review`'a; CI yeşil olmadan merge yok; yalnız merge commit. `--no-verify` yasak.
+4. **Git:** `main`'e doğrudan commit yok; dal `<feat|fix|chore|refactor|docs|test|spec>/<2-5-kelime>`. Her iş bir GitHub issue'suna bağlı (https://github.com/ahmetemircengiz1/justbot/issues; `docs/issues/` yalnız arşiv). PR gövdesi şablona uyar; **her PR'da `/code-review`** ve sonucu `## Code review`'a; CI yeşil olmadan merge yok; yalnız merge commit. `--no-verify` yasak.
 5. **Test:** davranış değişince test şart; testi susturmak yasak. Girdi işleyen her uç/yardımcı **property test** (Hypothesis / fast-check) alır. Push'tan önce `scripts/verify_local.py` (pre-push kancası). LLM ve embedding testlerde **sahte sağlayıcı** ile.
 6. **Canlı LLM testleri (kullanıcı kuralı, CON-040…042):** gerçek LLM/embedding çağıran testler `@pytest.mark.live` ile işaretlenir ve **hiçbir otomasyonda koşmaz** (CI, gece, PR yok). Prompt, retrieval, generation, guard ya da model konfigürasyonu değiştiğinde, bir bot yayınlanmadan önce ve final deneylerden önce kullanıcıya **"Canlı testleri koşmak ister misiniz?"** diye sor. Onaylarsa koş, sonucu PR'ın `## Live test` bölümüne yaz; onaylamazsa `atlandı (kullanıcı kararı)` yaz.
 7. **Güvenlik tabanı:** secret commit'lenmez/loglanmaz; kimliksiz her uç `# PUBLIC ENDPOINT: <gerekçe>` taşır; yetki DB satırından; başka kiracının kimliği → 404; ORM nesnesi dönmez; LLM çıktısı asla URL/SQL/filtre olarak kullanılmaz; ham HTML yalnız `lib/safeHtml.ts`.
@@ -31,7 +31,7 @@ Kurallar üç katmanda zorlanır: Claude kancası (`scripts/claude_check_hook.py
 ## Komutlar
 
 ```bash
-make hooks                                  # pre-commit + pre-push kancalarını kur
+make hooks                                  # kancaları kur (scripts/install_hooks.py)
 python scripts/check_rules.py --all         # kural kapısı
 python scripts/verify_local.py              # dokunulan alanların suite'i (pre-push)
 python scripts/security_surface.py --diff   # PR'ın güvenlik sınıfları

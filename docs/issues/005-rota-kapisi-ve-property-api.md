@@ -1,6 +1,6 @@
 # 005 — Varsayılan-reddet rota tablosu ve property API testi
 
-- **Status:** open · **Milestone:** M1 · **Labels:** area:security, type:test
+- **GitHub:** #5 · **Status:** open · **Milestone:** M1 · **Labels:** area:security, type:test
 - **Spec:** SEC-001, CON-027, CON-031
 
 ## Goal

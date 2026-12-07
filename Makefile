@@ -3,7 +3,7 @@ PY ?= python
 .PHONY: hooks lint test-scripts verify security-surface
 
 hooks:
-	$(PY) -m pre_commit install --hook-type pre-commit --hook-type pre-push
+	$(PY) scripts/install_hooks.py
 
 lint:
 	$(PY) scripts/check_rules.py --all

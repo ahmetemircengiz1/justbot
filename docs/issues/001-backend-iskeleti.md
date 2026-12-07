@@ -1,6 +1,6 @@
 # 001 — Backend iskeleti, config ve sağlık uçları
 
-- **Status:** open · **Milestone:** M1 · **Labels:** area:backend, type:feat
+- **GitHub:** #1 · **Status:** open · **Milestone:** M1 · **Labels:** area:backend, type:feat
 - **Spec:** ARC-001, ARC-002, ARC-040, ARC-041, CON-021, CON-022, CON-024, SEC-104, OPS-030
 
 ## Goal
