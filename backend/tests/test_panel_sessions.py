@@ -81,7 +81,7 @@ async def http(panel_app) -> AsyncIterator[httpx.AsyncClient]:
         yield c
 
 
-async def make_user(app, status: str = "active") -> uuid.UUID:
+async def make_user(app, status: str = "active", *, verified: bool = True) -> uuid.UUID:
     uid = uuid7()
     async with user_session(app.state.db, uid) as s:
         s.add(
@@ -91,6 +91,7 @@ async def make_user(app, status: str = "active") -> uuid.UUID:
                 email=f"admin-{uid.hex[-12:]}@example.edu.tr",
                 password_hash="$argon2id$placeholder",
                 status=status,
+                email_verified_at=datetime(2026, 12, 1, tzinfo=UTC) if verified else None,
             )
         )
     return uid

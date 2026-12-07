@@ -342,8 +342,9 @@ class SessionService:
 
 
 async def _user_active(s, user_id: uuid.UUID) -> bool:
-    status = (await s.execute(select(User.status).where(User.id == user_id))).scalar_one_or_none()
-    return status == "active"
+    """Active and with a verified e-mail (SEC-041): either missing ends every session."""
+    row = (await s.execute(select(User.status, User.email_verified_at).where(User.id == user_id))).first()
+    return row is not None and row.status == "active" and row.email_verified_at is not None
 
 
 async def _revoke_family(s, family_id: uuid.UUID, now: datetime, reason: str) -> None:

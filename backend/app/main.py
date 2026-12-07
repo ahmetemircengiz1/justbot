@@ -16,10 +16,11 @@ from app.middleware import RequestContextMiddleware
 from app.providers import Providers, build_providers
 from app.redis_client import create_redis, redis_ping
 from app.security.route_auth import route_auth_violations
-from app.routers import health, panel_mfa, panel_sessions
+from app.routers import health, panel_invites, panel_mfa, panel_sessions, platform_institutions
 from app.services import http
 from app.security.keys import (
     IP_HASH_PURPOSE,
+    LIST_CURSOR_PURPOSE,
     LOGIN_THROTTLE_PURPOSE,
     RECOVERY_CODE_PURPOSE,
     TOTP_SECRET_PURPOSE,
@@ -35,6 +36,11 @@ from app.services.auth.login import LoginService
 from app.services.auth.passwords import PasswordService
 from app.services.auth.sessions import SessionService
 from app.services.limits import AccountLockout, SlidingWindowLimiter
+from app.providers import build_mailer
+from app.security.cursor import CursorCodec
+from app.security.platform_auth import parse_networks
+from app.services.identity.institutions import InstitutionService
+from app.services.identity.invites import InviteService
 
 
 def create_app(settings: Settings | None = None, providers: Providers | None = None) -> FastAPI:
@@ -97,11 +103,13 @@ def create_app(settings: Settings | None = None, providers: Providers | None = N
         RequestContextMiddleware,
         hsts=settings.is_production,
         csp_exempt_prefixes=("/docs",) if docs else (),
-        no_store_prefixes=("/admin/api",),
+        no_store_prefixes=("/admin/api", "/platform/api"),
     )
     app.include_router(health.router)
     app.include_router(panel_sessions.router)
     app.include_router(panel_mfa.router)
+    app.include_router(panel_invites.router)
+    app.include_router(platform_institutions.router)
     _enforce_route_auth(app, settings)
     return app
 
@@ -157,6 +165,21 @@ def _build_auth(app: FastAPI, settings: Settings, resources: AsyncExitStack) -> 
             level_ttl=mfa.LOCK_LEVEL_TTL,
         ),
         clock,
+    )
+    app.state.platform_networks = parse_networks(settings.platform_allowed_cidrs)
+    app.state.mailer = build_mailer(settings, app.state.providers)
+    app.state.invites = InviteService(
+        app.state.db,
+        passwords,
+        app.state.sessions,
+        app.state.limiter,
+        app.state.mailer,
+        panel_origin=settings.public_panel_origin,
+        ip_limit_per_minute=settings.invite_ip_limit_per_minute,
+        clock=clock,
+    )
+    app.state.institutions = InstitutionService(
+        app.state.db, CursorCodec(derive_key(secret, LIST_CURSOR_PURPOSE)), clock
     )
 
 

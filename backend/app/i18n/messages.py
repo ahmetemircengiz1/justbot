@@ -16,6 +16,16 @@ PROBLEM_TITLES: dict[str, dict[Lang, str]] = {
         "en": "Verify your identity again to continue.",
     },
     "unauthorized": {"tr": "Kimlik doğrulaması gerekli.", "en": "Authentication is required."},
+    "password_too_short": {
+        "tr": "Parola en az 12 karakter olmalı.",
+        "en": "The password must be at least 12 characters long.",
+    },
+    "password_too_long": {"tr": "Parola çok uzun (en çok 128 bayt).", "en": "The password is too long (at most 128 bytes)."},
+    "password_breached": {
+        "tr": "Bu parola sızdırılmış parola listelerinde geçiyor; başka bir parola seçin.",
+        "en": "This password appears in breached-password lists; choose another one.",
+    },
+    "password_invalid": {"tr": "Parola geçersiz karakterler içeriyor.", "en": "The password contains invalid characters."},
     "forbidden": {"tr": "Bu işlem için yetkiniz yok.", "en": "You are not allowed to do this."},
     "not_found": {"tr": "Kayıt bulunamadı.", "en": "Not found."},
     "method_not_allowed": {"tr": "Bu yöntem desteklenmiyor.", "en": "This method is not supported."},

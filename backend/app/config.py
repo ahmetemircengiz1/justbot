@@ -109,6 +109,50 @@ class Settings(BaseSettings):
     # Panel login throttles (SEC-043, SEC-062). Per IP, sliding one-minute window.
     login_ip_limit_per_minute: int = Field(default=10, ge=1, le=1000)
     refresh_ip_limit_per_minute: int = Field(default=30, ge=1, le=1000)
+    # Invite preview/acceptance (SEC-040): per IP, sliding one-minute window.
+    invite_ip_limit_per_minute: int = Field(default=10, ge=1, le=1000)
+
+    # Platform staff API (/platform/api, Spec 05 section 1): client networks allowed to reach it.
+    # Empty means the gate is closed for everyone (every request answers 404).
+    platform_allowed_cidrs: list[str] = Field(default_factory=list)
+
+    # Transactional mail (Mailer port). Unset SMTP_HOST: FakeMailer in local/test,
+    # no mailer elsewhere (mail-sending endpoints answer 503).
+    smtp_host: str = ""
+    smtp_port: int = Field(default=587, ge=1, le=65535)
+    smtp_security: Literal["tls", "starttls", "none"] = "starttls"
+    smtp_username: str = ""
+    smtp_password: SecretStr = SecretStr("")
+    smtp_timeout_seconds: float = Field(default=15.0, gt=0, le=120)
+    mail_from: str = ""
+
+    @field_validator("platform_allowed_cidrs")
+    @classmethod
+    def _cidrs_valid(cls, value: list[str]) -> list[str]:
+        import ipaddress
+
+        networks = []
+        for raw in value:
+            raw = raw.strip()
+            if not raw:
+                continue
+            networks.append(str(ipaddress.ip_network(raw, strict=True)))
+        return networks
+
+    @model_validator(mode="after")
+    def _mail_settings(self) -> Settings:
+        if not self.smtp_host:
+            return self
+        if self.smtp_security == "none" and self.justbot_env not in (Environment.LOCAL, Environment.TEST):
+            raise ValueError("SMTP_SECURITY=none is only allowed in local/test")
+        sender = self.mail_from
+        if not sender or "@" not in sender or len(sender) > 254 or any(
+            c.isspace() or not c.isprintable() or c in '<>"' for c in sender
+        ):
+            raise ValueError("MAIL_FROM must be a plain address when SMTP_HOST is set")
+        if any(c.isspace() or not c.isprintable() for c in self.smtp_host):
+            raise ValueError("SMTP_HOST must be a hostname")
+        return self
 
     # Argon2id (SEC-042). Floors follow the OWASP minimum (m >= 19 MiB, t >= 2). The
     # defaults were measured in the dev stack's API container; target hardware is OPEN
@@ -248,6 +292,8 @@ class DatabaseAdminSettings(BaseSettings):
     postgres_owner_password: SecretStr = SecretStr("")
     postgres_app_password: SecretStr = SecretStr("")
     postgres_maint_password: SecretStr = SecretStr("")
+    # For links printed by operator commands (manage.py invite).
+    public_panel_origin: str = "http://localhost:8082"
 
     def require(self, *names: str) -> DatabaseAdminSettings:
         """Fail unless the named passwords are present (and strong outside local/test)."""
@@ -261,6 +307,17 @@ class DatabaseAdminSettings(BaseSettings):
         if problems:
             raise WeakSecretError("refusing to run: " + "; ".join(problems))
         return self
+
+    def maint_url(self) -> URL:
+        from app.db_roles import MAINT_ROLE
+
+        return postgres_url(
+            MAINT_ROLE,
+            self.postgres_maint_password.get_secret_value(),
+            self.postgres_host,
+            self.postgres_port,
+            self.postgres_db,
+        )
 
     def owner_url(self, database: str | None = None) -> URL:
         from app.db_roles import OWNER_ROLE

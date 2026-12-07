@@ -13,11 +13,24 @@
 
 Platform yönetimi (personel) ayrı önek `/platform/api/*`, ayrı rol, IP allowlist.
 
+**Platform kapısı ve davetler** (karar: `docs/kararlar/2026-12-07-platform-kapisi-ve-davetler.md`). Allowlist dışı, personel olmayan ya da MFA'sı eksik çağrıya `/platform/api` her durumda 404 döner.
+
+| Uç | Kimlik | Amaç |
+|---|---|---|
+| `GET /platform/api/institutions` | personel | Kurum listesi (imleçle sayfalı) |
+| `POST /platform/api/institutions` | personel `admin` + son 10 dk TOTP | Kurum oluştur (`pending`) |
+| `POST /platform/api/institutions/{id}/activate`, `…/suspend` | `admin` + TOTP | Onay, askıya alma |
+| `PUT /platform/api/institutions/{id}/domains` | `admin` + TOTP | İzinli e-posta alan adları |
+| `POST /platform/api/institutions/{id}/owner-invites` | `admin` + TOTP | İlk Owner daveti (kurumda Owner varsa 409) |
+| `POST /admin/api/invites/preview` | davet tokeni | Kurum adı, rol, hesap var mı |
+| `POST /admin/api/invites/accept` | davet tokeni | Yeni hesap: parola, hesap, üyelik, MFA'sı tamamlanmamış oturum |
+| `POST /admin/api/invites/join` | `AdminSession` (e-posta davetle aynı) | Var olan hesabın katılması |
+
 ## 2. Genel sözleşme
 
 - **API-001 (MUST)** Sürümlü yollar (`/v1`); geriye dönük uyumsuz değişiklik yeni sürüm ister; eski sürüm en az 6 ay desteklenir ve `Deprecation`/`Sunset` başlıklarıyla duyurulur.
 - **API-002 (MUST)** JSON (UTF-8), `snake_case`; zaman damgaları ISO 8601 UTC; kimlikler önekli dizge.
-- **API-003 (MUST)** Hatalar RFC 9457 `application/problem+json`: `{type, title, status, code, request_id}`; `title` genel ve yerelleştirilmiş (`Accept-Language` TR/EN). Kod listesi: `invalid_request`, `unauthorized`, `invalid_credentials` (panel girişi; var olan ve olmayan hesapta aynı, SEC-043), `invalid_mfa_code` (TOTP/kurtarma kodu, SEC-044), `step_up_required` (hassas işlem için son 10 dk içinde TOTP gerekir, SEC-045), `forbidden`, `not_found`, `rate_limited`, `usage_limit_reached`, `budget_exhausted`, `origin_not_allowed`, `human_check_failed`, `payload_too_large`, `unsupported_type`, `conflict`, `service_degraded`, `internal`.
+- **API-003 (MUST)** Hatalar RFC 9457 `application/problem+json`: `{type, title, status, code, request_id}`; `title` genel ve yerelleştirilmiş (`Accept-Language` TR/EN). Kod listesi: `invalid_request`, `unauthorized`, `invalid_credentials` (panel girişi; var olan ve olmayan hesapta aynı, SEC-043), `invalid_mfa_code` (TOTP/kurtarma kodu, SEC-044), `step_up_required` (hassas işlem için son 10 dk içinde TOTP gerekir, SEC-045), `password_too_short`, `password_too_long`, `password_breached`, `password_invalid` (yeni parola SEC-042 politikasına uymuyor; davet kabulü ve parola değişikliği), `forbidden`, `not_found`, `rate_limited`, `usage_limit_reached`, `budget_exhausted`, `origin_not_allowed`, `human_check_failed`, `payload_too_large`, `unsupported_type`, `conflict`, `service_degraded`, `internal`.
 - **API-004 (MUST)** Her yanıtta `X-Request-Id`; limitli uçlarda `RateLimit-Limit`, `RateLimit-Remaining`, `RateLimit-Reset`, aşımda `Retry-After`.
 - **API-005 (MUST)** `sk_` ile yapılan yazma işlemleri `Idempotency-Key` başlığını destekler (24 sa).
 - **API-006 (MUST)** Liste uçları imleç tabanlı sayfalama (`limit` ≤ 100, `cursor` opak ve imzalı).

@@ -1,10 +1,19 @@
 """Operator entry points (not app code; owns the event loop).
 
     python manage.py db-bootstrap [--env-file ../.env]
+    python manage.py platform-domains example.org [more.example ...]
+    python manage.py invite --institution platform --email you@example.org --role owner
+    python manage.py grant-staff --email you@example.org --role admin
+    python manage.py revoke-staff --email you@example.org
 
 `db-bootstrap` needs superuser credentials once per cluster: it creates or
 re-asserts the three roles, the database, extensions and schema privileges.
 Run `alembic upgrade head` afterwards (as the owner role).
+
+The staff commands bootstrap the platform gate (decision record
+2026-12-07-platform-kapisi-ve-davetler) and run as the maintenance role.
+`invite` prints the acceptance link to this terminal only: it is never
+logged, and it is the only copy.
 """
 
 from __future__ import annotations
@@ -49,11 +58,55 @@ async def db_bootstrap(settings: DatabaseAdminSettings) -> None:
     logger.info("db_bootstrap_done database=%s", settings.postgres_db)
 
 
+async def _operator(settings: DatabaseAdminSettings, args: argparse.Namespace) -> int:
+    from app.clock import system_clock
+    from app.db import create_database
+    from app.services.identity import operator
+    from app.services.identity.invites import invite_link
+
+    db = create_database(settings.maint_url(), pool_size=1, max_overflow=0, statement_timeout_ms=15_000)
+    now = system_clock()
+    try:
+        if args.command == "platform-domains":
+            domains = await operator.set_platform_domains(db, args.domains, now)
+            logger.info("platform_domains_set count=%d", len(domains))
+        elif args.command == "invite":
+            stored = await operator.invite_by_slug(db, args.institution, args.email, args.role, now)
+            logger.info("invite_created invite=%s", stored.public_id)
+            # stdout, not the log: the operator copies it once.
+            print(invite_link(settings.public_panel_origin, stored.token))  # noqa: T201 - operator terminal
+        elif args.command == "grant-staff":
+            await operator.grant_staff(db, args.email, args.role, now)
+            logger.info("staff_granted role=%s", args.role)
+        elif args.command == "revoke-staff":
+            removed = await operator.revoke_staff(db, args.email)
+            logger.info("staff_revoked removed=%s", removed)
+    except operator.OperatorError as exc:
+        print(f"error: {exc}", file=sys.stderr)  # noqa: T201 - operator terminal
+        return 2
+    finally:
+        await db.dispose()
+    return 0
+
+
 def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(prog="manage.py")
     sub = parser.add_subparsers(dest="command", required=True)
     boot = sub.add_parser("db-bootstrap", help="create/re-assert roles, database, extensions")
     boot.add_argument("--env-file", default=None, help="read settings from this dotenv file (local only)")
+    domains = sub.add_parser("platform-domains", help="set the platform tenant's allowed e-mail domains")
+    domains.add_argument("domains", nargs="+")
+    invite = sub.add_parser("invite", help="create an invite and print its link (operator only)")
+    invite.add_argument("--institution", required=True, help="institution slug, e.g. platform")
+    invite.add_argument("--email", required=True)
+    invite.add_argument("--role", required=True, choices=["owner", "editor", "viewer"])
+    grant = sub.add_parser("grant-staff", help="give an existing account a platform staff role")
+    grant.add_argument("--email", required=True)
+    grant.add_argument("--role", required=True, choices=["support", "admin"])
+    revoke = sub.add_parser("revoke-staff", help="remove an account's platform staff role")
+    revoke.add_argument("--email", required=True)
+    for command in (domains, invite, grant, revoke):
+        command.add_argument("--env-file", default=None, help="read settings from this dotenv file (local only)")
     args = parser.parse_args(argv)
     configure_logging()
     if args.command == "db-bootstrap":
@@ -62,7 +115,10 @@ def main(argv: list[str]) -> int:
             "postgres_superuser_password", "postgres_owner_password", "postgres_app_password", "postgres_maint_password"
         )
         asyncio.run(db_bootstrap(settings))
-    return 0
+        return 0
+    settings = DatabaseAdminSettings(_env_file=args.env_file) if args.env_file else DatabaseAdminSettings()
+    settings.require("postgres_maint_password")
+    return asyncio.run(_operator(settings, args))
 
 
 if __name__ == "__main__":
