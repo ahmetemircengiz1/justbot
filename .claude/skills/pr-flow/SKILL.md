@@ -5,7 +5,7 @@ description: Branch, commit, PR and merge flow for justbot. Use before creating 
 
 # PR flow
 
-1. **Issue first.** Every change links an issue (GitHub, or `docs/issues/NNN-slug.md` until the repo is connected). Note the requirement ids it covers (e.g. `RAG-030`).
+1. **Issue first.** Every change links a GitHub issue (`Closes #N` in the PR body). Note the requirement ids it covers (e.g. `RAG-030`).
 2. **Branch** from up-to-date `main`: `<feat|fix|chore|refactor|docs|test|spec>/<2-5-lowercase-words>`. The gate rejects commits on `main` (only the bootstrap commit of an empty repo is exempt).
 3. **Work in small commits.** English commit messages, imperative mood. The pre-commit hook runs the rule gate; fix, never `--no-verify`.
 4. **Before pushing:** `python scripts/verify_local.py` runs as the pre-push hook (suites of the touched areas). Paste the summary into `## Test`.
