@@ -1,6 +1,6 @@
 # 004 — Geliştirme compose ortamı
 
-- **Status:** open · **Milestone:** M1 · **Labels:** area:ops, type:chore
+- **GitHub:** #4 · **Status:** open · **Milestone:** M1 · **Labels:** area:ops, type:chore
 - **Spec:** ARC-002, SEC-110, OPS-001, OPS-002
 
 ## Goal

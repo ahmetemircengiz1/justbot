@@ -1,6 +1,6 @@
 # 003 — Sağlayıcı portları ve fake'ler
 
-- **Status:** open · **Milestone:** M1 · **Labels:** area:backend, area:rag, type:feat
+- **GitHub:** #3 · **Status:** open · **Milestone:** M1 · **Labels:** area:backend, area:rag, type:feat
 - **Spec:** ARC-001, CON-028, CON-032, ING-050
 
 ## Goal

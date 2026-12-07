@@ -31,7 +31,7 @@ Kurallar üç katmanda zorlanır: Claude kancası (`scripts/claude_check_hook.py
 ## Komutlar
 
 ```bash
-make hooks                                  # pre-commit + pre-push kancalarını kur
+make hooks                                  # kancaları kur (scripts/install_hooks.py)
 python scripts/check_rules.py --all         # kural kapısı
 python scripts/verify_local.py              # dokunulan alanların suite'i (pre-push)
 python scripts/security_surface.py --diff   # PR'ın güvenlik sınıfları

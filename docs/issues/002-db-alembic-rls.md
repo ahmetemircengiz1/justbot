@@ -1,6 +1,6 @@
 # 002 — Async DB, Alembic baseline ve Row-Level Security
 
-- **Status:** open · **Milestone:** M1 · **Labels:** area:backend, area:security, type:feat
+- **GitHub:** #2 · **Status:** open · **Milestone:** M1 · **Labels:** area:backend, area:security, type:feat
 - **Spec:** ARC-020…024, ARC-030, CON-023
 
 ## Goal
