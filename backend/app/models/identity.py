@@ -3,12 +3,24 @@
 Secret-bearing columns (password_hash, totp_secret_enc, refresh_token_hash,
 code_hash, token_hash) never leave the service layer: API schemas are explicit
 Pydantic models, and a test fails if any schema names one of these fields.
+
+`users.password_hash`, `totp_secret_enc` and `totp_last_step` are not even
+SELECT-able by the app role (co-members are visible, their secrets are not);
+they are deferred here so `select(User)` works, and the owner reads them via
+`auth_user_secrets()`.
+
+Lifetime checks (invites and support grants <= 72 h, sessions <= 14 days)
+compare `expires_at` with `created_at`; always set both from one clock with
+`lifetime(...)`, never rely on the `now()` default for `created_at`.
+
+At most one open (unused) invite per e-mail per institution: the service
+deletes an expired unused invite before inviting the same address again.
 """
 
 from __future__ import annotations
 
 import uuid
-from datetime import datetime
+from datetime import UTC, datetime, timedelta
 
 from sqlalchemy import (
     BigInteger,
@@ -38,6 +50,12 @@ SESSION_REVOKE_REASONS = ("logout", "logout_all", "reuse_detected", "admin", "pa
 SECRET_COLUMNS = frozenset({"password_hash", "totp_secret_enc", "refresh_token_hash", "code_hash", "token_hash"})
 
 
+def lifetime(duration: timedelta, *, now: datetime | None = None) -> tuple[datetime, datetime]:
+    """(created_at, expires_at) from one clock, for rows with a lifetime check."""
+    start = now or datetime.now(UTC)
+    return start, start + duration
+
+
 def _in(column: str, values: tuple[str, ...]) -> str:
     return f"{column} IN (" + ", ".join(f"'{v}'" for v in values) + ")"
 
@@ -55,11 +73,11 @@ class User(Base):
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True)
     public_id: Mapped[str] = mapped_column(String(40), unique=True)
     email: Mapped[str] = mapped_column(CITEXT, unique=True)
-    password_hash: Mapped[str] = mapped_column(Text)
+    password_hash: Mapped[str] = mapped_column(Text, deferred=True, deferred_raiseload=True)
     email_verified_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
-    totp_secret_enc: Mapped[bytes | None] = mapped_column(LargeBinary)
+    totp_secret_enc: Mapped[bytes | None] = mapped_column(LargeBinary, deferred=True, deferred_raiseload=True)
     totp_enabled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
-    totp_last_step: Mapped[int | None] = mapped_column(BigInteger)
+    totp_last_step: Mapped[int | None] = mapped_column(BigInteger, deferred=True, deferred_raiseload=True)
     status: Mapped[str] = mapped_column(String(16), server_default=text("'active'"))
     failed_login_count: Mapped[int] = mapped_column(Integer, server_default=text("0"))
     lock_level: Mapped[int] = mapped_column(SmallInteger, server_default=text("0"))
@@ -181,8 +199,9 @@ class SupportAccessGrant(Base):
     institution_id: Mapped[uuid.UUID] = mapped_column(
         UUID(as_uuid=True), ForeignKey("institutions.id", ondelete="CASCADE")
     )
-    staff_user_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("users.id", ondelete="RESTRICT"))
-    granted_by: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("users.id", ondelete="RESTRICT"))
+    # SET NULL keeps grant history when an account is erased (KVKK); the audit log keeps who/when.
+    staff_user_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"))
+    granted_by: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"))
     scope: Mapped[str] = mapped_column(String(32))
     reason: Mapped[str] = mapped_column(Text)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())

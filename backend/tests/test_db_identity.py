@@ -24,10 +24,16 @@ from app.models import (
     User,
     UserSession,
 )
+from app.models.identity import lifetime
 
 pytestmark = pytest.mark.db
 
 NOW = datetime.now(UTC)
+
+
+def _window(duration: timedelta) -> dict[str, datetime]:
+    created_at, expires_at = lifetime(duration)
+    return {"created_at": created_at, "expires_at": expires_at}
 
 
 def _digest() -> bytes:
@@ -138,7 +144,7 @@ async def test_invites_scoped_lifetime_and_single_open_invite(app_db: Database) 
     def invite(inst: uuid.UUID, hours: float = 72) -> Invite:
         return Invite(
             id=uuid7(), public_id=public_id("inv"), institution_id=inst, email=email, role="editor",
-            token_hash=_digest(), created_at=NOW, expires_at=NOW + timedelta(hours=hours),
+            token_hash=_digest(), **_window(timedelta(hours=hours)),
         )
 
     async with tenant_session(app_db, a) as s:
@@ -161,7 +167,7 @@ async def test_sessions_and_recovery_codes_belong_to_their_user(app_db: Database
     async with user_session(app_db, me) as s:
         s.add(UserSession(
             id=uuid7(), user_id=me, family_id=family, family_public_id=public_id("ses"),
-            refresh_token_hash=_digest(), created_at=NOW, expires_at=NOW + timedelta(days=14),
+            refresh_token_hash=_digest(), **_window(timedelta(days=14)),
         ))
         s.add(RecoveryCode(id=uuid7(), user_id=me, code_hash=_digest()))
     async with user_session(app_db, other) as s:
@@ -174,7 +180,7 @@ async def test_sessions_and_recovery_codes_belong_to_their_user(app_db: Database
         async with user_session(app_db, me) as s:
             s.add(UserSession(
                 id=uuid7(), user_id=me, family_id=family, family_public_id=public_id("ses"),
-                refresh_token_hash=_digest(), created_at=NOW, expires_at=NOW + timedelta(days=15),
+                refresh_token_hash=_digest(), **_window(timedelta(days=15)),
             ))
     with pytest.raises(ProgrammingError, match="permission denied"):
         async with user_session(app_db, me) as s:
@@ -206,8 +212,7 @@ async def test_support_grants_are_tenant_scoped_and_at_most_72_hours(app_db: Dat
     def grant(hours: float) -> SupportAccessGrant:
         return SupportAccessGrant(
             id=uuid7(), public_id=public_id("sag"), institution_id=a, staff_user_id=staff, granted_by=owner,
-            scope="metadata", reason="investigating a reported answer", created_at=NOW,
-            expires_at=NOW + timedelta(hours=hours),
+            scope="metadata", reason="investigating a reported answer", **_window(timedelta(hours=hours)),
         )
 
     async with tenant_session(app_db, a) as s:
@@ -252,7 +257,12 @@ async def test_public_functions_pin_search_path_and_definers_are_known(app_db: D
     assert rows
     for name, config, _ in rows:
         assert config == ["search_path=pg_catalog, public, pg_temp"], name
-    assert {name for name, _, definer in rows if definer} == {"auth_lookup_user"}
+    assert {name for name, _, definer in rows if definer} == {
+        "auth_lookup_user",
+        "auth_user_secrets",
+        "auth_lookup_refresh",
+        "auth_lookup_invite",
+    }
 
 
 def test_api_schemas_never_name_secret_columns() -> None:
@@ -279,3 +289,105 @@ def test_api_schemas_never_name_secret_columns() -> None:
     walk([p for item in doc.get("paths", {}).values() for op in item.values() for p in op.get("parameters", [])])
     params = {p.get("name") for item in doc.get("paths", {}).values() for op in item.values() for p in op.get("parameters", [])}
     assert not (names | params) & SECRET_COLUMNS
+
+
+async def test_co_members_are_visible_but_their_secrets_are_not(app_db: Database) -> None:
+    a = await make_institution(app_db, "a")
+    me, _ = await make_user(app_db, "me")
+    colleague, _ = await make_user(app_db, "colleague")
+    await add_member(app_db, a, me, "owner")
+    await add_member(app_db, a, colleague)
+    async with tenant_session(app_db, a, user_id=me) as s:
+        assert len((await s.scalars(select(User))).all()) == 2  # deferred secrets: entity select works
+    for column in ("password_hash", "totp_secret_enc", "totp_last_step"):
+        with pytest.raises(ProgrammingError, match="permission denied"):
+            async with tenant_session(app_db, a, user_id=me) as s:
+                await s.execute(text(f"SELECT {column} FROM users WHERE id = :id"), {"id": colleague})
+    async with tenant_session(app_db, a, user_id=me) as s:
+        rows = (await s.execute(text("SELECT * FROM auth_user_secrets()"))).mappings().all()
+    assert len(rows) == 1 and rows[0]["password_hash"] == "$argon2id$placeholder"
+    async with unscoped_session(app_db) as s:
+        assert (await s.execute(text("SELECT * FROM auth_user_secrets()"))).all() == []
+
+
+async def test_tenant_session_never_mixes_in_own_memberships_elsewhere(app_db: Database) -> None:
+    """Regression: a user owning A and viewing B must not count as an owner inside B."""
+    a = await make_institution(app_db, "a")
+    b = await make_institution(app_db, "b")
+    me, _ = await make_user(app_db, "me")
+    real_owner, _ = await make_user(app_db, "owner")
+    await add_member(app_db, a, me, "owner")
+    await add_member(app_db, b, me, "viewer")
+    await add_member(app_db, b, real_owner, "owner")
+    async with tenant_session(app_db, b, user_id=me) as s:
+        owners = (await s.scalars(select(Membership.user_id).where(Membership.role == "owner"))).all()
+        institutions = set((await s.scalars(select(Membership.institution_id))).all())
+    assert owners == [real_owner]
+    assert institutions == {b}
+
+
+async def test_token_lookups_work_before_any_scope_is_known(app_db: Database) -> None:
+    a = await make_institution(app_db, "a")
+    me, _ = await make_user(app_db, "me")
+    refresh, invite_hash, family = _digest(), _digest(), uuid7()
+    async with user_session(app_db, me) as s:
+        s.add(UserSession(
+            id=uuid7(), user_id=me, family_id=family, family_public_id=public_id("ses"),
+            refresh_token_hash=refresh, **_window(timedelta(days=14)),
+        ))
+    async with tenant_session(app_db, a) as s:
+        s.add(Invite(
+            id=uuid7(), public_id=public_id("inv"), institution_id=a, email=f"n-{a.hex[-8:]}@example.edu.tr",
+            role="viewer", token_hash=invite_hash, **_window(timedelta(hours=72)),
+        ))
+    async with unscoped_session(app_db) as s:
+        found = (await s.execute(text("SELECT * FROM auth_lookup_refresh(:h)"), {"h": refresh})).mappings().one()
+        inv = (await s.execute(text("SELECT * FROM auth_lookup_invite(:h)"), {"h": invite_hash})).mappings().one()
+        none = (await s.execute(text("SELECT * FROM auth_lookup_refresh(:h)"), {"h": _digest()})).all()
+    assert (found["user_id"], found["family_id"]) == (me, family)
+    assert inv["institution_id"] == a and inv["role"] == "viewer"
+    assert none == []
+
+
+async def test_full_lifetime_from_one_clock_is_accepted_and_db_default_is_not_relied_on(app_db: Database) -> None:
+    me, _ = await make_user(app_db, "me")
+    async with user_session(app_db, me) as s:
+        s.add(UserSession(
+            id=uuid7(), user_id=me, family_id=uuid7(), family_public_id=public_id("ses"),
+            refresh_token_hash=_digest(), **_window(timedelta(days=14)),
+        ))
+
+
+async def test_expired_invite_is_deleted_before_reinviting(app_db: Database) -> None:
+    a = await make_institution(app_db, "a")
+    email = f"again-{a.hex[-8:]}@example.edu.tr"
+    old = datetime.now(UTC) - timedelta(hours=80)
+    async with tenant_session(app_db, a) as s:
+        s.add(Invite(
+            id=uuid7(), public_id=public_id("inv"), institution_id=a, email=email, role="viewer",
+            token_hash=_digest(), created_at=old, expires_at=old + timedelta(hours=72),
+        ))
+    async with tenant_session(app_db, a) as s:
+        await s.execute(
+            text("DELETE FROM invites WHERE email = :e AND used_at IS NULL AND expires_at < now()"), {"e": email}
+        )
+        s.add(Invite(
+            id=uuid7(), public_id=public_id("inv"), institution_id=a, email=email, role="viewer",
+            token_hash=_digest(), **_window(timedelta(hours=72)),
+        ))
+
+
+async def test_user_with_support_grant_history_can_be_erased(app_db: Database, maint_db: Database) -> None:
+    a = await make_institution(app_db, "a")
+    owner, _ = await make_user(app_db, "owner")
+    staff, _ = await make_user(app_db, "staff")
+    async with tenant_session(app_db, a) as s:
+        s.add(SupportAccessGrant(
+            id=uuid7(), public_id=public_id("sag"), institution_id=a, staff_user_id=staff, granted_by=owner,
+            scope="metadata", reason="investigating a reported answer", **_window(timedelta(hours=24)),
+        ))
+    async with unscoped_session(maint_db) as s:
+        await s.execute(text("DELETE FROM users WHERE id = :id"), {"id": owner})
+    async with tenant_session(app_db, a) as s:
+        grant = (await s.scalars(select(SupportAccessGrant))).one()
+    assert grant.granted_by is None and grant.staff_user_id == staff

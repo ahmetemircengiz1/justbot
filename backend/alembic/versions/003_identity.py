@@ -161,8 +161,8 @@ CREATE TABLE IF NOT EXISTS support_access_grants (
     id uuid NOT NULL,
     public_id varchar(40) NOT NULL,
     institution_id uuid NOT NULL,
-    staff_user_id uuid NOT NULL,
-    granted_by uuid NOT NULL,
+    staff_user_id uuid,
+    granted_by uuid,
     scope varchar(32) NOT NULL,
     reason text NOT NULL,
     created_at timestamptz NOT NULL DEFAULT now(),
@@ -173,9 +173,9 @@ CREATE TABLE IF NOT EXISTS support_access_grants (
     CONSTRAINT fk_support_access_grants_institution_id_institutions FOREIGN KEY (institution_id)
         REFERENCES institutions (id) ON DELETE CASCADE,
     CONSTRAINT fk_support_access_grants_staff_user_id_users FOREIGN KEY (staff_user_id)
-        REFERENCES users (id) ON DELETE RESTRICT,
+        REFERENCES users (id) ON DELETE SET NULL,
     CONSTRAINT fk_support_access_grants_granted_by_users FOREIGN KEY (granted_by)
-        REFERENCES users (id) ON DELETE RESTRICT,
+        REFERENCES users (id) ON DELETE SET NULL,
     CONSTRAINT ck_support_access_grants_scope CHECK (scope IN ('metadata', 'content')),
     CONSTRAINT ck_support_access_grants_reason_length CHECK (length(reason) BETWEEN 10 AND 1000),
     CONSTRAINT ck_support_access_grants_lifetime CHECK (
@@ -217,6 +217,10 @@ CREATE POLICY users_self_update ON users FOR UPDATE TO justbot_app
 -- Migration owner: SECURITY DEFINER lookups run as this role.
 DROP POLICY IF EXISTS users_owner ON users;
 CREATE POLICY users_owner ON users FOR SELECT TO justbot_owner USING (true);
+DROP POLICY IF EXISTS user_sessions_owner ON user_sessions;
+CREATE POLICY user_sessions_owner ON user_sessions FOR SELECT TO justbot_owner USING (true);
+DROP POLICY IF EXISTS invites_owner ON invites;
+CREATE POLICY invites_owner ON invites FOR SELECT TO justbot_owner USING (true);
 DROP POLICY IF EXISTS users_maint ON users;
 CREATE POLICY users_maint ON users FOR ALL TO justbot_maint USING (true) WITH CHECK (true);
 
@@ -224,10 +228,12 @@ DROP POLICY IF EXISTS memberships_tenant ON memberships;
 CREATE POLICY memberships_tenant ON memberships FOR ALL TO justbot_app
     USING (institution_id = app_current_institution())
     WITH CHECK (institution_id = app_current_institution());
--- A signed-in user lists their own institutions before choosing one.
+-- A signed-in user lists their own institutions before choosing one. Only
+-- without a tenant: inside a tenant session, rows of other institutions must
+-- never mix into tenant queries (e.g. the last-owner count).
 DROP POLICY IF EXISTS memberships_self_read ON memberships;
 CREATE POLICY memberships_self_read ON memberships FOR SELECT TO justbot_app
-    USING (user_id = app_current_user());
+    USING (app_current_institution() IS NULL AND user_id = app_current_user());
 DROP POLICY IF EXISTS memberships_maint ON memberships;
 CREATE POLICY memberships_maint ON memberships FOR ALL TO justbot_maint USING (true) WITH CHECK (true);
 
@@ -267,7 +273,11 @@ CREATE POLICY support_access_grants_maint ON support_access_grants FOR ALL TO ju
 -- Privileges: least privilege, column-level UPDATE ----------------------------
 REVOKE ALL ON users, memberships, invites, user_sessions, recovery_codes, platform_staff, support_access_grants FROM PUBLIC;
 
-GRANT SELECT, INSERT ON users TO justbot_app;
+-- No SELECT on password_hash / totp_secret_enc / totp_last_step: co-members are
+-- visible, their secrets are not. A user reads their own via auth_user_secrets().
+GRANT INSERT ON users TO justbot_app;
+GRANT SELECT (id, public_id, email, email_verified_at, totp_enabled_at, status, failed_login_count,
+              lock_level, locked_until, created_at, updated_at) ON users TO justbot_app;
 GRANT UPDATE (password_hash, email_verified_at, totp_secret_enc, totp_enabled_at, totp_last_step,
               failed_login_count, lock_level, locked_until, updated_at) ON users TO justbot_app;
 GRANT SELECT, INSERT, DELETE ON memberships TO justbot_app;
@@ -301,9 +311,56 @@ AS $$
 $$;
 REVOKE ALL ON FUNCTION auth_lookup_user(text) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION auth_lookup_user(text) TO justbot_app;
+
+-- The signed-in user's own secrets (password change, TOTP check). Self only.
+CREATE OR REPLACE FUNCTION auth_user_secrets()
+RETURNS TABLE (password_hash text, totp_secret_enc bytea, totp_last_step bigint)
+LANGUAGE sql STABLE SECURITY DEFINER
+SET search_path = pg_catalog, public, pg_temp
+AS $$
+    SELECT u.password_hash, u.totp_secret_enc, u.totp_last_step
+      FROM public.users u
+     WHERE u.id = public.app_current_user()
+$$;
+REVOKE ALL ON FUNCTION auth_user_secrets() FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION auth_user_secrets() TO justbot_app;
+
+-- Refresh: the caller holds only the token. Returns the owning user and family
+-- so the service can open a user-scoped session; also finds rotated or revoked
+-- rows, which is how reuse is detected.
+CREATE OR REPLACE FUNCTION auth_lookup_refresh(p_token_hash bytea)
+RETURNS TABLE (session_id uuid, user_id uuid, family_id uuid, expires_at timestamptz,
+               last_used_at timestamptz, rotated_at timestamptz, revoked_at timestamptz)
+LANGUAGE sql STABLE SECURITY DEFINER
+SET search_path = pg_catalog, public, pg_temp
+AS $$
+    SELECT s.id, s.user_id, s.family_id, s.expires_at, s.last_used_at, s.rotated_at, s.revoked_at
+      FROM public.user_sessions s
+     WHERE s.refresh_token_hash = p_token_hash
+$$;
+REVOKE ALL ON FUNCTION auth_lookup_refresh(bytea) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION auth_lookup_refresh(bytea) TO justbot_app;
+
+-- Invite acceptance: the invitee holds only the token; returns the institution
+-- so the service can open a tenant-scoped session for the rest of the flow.
+CREATE OR REPLACE FUNCTION auth_lookup_invite(p_token_hash bytea)
+RETURNS TABLE (invite_id uuid, institution_id uuid, email citext, role varchar,
+               expires_at timestamptz, used_at timestamptz)
+LANGUAGE sql STABLE SECURITY DEFINER
+SET search_path = pg_catalog, public, pg_temp
+AS $$
+    SELECT i.id, i.institution_id, i.email, i.role, i.expires_at, i.used_at
+      FROM public.invites i
+     WHERE i.token_hash = p_token_hash
+$$;
+REVOKE ALL ON FUNCTION auth_lookup_invite(bytea) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION auth_lookup_invite(bytea) TO justbot_app;
 """
 
 DOWNGRADE = r"""
+DROP FUNCTION IF EXISTS auth_lookup_invite(bytea);
+DROP FUNCTION IF EXISTS auth_lookup_refresh(bytea);
+DROP FUNCTION IF EXISTS auth_user_secrets();
 DROP FUNCTION IF EXISTS auth_lookup_user(text);
 DROP POLICY IF EXISTS users_visible ON users;
 DROP TABLE IF EXISTS support_access_grants;
