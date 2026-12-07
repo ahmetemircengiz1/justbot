@@ -11,3 +11,4 @@ pgvector
 redis
 taskiq
 taskiq-redis
+argon2-cffi
