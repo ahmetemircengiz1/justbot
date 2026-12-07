@@ -1,0 +1,6 @@
+# Compile: uv pip compile requirements.in -o requirements.txt --python-version 3.12 --universal
+fastapi
+uvicorn[standard]
+pydantic
+pydantic-settings
+httpx

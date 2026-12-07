@@ -4,5 +4,6 @@ Kullanıcıya dönük her değişiklik `## Yayımlanmamış` altına tek satır 
 
 ## Yayımlanmamış
 
+- Backend iskeleti: ayarlar (zayıf secret reddi), JSON log + redaksiyon, problem+json hatalar, güvenlik başlıkları, `/health` ve `/health/deep`, allowlist'li dış HTTP istemcisi.
 - Spec v1 (00–07) ve repo iskeleti: kural kapısı, kancalar, CI, PR şablonu.
 - Kanca kurulumu ASCII dışı repo yollarında da çalışıyor (`scripts/install_hooks.py`); issue takibi GitHub'a taşındı.

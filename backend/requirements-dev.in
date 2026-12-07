@@ -1,0 +1,5 @@
+# Compile: uv pip compile requirements-dev.in -o requirements-dev.txt --python-version 3.12 --universal
+-c requirements.txt
+pytest
+pytest-asyncio
+hypothesis
