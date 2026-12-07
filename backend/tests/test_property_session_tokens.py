@@ -115,3 +115,12 @@ def _raw(token: str | None) -> bytes:
 
     assert token is not None
     return base64.urlsafe_b64decode(token + "=")
+
+
+def test_sub_second_lifetime_still_decodes() -> None:
+    """Regression: truncating both timestamps made issued == expires, an undecodable token."""
+    issued = NOW + timedelta(milliseconds=300)
+    token = codec.encode(AccessClaims(uuid.UUID(int=1), uuid.UUID(int=2), issued, NOW + timedelta(milliseconds=900)))
+    claims = codec.decode(token, now=issued)
+    assert claims is not None
+    assert claims.expires_at >= NOW + timedelta(milliseconds=900)

@@ -5,6 +5,8 @@
   routes a half-signed-in user needs (logging out; TOTP enrolment in #16).
   Forgetting the MFA check therefore fails closed.
 - `RefreshCredential`: the refresh cookie, for the rotation endpoint only.
+- `LogoutCredentials`: either cookie, for logout only, so logging out still works
+  after the access token expired; the service revokes only the family a cookie proves.
 
 Cookies are `__Host-` prefixed, HttpOnly, Secure, SameSite=Strict, Path=/.
 State-changing panel requests must also carry the custom CSRF header and an
@@ -13,6 +15,7 @@ Origin equal to the panel origin.
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from datetime import datetime
 from typing import Annotated
 
@@ -66,9 +69,25 @@ async def refresh_credential(request: Request) -> str:
     return token
 
 
+@dataclass(frozen=True)
+class SessionCookies:
+    access: str | None
+    refresh: str | None
+
+
+@auth_dependency
+async def logout_credentials(request: Request) -> SessionCookies:
+    access = request.cookies.get(ACCESS_COOKIE) or None
+    refresh = request.cookies.get(REFRESH_COOKIE) or None
+    if access is None and refresh is None:
+        raise ProblemError(401, "unauthorized")
+    return SessionCookies(access, refresh)
+
+
 AdminSession = Annotated[SessionPrincipal, Depends(admin_session)]
 PendingMfaSession = Annotated[SessionPrincipal, Depends(pending_mfa_session)]
 RefreshCredential = Annotated[str, Depends(refresh_credential)]
+LogoutCredentials = Annotated[SessionCookies, Depends(logout_credentials)]
 
 
 def set_session_cookies(response: Response, issued: IssuedSession, now: datetime) -> None:

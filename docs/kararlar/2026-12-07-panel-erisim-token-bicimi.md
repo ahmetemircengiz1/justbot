@@ -54,7 +54,7 @@ Algoritma ve anahtar token'dan okunmaz; sürüm önekine bağlıdır. Bu yüzden
 
 Eksik ya da uyumsuzsa yanıt 403'tür. `SameSite=Strict` bunun yanında ikinci katmandır.
 
-**MFA kapısı:** `AdminSession` bağımlılığı, oturumda MFA doğrulaması (`mfa_verified_at`) yoksa 403 döner. Kimlik doğrulanmış ama adım eksik; 401 ise "yeniden giriş yap" anlamına gelirdi. MFA'sı henüz tamamlanmamış oturumun yapabileceği işler `PendingMfaSession` ile ayrıca işaretlenir: bu issue'da yalnızca kendi oturumundan çıkış, #16'da TOTP kaydı ve doğrulaması. Böylece MFA kontrolünü unutmak, varsayılan olarak reddedilmek anlamına gelir.
+**MFA kapısı:** `AdminSession` bağımlılığı, oturumda MFA doğrulaması (`mfa_verified_at`) yoksa 403 döner. Kimlik doğrulanmış ama adım eksik; 401 ise "yeniden giriş yap" anlamına gelirdi. MFA'sı henüz tamamlanmamış oturumun yapabileceği işler (#16'da TOTP kaydı ve doğrulaması) `PendingMfaSession` ile ayrıca işaretlenir. Çıkış ucu iki çerezden birini kabul eder: erişim token'ının süresi dolmuşsa refresh çerezinin kanıtladığı aile iptal edilir. Çerezler her durumda silinir. Böylece MFA kontrolünü unutmak, varsayılan olarak reddedilmek anlamına gelir.
 
 ## Alternatifler
 - **JWT (HS256, `alg` sabitlenmiş kütüphane çağrısıyla):** yaygın bir biçim, ama başlıktaki `alg`/`kid` alanları tarihsel hata sınıflarının kaynağı. Bize sağladığı tek kazanç (öz-tanımlılık) SEC-002 yüzünden kullanılamıyor, çünkü her istekte DB okuyoruz. Ek bağımlılık getirir.

@@ -14,6 +14,7 @@ the 15-minute access lifetime. All times come from the injected clock.
 from __future__ import annotations
 
 import logging
+import secrets
 import uuid
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -22,7 +23,7 @@ from datetime import datetime, timedelta
 from sqlalchemy import func, select, text, update
 
 from app.clock import Clock
-from app.config import Settings
+from app.config import Environment, Settings
 from app.db import Database, unscoped_session, user_session
 from app.ids import public_id, uuid7
 from app.models import User, UserSession
@@ -92,6 +93,11 @@ class SessionService:
     @classmethod
     def from_settings(cls, settings: Settings, db: Database, clock: Clock) -> SessionService:
         secret = settings.session_secret.get_secret_value()
+        if not secret and settings.justbot_env in (Environment.LOCAL, Environment.TEST):
+            # Outside local/test an empty secret never gets here (weak-secret check in Settings).
+            # Locally, sessions then simply do not survive a restart.
+            logger.warning("session_secret_missing using_ephemeral_key=true")
+            secret = secrets.token_urlsafe(48)
         return cls(
             db,
             AccessTokenCodec(derive_key(secret, ACCESS_TOKEN_PURPOSE)),
@@ -177,6 +183,10 @@ class SessionService:
             return None
         next_refresh, next_digest = new_refresh_token()
         async with user_session(self._db, found.user_id) as s:
+            # Checked before anything is written: a disabled user's refresh changes nothing
+            # (whoever disabled the account owns revoking its sessions).
+            if not await _user_active(s, found.user_id):
+                return None
             # Conditional update: of two concurrent refreshes with one token, only one wins;
             # the loser falls through to reuse handling, as a replayed token would.
             rotated = (
@@ -192,11 +202,13 @@ class SessionService:
                 )
             ).first()
             if rotated is None:
-                await _revoke_family(s, found.family_id, now, "reuse_detected")
-                logger.warning("session_refresh_reuse_detected family_id=%s", found.family_id)
-                return None
-            if not await _user_active(s, found.user_id):
-                await _revoke_family(s, found.family_id, now, "admin")
+                # Lost a race. Only a concurrent rotation is reuse; a concurrent logout is not.
+                state = (
+                    await s.execute(select(UserSession.rotated_at).where(UserSession.id == found.session_id))
+                ).first()
+                if state is not None and state.rotated_at is not None:
+                    await _revoke_family(s, found.family_id, now, "reuse_detected")
+                    logger.warning("session_refresh_reuse_detected family_id=%s", found.family_id)
                 return None
             s.add(
                 UserSession(
@@ -257,20 +269,47 @@ class SessionService:
         ]
 
     async def revoke(self, principal: SessionPrincipal, family_public_id: str, reason: str = "logout") -> bool:
-        """Revoke one of the caller's families; False if it is not theirs or not live."""
+        """Revoke one of the caller's live families (the ones `list_sessions` shows);
+        False if it is not theirs or no longer live, and nothing is written then."""
         now = self._clock()
         async with user_session(self._db, principal.user_id) as s:
-            result = await s.execute(
-                update(UserSession)
-                .where(
-                    UserSession.user_id == principal.user_id,
-                    UserSession.family_public_id == family_public_id,
-                    UserSession.revoked_at.is_(None),
+            family_id = (
+                await s.execute(
+                    select(UserSession.family_id).where(
+                        UserSession.user_id == principal.user_id,
+                        UserSession.family_public_id == family_public_id,
+                        UserSession.rotated_at.is_(None),
+                        UserSession.revoked_at.is_(None),
+                        UserSession.expires_at > now,
+                        UserSession.last_used_at > now - IDLE_TTL,
+                    )
                 )
-                .values(revoked_at=now, revoked_reason=reason)
-                .returning(UserSession.id)
-            )
-            return bool(result.all())
+            ).scalar_one_or_none()
+            if family_id is None:
+                return False
+            await _revoke_family(s, family_id, now, reason)
+            return True
+
+    async def logout(self, *, access_token: str | None, refresh_token: str | None) -> None:
+        """End the family that either cookie proves; works after the access token expired.
+        A rotated refresh token here is still reuse and is handled as such."""
+        principal = await self.authenticate(access_token)
+        if principal is not None:
+            async with user_session(self._db, principal.user_id) as s:
+                await _revoke_family(s, principal.family_id, self._clock(), "logout")
+            return
+        digest = refresh_token_digest(refresh_token)
+        if digest is None:
+            return
+        async with unscoped_session(self._db) as s:
+            found = (await s.execute(_LOOKUP_REFRESH, {"digest": digest})).first()
+        if found is None or found.revoked_at is not None:
+            return
+        if found.rotated_at is not None:
+            await self._revoke_on_reuse(found.user_id, found.family_id, self._clock())
+            return
+        async with user_session(self._db, found.user_id) as s:
+            await _revoke_family(s, found.family_id, self._clock(), "logout")
 
     async def revoke_all(self, principal: SessionPrincipal, *, keep_current: bool, reason: str = "logout_all") -> None:
         now = self._clock()

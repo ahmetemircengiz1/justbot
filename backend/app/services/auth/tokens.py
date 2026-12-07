@@ -19,6 +19,7 @@ import base64
 import binascii
 import hashlib
 import hmac
+import math
 import re
 import secrets
 import struct
@@ -70,8 +71,10 @@ class AccessTokenCodec:
         payload = _PAYLOAD.pack(
             claims.user_id.bytes,
             claims.family_id.bytes,
-            int(claims.issued_at.timestamp()),
-            int(claims.expires_at.timestamp()),
+            # Floor and ceil: whole-second encoding never makes issued == expires
+            # and never shortens the lifetime the caller asked for.
+            math.floor(claims.issued_at.timestamp()),
+            math.ceil(claims.expires_at.timestamp()),
         )
         signed_part = f"{ACCESS_VERSION}.{_b64encode(payload)}"
         return f"{signed_part}.{_b64encode(self._tag(signed_part))}"

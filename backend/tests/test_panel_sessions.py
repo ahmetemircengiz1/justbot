@@ -328,6 +328,92 @@ async def test_disabled_user_loses_access_and_refresh(panel_app, http, superuser
     await superuser_conn.execute("UPDATE users SET status = 'disabled' WHERE id = $1", uid)
     assert_problem(await list_sessions(http, first.access_token), 401)
     assert_problem(await do_refresh(http, first.refresh_token), 401)
+    # Regression: the refused refresh writes nothing (it used to stamp revoked_reason='admin').
+    rows = await family_rows(panel_app, uid)
+    assert len(rows) == 1 and rows[0].rotated_at is None and rows[0].revoked_reason is None
+
+
+async def test_logout_after_access_token_expired_uses_the_refresh_cookie(panel_app, http, clock) -> None:
+    """Regression: logout used to 401 on a stale access token and leave the family live."""
+    uid = await make_user(panel_app)
+    first = await start(panel_app, uid)
+    clock.advance(timedelta(minutes=20))
+    response = await http.post(
+        "/admin/api/auth/logout", headers={**CSRF, **cookies(access=first.access_token, refresh=first.refresh_token)}
+    )
+    assert response.status_code == 204
+    assert "Max-Age=0" in set_cookies(response)[REFRESH_COOKIE]
+    assert_problem(await do_refresh(http, first.refresh_token), 401)
+    assert {r.revoked_reason for r in await family_rows(panel_app, uid)} == {"logout"}
+
+
+async def test_logout_with_a_rotated_refresh_token_is_reuse(panel_app, http) -> None:
+    uid = await make_user(panel_app)
+    first = await start(panel_app, uid)
+    await do_refresh(http, first.refresh_token)
+    response = await http.post("/admin/api/auth/logout", headers={**CSRF, **cookies(refresh=first.refresh_token)})
+    assert response.status_code == 204
+    assert {r.revoked_reason for r in await family_rows(panel_app, uid)} == {"reuse_detected"}
+
+
+async def test_logout_with_unknown_cookies_still_clears_them(panel_app, http) -> None:
+    response = await http.post(
+        "/admin/api/auth/logout", headers={**CSRF, **cookies(access="garbage", refresh="A" * 43)}
+    )
+    assert response.status_code == 204
+    assert "Max-Age=0" in set_cookies(response)[ACCESS_COOKIE]
+    assert_problem(await http.post("/admin/api/auth/logout", headers=CSRF), 401)
+
+
+async def _race_refresh(panel_app, http, monkeypatch, column: str) -> uuid.UUID:
+    """Refresh while another request rotates or revokes the same row between lookup and update."""
+    from sqlalchemy import update
+
+    import app.services.auth.sessions as sessions_module
+
+    uid = await make_user(panel_app)
+    first = await start(panel_app, uid)
+    real_user_active = sessions_module._user_active
+
+    async def interleaved(s, user_id):
+        values = {"rotated_at": panel_app.state.clock()} if column == "rotated_at" else {
+            "revoked_at": panel_app.state.clock(),
+            "revoked_reason": "logout",
+        }
+        await s.execute(update(UserSession).where(UserSession.user_id == user_id).values(**values))
+        return await real_user_active(s, user_id)
+
+    monkeypatch.setattr(sessions_module, "_user_active", interleaved)
+    assert_problem(await do_refresh(http, first.refresh_token), 401)
+    return uid
+
+
+async def test_refresh_losing_to_a_concurrent_logout_is_not_reuse(panel_app, http, monkeypatch, caplog) -> None:
+    """Regression: a lost race against logout was logged and recorded as token theft."""
+    uid = await _race_refresh(panel_app, http, monkeypatch, "revoked_at")
+    assert {r.revoked_reason for r in await family_rows(panel_app, uid)} == {"logout"}
+    assert "session_refresh_reuse_detected" not in caplog.text
+
+
+async def test_refresh_losing_to_a_concurrent_rotation_is_reuse(panel_app, http, monkeypatch, caplog) -> None:
+    uid = await _race_refresh(panel_app, http, monkeypatch, "rotated_at")
+    assert {r.revoked_reason for r in await family_rows(panel_app, uid)} == {"reuse_detected"}
+    # Also proves caplog sees this logger, so the negative check in the logout race is not vacuous.
+    assert "session_refresh_reuse_detected" in caplog.text
+
+
+async def test_revoking_a_session_that_is_no_longer_live_is_404(panel_app, http, clock) -> None:
+    """Regression: an idle-expired family was 'revoked' (204) though the list does not show it."""
+    uid = await make_user(panel_app)
+    stale = await start(panel_app, uid)
+    clock.advance(IDLE_TTL + timedelta(minutes=1))
+    fresh = await start(panel_app, uid)
+    response = await http.post(
+        f"/admin/api/sessions/{stale.family_public_id}/revoke", headers={**CSRF, **cookies(access=fresh.access_token)}
+    )
+    assert_problem(response, 404)
+    stale_rows = [r for r in await family_rows(panel_app, uid) if r.family_public_id == stale.family_public_id]
+    assert [r.revoked_at for r in stale_rows] == [None]
 
 
 # --- MFA gate, tampering, CSRF ------------------------------------------------

@@ -67,3 +67,13 @@ def test_ip_hash_is_keyed_and_never_the_raw_address() -> None:
     assert digest != hashlib.sha256(b"203.0.113.7").hexdigest()
     assert IpHasher(derive_key("other-master-value", IP_HASH_PURPOSE))("203.0.113.7") != digest
     assert hasher(None) is None and hasher("") is None
+
+
+def test_session_service_starts_without_secret_in_local_and_test() -> None:
+    """Regression: an unset SESSION_SECRET made local/test startup fail inside the lifespan."""
+    from app.clock import system_clock
+    from app.config import Environment, Settings
+    from app.services.auth.sessions import SessionService
+
+    for env in (Environment.LOCAL, Environment.TEST):
+        SessionService.from_settings(Settings(justbot_env=env), db=None, clock=system_clock)  # type: ignore[arg-type]

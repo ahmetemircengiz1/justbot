@@ -15,7 +15,7 @@ from app.errors import ProblemError, problem_response
 from app.ids import is_public_id
 from app.security.panel_auth import (
     AdminSession,
-    PendingMfaSession,
+    LogoutCredentials,
     RefreshCredential,
     clear_session_cookies,
     client_ip,
@@ -65,8 +65,9 @@ async def refresh(request: Request, token: RefreshCredential) -> Response:
 
 
 @router.post("/auth/logout", status_code=204, responses=AUTH_ERRORS)
-async def logout(request: Request, principal: PendingMfaSession) -> Response:
-    await session_service(request).revoke(principal, principal.family_public_id, "logout")
+async def logout(request: Request, credentials: LogoutCredentials) -> Response:
+    """Clears both cookies whatever happens; revokes the family either cookie proves."""
+    await session_service(request).logout(access_token=credentials.access, refresh_token=credentials.refresh)
     response = Response(status_code=204)
     clear_session_cookies(response)
     return response

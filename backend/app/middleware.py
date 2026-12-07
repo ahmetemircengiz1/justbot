@@ -32,6 +32,11 @@ NO_STORE = (b"cache-control", b"no-store")
 HSTS = (b"strict-transport-security", b"max-age=63072000; includeSubDomains; preload")
 
 
+def _under_any(path: str, prefixes: tuple[str, ...]) -> bool:
+    """Path-segment prefix match: `/admin/api` covers `/admin/api/x`, not `/admin/apiary`."""
+    return any(path == p or path.startswith(p.rstrip("/") + "/") for p in prefixes)
+
+
 def accept_request_id(raw: str | None) -> str:
     """Keep a caller-supplied id only if it is short and harmless; otherwise mint one."""
     if raw and _SAFE_REQUEST_ID.fullmatch(raw):
@@ -65,9 +70,9 @@ class RequestContextMiddleware:
         request_id = accept_request_id(incoming)
         token = request_id_var.set(request_id)
         path = scope.get("path", "")
-        skip_csp = any(path.startswith(p) for p in self.csp_exempt_prefixes)
+        skip_csp = _under_any(path, self.csp_exempt_prefixes)
         # Authenticated panel responses (and their session cookies) must never be cached.
-        no_store = any(path.startswith(p) for p in self.no_store_prefixes)
+        no_store = _under_any(path, self.no_store_prefixes)
         started = False
 
         async def send_wrapper(message: Message) -> None:
