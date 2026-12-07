@@ -36,6 +36,8 @@ eval/cache/
 
 # Local data
 data/
+# Versioned reference data (no user data): breached-password digests.
+!backend/app/services/auth/data/
 *.sqlite3
 *.log
 

@@ -63,6 +63,10 @@ def secret_problem(value: str) -> str | None:
     return None
 
 
+# Upper bound for concurrent Argon2 memory, half of the API container's 768 MiB limit.
+ARGON2_MEMORY_BUDGET_KIB = 384 * 1024
+
+
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_file=None, extra="ignore", case_sensitive=False)
 
@@ -101,6 +105,21 @@ class Settings(BaseSettings):
     redis_db: int = Field(default=0, ge=0, le=15)
     redis_password: SecretStr = SecretStr("")
     redis_tls: bool = False
+
+    # Argon2id (SEC-042). Floors follow the OWASP minimum (m >= 19 MiB, t >= 2). The
+    # defaults were measured in the dev stack's API container; target hardware is OPEN
+    # until hosting is decided (OPEN-1), see docs/perf/2026-12-07-argon2-parametreleri.md. Concurrent
+    # hashes are capped so their memory stays inside the API container budget.
+    argon2_time_cost: int = Field(default=3, ge=2, le=10)
+    argon2_memory_kib: int = Field(default=65_536, ge=19_456, le=1_048_576)
+    argon2_parallelism: int = Field(default=1, ge=1, le=8)
+    argon2_max_concurrency: int = Field(default=2, ge=1, le=64)
+
+    @model_validator(mode="after")
+    def _argon2_memory_budget(self) -> Settings:
+        if self.argon2_memory_kib * self.argon2_max_concurrency > ARGON2_MEMORY_BUDGET_KIB:
+            raise ValueError("ARGON2_MEMORY_KIB * ARGON2_MAX_CONCURRENCY exceeds the API memory budget (384 MiB)")
+        return self
 
     def redis_url(self) -> str:
         """Built from parts so the password is URL-quoted; never log the result."""
