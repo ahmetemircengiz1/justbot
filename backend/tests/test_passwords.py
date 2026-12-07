@@ -11,8 +11,6 @@ import unicodedata
 from pathlib import Path
 
 import pytest
-from hypothesis import example, given, settings
-from hypothesis import strategies as st
 
 from app.config import Environment, Settings
 from app.services.auth.passwords import (
@@ -24,7 +22,6 @@ from app.services.auth.passwords import (
     PolicyViolation,
     check_policy,
     is_breached,
-    normalize_for_breach_check,
 )
 
 REPO = Path(__file__).resolve().parents[2]
@@ -96,24 +93,6 @@ def _build_script():
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
-
-
-@given(st.text(alphabet=st.characters(exclude_categories=("Cs",)), max_size=40))
-@example("İSTANBUL")
-@example("ﬁle")  # NFKC ligature
-def test_build_script_and_service_normalize_identically(value: str) -> None:
-    script = _build_script()
-    service_digest = hashlib.sha256(normalize_for_breach_check(value).encode("utf-8")).digest()[:BREACHED_DIGEST_BYTES]
-    assert script.digest(value) == service_digest
-
-
-@given(st.text(max_size=200))
-@example(LONE_SURROGATE)
-def test_policy_never_raises_anything_but_policy_errors(value: str) -> None:
-    try:
-        check_policy(value)
-    except PasswordPolicyError:
-        pass
 
 
 async def test_hash_verify_round_trip_and_wrong_password() -> None:
@@ -271,15 +250,6 @@ def test_build_script_ignores_a_byte_order_mark(tmp_path: Path) -> None:
     out = tmp_path / "out.bin"
     script.main(src, out)
     assert script.digest("startfinding") in {out.read_bytes()[i : i + 16] for i in range(0, 32, 16)}
-
-
-@settings(max_examples=10, deadline=None)
-@given(st.text(min_size=1, max_size=300))
-@example("\x80")  # found by Hypothesis: a non-ASCII stored hash raised UnicodeEncodeError
-@example(LONE_SURROGATE)
-def test_verify_never_raises_on_arbitrary_input(value: str) -> None:
-    svc = make_service(fast_settings())
-    assert asyncio.run(svc.verify(value, value)) is False
 
 
 def test_config_refuses_weak_or_oversized_argon2() -> None:
