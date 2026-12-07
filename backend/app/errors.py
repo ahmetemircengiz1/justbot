@@ -1,0 +1,87 @@
+"""RFC 9457 problem responses (API-003, SEC-104).
+
+Every error leaves the app as `application/problem+json` with a stable code, a
+generic localized title and the request id. Internal details (exception text,
+stack traces, SQL, provider responses) never reach the client; they are logged
+(redacted) instead.
+"""
+
+from __future__ import annotations
+
+import logging
+
+from fastapi import FastAPI, Request
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse
+from starlette.exceptions import HTTPException as StarletteHTTPException
+
+from app.i18n.messages import negotiate_language, problem_title
+from app.logging_setup import request_id_var
+
+logger = logging.getLogger(__name__)
+
+PROBLEM_CONTENT_TYPE = "application/problem+json"
+
+STATUS_CODES: dict[int, str] = {
+    400: "invalid_request",
+    401: "unauthorized",
+    403: "forbidden",
+    404: "not_found",
+    405: "method_not_allowed",
+    409: "conflict",
+    413: "payload_too_large",
+    415: "unsupported_type",
+    422: "invalid_request",
+    429: "rate_limited",
+    503: "service_degraded",
+}
+
+
+class ProblemError(Exception):
+    """Raise from services/routers for an expected, client-visible failure."""
+
+    def __init__(self, status: int, code: str, headers: dict[str, str] | None = None) -> None:
+        super().__init__(code)
+        self.status = status
+        self.code = code
+        self.headers = headers or {}
+
+
+def problem_response(request: Request, status: int, code: str, headers: dict[str, str] | None = None) -> JSONResponse:
+    lang = negotiate_language(request.headers.get("accept-language"))
+    request_id = request_id_var.get() or ""
+    body = {
+        "type": f"https://docs.justbot.dev/errors/{code}",
+        "title": problem_title(code, lang),
+        "status": status,
+        "code": code,
+        "request_id": request_id,
+    }
+    response = JSONResponse(body, status_code=status, media_type=PROBLEM_CONTENT_TYPE, headers=headers)
+    response.headers["Content-Language"] = lang
+    return response
+
+
+async def _problem_error(request: Request, exc: Exception) -> JSONResponse:
+    assert isinstance(exc, ProblemError)
+    return problem_response(request, exc.status, exc.code, exc.headers)
+
+
+async def _http_error(request: Request, exc: Exception) -> JSONResponse:
+    assert isinstance(exc, StarletteHTTPException)
+    code = STATUS_CODES.get(exc.status_code, "internal" if exc.status_code >= 500 else "invalid_request")
+    headers = {k: v for k, v in (exc.headers or {}).items() if k.lower() in {"retry-after", "allow", "www-authenticate"}}
+    return problem_response(request, exc.status_code, code, headers)
+
+
+async def _validation_error(request: Request, exc: Exception) -> JSONResponse:
+    assert isinstance(exc, RequestValidationError)
+    logger.info("request_validation_failed path=%s errors=%d", request.url.path, len(exc.errors()))
+    return problem_response(request, 422, "invalid_request")
+
+
+def install_error_handlers(app: FastAPI) -> None:
+    app.add_exception_handler(ProblemError, _problem_error)
+    app.add_exception_handler(StarletteHTTPException, _http_error)
+    app.add_exception_handler(RequestValidationError, _validation_error)
+    # Unhandled exceptions are turned into a generic 500 by RequestContextMiddleware.

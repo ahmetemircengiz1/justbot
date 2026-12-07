@@ -1,0 +1,66 @@
+# covers: ARC-040, ARC-041
+
+from __future__ import annotations
+
+import pytest
+from pydantic import ValidationError
+
+from app.config import Environment, Settings, WeakSecretError, secret_problem
+from tests.conftest import make_strong_secrets
+
+HTTPS = {
+    "public_api_origin": "https://api.example.edu",
+    "public_chat_origin": "https://chat.example.edu",
+    "public_panel_origin": "https://panel.example.edu",
+}
+
+
+def test_local_allows_empty_secrets() -> None:
+    assert Settings(justbot_env=Environment.LOCAL).justbot_env is Environment.LOCAL
+
+
+@pytest.mark.parametrize("env", [Environment.STAGING, Environment.PROD])
+def test_non_local_refuses_missing_secrets(env: Environment) -> None:
+    with pytest.raises((WeakSecretError, ValidationError)):
+        Settings(justbot_env=env, **HTTPS)
+
+
+@pytest.mark.parametrize("weak", ["change-me", "short", "a" * 64, "my-secret-" + "x1y2" * 10])
+def test_prod_refuses_weak_or_placeholder_secret(weak: str) -> None:
+    values = make_strong_secrets()
+    values["session_secret"] = weak
+    with pytest.raises((WeakSecretError, ValidationError), match="SESSION_SECRET"):
+        Settings(justbot_env=Environment.PROD, **HTTPS, **values)
+
+
+def test_prod_refuses_reused_secret() -> None:
+    values = make_strong_secrets()
+    values["key_pepper"] = values["session_secret"]
+    with pytest.raises((WeakSecretError, ValidationError), match="different"):
+        Settings(justbot_env=Environment.PROD, **HTTPS, **values)
+
+
+def test_prod_requires_https_origins() -> None:
+    with pytest.raises((WeakSecretError, ValidationError), match="https"):
+        Settings(justbot_env=Environment.PROD, **make_strong_secrets())
+
+
+def test_prod_accepts_strong_config() -> None:
+    s = Settings(justbot_env=Environment.PROD, **HTTPS, **make_strong_secrets())
+    assert s.is_production and not s.expose_api_docs
+
+
+def test_missing_environment_is_an_error(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("JUSTBOT_ENV", raising=False)
+    with pytest.raises(ValidationError):
+        Settings()
+
+
+def test_unknown_log_level_is_a_settings_error() -> None:
+    with pytest.raises(ValidationError):
+        Settings(justbot_env=Environment.LOCAL, log_level="VERBOSE")
+
+
+def test_secret_problem_examples() -> None:
+    assert secret_problem("0123456789abcdef" * 4) is None
+    assert secret_problem("change-me") is not None

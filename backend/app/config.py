@@ -1,0 +1,128 @@
+"""Typed application settings (ARC-040, ARC-041).
+
+Every setting comes from the environment; `.env.example` is the canonical list.
+Outside `local`, weak or placeholder secrets make startup fail.
+"""
+
+from __future__ import annotations
+
+import math
+from collections import Counter
+from enum import StrEnum
+from functools import lru_cache
+from typing import Literal
+
+from pydantic import Field, SecretStr, field_validator, model_validator
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+class Environment(StrEnum):
+    LOCAL = "local"
+    TEST = "test"
+    STAGING = "staging"
+    PROD = "prod"
+
+
+SECRET_FIELDS = (
+    "session_secret",
+    "key_pepper",
+    "totp_encryption_key",
+    "widget_token_secret",
+    "health_deep_token",
+)
+PLACEHOLDER_MARKERS = ("change-me", "changeme", "secret", "password", "example", "placeholder", "dummy", "test")
+MIN_SECRET_LENGTH = 32
+MIN_SECRET_ENTROPY_BITS = 128.0
+
+
+class WeakSecretError(ValueError):
+    """A required secret is missing, a placeholder, or too weak for this environment."""
+
+
+def secret_entropy_bits(value: str) -> float:
+    """Shannon entropy of the value times its length: a crude lower bar, not a proof of strength."""
+    if not value:
+        return 0.0
+    counts = Counter(value)
+    n = len(value)
+    per_char = -sum(c / n * math.log2(c / n) for c in counts.values())
+    return per_char * n
+
+
+def secret_problem(value: str) -> str | None:
+    lowered = value.lower()
+    if len(value) < MIN_SECRET_LENGTH:
+        return f"shorter than {MIN_SECRET_LENGTH} characters"
+    if any(marker in lowered for marker in PLACEHOLDER_MARKERS):
+        return "looks like a placeholder"
+    if secret_entropy_bits(value) < MIN_SECRET_ENTROPY_BITS:
+        return "too little entropy"
+    return None
+
+
+class Settings(BaseSettings):
+    model_config = SettingsConfigDict(env_file=None, extra="ignore", case_sensitive=False)
+
+    # No default: an unset JUSTBOT_ENV must not silently mean `local` (weak-secret check skipped).
+    justbot_env: Environment
+
+    public_api_origin: str = "http://localhost:8080"
+    public_chat_origin: str = "http://localhost:8081"
+    public_panel_origin: str = "http://localhost:8082"
+
+    session_secret: SecretStr = SecretStr("")
+    key_pepper: SecretStr = SecretStr("")
+    totp_encryption_key: SecretStr = SecretStr("")
+    widget_token_secret: SecretStr = SecretStr("")
+    health_deep_token: SecretStr = SecretStr("")
+
+    outbound_allowed_hosts: list[str] = Field(default_factory=lambda: ["generativelanguage.googleapis.com"])
+    outbound_timeout_seconds: float = 20.0
+    outbound_max_response_bytes: int = 10 * 1024 * 1024
+
+    log_level: Literal["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"] = "INFO"
+
+    @field_validator("public_api_origin", "public_chat_origin", "public_panel_origin")
+    @classmethod
+    def _origin_shape(cls, value: str) -> str:
+        if not value.startswith(("https://", "http://")) or value.endswith("/"):
+            raise ValueError("origin must be scheme://host[:port] without a trailing slash")
+        return value
+
+    @field_validator("outbound_allowed_hosts")
+    @classmethod
+    def _hosts_lowercase(cls, value: list[str]) -> list[str]:
+        return [h.strip().lower() for h in value if h.strip()]
+
+    @model_validator(mode="after")
+    def _refuse_weak_secrets(self) -> Settings:
+        if self.justbot_env in (Environment.LOCAL, Environment.TEST):
+            return self
+        problems = []
+        for name in SECRET_FIELDS:
+            problem = secret_problem(getattr(self, name).get_secret_value())
+            if problem:
+                problems.append(f"{name.upper()}: {problem}")
+        values = [getattr(self, name).get_secret_value() for name in SECRET_FIELDS]
+        if len(set(values)) != len(values):
+            problems.append("secrets must all be different")
+        if self.justbot_env is Environment.PROD:
+            for name in ("public_api_origin", "public_chat_origin", "public_panel_origin"):
+                if not getattr(self, name).startswith("https://"):
+                    problems.append(f"{name.upper()}: must be https in prod")
+        if problems:
+            raise WeakSecretError("refusing to start: " + "; ".join(problems))
+        return self
+
+    @property
+    def is_production(self) -> bool:
+        return self.justbot_env is Environment.PROD
+
+    @property
+    def expose_api_docs(self) -> bool:
+        return self.justbot_env in (Environment.LOCAL, Environment.TEST)
+
+
+@lru_cache(maxsize=1)
+def get_settings() -> Settings:
+    return Settings()
