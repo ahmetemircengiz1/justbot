@@ -2,6 +2,26 @@
 
 from app.models.audit import AuditLog
 from app.models.base import Base
+from app.models.identity import (
+    Invite,
+    Membership,
+    PlatformStaff,
+    RecoveryCode,
+    SupportAccessGrant,
+    User,
+    UserSession,
+)
 from app.models.institution import Institution
 
-__all__ = ["AuditLog", "Base", "Institution"]
+__all__ = [
+    "AuditLog",
+    "Base",
+    "Institution",
+    "Invite",
+    "Membership",
+    "PlatformStaff",
+    "RecoveryCode",
+    "SupportAccessGrant",
+    "User",
+    "UserSession",
+]

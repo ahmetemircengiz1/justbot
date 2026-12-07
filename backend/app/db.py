@@ -19,6 +19,7 @@ from sqlalchemy.engine import URL
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker, create_async_engine
 
 TENANT_SETTING = "app.institution_id"
+USER_SETTING = "app.user_id"
 
 
 @dataclass(frozen=True)
@@ -60,13 +61,33 @@ def create_database(
 
 
 @asynccontextmanager
-async def tenant_session(db: Database, institution_id: uuid.UUID) -> AsyncIterator[AsyncSession]:
-    """One transaction scoped to one institution; committed on success, rolled back on error."""
+async def tenant_session(
+    db: Database, institution_id: uuid.UUID, *, user_id: uuid.UUID | None = None
+) -> AsyncIterator[AsyncSession]:
+    """One transaction scoped to one institution (and optionally to the acting user);
+    committed on success, rolled back on error."""
     if not isinstance(institution_id, uuid.UUID):
         raise TypeError("institution_id must be a UUID")
     async with db.sessions() as session, session.begin():
         await session.execute(select(func.set_config(TENANT_SETTING, str(institution_id), True)))
+        if user_id is not None:
+            await _set_user(session, user_id)
         yield session
+
+
+@asynccontextmanager
+async def user_session(db: Database, user_id: uuid.UUID) -> AsyncIterator[AsyncSession]:
+    """A transaction scoped to one user and no institution: the user's own row,
+    sessions, recovery codes and membership list; tenant tables read as empty."""
+    async with db.sessions() as session, session.begin():
+        await _set_user(session, user_id)
+        yield session
+
+
+async def _set_user(session: AsyncSession, user_id: uuid.UUID) -> None:
+    if not isinstance(user_id, uuid.UUID):
+        raise TypeError("user_id must be a UUID")
+    await session.execute(select(func.set_config(USER_SETTING, str(user_id), True)))
 
 
 @asynccontextmanager
