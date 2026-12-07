@@ -7,6 +7,7 @@ from contextlib import AsyncExitStack, asynccontextmanager
 
 from fastapi import FastAPI
 
+from app.clock import system_clock
 from app.config import Environment, Settings, get_settings
 from app.db import create_database
 from app.errors import install_error_handlers
@@ -15,8 +16,9 @@ from app.middleware import RequestContextMiddleware
 from app.providers import Providers, build_providers
 from app.redis_client import create_redis, redis_ping
 from app.security.route_auth import route_auth_violations
-from app.routers import health
+from app.routers import health, panel_sessions
 from app.services import http
+from app.services.auth.sessions import SessionService
 
 
 def create_app(settings: Settings | None = None, providers: Providers | None = None) -> FastAPI:
@@ -52,6 +54,8 @@ def create_app(settings: Settings | None = None, providers: Providers | None = N
             resources.push_async_callback(db.dispose)
             app.state.db = db
             app.state.health_checks.setdefault("postgres", db.ping)
+            # Read through app.state so tests can freeze or advance the clock after startup.
+            app.state.sessions = SessionService.from_settings(settings, db, lambda: app.state.clock())
             redis = create_redis(settings)
             resources.push_async_callback(redis.aclose)
             app.state.redis = redis
@@ -72,13 +76,16 @@ def create_app(settings: Settings | None = None, providers: Providers | None = N
     )
     app.state.settings = settings
     app.state.health_checks = {}
+    app.state.clock = system_clock
     install_error_handlers(app)
     app.add_middleware(
         RequestContextMiddleware,
         hsts=settings.is_production,
         csp_exempt_prefixes=("/docs",) if docs else (),
+        no_store_prefixes=("/admin/api",),
     )
     app.include_router(health.router)
+    app.include_router(panel_sessions.router)
     _enforce_route_auth(app, settings)
     return app
 

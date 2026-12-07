@@ -4,6 +4,7 @@ Kullanıcıya dönük her değişiklik `## Yayımlanmamış` altına tek satır 
 
 ## Yayımlanmamış
 
+- Panel oturumları: 15 dk erişim token'ı, her kullanımda dönen refresh token ve çalınma tespitinde ailenin iptali; `__Host-` çerezler, CSRF koruması, oturum listesi ve "tüm oturumlardan çık".
 - Parola servisi: Argon2id (ölçülmüş parametreler), en az 12 karakter / en çok 128 bayt, en yaygın 100k sızmış parolaya karşı kontrol.
 - Kimlik veri modeli: kullanıcılar, üyelikler, davetler, oturumlar, kurtarma kodları, platform personeli ve destek erişimi tabloları; satır düzeyi güvenlik ve sütun düzeyi yetkilerle.
 - Varsayılan-reddet rota kapısı (staging/prod'da korumasız uçla açılış yok) ve tüm API'yi OpenAPI şemasından tarayan property testi.

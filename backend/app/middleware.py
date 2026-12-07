@@ -28,6 +28,7 @@ SECURITY_HEADERS: tuple[tuple[bytes, bytes], ...] = (
     (b"x-frame-options", b"DENY"),
     (b"content-security-policy", b"default-src 'none'; frame-ancestors 'none'; base-uri 'none'"),
 )
+NO_STORE = (b"cache-control", b"no-store")
 HSTS = (b"strict-transport-security", b"max-age=63072000; includeSubDomains; preload")
 
 
@@ -39,10 +40,18 @@ def accept_request_id(raw: str | None) -> str:
 
 
 class RequestContextMiddleware:
-    def __init__(self, app: ASGIApp, *, hsts: bool, csp_exempt_prefixes: tuple[str, ...] = ()) -> None:
+    def __init__(
+        self,
+        app: ASGIApp,
+        *,
+        hsts: bool,
+        csp_exempt_prefixes: tuple[str, ...] = (),
+        no_store_prefixes: tuple[str, ...] = (),
+    ) -> None:
         self.app = app
         self.hsts = hsts
         self.csp_exempt_prefixes = csp_exempt_prefixes
+        self.no_store_prefixes = no_store_prefixes
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] != "http":
@@ -55,7 +64,10 @@ class RequestContextMiddleware:
                 break
         request_id = accept_request_id(incoming)
         token = request_id_var.set(request_id)
-        skip_csp = any(scope.get("path", "").startswith(p) for p in self.csp_exempt_prefixes)
+        path = scope.get("path", "")
+        skip_csp = any(path.startswith(p) for p in self.csp_exempt_prefixes)
+        # Authenticated panel responses (and their session cookies) must never be cached.
+        no_store = any(path.startswith(p) for p in self.no_store_prefixes)
         started = False
 
         async def send_wrapper(message: Message) -> None:
@@ -72,6 +84,9 @@ class RequestContextMiddleware:
                         headers.append((name, value))
                 if self.hsts and HSTS[0] not in present:
                     headers.append(HSTS)
+                if no_store:
+                    headers = [(k, v) for k, v in headers if k.lower() != NO_STORE[0]]
+                    headers.append(NO_STORE)
                 message["headers"] = headers
             await send(message)
 
