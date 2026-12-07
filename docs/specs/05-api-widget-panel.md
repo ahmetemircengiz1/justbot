@@ -1,0 +1,143 @@
+# Spec 05 — API, Widget, Barındırılan Sayfa ve Panel
+
+> Durum: **Taslak v1** · 2026-12-06 · Üst: Spec 00, 03, 04
+> UX kararları **[D]**.
+
+## 1. Üç kapı (kullanıcı onaylı)
+
+| Kapı | Kimlik | Kim | Yol öneki |
+|---|---|---|---|
+| Sohbet kapısı | `pk_` → kısa ömürlü oturum token'ı | Tarayıcı (widget / barındırılan sayfa / WebView) | `/v1/widget/*`, `/v1/chat/*` |
+| Kurum API'si | `sk_` (`Authorization: Bearer`) | Kurumun sunucusu | `/v1/bots/*`, `/v1/jobs/*` |
+| Yönetim paneli | Oturum çerezi + 2FA | Kurum yöneticileri | `/admin/api/*` (panel ile aynı origin) |
+
+Platform yönetimi (personel) ayrı önek `/platform/api/*`, ayrı rol, IP allowlist.
+
+## 2. Genel sözleşme
+
+- **API-001 (MUST)** Sürümlü yollar (`/v1`); geriye dönük uyumsuz değişiklik yeni sürüm ister; eski sürüm en az 6 ay desteklenir ve `Deprecation`/`Sunset` başlıklarıyla duyurulur.
+- **API-002 (MUST)** JSON (UTF-8), `snake_case`; zaman damgaları ISO 8601 UTC; kimlikler önekli dizge.
+- **API-003 (MUST)** Hatalar RFC 9457 `application/problem+json`: `{type, title, status, code, request_id}`; `title` genel ve yerelleştirilmiş (`Accept-Language` TR/EN). Kod listesi: `invalid_request`, `unauthorized`, `forbidden`, `not_found`, `rate_limited`, `usage_limit_reached`, `budget_exhausted`, `origin_not_allowed`, `human_check_failed`, `payload_too_large`, `unsupported_type`, `conflict`, `service_degraded`, `internal`.
+- **API-004 (MUST)** Her yanıtta `X-Request-Id`; limitli uçlarda `RateLimit-Limit`, `RateLimit-Remaining`, `RateLimit-Reset`, aşımda `Retry-After`.
+- **API-005 (MUST)** `sk_` ile yapılan yazma işlemleri `Idempotency-Key` başlığını destekler (24 sa).
+- **API-006 (MUST)** Liste uçları imleç tabanlı sayfalama (`limit` ≤ 100, `cursor` opak ve imzalı).
+- **API-007 (MUST)** OpenAPI şeması uygulamadan üretilir; dış dokümantasyon (yalnız `/v1` kurum API'si ve widget gömme kılavuzu) **herkese açık** statik sitede yayımlanır (kullanıcı onaylı); `/admin/api` belgelenmez.
+
+## 3. Sohbet kapısı uçları
+
+| Uç | Amaç |
+|---|---|
+| `GET /v1/widget/{widget_id}/config` | `# PUBLIC ENDPOINT` — tema, dil, bot kartları (ad, ikon, açıklama, başlangıç soruları), aydınlatma bağlantısı. Gizli alan dönmez. Önbelleklenebilir (60 sn). |
+| `POST /v1/widget/sessions` | `pk_` + Origin + Turnstile token → `{session_token, expires_at, usage: {remaining, resets_at}}` |
+| `POST /v1/chat/messages` | Oturum token'ı; gövde `{conversation_id?, bot_id?, message, language?}` → **SSE** akışı |
+| `POST /v1/chat/feedback` | `{message_id, rating, reason_code?, comment?}` |
+| `DELETE /v1/chat/conversations/{id}` | Son kullanıcının kendi konuşmasını silmesi |
+| `GET /v1/chat/sources/{citation_id}` | Atıf ayrıntısı (başlık, madde, tarih, URL, ≤ 1.000 karakter alıntı) — yalnız oturumun konuşmasındaki atıflar |
+
+### 3.1 SSE olayları (`text/event-stream`)
+
+| Olay | Veri | Not |
+|---|---|---|
+| `meta` | `{conversation_id, message_id, bot: {id, name}}` | İlk olay |
+| `routed` | `{bot, confidence, alternatives[]}` | Otomatik yönlendirme yapıldıysa |
+| `choose_bot` | `{candidates[]}` | Yönlendirme emin değil; akış biter |
+| `delta` | `{text}` | Doğrulanmış cümle(ler) (RAG-094) |
+| `citations` | `[{id, n, title, article_no, page, date, url, snippet}]` | Cevap sonunda |
+| `replace` | `{text, reason}` | Doğrulama ihlali; önceki metni değiştirir (RAG-102) |
+| `suggest_switch` | `{bot}` | Başka bot önerisi (RAG-112) |
+| `notice` | `{code}` | ör. `pii_masked`, `degraded_mode` |
+| `done` | `{usage: {remaining, resets_at}, refusal: bool, cached: bool}` | Son olay |
+| `error` | `problem+json` alt kümesi | Akış sonlanır |
+
+- **API-010 (MUST)** SSE bağlantısı 15 sn'de bir yorum satırıyla canlı tutulur; toplam süre ≤ 60 sn; istemci kesilirse üretim iptal edilir (token harcaması durur).
+- **API-011 (MUST)** `message` 1–1.000 karakter; `bot_id` widget'ta olmayan bir bot ise 404.
+
+## 4. Kurum API'si uçları (`sk_`)
+
+| Uç | Kapsam |
+|---|---|
+| `POST /v1/bots/{bot_id}/messages` | `chat` — `stream=true` ise SSE (§3.1), değilse tek JSON `{answer, citations, refusal}`; `end_user_ref` (kurumun opak kullanıcı kimliği, hash'lenir) ile son kullanıcı limiti uygulanır |
+| `POST /v1/bots/{bot_id}/sources/notes` | `sources:write` — `{external_id, title, body_markdown, pinned?}` |
+| `PUT/DELETE /v1/bots/{bot_id}/sources/notes/{external_id}` | `sources:write` |
+| `POST /v1/bots/{bot_id}/sources/files` | `sources:write` — multipart, akışla |
+| `POST /v1/bots/{bot_id}/sources/pages` | `sources:write` — `{external_id, url, title, html | text, published_at?}` (CMS duyuru itme) |
+| `DELETE /v1/bots/{bot_id}/sources/{external_id}` | `sources:write` |
+| `POST /v1/bots/{bot_id}/crawl` | `sources:write` — taramayı tetikle (ING-090 sınırı) |
+| `GET /v1/jobs/{job_id}` | herhangi bir kapsam — iş durumu |
+
+- **API-020 (MUST)** API kullanımı aynı kota ve token bütçesine sayılır (kullanıcı onaylı).
+- **API-021 (MUST)** Bot oluşturma/silme, üye ve anahtar yönetimi API'de **yoktur** (yalnız panel).
+
+## 5. Widget
+
+### 5.1 Gömme
+
+```html
+<script src="https://chat.<alan>/widget/v1/widget.js"
+        integrity="sha384-…" crossorigin="anonymous"
+        data-widget="wdg_…" data-key="pk_live_…" async></script>
+```
+
+- **API-030 (MUST)** `widget.js`: bağımlılıksız TypeScript, gzip < 10 KB; yalnızca yüzen düğmeyi ve tıklanınca barındırılan sohbet sayfasını iframe'de açar. Sayfanın global kapsamını kirletmez (tek `window.Justbot` nesnesi: `open()`, `close()`, `ask(text)`); Shadow DOM ile stil yalıtımı; düğme konumu ve renk tema ayarından.
+- **API-031 (MUST)** Sohbet arayüzünün tamamı iframe içindeki barındırılan sayfadadır; ana sayfaya kullanıcı metni ya da cevap yazılmaz.
+- **API-032 (SHOULD)** Düğme tembel yüklenir: iframe ve sohbet varlıkları ilk tıklamada indirilir (sitenin performansını etkilememek için).
+
+### 5.2 Barındırılan sohbet sayfası
+
+- Adres: `https://chat.<alan>/w/{widget_id}` (link ve QR olarak da paylaşılır; mobil WebView bu adresi açar). `?bot=` ile doğrudan bota, `?lang=` ile dile gidilebilir.
+- **API-040 (MUST)** Tek dosya TS uygulaması, framework'süz ya da çok hafif (Preact düzeyi) — paket < 60 KB gzip.
+- **API-041 (MUST)** Mobil WebView uyumu: yalnızca standart web API'leri; `window.open` yerine normal bağlantı; güvenli alan (safe-area) kenar boşlukları; klavye açılınca giriş alanı görünür kalır.
+
+### 5.3 UX davranışları [D]
+
+| Durum | Davranış |
+|---|---|
+| İlk açılış | Kurum logosu/adı, aydınlatma notu (SEC-131), bot kartları (ad, ikon, tek satır açıklama) ve üstte "Ne sormak istiyorsun?" kutusu. Tek botlu widget'ta kart ekranı yok, doğrudan sohbet + 3 başlangıç sorusu. |
+| Yazarken | Karakter sayacı 900'den sonra görünür; Enter gönderir, Shift+Enter satır. |
+| Cevap gelirken | "Kaynaklar taranıyor…" göstergesi → akışla gelen metin; "durdur" düğmesi. |
+| Cevap | Metin içinde `[1]` gibi numaralı atıf rozetleri; altında kaynak kartları (belge adı · madde · tarih); karta tıklayınca alıntı paneli ve (varsa) orijinal sayfa bağlantısı. Duyuru kaynaklıysa tarih vurgulu. |
+| Yönlendirme | Üstte "🏠 Yurt Asistanı yanıtlıyor · değiştir". `choose_bot` → seçenek düğmeleri. `suggest_switch` → "Bu soru Erasmus Asistanı'nın konusu, geçelim mi? [Geç]". |
+| Ret | Dürüst metin + birim iletişim kartı (e-posta/telefon/bağlantı) + varsa "şunlara bakabilirsiniz" kaynakları. |
+| Geri bildirim | Her cevapta 👍/👎; 👎 → neden seçenekleri + isteğe bağlı kısa yorum. |
+| Limit | Kalan hak ≤ 3 olunca küçük gösterge; dolunca giriş kapanır: "Soru hakkınız doldu, saat 14:00'te yenilenir." |
+| Bozulma | `degraded_mode` → "Şu an cevap oluşturamıyorum, ilgili kaynaklar:" + kaynak kartları. |
+| Gizlilik | Menüde "Bu konuşmayı sil", "Aydınlatma metni". `pii_masked` → bir kerelik uyarı. |
+| Dil | Arayüz dili sayfa `lang`'ından ya da tarayıcıdan (TR/EN); menüden değiştirilebilir. Cevap dili soru dilini izler. |
+
+- **API-050 (MUST)** Erişilebilirlik WCAG 2.1 AA: klavyeyle tam kullanım, odak tuzağı (açıkken) ve Esc ile kapanış, akış metni için `aria-live="polite"`, kontrast ≥ 4.5:1, ekran okuyucuda atıf rozetleri anlamlı etiketli, `prefers-reduced-motion` desteği. **Kabul:** axe-core otomatik denetiminde 0 ciddi ihlal + elle klavye turu.
+- **API-051 (MUST)** Tema: kurum ana rengi, logo, açık/koyu mod (`prefers-color-scheme`); kontrast kontrolü yetersiz renkleri reddeder.
+- **API-052 (MUST)** Tüm kullanıcıya görünen metinler i18n dosyalarında (TR + EN); kodda gömülü metin yok.
+
+## 6. Yönetim paneli
+
+React + TypeScript + Vite, `@tanstack/react-query`, form doğrulaması şema tabanlı (zod), panel ile API aynı origin.
+
+### 6.1 Ekranlar
+
+| Ekran | İçerik | Rol |
+|---|---|---|
+| Giriş / 2FA kurulumu / kurtarma | SEC-040…048 | — |
+| Gösterge paneli | Son 7/30 gün: soru sayısı, cevaplanan/ret oranı, 👍 oranı, önbellek isabeti, token ve maliyet, bütçe doluluğu, en çok sorulan konular | Hepsi |
+| Botlar | Liste, durum (taslak/yayında/duraklatıldı), son yayın kapısı sonucu | Hepsi |
+| Bot ayrıntısı › Kaynaklar | Dosyalar (iş durumu, kalite raporu ING-025), notlar (Markdown editör), tarama hedefleri, ortak mevzuat koleksiyonları (aç/kapat), inceleme kuyruğu (ING-041) | Editor+ |
+| Bot ayrıntısı › Ayarlar | Ad, açıklama, örnek sorular, diller, birim iletişim bilgisi, duyuru süresi, top_k, ton | Editor+ |
+| Bot ayrıntısı › Test konsolu | Taslak içerikle canlı deneme; her cevapta atıflar + iz özeti (pipeline, skorlar, süreler) | Editor+ |
+| Bot ayrıntısı › Yayın | Yayın kapısı sonuçları (Spec 06 §7), "Yayınla" (kapı geçtiyse), Owner için gerekçeli aşma | Editor+ / Owner |
+| Bilgi boşlukları | Cevaplanamayan soru kümeleri + "not ekleyerek kapat" | Editor+ |
+| Çelişki uyarıları | Yan yana kaynaklar, çöz/yok say | Editor+ |
+| Son taramada değişenler | ING-094 | Hepsi |
+| Konuşmalar | Maskeli konuşma listesi ve ayrıntı, 👎 filtreleri | Hepsi |
+| Widget'lar | Bot seçimi ve sırası, izinli origin'ler, tema önizlemesi, otomatik yönlendirme, kullanım limiti, gömme kodu + QR | Editor+ |
+| API anahtarları | `sk_` oluştur/iptal/döndür, kapsam, IP allowlist, son kullanım | Owner |
+| Üyeler | Davet, rol, çıkarma, oturumlar | Owner |
+| Alan adları | Doğrulama talimatı (DNS TXT / meta), durum | Owner |
+| Denetim kaydı | Filtrelenebilir, dışa aktarılabilir | Owner |
+| Kurum ayarları | Saklama süresi, öğrenci no deseni, aydınlatma metni bağlantısı, destek erişimi | Owner |
+
+- **API-060 (MUST)** Panel her ekranda rol yetkisini arayüzde de gizler, ama yetki **her zaman sunucuda** zorlanır (SEC-002); arayüz gizlemesi güvenlik sınırı değildir.
+- **API-061 (MUST)** Yıkıcı işlemler (bot silme, anahtar iptali, üye çıkarma) adı yazarak onay ister; tarayıcı `confirm()` iletişim kutusu kullanılmaz.
+
+## 7. Mobil
+
+- **API-070 (MUST)** v1 mobil entegrasyon = barındırılan sayfayı WebView'da açmak; kılavuz (iOS `WKWebView`, Android `WebView`) dokümantasyonda. Bu kullanım widget ayarında **"doğrudan erişim"** açık olmasını gerektirir (SEC-092 katman 3; link/QR ile aynı mod).
+- Native SDK v2.

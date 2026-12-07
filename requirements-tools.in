@@ -1,0 +1,4 @@
+# Repo tooling (rule gate, hooks, script tests). Compile: uv pip compile requirements-tools.in -o requirements-tools.txt --python-version 3.12
+pytest
+hypothesis
+pre-commit

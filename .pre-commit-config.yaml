@@ -1,0 +1,32 @@
+# Rule enforcement layer 2 of 3 (Claude hook, pre-commit, CI). Rules: .claude/rules/sdlc.md
+# Install both hook types:  make hooks
+# Run by hand:              pre-commit run --all-files
+# CI repeats every check (.github/workflows/ci.yml); --no-verify is forbidden (CON-002).
+
+default_stages: [pre-commit]
+
+repos:
+  - repo: local
+    hooks:
+      - id: justbot-rules
+        name: justbot rule gate (staged files)
+        entry: python scripts/check_rules.py
+        language: system
+        pass_filenames: true
+        types_or: [python, ts, tsx, javascript, shell, yaml, json, markdown, text]
+
+      # Separate hook: the scan above is file-type bound and would skip a docs-only commit.
+      - id: justbot-branch-name
+        name: justbot branch name (CON-010)
+        entry: python scripts/check_rules.py --branch
+        language: system
+        pass_filenames: false
+        always_run: true
+
+      - id: justbot-verify-local
+        name: justbot local verify (suites of the touched areas, CON-033)
+        entry: python scripts/verify_local.py
+        language: system
+        pass_filenames: false
+        always_run: true
+        stages: [pre-push]
