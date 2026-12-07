@@ -108,3 +108,20 @@ def test_trailing_newline_request_id_is_not_accepted() -> None:
     from app.middleware import accept_request_id
 
     assert accept_request_id("abcdefgh\n") != "abcdefgh\n"
+
+
+@pytest.mark.parametrize(
+    ("path", "expected"),
+    [
+        ("/admin/api", True),
+        ("/admin/api/sessions", True),
+        ("/admin/apiary", False),
+        ("/admin/api-docs.json", False),
+        ("/admin", False),
+    ],
+)
+def test_path_prefixes_match_whole_segments(path: str, expected: bool) -> None:
+    """Regression: a bare startswith gave /admin/apiary the no-store treatment."""
+    from app.middleware import _under_any
+
+    assert _under_any(path, ("/admin/api",)) is expected
