@@ -55,3 +55,24 @@ def require_providers(request: Request) -> Providers:
     if providers is None:
         raise ProblemError(503, "service_degraded")
     return providers
+
+
+def build_mailer(settings: Settings, providers: Providers | None) -> Mailer | None:
+    """SMTP when SMTP_HOST is set (dev: Mailpit); otherwise the fake mailer of the
+    providers in local/test, and no mailer elsewhere (mail-sending endpoints answer 503)."""
+    if settings.smtp_host:
+        from app.providers.smtp_mailer import SmtpMailer
+
+        return SmtpMailer(
+            host=settings.smtp_host,
+            port=settings.smtp_port,
+            security=settings.smtp_security,
+            sender=settings.mail_from,
+            username=settings.smtp_username,
+            password=settings.smtp_password.get_secret_value(),
+            timeout=settings.smtp_timeout_seconds,
+        )
+    if providers is not None and settings.provider_mode == "fake":
+        return providers.mailer
+    logger.warning("mailer_unavailable reason=smtp_not_configured")
+    return None

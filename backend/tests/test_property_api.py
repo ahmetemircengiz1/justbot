@@ -178,7 +178,8 @@ def test_generator_reaches_every_operation(strong_secrets: dict[str, str]) -> No
 
     seen: set[str] = set()
 
-    @settings(max_examples=200, derandomize=True, deadline=None)
+    # Scales with the schema: a uniform draw over n operations needs about n*ln(n) draws.
+    @settings(max_examples=max(200, 20 * len(templates)), derandomize=True, deadline=None)
     @given(requests(doc, {"x-internal-token": [strong_secrets["health_deep_token"]]}))
     def collect(req: GeneratedRequest) -> None:
         seen.add(req.template)

@@ -12,6 +12,27 @@ services:
   api:
     ports:
       - "127.0.0.1:8000:8000"
+    environment:
+      # Dev mail goes to Mailpit, never to a real inbox.
+      SMTP_HOST: mailpit
+      SMTP_PORT: "1025"
+      SMTP_SECURITY: none
+      MAIL_FROM: no-reply@justbot.localhost
+  # Dev-only mail catcher: SMTP on the internal network, web UI on 127.0.0.1:8025.
+  mailpit:
+    image: axllent/mailpit@sha256:e22dce5b36f93c77082e204a3942fb6b283b7896e057458400a4c88344c3df68 # v1.27
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    restart: unless-stopped
+    environment:
+      MP_MAX_MESSAGES: "500"
+    tmpfs: ["/tmp:size=64m"]
+    mem_limit: 128m
+    cpus: 0.25
+    ports:
+      - "127.0.0.1:8025:8025"
+    networks: [backend, devhost]
 
 networks:
   # Published ports need a non-internal network; used only by the dev layer.

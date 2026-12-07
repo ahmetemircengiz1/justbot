@@ -36,6 +36,14 @@ x-app-env: &app-env
   REFRESH_IP_LIMIT_PER_MINUTE: ${REFRESH_IP_LIMIT_PER_MINUTE:-30}
   # uvicorn trusts X-Forwarded-For only from these peers; set to the reverse proxy's address.
   FORWARDED_ALLOW_IPS: ${FORWARDED_ALLOW_IPS:-127.0.0.1}
+  INVITE_IP_LIMIT_PER_MINUTE: ${INVITE_IP_LIMIT_PER_MINUTE:-10}
+  PLATFORM_ALLOWED_CIDRS: ${PLATFORM_ALLOWED_CIDRS:-[]}
+  SMTP_HOST: ${SMTP_HOST:-}
+  SMTP_PORT: ${SMTP_PORT:-587}
+  SMTP_SECURITY: ${SMTP_SECURITY:-starttls}
+  SMTP_USERNAME: ${SMTP_USERNAME:-}
+  SMTP_PASSWORD: ${SMTP_PASSWORD:-}
+  MAIL_FROM: ${MAIL_FROM:-}
 
 services:
   postgres:
@@ -102,6 +110,8 @@ services:
       POSTGRES_OWNER_PASSWORD: ${POSTGRES_OWNER_PASSWORD:?set in .env}
       POSTGRES_APP_PASSWORD: ${POSTGRES_APP_PASSWORD:?set in .env}
       POSTGRES_MAINT_PASSWORD: ${POSTGRES_MAINT_PASSWORD:?set in .env}
+      # Links printed by `manage.py invite` (run through this service) point here.
+      PUBLIC_PANEL_ORIGIN: ${PUBLIC_PANEL_ORIGIN}
     tmpfs: ["/tmp:size=16m"]
     mem_limit: 256m
     cpus: 0.5

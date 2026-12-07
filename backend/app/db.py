@@ -84,6 +84,17 @@ async def user_session(db: Database, user_id: uuid.UUID) -> AsyncIterator[AsyncS
         yield session
 
 
+async def scope_to_institution(session: AsyncSession, institution_id: uuid.UUID) -> None:
+    """Narrow an open user-scoped transaction to one institution from here on.
+
+    For platform staff: a row first written under the staff-only policies (no
+    tenant set, so tenant policies cannot let it through) and then its audit
+    entry, which must be in that institution's chain, in one transaction."""
+    if not isinstance(institution_id, uuid.UUID):
+        raise TypeError("institution_id must be a UUID")
+    await session.execute(select(func.set_config(TENANT_SETTING, str(institution_id), True)))
+
+
 async def _set_user(session: AsyncSession, user_id: uuid.UUID) -> None:
     if not isinstance(user_id, uuid.UUID):
         raise TypeError("user_id must be a UUID")
