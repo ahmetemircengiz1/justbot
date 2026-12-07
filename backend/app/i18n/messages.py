@@ -9,6 +9,7 @@ DEFAULT_LANG: Lang = "tr"
 
 PROBLEM_TITLES: dict[str, dict[Lang, str]] = {
     "invalid_request": {"tr": "İstek geçersiz.", "en": "The request is invalid."},
+    "invalid_credentials": {"tr": "E-posta veya parola hatalı.", "en": "Incorrect e-mail or password."},
     "unauthorized": {"tr": "Kimlik doğrulaması gerekli.", "en": "Authentication is required."},
     "forbidden": {"tr": "Bu işlem için yetkiniz yok.", "en": "You are not allowed to do this."},
     "not_found": {"tr": "Kayıt bulunamadı.", "en": "Not found."},

@@ -106,6 +106,10 @@ class Settings(BaseSettings):
     redis_password: SecretStr = SecretStr("")
     redis_tls: bool = False
 
+    # Panel login throttles (SEC-043, SEC-062). Per IP, sliding one-minute window.
+    login_ip_limit_per_minute: int = Field(default=10, ge=1, le=1000)
+    refresh_ip_limit_per_minute: int = Field(default=30, ge=1, le=1000)
+
     # Argon2id (SEC-042). Floors follow the OWASP minimum (m >= 19 MiB, t >= 2). The
     # defaults were measured in the dev stack's API container; target hardware is OPEN
     # until hosting is decided (OPEN-1), see docs/perf/2026-12-07-argon2-parametreleri.md. Concurrent

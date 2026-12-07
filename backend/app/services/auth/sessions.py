@@ -14,7 +14,6 @@ the 15-minute access lifetime. All times come from the injected clock.
 from __future__ import annotations
 
 import logging
-import secrets
 import uuid
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -23,11 +22,11 @@ from datetime import datetime, timedelta
 from sqlalchemy import func, select, text, update
 
 from app.clock import Clock
-from app.config import Environment, Settings
+from app.config import Settings
 from app.db import Database, unscoped_session, user_session
 from app.ids import public_id, uuid7
 from app.models import User, UserSession
-from app.security.keys import ACCESS_TOKEN_PURPOSE, IP_HASH_PURPOSE, IpHasher, derive_key
+from app.security.keys import ACCESS_TOKEN_PURPOSE, IP_HASH_PURPOSE, IpHasher, derive_key, resolve_session_secret
 from app.services.auth.tokens import AccessClaims, AccessTokenCodec, new_refresh_token, refresh_token_digest
 
 logger = logging.getLogger(__name__)
@@ -92,18 +91,20 @@ class SessionService:
 
     @classmethod
     def from_settings(cls, settings: Settings, db: Database, clock: Clock) -> SessionService:
-        secret = settings.session_secret.get_secret_value()
-        if not secret and settings.justbot_env in (Environment.LOCAL, Environment.TEST):
-            # Outside local/test an empty secret never gets here (weak-secret check in Settings).
-            # Locally, sessions then simply do not survive a restart.
-            logger.warning("session_secret_missing using_ephemeral_key=true")
-            secret = secrets.token_urlsafe(48)
+        return cls.from_secret(resolve_session_secret(settings), db, clock)
+
+    @classmethod
+    def from_secret(cls, secret: str, db: Database, clock: Clock) -> SessionService:
         return cls(
             db,
             AccessTokenCodec(derive_key(secret, ACCESS_TOKEN_PURPOSE)),
             IpHasher(derive_key(secret, IP_HASH_PURPOSE)),
             clock,
         )
+
+    def ip_key(self, ip: str | None) -> str:
+        """Keyed hash of a client IP for limiter keys; never the raw address."""
+        return self._ip_hash(ip) or "unknown"
 
     def _issue_access(self, user_id: uuid.UUID, family_id: uuid.UUID, now: datetime, family_expires: datetime) -> tuple[str, datetime]:
         expires = min(now + ACCESS_TTL, family_expires)

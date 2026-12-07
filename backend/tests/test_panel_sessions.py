@@ -13,6 +13,7 @@ from datetime import UTC, datetime, timedelta
 
 import httpx
 import pytest
+from pydantic import SecretStr
 from sqlalchemy import select
 
 from app.db import user_session
@@ -22,7 +23,7 @@ from app.security.keys import IP_HASH_PURPOSE, derive_key
 from app.security.panel_auth import ACCESS_COOKIE, CSRF_HEADER, REFRESH_COOKIE
 from app.services.auth.sessions import ABSOLUTE_TTL, IDLE_TTL, IssuedSession
 
-pytestmark = pytest.mark.db
+pytestmark = [pytest.mark.db, pytest.mark.redis]
 
 PANEL_ORIGIN = "http://localhost:8082"
 CSRF = {CSRF_HEADER: "1", "origin": PANEL_ORIGIN}
@@ -44,20 +45,28 @@ def clock() -> FrozenClock:
     return FrozenClock()
 
 
+async def clear_limits(redis_client) -> None:
+    """Tests share one frozen start time, so earlier tests' limiter entries would count."""
+    for pattern in ("rl:*", "lock:*"):
+        async for key in redis_client.scan_iter(match=pattern):
+            await redis_client.delete(key)
+
+
 @pytest.fixture
-async def panel_app(pg, strong_secrets, clock):
+async def panel_app(pg, redis_client, redis_settings, clock):
     from app.config import Environment, Settings
     from app.main import create_app
 
-    values = dict(strong_secrets)
-    values["postgres_app_password"] = pg.passwords.app
-    settings = Settings(
-        justbot_env=Environment.TEST,
-        postgres_host=pg.superuser["host"],
-        postgres_port=pg.superuser["port"],
-        postgres_db=pg.name,
-        public_panel_origin=PANEL_ORIGIN,
-        **values,
+    await clear_limits(redis_client)
+    settings = redis_settings.model_copy(
+        update={
+            "justbot_env": Environment.TEST,
+            "postgres_host": pg.superuser["host"],
+            "postgres_port": pg.superuser["port"],
+            "postgres_db": pg.name,
+            "postgres_app_password": SecretStr(pg.passwords.app),
+            "public_panel_origin": PANEL_ORIGIN,
+        }
     )
     app = create_app(settings)
     async with app.router.lifespan_context(app):
