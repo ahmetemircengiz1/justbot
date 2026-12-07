@@ -14,6 +14,7 @@ from app.logging_setup import configure_logging
 from app.middleware import RequestContextMiddleware
 from app.providers import Providers, build_providers
 from app.redis_client import create_redis, redis_ping
+from app.security.route_auth import route_auth_violations
 from app.routers import health
 from app.services import http
 
@@ -77,4 +78,15 @@ def create_app(settings: Settings | None = None, providers: Providers | None = N
         csp_exempt_prefixes=("/docs",) if docs else (),
     )
     app.include_router(health.router)
+    _enforce_route_auth(app, settings)
     return app
+
+
+def _enforce_route_auth(app: FastAPI, settings: Settings) -> None:
+    """Default-deny at startup (SEC-001): outside local/test an unprotected route stops the boot.
+    Locally the route table test reports it instead, so work in progress can still run."""
+    if settings.expose_api_docs:
+        return
+    problems = route_auth_violations(app)
+    if problems:
+        raise RuntimeError("unprotected routes: " + "; ".join(problems))

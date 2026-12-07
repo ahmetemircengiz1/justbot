@@ -4,6 +4,7 @@ Kullanıcıya dönük her değişiklik `## Yayımlanmamış` altına tek satır 
 
 ## Yayımlanmamış
 
+- Varsayılan-reddet rota kapısı (staging/prod'da korumasız uçla açılış yok) ve tüm API'yi OpenAPI şemasından tarayan property testi.
 - Docker Compose yığını (postgres, redis, migrate, api, worker): sertleştirilmiş konteynerler, `/health/deep` uçtan uca yeşil; iş kuyruğu taskiq.
 - Sağlayıcı arayüzleri (LLM, embedding, reranker, e-posta, bot doğrulama) ve testler için deterministik sahte sürümleri; testlerde dış ağ soket seviyesinde kapalı.
 - Veritabanı katmanı: üç ayrı rol (owner/app/maint), Alembic baseline, kiracı izolasyonu için Row-Level Security, yalnız eklemeye açık ve hash zincirli denetim kaydı.
