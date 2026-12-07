@@ -13,20 +13,26 @@ from __future__ import annotations
 
 import uuid
 from dataclasses import dataclass
+from typing import Generic, TypeVar
 from datetime import datetime
 
-from sqlalchemy import delete, func, select, update
+from sqlalchemy import and_, delete, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.clock import Clock
 from app.db import Database, tenant_session, user_session
 from app.errors import ProblemError
 from app.ids import is_public_id
+from app.security.cursor import CursorCodec, Position
 from app.models import Institution, Invite, Membership, User
 from app.models.identity import MEMBER_ROLES
 from app.services.audit.chain import record as audit_record
 from app.services.auth.sessions import SessionPrincipal
+from app.services.identity.domains import normalize_email
 from app.services.identity.invites import Actor
+
+
+T = TypeVar("T")
 
 
 @dataclass(frozen=True)
@@ -74,24 +80,45 @@ def _not_found() -> ProblemError:
     return ProblemError(404, "not_found")
 
 
+MAX_PAGE = 100
+
+
+@dataclass(frozen=True)
+class Page(Generic[T]):
+    items: list[T]
+    next_cursor: str | None
+
+
+def _paged(query, at_column, id_column, after: Position | None, limit: int):
+    """Oldest first; keyset pagination on (created_at, id) (API-006)."""
+    if after is not None:
+        query = query.where(or_(at_column > after.at, and_(at_column == after.at, id_column > after.id)))
+    return query.order_by(at_column, id_column).limit(max(1, min(limit, MAX_PAGE)) + 1)
+
+
 class MemberService:
-    def __init__(self, db: Database, clock: Clock) -> None:
+    def __init__(self, db: Database, cursors: CursorCodec, clock: Clock) -> None:
         self._db = db
+        self._cursors = cursors
         self._clock = clock
 
     # --- context -----------------------------------------------------------------------
 
-    async def my_institutions(self, principal: SessionPrincipal) -> list[MyInstitution]:
+    async def my_institutions(
+        self, principal: SessionPrincipal, *, limit: int, cursor: str | None
+    ) -> Page[MyInstitution]:
+        after = self._after("institutions/mine", cursor)
+        query = (
+            select(Institution.id, Institution.created_at, Institution.public_id, Institution.name, Institution.status, Membership.role)
+            .join(Membership, Membership.institution_id == Institution.id)
+            .where(Membership.user_id == principal.user_id)
+        )
+        query = _paged(query, Institution.created_at, Institution.id, after, limit)
         async with user_session(self._db, principal.user_id) as s:
-            rows = (
-                await s.execute(
-                    select(Institution.public_id, Institution.name, Institution.status, Membership.role)
-                    .join(Membership, Membership.institution_id == Institution.id)
-                    .where(Membership.user_id == principal.user_id)
-                    .order_by(Institution.name, Institution.public_id)
-                )
-            ).all()
-        return [MyInstitution(r.public_id, r.name, r.status, r.role) for r in rows]
+            rows = (await s.execute(query)).all()
+        return self._page(
+            "institutions/mine", rows, limit, lambda r: MyInstitution(r.public_id, r.name, r.status, r.role)
+        )
 
     async def resolve(self, principal: SessionPrincipal, institution_public_id: str) -> TenantPrincipal:
         """The caller's membership of that institution; 404 if none, 403 if it is not active."""
@@ -116,33 +143,55 @@ class MemberService:
 
     # --- reads ---------------------------------------------------------------------------
 
-    async def list_members(self, ctx: TenantPrincipal) -> list[MemberView]:
-        async with tenant_session(self._db, ctx.institution_id, user_id=ctx.user_id) as s:
-            rows = (
-                await s.execute(
-                    select(User.public_id, User.email, Membership.role, Membership.created_at, User.totp_enabled_at)
-                    .join(User, User.id == Membership.user_id)
-                    .where(Membership.institution_id == ctx.institution_id)
-                    .order_by(Membership.created_at, User.public_id)
-                )
-            ).all()
-        return [MemberView(r.public_id, r.email, r.role, r.created_at, r.totp_enabled_at is not None) for r in rows]
+    def _after(self, list_name: str, cursor: str | None) -> Position | None:
+        if cursor is None:
+            return None
+        after = self._cursors.decode(list_name, cursor)
+        if after is None:
+            raise ProblemError(400, "invalid_request")
+        return after
 
-    async def list_invites(self, ctx: TenantPrincipal) -> list[OpenInvite]:
-        now = self._clock()
+    def _page(self, list_name: str, rows, limit: int, view) -> Page:
+        items = rows[:limit]
+        next_cursor = None
+        if len(rows) > limit:
+            last = items[-1]
+            next_cursor = self._cursors.encode(list_name, Position(last.created_at, last.id))
+        return Page([view(r) for r in items], next_cursor)
+
+    async def list_members(self, ctx: TenantPrincipal, *, limit: int, cursor: str | None) -> Page[MemberView]:
+        name = f"members/{ctx.institution_public_id}"
+        after = self._after(name, cursor)
+        query = (
+            select(
+                Membership.id,
+                Membership.created_at,
+                User.public_id,
+                User.email,
+                Membership.role,
+                User.totp_enabled_at,
+            )
+            .join(User, User.id == Membership.user_id)
+            .where(Membership.institution_id == ctx.institution_id)
+        )
+        query = _paged(query, Membership.created_at, Membership.id, after, limit)
         async with tenant_session(self._db, ctx.institution_id, user_id=ctx.user_id) as s:
-            rows = (
-                await s.execute(
-                    select(Invite.public_id, Invite.email, Invite.role, Invite.expires_at)
-                    .where(
-                        Invite.institution_id == ctx.institution_id,
-                        Invite.used_at.is_(None),
-                        Invite.expires_at > now,
-                    )
-                    .order_by(Invite.expires_at, Invite.public_id)
-                )
-            ).all()
-        return [OpenInvite(r.public_id, r.email, r.role, r.expires_at) for r in rows]
+            rows = (await s.execute(query)).all()
+        return self._page(
+            name, rows, limit, lambda r: MemberView(r.public_id, r.email, r.role, r.created_at, r.totp_enabled_at is not None)
+        )
+
+    async def list_invites(self, ctx: TenantPrincipal, *, limit: int, cursor: str | None) -> Page[OpenInvite]:
+        name = f"invites/{ctx.institution_public_id}"
+        after = self._after(name, cursor)
+        now = self._clock()
+        query = select(
+            Invite.id, Invite.created_at, Invite.public_id, Invite.email, Invite.role, Invite.expires_at
+        ).where(Invite.institution_id == ctx.institution_id, Invite.used_at.is_(None), Invite.expires_at > now)
+        query = _paged(query, Invite.created_at, Invite.id, after, limit)
+        async with tenant_session(self._db, ctx.institution_id, user_id=ctx.user_id) as s:
+            rows = (await s.execute(query)).all()
+        return self._page(name, rows, limit, lambda r: OpenInvite(r.public_id, r.email, r.role, r.expires_at))
 
     # --- changes -----------------------------------------------------------------------------
 
@@ -183,6 +232,21 @@ class MemberService:
         return row
 
     @staticmethod
+    async def _drop_invites_of(s: AsyncSession, ctx: TenantPrincipal, member) -> int:
+        """A member who loses the owner role (or leaves) loses their open invites too: otherwise
+        an owner invite sent to a second address of their own would hand the role back."""
+        dropped = await s.execute(
+            delete(Invite)
+            .where(
+                Invite.institution_id == ctx.institution_id,
+                Invite.invited_by == member.user_id,
+                Invite.used_at.is_(None),
+            )
+            .returning(Invite.id)
+        )
+        return len(dropped.all())
+
+    @staticmethod
     async def _owner_count(s: AsyncSession, institution_id: uuid.UUID) -> int:
         return (
             await s.execute(
@@ -205,6 +269,7 @@ class MemberService:
                 await s.execute(
                     update(Membership).where(Membership.id == member.id).values(role=role, updated_at=now)
                 )
+                dropped = await self._drop_invites_of(s, ctx, member) if member.role == "owner" else 0
                 await audit_record(
                     s,
                     institution_id=ctx.institution_id,
@@ -212,7 +277,7 @@ class MemberService:
                     actor_id=ctx.user_public_id,
                     action="member.role_changed",
                     target=member_public_id,
-                    metadata={"from": member.role, "to": role},
+                    metadata={"from": member.role, "to": role, "invites_revoked": dropped},
                     ip_hash=ip_hash,
                 )
         return MemberView(member_public_id, member.email, role, member.created_at, member.totp_enabled_at is not None)
@@ -222,11 +287,16 @@ class MemberService:
             await self._lock(s, ctx)
             member = await self._member(s, ctx, member_public_id)
             # API-061: the destructive action names its target; checked on the server too.
-            if confirm_email.strip().lower() != member.email.lower():
+            try:
+                typed = normalize_email(confirm_email)
+            except ValueError:
+                raise ProblemError(400, "invalid_request") from None
+            if typed.lower() != member.email.lower():
                 raise ProblemError(400, "invalid_request")
             if member.role == "owner" and await self._owner_count(s, ctx.institution_id) <= 1:
                 raise ProblemError(409, "last_owner")
             await s.execute(delete(Membership).where(Membership.id == member.id))
+            dropped = await self._drop_invites_of(s, ctx, member)
             await audit_record(
                 s,
                 institution_id=ctx.institution_id,
@@ -234,13 +304,14 @@ class MemberService:
                 actor_id=ctx.user_public_id,
                 action="member.removed",
                 target=member_public_id,
-                metadata={"role": member.role},
+                metadata={"role": member.role, "invites_revoked": dropped},
                 ip_hash=ip_hash,
             )
 
     async def revoke_invite(self, ctx: TenantPrincipal, invite_public_id: str, *, ip_hash: str | None) -> None:
         if not is_public_id(invite_public_id, "inv"):
             raise _not_found()
+        now = self._clock()
         async with tenant_session(self._db, ctx.institution_id, user_id=ctx.user_id) as s:
             await self._lock(s, ctx)
             removed = (
@@ -250,6 +321,7 @@ class MemberService:
                         Invite.institution_id == ctx.institution_id,
                         Invite.public_id == invite_public_id,
                         Invite.used_at.is_(None),
+                        Invite.expires_at > now,  # expired invites are already gone (as in the list)
                     )
                     .returning(Invite.role)
                 )

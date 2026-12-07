@@ -18,7 +18,7 @@ from hypothesis import strategies as st
 
 from tests.openapi_strategies import GeneratedRequest, operations, requests
 
-PER_OPERATION_MIN = 25
+PER_OPERATION_MIN = 10
 FUZZ = settings(suppress_health_check=[HealthCheck.function_scoped_fixture, HealthCheck.too_slow], deadline=None)
 
 

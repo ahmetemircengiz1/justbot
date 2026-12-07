@@ -180,9 +180,10 @@ def _build_auth(app: FastAPI, settings: Settings, resources: AsyncExitStack) -> 
         ip_limit_per_minute=settings.invite_ip_limit_per_minute,
         clock=clock,
     )
-    app.state.members = MemberService(app.state.db, clock)
+    list_cursors = CursorCodec(derive_key(secret, LIST_CURSOR_PURPOSE))
+    app.state.members = MemberService(app.state.db, list_cursors, clock)
     app.state.institutions = InstitutionService(
-        app.state.db, CursorCodec(derive_key(secret, LIST_CURSOR_PURPOSE)), clock
+        app.state.db, list_cursors, clock
     )
 
 

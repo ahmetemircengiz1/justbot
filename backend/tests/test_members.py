@@ -324,3 +324,92 @@ async def test_one_account_acts_in_each_institution_with_its_own_role(panel_app,
     assert mine == {first_pid: "owner", second_pid: "viewer"}
     assert (await req(http, "GET", f"/{first_pid}/members", person)).status_code == 200
     assert_problem(await req(http, "GET", f"/{second_pid}/members", person), 403)
+
+
+# --- review regressions -------------------------------------------------------------------------------------------
+
+
+async def _invite_token(panel_app, http, owner: Member, pid: str, email: str, role: str) -> str:
+    import re
+
+    created = await req(http, "POST", f"/{pid}/invites", owner, {"email": email, "role": role})
+    assert created.status_code == 201, created.text
+    message = [m for m in panel_app.state.mailer.outbox if m.to == email][-1]
+    return re.search(r"/invite#([A-Za-z0-9_-]{43})", message.text).group(1)
+
+
+@pytest.mark.parametrize("action", ["demote", "remove"])
+async def test_losing_the_owner_role_voids_the_invites_one_sent(panel_app, http, clock, superuser_conn, action) -> None:
+    """Regression: an owner invite to a second address handed the role back after a demotion."""
+    from tests.test_platform_invites import accept
+
+    iid, pid = await new_institution(superuser_conn)
+    a = await join(panel_app, http, clock, superuser_conn, iid, "owner")
+    b = await join(panel_app, http, clock, superuser_conn, iid, "owner")
+    backdoor = await _invite_token(panel_app, http, a, pid, f"a-alt-{uuid.uuid4().hex[:6]}@example.edu.tr", "owner")
+    kept = await _invite_token(panel_app, http, b, pid, f"b-ed-{uuid.uuid4().hex[:6]}@example.edu.tr", "editor")
+    if action == "demote":
+        assert (await req(http, "POST", f"/{pid}/members/{a.public_id}/role", b, {"role": "viewer"})).status_code == 200
+    else:
+        assert (await req(http, "POST", f"/{pid}/members/{a.public_id}/remove", b, {"confirm_email": a.email})).status_code == 204
+    assert_problem(await accept(http, backdoor), 404)
+    assert (await accept(http, kept)).status_code == 201  # other owners' invites are untouched
+    last = (await audit(superuser_conn, iid))[-1]
+    meta = await superuser_conn.fetchval(
+        "SELECT metadata->>'invites_revoked' FROM audit_log WHERE institution_id = $1 ORDER BY chain_index DESC OFFSET 1 LIMIT 1", iid
+    )
+    assert last[0] == "invite.accepted" and meta == "1"
+
+
+async def test_removal_confirmation_accepts_the_unicode_form_of_the_address(panel_app, http, clock, superuser_conn) -> None:
+    """Regression: an IDNA domain is stored in ASCII form; the typed Unicode form must match it."""
+    iid, pid = await new_institution(superuser_conn)
+    owner = await join(panel_app, http, clock, superuser_conn, iid, "owner")
+    uid = uuid.uuid4()
+    public_id = "usr_" + uuid.uuid4().hex[:22]
+    stored = f"ali-{uid.hex[:6]}@xn--ni-wka.edu.tr"
+    await superuser_conn.execute(
+        "INSERT INTO users (id, public_id, email, password_hash, email_verified_at) VALUES ($1, $2, $3, 'h', now())", uid, public_id, stored
+    )
+    await superuser_conn.execute(
+        "INSERT INTO memberships (id, institution_id, user_id, role) VALUES ($1, $2, $3, 'viewer')", uuid.uuid4(), iid, uid
+    )
+    typed = stored.replace("xn--ni-wka", "üni")
+    assert (await req(http, "POST", f"/{pid}/members/{public_id}/remove", owner, {"confirm_email": typed})).status_code == 204
+
+
+async def test_expired_invites_cannot_be_revoked(panel_app, http, clock, superuser_conn) -> None:
+    """Regression: an expired invite (hidden from the list) still answered 204 and was audited."""
+    iid, pid = await new_institution(superuser_conn)
+    owner = await join(panel_app, http, clock, superuser_conn, iid, "owner")
+    created = await req(http, "POST", f"/{pid}/invites", owner, {"email": f"exp-{uuid.uuid4().hex[:6]}@example.edu.tr", "role": "viewer"})
+    invite_id = created.json()["id"]
+    await superuser_conn.execute(
+        "UPDATE invites SET created_at = created_at - interval '73 hours', expires_at = expires_at - interval '73 hours' WHERE public_id = $1",
+        invite_id,
+    )
+    assert (await req(http, "GET", f"/{pid}/invites", owner)).json()["items"] == []
+    assert_problem(await req(http, "POST", f"/{pid}/invites/{invite_id}/revoke", owner), 404)
+    assert [a for a in await audit(superuser_conn, iid) if a[0] == "invite.revoked"] == []
+
+
+async def test_member_and_invite_lists_page_with_signed_cursors(panel_app, http, clock, superuser_conn) -> None:
+    iid, pid = await new_institution(superuser_conn)
+    other_iid, other_pid = await new_institution(superuser_conn)
+    owner = await join(panel_app, http, clock, superuser_conn, iid, "owner")
+    other_owner = await join(panel_app, http, clock, superuser_conn, other_iid, "owner")
+    for _ in range(3):
+        await join(panel_app, http, clock, superuser_conn, iid, "viewer")
+    seen, cursor = [], None
+    while True:
+        page = (await req(http, "GET", f"/{pid}/members?limit=2" + (f"&cursor={cursor}" if cursor else ""), owner)).json()
+        seen += [m["id"] for m in page["items"]]
+        cursor = page["next_cursor"]
+        if cursor is None:
+            break
+    assert len(seen) == len(set(seen)) == 4
+    first = (await req(http, "GET", f"/{pid}/members?limit=1", owner)).json()["next_cursor"]
+    # A cursor is bound to its list: not valid for another institution's members, nor for invites.
+    assert_problem(await req(http, "GET", f"/{other_pid}/members?cursor={first}", other_owner), 400)
+    assert_problem(await req(http, "GET", f"/{pid}/invites?cursor={first}", owner), 400)
+    assert_problem(await req(http, "GET", f"/{pid}/members?cursor=garbage", owner), 400)

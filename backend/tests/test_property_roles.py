@@ -13,6 +13,7 @@ from hypothesis import example, given
 from hypothesis import strategies as st
 
 from app.errors import ProblemError
+from app.security.cursor import CursorCodec
 from app.services.auth.sessions import SessionPrincipal
 from app.services.identity.members import MemberService
 from app.security.tenant_auth import require_role
@@ -30,7 +31,7 @@ class NoDatabase:
 @example("inst_" + "!" * 22)
 @example("usr_" + "A" * 22)
 def test_malformed_institution_ids_are_404_without_a_query(raw: str) -> None:
-    service = MemberService(NoDatabase(), lambda: datetime(2026, 12, 7, tzinfo=UTC))  # type: ignore[arg-type]
+    service = MemberService(NoDatabase(), CursorCodec(bytes(32)), lambda: datetime(2026, 12, 7, tzinfo=UTC))  # type: ignore[arg-type]
     with pytest.raises(ProblemError) as caught:
         asyncio.run(service.resolve(PRINCIPAL, raw))
     assert caught.value.status == 404

@@ -9,7 +9,7 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Annotated, Literal
 
-from fastapi import APIRouter, Depends, Path, Request, Response
+from fastapi import APIRouter, Depends, Path, Query, Request, Response
 from pydantic import BaseModel, ConfigDict, Field
 
 from app.errors import ProblemError
@@ -26,6 +26,8 @@ MAIL_ERRORS: dict[int | str, dict[str, str]] = {**ERRORS, 503: PROBLEM}
 Role = Literal["owner", "editor", "viewer"]
 MemberId = Annotated[str, Path(min_length=1, max_length=40)]
 InviteId = Annotated[str, Path(min_length=1, max_length=40)]
+Limit = Annotated[int, Query(ge=1, le=100)]
+Cursor = Annotated[str | None, Query(max_length=128)]
 
 
 class MyInstitutionOut(BaseModel):
@@ -37,6 +39,7 @@ class MyInstitutionOut(BaseModel):
 
 class MyInstitutionsOut(BaseModel):
     items: list[MyInstitutionOut]
+    next_cursor: str | None
 
 
 class MemberOut(BaseModel):
@@ -50,6 +53,7 @@ class MemberOut(BaseModel):
 
 class MembersOut(BaseModel):
     items: list[MemberOut]
+    next_cursor: str | None
 
 
 class InviteIn(BaseModel):
@@ -68,6 +72,7 @@ class InviteOut(BaseModel):
 
 class InvitesOut(BaseModel):
     items: list[InviteOut]
+    next_cursor: str | None
 
 
 class RoleIn(BaseModel):
@@ -99,17 +104,18 @@ def _member_out(ctx: TenantPrincipal, view) -> MemberOut:
 
 
 @router.get("", responses=ERRORS)
-async def my_institutions(request: Request, principal: AdminSession) -> MyInstitutionsOut:
-    items = await request.app.state.members.my_institutions(principal)
+async def my_institutions(request: Request, principal: AdminSession, limit: Limit = 50, cursor: Cursor = None) -> MyInstitutionsOut:
+    page = await request.app.state.members.my_institutions(principal, limit=limit, cursor=cursor)
     return MyInstitutionsOut(
-        items=[MyInstitutionOut(id=i.public_id, name=i.name, status=i.status, role=i.role) for i in items]  # type: ignore[arg-type]
+        items=[MyInstitutionOut(id=i.public_id, name=i.name, status=i.status, role=i.role) for i in page.items],  # type: ignore[arg-type]
+        next_cursor=page.next_cursor,
     )
 
 
 @router.get("/{institution_id}/members", responses=ERRORS)
-async def list_members(request: Request, ctx: Owner) -> MembersOut:
-    members = await request.app.state.members.list_members(ctx)
-    return MembersOut(items=[_member_out(ctx, m) for m in members])
+async def list_members(request: Request, ctx: Owner, limit: Limit = 50, cursor: Cursor = None) -> MembersOut:
+    page = await request.app.state.members.list_members(ctx, limit=limit, cursor=cursor)
+    return MembersOut(items=[_member_out(ctx, m) for m in page.items], next_cursor=page.next_cursor)
 
 
 @router.post("/{institution_id}/members/{member_id}/role", responses=ERRORS)
@@ -125,10 +131,11 @@ async def remove_member(request: Request, member_id: MemberId, body: RemoveIn, c
 
 
 @router.get("/{institution_id}/invites", responses=ERRORS)
-async def list_invites(request: Request, ctx: Owner) -> InvitesOut:
-    invites = await request.app.state.members.list_invites(ctx)
+async def list_invites(request: Request, ctx: Owner, limit: Limit = 50, cursor: Cursor = None) -> InvitesOut:
+    page = await request.app.state.members.list_invites(ctx, limit=limit, cursor=cursor)
     return InvitesOut(
-        items=[InviteOut(id=i.public_id, email=i.email, role=i.role, expires_at=i.expires_at) for i in invites]  # type: ignore[arg-type]
+        items=[InviteOut(id=i.public_id, email=i.email, role=i.role, expires_at=i.expires_at) for i in page.items],  # type: ignore[arg-type]
+        next_cursor=page.next_cursor,
     )
 
 
