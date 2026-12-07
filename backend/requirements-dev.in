@@ -1,4 +1,4 @@
-# Compile: uv pip compile requirements-dev.in -o requirements-dev.txt --python-version 3.12 --universal
+# Compile: uv pip compile requirements-dev.in -o requirements-dev.txt --python-version 3.12 --universal --generate-hashes
 -c requirements.txt
 pytest
 pytest-asyncio
