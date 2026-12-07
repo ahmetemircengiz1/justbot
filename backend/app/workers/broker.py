@@ -1,6 +1,8 @@
 """Task queue broker (taskiq + Redis; decision 2026-12-07-is-kuyrugu-taskiq).
 
-Run with: `taskiq worker app.workers.broker:broker app.workers.tasks`.
+Run with: `taskiq worker app.workers.entry:broker app.workers.tasks` (the entry
+module configures logging; importing this module has no logging side effect,
+so the API can enqueue tasks).
 Tasks are thin shells over `services/`; delivery is at-least-once, so every
 task must be idempotent. Job progress lives in the `jobs` table (ARC-011).
 """
@@ -17,10 +19,8 @@ from app.logging_setup import configure_logging
 
 logger = logging.getLogger(__name__)
 
+# Settings come from the process environment, the same as the API's (OPS-001).
 _settings = get_settings()
-# Configured at import so the process-manager process logs through redaction as well
-# (the worker runs with --no-configure-logging).
-configure_logging(_settings.log_level)
 # The listener blocks on BRPOP with no server-side timeout, so the read timeout must be
 # unlimited or every idle period ends in TimeoutError and a worker restart. Dead
 # connections are still detected by TCP keepalive and the periodic health check.

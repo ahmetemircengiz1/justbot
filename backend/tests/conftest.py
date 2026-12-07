@@ -120,7 +120,7 @@ def _db_admin_settings():
 
 def _no_database(reason: str) -> None:
     """CI must run the db tests; a developer without a local Postgres gets an explicit skip."""
-    message = f"{reason}; see README 'Yerel veritabani'"
+    message = f"{reason}; start the compose stack (README: 'Yerel yigin (Docker Compose)')"
     if os.environ.get("CI", "").lower() == "true":
         pytest.fail(message)
     pytest.skip(message)
@@ -278,6 +278,8 @@ def redis_settings(strong_secrets):
         justbot_env=Environment.TEST,
         redis_host=os.environ.get("REDIS_HOST") or _dotenv_value(env_file, "REDIS_HOST") or "127.0.0.1",
         redis_port=int(os.environ.get("REDIS_PORT") or _dotenv_value(env_file, "REDIS_PORT") or 6379),
+        # A separate logical DB so tests never touch the dev stack's queue and limits (DB 0).
+        redis_db=int(os.environ.get("REDIS_TEST_DB") or 15),
         **values,
     )
 

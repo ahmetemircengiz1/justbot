@@ -128,7 +128,7 @@ services:
   worker:
     <<: *hardening
     image: justbot-backend:dev
-    command: ["taskiq", "worker", "app.workers.broker:broker", "app.workers.tasks", "--workers", "1", "--no-configure-logging"]
+    command: ["taskiq", "worker", "app.workers.entry:broker", "app.workers.tasks", "--workers", "1", "--no-configure-logging"]
     environment: *app-env
     tmpfs: ["/tmp:size=64m"]
     mem_limit: 768m

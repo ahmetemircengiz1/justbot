@@ -109,7 +109,33 @@ class Settings(BaseSettings):
         scheme = "rediss" if self.redis_tls else "redis"
         password = self.redis_password.get_secret_value()
         auth = f":{quote(password, safe='')}@" if password else ""
-        return f"{scheme}://{auth}{self.redis_host}:{self.redis_port}/{self.redis_db}"
+        host = f"[{self.redis_host}]" if ":" in self.redis_host else self.redis_host
+        return f"{scheme}://{auth}{host}:{self.redis_port}/{self.redis_db}"
+
+    @field_validator("redis_password")
+    @classmethod
+    def _redis_password_charset(cls, value: SecretStr) -> SecretStr:
+        """The compose/CI Redis reads the password from a redis.conf line, where whitespace,
+        quotes and backslashes are syntax; refuse them instead of silently mismatching."""
+        raw = value.get_secret_value()
+        if any(c.isspace() or c in "\"'" or not c.isprintable() for c in raw):
+            raise ValueError("REDIS_PASSWORD must not contain whitespace, quotes, backslashes or control characters")
+        return value
+
+    @field_validator("redis_host")
+    @classmethod
+    def _redis_host_shape(cls, value: str) -> str:
+        import ipaddress
+        import re as _re
+
+        try:
+            ipaddress.ip_address(value)
+            return value
+        except ValueError:
+            pass
+        if not _re.fullmatch(r"[A-Za-z0-9]([A-Za-z0-9.-]{0,251}[A-Za-z0-9])?", value):
+            raise ValueError("REDIS_HOST must be a hostname or an IP address")
+        return value
 
     # Providers (ARC-001). `fake` is for local/test only; staging/prod must use real adapters.
     provider_mode: Literal["fake", "real"] = "fake"

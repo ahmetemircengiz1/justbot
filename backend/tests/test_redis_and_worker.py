@@ -31,7 +31,9 @@ async def test_redis_eviction_is_disabled(redis_client) -> None:
 
 
 def test_redis_url_quotes_password() -> None:
-    s = Settings(justbot_env=Environment.TEST, redis_password="p@ss/word:%", redis_host="redis")
+    s = Settings(
+        justbot_env=Environment.TEST, redis_password="p@ss/word:%", redis_host="redis", redis_port=6379, redis_db=0, redis_tls=False
+    )
     url = s.redis_url()
     assert url == "redis://:p%40ss%2Fword%3A%25@redis:6379/0"
 
