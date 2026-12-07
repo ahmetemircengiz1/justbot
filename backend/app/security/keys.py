@@ -23,6 +23,8 @@ HASH_LEN = 32
 ACCESS_TOKEN_PURPOSE = "justbot/panel-access-token/v1"
 IP_HASH_PURPOSE = "justbot/ip-hash/v1"
 LOGIN_THROTTLE_PURPOSE = "justbot/login-throttle/v1"
+TOTP_SECRET_PURPOSE = "justbot/totp-secret/v1"
+RECOVERY_CODE_PURPOSE = "justbot/recovery-code/v1"
 
 
 class MissingSecretError(ValueError):
@@ -44,19 +46,23 @@ def hkdf_sha256(ikm: bytes, *, info: bytes, salt: bytes = b"", length: int = HAS
     return output[:length]
 
 
-def resolve_session_secret(settings: Settings) -> str:
-    """SESSION_SECRET, or in local/test only a per-call ephemeral one when it is unset.
+def resolve_secret(settings: Settings, field: str) -> str:
+    """The named master secret, or in local/test only a per-call ephemeral one when unset.
 
     Outside local/test an empty secret never gets here: Settings refuses weak secrets.
     Call once per process and share the result, so all derived keys agree.
     """
     from app.config import Environment
 
-    secret = settings.session_secret.get_secret_value()
+    secret = getattr(settings, field).get_secret_value()
     if not secret and settings.justbot_env in (Environment.LOCAL, Environment.TEST):
-        logger.warning("session_secret_missing using_ephemeral_key=true")
+        logger.warning("master_secret_missing field=%s using_ephemeral_key=true", field)
         return secrets.token_urlsafe(48)
     return secret
+
+
+def resolve_session_secret(settings: Settings) -> str:
+    return resolve_secret(settings, "session_secret")
 
 
 def derive_key(master_secret: str, purpose: str) -> bytes:

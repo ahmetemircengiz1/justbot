@@ -67,6 +67,15 @@ return {1, 0}
 """
 
 
+# Forget attempts and the lock but keep the level; never creates a key (so never one without TTL).
+_CLEAR_KEEP_LEVEL = """
+if redis.call('EXISTS', KEYS[1]) == 1 then
+  redis.call('HSET', KEYS[1], 'attempts', 0, 'until', 0)
+end
+return 1
+"""
+
+
 @dataclass(frozen=True)
 class Reservation:
     allowed: bool
@@ -101,6 +110,7 @@ class AccountLockout:
         # Keep state at least as long as any decision can still depend on it.
         self._cleanup = max(self._attempt_window, self._level_ttl) + max(self._schedule)
         self._reserve = redis.register_script(_RESERVE)
+        self._clear_keep_level = redis.register_script(_CLEAR_KEEP_LEVEL)
 
     def _now_ms(self) -> int:
         return int(self._clock().timestamp() * 1000)
@@ -117,6 +127,11 @@ class AccountLockout:
         until = int(raw) if raw else 0
         return max(0, until - self._now_ms())
 
-    async def clear(self, subject: str) -> None:
-        """After a successful check: attempts, level and any lock are forgotten."""
-        await call_redis("lockout_clear", self._redis.delete(self._prefix + subject))
+    async def clear(self, subject: str, *, keep_level: bool = False) -> None:
+        """After a successful check: attempts and any lock are forgotten; the escalation
+        level too unless `keep_level` (it then decays on its own after `level_ttl`)."""
+        key = self._prefix + subject
+        if keep_level:
+            await call_redis("lockout_clear", self._clear_keep_level(keys=[key]))
+        else:
+            await call_redis("lockout_clear", self._redis.delete(key))

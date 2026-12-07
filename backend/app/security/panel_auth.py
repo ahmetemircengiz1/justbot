@@ -1,6 +1,10 @@
 """Panel authentication dependencies, cookies and CSRF (SEC-046, SEC-047).
 
 - `AdminSession`: a live session whose MFA step is done; the default for panel routes.
+- `RecentMfaSession`: an `AdminSession` whose last TOTP check is under 10 minutes
+  old; required by every sensitive action (SEC-045): `sk_` key creation, role
+  change, member removal, domain add, bot deletion, data export, support access
+  grant, publish-gate override.
 - `PendingMfaSession`: a live session that may not have passed MFA yet; only for
   routes a half-signed-in user needs (logging out; TOTP enrolment in #16).
   Forgetting the MFA check therefore fails closed.
@@ -66,6 +70,17 @@ async def admin_session(principal: Annotated[SessionPrincipal, Depends(pending_m
 
 
 @auth_dependency
+async def recent_mfa_session(
+    request: Request, principal: Annotated[SessionPrincipal, Depends(admin_session)]
+) -> SessionPrincipal:
+    from app.services.auth.mfa import mfa_is_recent
+
+    if not mfa_is_recent(principal, request.app.state.clock()):
+        raise ProblemError(403, "step_up_required")
+    return principal
+
+
+@auth_dependency
 async def refresh_credential(request: Request) -> str:
     token = request.cookies.get(REFRESH_COOKIE)
     if not token:
@@ -90,6 +105,7 @@ async def logout_credentials(request: Request) -> SessionCookies:
 
 AdminSession = Annotated[SessionPrincipal, Depends(admin_session)]
 PendingMfaSession = Annotated[SessionPrincipal, Depends(pending_mfa_session)]
+RecentMfaSession = Annotated[SessionPrincipal, Depends(recent_mfa_session)]
 RefreshCredential = Annotated[str, Depends(refresh_credential)]
 LogoutCredentials = Annotated[SessionCookies, Depends(logout_credentials)]
 
