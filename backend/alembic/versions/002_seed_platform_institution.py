@@ -13,7 +13,7 @@ down_revision = "001"
 branch_labels = None
 depends_on = None
 
-# Must equal app.ids.PLATFORM_INSTITUTION_ID (locked by tests/test_db_schema.py).
+# Must equal app.ids.PLATFORM_INSTITUTION_ID (locked by tests/test_db_migrations.py).
 UPGRADE = r"""
 SELECT set_config('app.institution_id', '00000000-0000-7000-8000-000000000001', true);
 INSERT INTO institutions (id, public_id, name, slug, status, plan)

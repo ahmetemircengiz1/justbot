@@ -69,9 +69,21 @@ def _db_admin_settings():
 
     env_file = REPO_ENV_FILE if REPO_ENV_FILE.exists() else None
     settings = DatabaseAdminSettings(_env_file=env_file, justbot_env="test")
-    if not settings.postgres_superuser_password.get_secret_value():
-        pytest.fail("db tests need POSTGRES_SUPERUSER_PASSWORD and role passwords (env or repo .env)")
+    try:
+        settings.require(
+            "postgres_superuser_password", "postgres_owner_password", "postgres_app_password", "postgres_maint_password"
+        )
+    except ValueError as exc:
+        _no_database(f"database credentials missing ({exc})")
     return settings
+
+
+def _no_database(reason: str) -> None:
+    """CI must run the db tests; a developer without a local Postgres gets an explicit skip."""
+    message = f"{reason}; see README 'Yerel veritabani'"
+    if os.environ.get("CI", "").lower() == "true":
+        pytest.fail(message)
+    pytest.skip(message)
 
 
 def _run(coro):
@@ -90,7 +102,7 @@ def pg():
     from alembic.config import Config
 
     from app.config import postgres_url
-    from app.db_roles import RolePasswords, ensure_database, ensure_roles, ensure_schema_privileges
+    from app.db_roles import APP_ROLE, MAINT_ROLE, OWNER_ROLE, RolePasswords, ensure_database, ensure_roles, ensure_schema_privileges
 
     admin = _db_admin_settings()
     name = f"justbot_test_{secrets.token_hex(4)}"
@@ -131,18 +143,21 @@ def pg():
 
     def alembic_config(database: str = name) -> Config:
         cfg = Config(str(Path(__file__).resolve().parents[1] / "alembic.ini"))
-        cfg.attributes["url"] = url(admin.postgres_owner_user, passwords.owner, database)
+        cfg.attributes["url"] = url(OWNER_ROLE, passwords.owner, database)
         return cfg
 
-    _run(setup())
+    try:
+        _run(setup())
+    except (OSError, asyncpg.PostgresError) as exc:
+        _no_database(f"cannot reach Postgres at {admin.postgres_host}:{admin.postgres_port} ({type(exc).__name__})")
     command.upgrade(alembic_config(), "head")
     try:
         yield types.SimpleNamespace(
             name=name,
             superuser=su,
-            app_url=url("justbot_app", passwords.app),
-            maint_url=url(admin.postgres_maint_user, passwords.maint),
-            owner_url=url(admin.postgres_owner_user, passwords.owner),
+            app_url=url(APP_ROLE, passwords.app),
+            maint_url=url(MAINT_ROLE, passwords.maint),
+            owner_url=url(OWNER_ROLE, passwords.owner),
             url=url,
             alembic_config=alembic_config,
             passwords=passwords,

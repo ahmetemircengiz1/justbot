@@ -64,3 +64,20 @@ def test_unknown_log_level_is_a_settings_error() -> None:
 def test_secret_problem_examples() -> None:
     assert secret_problem("0123456789abcdef" * 4) is None
     assert secret_problem("change-me") is not None
+
+
+def test_admin_settings_require_only_named_passwords() -> None:
+    from app.config import DatabaseAdminSettings
+
+    strong = make_strong_secrets()["session_secret"]
+    owner_only = DatabaseAdminSettings(justbot_env=Environment.PROD, postgres_owner_password=strong)
+    assert owner_only.require("postgres_owner_password") is owner_only
+    with pytest.raises(WeakSecretError, match="POSTGRES_APP_PASSWORD"):
+        owner_only.require("postgres_owner_password", "postgres_app_password")
+
+
+def test_admin_settings_local_still_needs_presence() -> None:
+    from app.config import DatabaseAdminSettings
+
+    with pytest.raises(WeakSecretError, match="missing"):
+        DatabaseAdminSettings(justbot_env=Environment.LOCAL).require("postgres_maint_password")

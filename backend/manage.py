@@ -58,6 +58,9 @@ def main(argv: list[str]) -> int:
     configure_logging()
     if args.command == "db-bootstrap":
         settings = DatabaseAdminSettings(_env_file=args.env_file) if args.env_file else DatabaseAdminSettings()
+        settings.require(
+            "postgres_superuser_password", "postgres_owner_password", "postgres_app_password", "postgres_maint_password"
+        )
         asyncio.run(db_bootstrap(settings))
     return 0
 

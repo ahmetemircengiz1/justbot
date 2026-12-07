@@ -26,7 +26,7 @@ def _url():
         return url
     env_file = context.get_x_argument(as_dictionary=True).get("env_file")
     settings = DatabaseAdminSettings(_env_file=env_file) if env_file else DatabaseAdminSettings()
-    return settings.owner_url()
+    return settings.require("postgres_owner_password").owner_url()
 
 
 def _run(connection: Connection) -> None:

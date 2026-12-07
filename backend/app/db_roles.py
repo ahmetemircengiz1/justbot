@@ -62,8 +62,8 @@ async def _quoted(conn: asyncpg.Connection, template: str, *args: str) -> str:
 
 
 async def ensure_roles(conn: asyncpg.Connection, passwords: RolePasswords) -> None:
-    for role in ROLES:
-        verifier = scram_sha256_verifier(passwords.for_role(role))
+    verifiers = {role: scram_sha256_verifier(passwords.for_role(role)) for role in ROLES}  # validate all first
+    for role, verifier in verifiers.items():
         exists = await conn.fetchval("SELECT 1 FROM pg_roles WHERE rolname = $1", role)
         verb = "ALTER" if exists else "CREATE"
         await conn.execute(await _quoted(conn, f"{verb} ROLE %I WITH {ROLE_ATTRIBUTES} PASSWORD %L", role, verifier))
@@ -76,7 +76,9 @@ async def ensure_database(conn: asyncpg.Connection, database: str) -> None:
     await conn.execute(await _quoted(conn, "ALTER DATABASE %I OWNER TO %I", database, OWNER_ROLE))
     await conn.execute(await _quoted(conn, "REVOKE ALL ON DATABASE %I FROM PUBLIC", database))
     for role in ROLES:
-        await conn.execute(await _quoted(conn, "GRANT CONNECT, TEMPORARY ON DATABASE %I TO %I", database, role))
+        # CONNECT only: no TEMPORARY, so no role can shadow tables with pg_temp objects.
+        await conn.execute(await _quoted(conn, "REVOKE TEMPORARY ON DATABASE %I FROM %I", database, role))
+        await conn.execute(await _quoted(conn, "GRANT CONNECT ON DATABASE %I TO %I", database, role))
 
 
 async def ensure_schema_privileges(conn: asyncpg.Connection) -> None:

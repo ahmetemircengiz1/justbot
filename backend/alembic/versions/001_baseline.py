@@ -23,6 +23,7 @@ CREATE EXTENSION IF NOT EXISTS citext;
 -- NULL when no tenant is set (or after SET LOCAL ended): every tenant policy then matches nothing.
 CREATE OR REPLACE FUNCTION app_current_institution() RETURNS uuid
 LANGUAGE sql STABLE PARALLEL SAFE
+SET search_path = pg_catalog, public, pg_temp
 AS $$ SELECT nullif(current_setting('app.institution_id', true), '')::uuid $$;
 
 CREATE TABLE IF NOT EXISTS institutions (
@@ -83,6 +84,7 @@ CREATE OR REPLACE FUNCTION audit_row_hash(
     p_action text, p_target text, p_metadata jsonb, p_ip_hash text, p_created_at timestamptz
 ) RETURNS bytea
 LANGUAGE sql IMMUTABLE PARALLEL SAFE
+SET search_path = pg_catalog, public, pg_temp
 AS $$
     SELECT sha256(convert_to(jsonb_build_array(
         encode(p_prev, 'hex'), p_id::text, p_institution::text, p_index, p_actor_type, p_actor_id,
@@ -95,6 +97,7 @@ $$;
 -- institution with an advisory lock; caller-supplied chain fields are ignored.
 CREATE OR REPLACE FUNCTION audit_log_chain() RETURNS trigger
 LANGUAGE plpgsql
+SET search_path = pg_catalog, public, pg_temp
 AS $$
 DECLARE
     last_hash bytea;
@@ -102,12 +105,12 @@ DECLARE
 BEGIN
     PERFORM pg_advisory_xact_lock(hashtextextended('audit_log:' || NEW.institution_id::text, 0));
     SELECT row_hash, chain_index INTO last_hash, last_index
-      FROM audit_log WHERE institution_id = NEW.institution_id
+      FROM public.audit_log WHERE institution_id = NEW.institution_id
       ORDER BY chain_index DESC LIMIT 1;
     NEW.prev_hash := coalesce(last_hash, '\x0000000000000000000000000000000000000000000000000000000000000000'::bytea);
     NEW.chain_index := coalesce(last_index, 0) + 1;
     NEW.created_at := now();
-    NEW.row_hash := audit_row_hash(NEW.prev_hash, NEW.id, NEW.institution_id, NEW.chain_index, NEW.actor_type,
+    NEW.row_hash := public.audit_row_hash(NEW.prev_hash, NEW.id, NEW.institution_id, NEW.chain_index, NEW.actor_type,
         NEW.actor_id, NEW.action, NEW.target, NEW.metadata, NEW.ip_hash, NEW.created_at);
     RETURN NEW;
 END

@@ -148,3 +148,52 @@ async def test_maint_cannot_change_audit_log(maint_db: Database) -> None:
     with pytest.raises(ProgrammingError, match="permission denied"):
         async with unscoped_session(maint_db) as s:
             await s.execute(text("DELETE FROM audit_log"))
+
+
+async def test_app_role_cannot_shadow_tables_with_temp_objects(app_db: Database) -> None:
+    with pytest.raises(ProgrammingError, match="permission denied"):
+        async with unscoped_session(app_db) as s:
+            await s.execute(text("CREATE TEMP TABLE audit_log (institution_id uuid, chain_index bigint, row_hash bytea)"))
+
+
+async def test_security_relevant_functions_pin_search_path(app_db: Database) -> None:
+    async with unscoped_session(app_db) as s:
+        rows = (
+            await s.execute(
+                text(
+                    "SELECT proname, proconfig FROM pg_proc WHERE proname IN "
+                    "('app_current_institution', 'audit_row_hash', 'audit_log_chain')"
+                )
+            )
+        ).all()
+    assert len(rows) == 3
+    for name, config in rows:
+        assert config == ["search_path=pg_catalog, public, pg_temp"], name
+
+
+async def test_empty_or_foreign_chain_is_not_reported_intact(app_db: Database) -> None:
+    from app.services.audit.chain import TenantMismatch
+
+    a = await make_institution(app_db, "a")
+    b = await make_institution(app_db, "b")
+    async with tenant_session(app_db, a) as s:
+        report = await verify_chain(s, a)
+        assert report.rows == 0 and not report.intact and report.head is None
+        with pytest.raises(TenantMismatch):
+            await verify_chain(s, b)
+
+
+async def test_truncation_detected_with_exported_head(app_db: Database, superuser_conn: asyncpg.Connection) -> None:
+    a = await make_institution(app_db)
+    async with tenant_session(app_db, a) as s:
+        for n in range(4):
+            await record(s, institution_id=a, actor_type="system", action=f"event_{n}")
+    async with tenant_session(app_db, a) as s:
+        anchor = (await verify_chain(s, a)).head
+    assert anchor is not None and anchor.chain_index == 4
+    await superuser_conn.execute("DELETE FROM audit_log WHERE institution_id = $1 AND chain_index > 2", a)
+    async with tenant_session(app_db, a) as s:
+        without_anchor = await verify_chain(s, a)
+        with_anchor = await verify_chain(s, a, expected_head=anchor)
+    assert without_anchor.broken == () and without_anchor.intact  # a bare chain cannot see a cut tail
+    assert with_anchor.truncated and not with_anchor.intact

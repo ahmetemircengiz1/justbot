@@ -48,3 +48,22 @@ def test_verifier_only_raises_value_error(password: str) -> None:
         assert scram_sha256_verifier(password, iterations=1).startswith("SCRAM-SHA-256$1:")
     except ValueError:
         pass
+
+
+async def test_ensure_roles_validates_every_password_before_changing_anything() -> None:
+    from app.db_roles import RolePasswords, ensure_roles
+
+    class Recorder:
+        def __init__(self) -> None:
+            self.calls = 0
+
+        async def fetchval(self, *args):
+            self.calls += 1
+
+        async def execute(self, *args):
+            self.calls += 1
+
+    conn = Recorder()
+    with pytest.raises(ValueError):
+        await ensure_roles(conn, RolePasswords(owner="a" * 40, app="b" * 40, maint=""))  # type: ignore[arg-type]
+    assert conn.calls == 0

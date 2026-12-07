@@ -2,6 +2,10 @@
 
 Rows are linked by the database trigger; this module only appends and
 verifies. `metadata` must not contain personal data or user text.
+
+A chain alone cannot reveal rows cut from its end. `ChainReport.head` is the
+anchor to export periodically (outside the database); passing the last
+exported anchor as `expected_head` detects truncation back past it.
 """
 
 from __future__ import annotations
@@ -19,6 +23,7 @@ from app.models import AuditLog
 _VERIFY_SQL = text(
     r"""
     SELECT chain_index,
+           row_hash,
            row_hash = audit_row_hash(prev_hash, id, institution_id, chain_index, actor_type, actor_id,
                                      action, target, metadata, ip_hash, created_at) AS self_ok,
            prev_hash = coalesce(lag(row_hash) OVER w,
@@ -32,14 +37,30 @@ _VERIFY_SQL = text(
 )
 
 
+_CURRENT_TENANT_SQL = text("SELECT app_current_institution()")
+
+
+class TenantMismatch(ValueError):
+    """verify_chain was asked about an institution other than the session's tenant."""
+
+
+@dataclass(frozen=True)
+class ChainHead:
+    chain_index: int
+    row_hash: bytes
+
+
 @dataclass(frozen=True)
 class ChainReport:
     rows: int
     broken: tuple[int, ...]
+    head: ChainHead | None
+    truncated: bool
 
     @property
     def intact(self) -> bool:
-        return not self.broken
+        """True only for a non-empty chain with no broken rows that still reaches the expected head."""
+        return self.rows > 0 and not self.broken and not self.truncated
 
 
 async def record(
@@ -68,13 +89,20 @@ async def record(
     return row.id
 
 
-async def verify_chain(session: AsyncSession, institution_id: uuid.UUID) -> ChainReport:
-    """Report chain positions whose digest, link to the previous row, or numbering is wrong."""
+async def verify_chain(
+    session: AsyncSession, institution_id: uuid.UUID, expected_head: ChainHead | None = None
+) -> ChainReport:
+    """Report positions whose digest, link or numbering is wrong, and whether the chain was cut short."""
+    current = (await session.execute(_CURRENT_TENANT_SQL)).scalar_one_or_none()
+    if current is not None and current != institution_id:
+        raise TenantMismatch("session tenant differs from the institution being verified")
     result = await session.execute(_VERIFY_SQL, {"institution_id": institution_id})
     broken: list[int] = []
-    count = 0
-    for chain_index, self_ok, link_ok, index_ok in result:
-        count += 1
+    hashes: dict[int, bytes] = {}
+    for chain_index, row_hash, self_ok, link_ok, index_ok in result:
+        hashes[chain_index] = bytes(row_hash)
         if not (self_ok and link_ok and index_ok):
             broken.append(chain_index)
-    return ChainReport(rows=count, broken=tuple(broken))
+    head = ChainHead(max(hashes), hashes[max(hashes)]) if hashes else None
+    truncated = expected_head is not None and hashes.get(expected_head.chain_index) != expected_head.row_hash
+    return ChainReport(rows=len(hashes), broken=tuple(broken), head=head, truncated=truncated)

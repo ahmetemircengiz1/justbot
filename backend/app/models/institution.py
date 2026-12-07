@@ -17,7 +17,7 @@ INSTITUTION_STATUSES = ("pending", "active", "suspended")
 class Institution(Base):
     __tablename__ = "institutions"
     __table_args__ = (
-        CheckConstraint("status IN ('pending', 'active', 'suspended')", name="status"),
+        CheckConstraint("status IN (" + ", ".join(f"'{s}'" for s in INSTITUTION_STATUSES) + ")", name="status"),
         CheckConstraint("slug ~ '^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$'", name="slug_shape"),
         CheckConstraint("monthly_token_budget >= 0", name="budget_non_negative"),
     )

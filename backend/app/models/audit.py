@@ -11,7 +11,7 @@ import uuid
 from datetime import datetime
 from typing import Any
 
-from sqlalchemy import BigInteger, CheckConstraint, DateTime, ForeignKey, LargeBinary, String, Text, UniqueConstraint, func, text
+from sqlalchemy import BigInteger, CheckConstraint, DateTime, ForeignKey, LargeBinary, String, UniqueConstraint, func, text
 from sqlalchemy.dialects.postgresql import JSONB, UUID
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -24,7 +24,7 @@ EMPTY_BYTEA = r"'\x'::bytea"
 class AuditLog(Base):
     __tablename__ = "audit_log"
     __table_args__ = (
-        CheckConstraint("actor_type IN ('user', 'staff', 'system', 'api_key')", name="actor_type"),
+        CheckConstraint("actor_type IN (" + ", ".join(f"'{a}'" for a in ACTOR_TYPES) + ")", name="actor_type"),
         UniqueConstraint("institution_id", "chain_index"),
     )
 
