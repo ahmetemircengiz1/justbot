@@ -9,7 +9,7 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Annotated, Literal
 
-from fastapi import APIRouter, Depends, Path, Request
+from fastapi import APIRouter, Depends, Path, Query, Request
 from pydantic import BaseModel
 
 from app.security.panel_auth import client_ip, require_csrf
@@ -25,6 +25,8 @@ router = APIRouter(
 PROBLEM = {"description": "Problem details (RFC 9457)"}
 ERRORS: dict[int | str, dict[str, str]] = {403: PROBLEM, 404: PROBLEM, 503: PROBLEM}
 InstitutionId = Annotated[str, Path(min_length=1, max_length=40)]
+Limit = Annotated[int, Query(ge=1, le=100)]
+Cursor = Annotated[str | None, Query(max_length=128)]
 
 
 class MyGrantOut(BaseModel):
@@ -48,6 +50,7 @@ class SupportMemberOut(BaseModel):
 
 class SupportMembersOut(BaseModel):
     items: list[SupportMemberOut]
+    next_cursor: str | None
 
 
 @router.get("/grants", responses=ERRORS)
@@ -62,9 +65,14 @@ async def my_support_grants(request: Request, staff: PlatformStaff) -> MyGrantsO
 
 
 @router.get("/institutions/{institution_id}/members", responses=ERRORS)
-async def support_institution_members(request: Request, institution_id: InstitutionId, staff: PlatformStaff) -> SupportMembersOut:
+async def support_institution_members(
+    request: Request, institution_id: InstitutionId, staff: PlatformStaff, limit: Limit = 50, cursor: Cursor = None
+) -> SupportMembersOut:
     ip_hash = request.app.state.sessions.ip_key(client_ip(request))
-    members = await support_members(request.app.state.support, staff.actor, institution_id, ip_hash=ip_hash)
+    page = await support_members(
+        request.app.state.support, staff.actor, institution_id, limit=limit, cursor=cursor, ip_hash=ip_hash
+    )
     return SupportMembersOut(
-        items=[SupportMemberOut(id=m.public_id, email=m.email, role=m.role, joined_at=m.joined_at) for m in members]  # type: ignore[arg-type]
+        items=[SupportMemberOut(id=m.public_id, email=m.email, role=m.role, joined_at=m.joined_at) for m in page.items],  # type: ignore[arg-type]
+        next_cursor=page.next_cursor,
     )

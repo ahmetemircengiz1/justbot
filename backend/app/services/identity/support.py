@@ -35,7 +35,7 @@ from app.security.cursor import CursorCodec, Position
 from app.services.audit.chain import record as audit_record
 from app.services.identity.domains import normalize_email
 from app.services.identity.invites import Actor
-from app.services.identity.members import MAX_PAGE, Page, TenantPrincipal
+from app.services.identity.members import MAX_PAGE, Page, TenantPrincipal, _paged
 from app.services.limits.base import call_redis
 
 logger = logging.getLogger(__name__)
@@ -43,6 +43,9 @@ logger = logging.getLogger(__name__)
 MAX_GRANT = timedelta(hours=72)
 NOTICE_INTERVAL = timedelta(hours=1)
 NOTICE_KEY_PREFIX = "notify:support:"
+NOTICE_PENDING = "pending"
+NOTICE_SENT = "sent"
+NOTICE_PENDING_MS = 60_000  # a crashed sender frees the marker after a minute
 _STAFF_LOOKUP = text("SELECT support_staff_lookup(:email)")
 _STAFF_EMAIL = text("SELECT support_staff_email(:staff)")
 
@@ -105,7 +108,7 @@ class SupportService:
         expires_at = now + timedelta(hours=hours)
         grant_public_id = public_id("sag")
         async with tenant_session(self._db, ctx.institution_id, user_id=ctx.user_id) as s:
-            await self._lock_as_owner(s, ctx)
+            await self._lock_as_owner(s, ctx, need_active=True)
             staff_id = (await s.execute(_STAFF_LOOKUP, {"email": address})).scalar_one_or_none()
             if staff_id is None or staff_id == ctx.user_id:
                 raise ProblemError(400, "invalid_request")
@@ -142,7 +145,7 @@ class SupportService:
             raise ProblemError(404, "not_found")
         now = self._clock()
         async with tenant_session(self._db, ctx.institution_id, user_id=ctx.user_id) as s:
-            await self._lock_as_owner(s, ctx)
+            await self._lock_as_owner(s, ctx, need_active=False)
             revoked = (
                 await s.execute(
                     update(SupportAccessGrant)
@@ -193,7 +196,7 @@ class SupportService:
         )
         async with tenant_session(self._db, ctx.institution_id, user_id=ctx.user_id) as s:
             rows = list((await s.execute(query)).scalars())
-            emails = {r.staff_user_id: await self._staff_email(s, r.staff_user_id) for r in rows}
+            emails = {staff: await self._staff_email(s, staff) for staff in {r.staff_user_id for r in rows[:limit]}}
         items = rows[:limit]
         next_cursor = None
         if len(rows) > limit:
@@ -251,13 +254,19 @@ class SupportService:
         grant = await self._valid_grant(staff, institution_id, scope)
         if grant is None:
             raise ProblemError(404, "not_found")
+        # Outside any transaction: no connection is held while mail is sent.
         await self._notify_access_if_due(grant, institution_id, staff)
         async with tenant_session(self._db, institution_id, user_id=staff.user_id) as s:
             # Lock order as on the owner side (institution row, then grant): a revocation either
-            # committed first and is seen here, or waits until this read is over.
-            await s.execute(select(Institution.id).where(Institution.id == institution_id).with_for_update(read=True))
-            locked = await self._grant_row(s, staff, institution_id, scope, lock=True)
-            if locked is None:
+            # committed first and is seen here, or waits until this read is over. The grant is
+            # the one the owners were told about, re-checked by id.
+            status = (
+                await s.execute(
+                    select(Institution.status).where(Institution.id == institution_id).with_for_update(read=True)
+                )
+            ).scalar_one_or_none()
+            locked = await self._grant_row(s, staff, institution_id, scope, lock=True, grant_id=grant.id)
+            if locked is None or status != "active":
                 raise ProblemError(404, "not_found")
             await audit_record(
                 s,
@@ -269,6 +278,8 @@ class SupportService:
                 metadata={"scope": locked.scope, "resource": resource},
                 ip_hash=ip_hash,
             )
+            # From here on the session reads only, whatever a handler does with it.
+            await s.execute(text("SET TRANSACTION READ ONLY"))
             yield SupportContext(s, institution_id, locked.public_id, locked.scope)
 
     # --- helpers ------------------------------------------------------------------------------------
@@ -284,7 +295,9 @@ class SupportService:
             raise ProblemError(404, "not_found")
         return found
 
-    async def _grant_row(self, s: AsyncSession, staff: Actor, institution_id: uuid.UUID, scope: str, *, lock: bool):
+    async def _grant_row(
+        self, s: AsyncSession, staff: Actor, institution_id: uuid.UUID, scope: str, *, lock: bool, grant_id: uuid.UUID | None = None
+    ):
         now = self._clock()
         scopes = ("content",) if scope == "content" else ("metadata", "content")
         query = (
@@ -299,6 +312,8 @@ class SupportService:
             .order_by(SupportAccessGrant.expires_at.desc())
             .limit(1)
         )
+        if grant_id is not None:
+            query = query.where(SupportAccessGrant.id == grant_id)
         if lock:
             query = query.with_for_update(read=True)
         return (await s.execute(query)).scalar_one_or_none()
@@ -307,11 +322,12 @@ class SupportService:
         async with tenant_session(self._db, institution_id, user_id=staff.user_id) as s:
             return await self._grant_row(s, staff, institution_id, scope, lock=False)
 
-    async def _lock_as_owner(self, s: AsyncSession, ctx: TenantPrincipal) -> None:
+    async def _lock_as_owner(self, s: AsyncSession, ctx: TenantPrincipal, *, need_active: bool) -> None:
+        """Revoking narrows access and works in any institution status; granting needs an active one."""
         status = (
             await s.execute(select(Institution.status).where(Institution.id == ctx.institution_id).with_for_update())
         ).scalar_one_or_none()
-        if status != "active":
+        if status is None or (need_active and status != "active"):
             raise ProblemError(403, "forbidden")
         own = (
             await s.execute(
@@ -354,20 +370,26 @@ class SupportService:
                 )
             except ProviderError as exc:
                 logger.error("support_notice_failed event=%s kind=%s", event, exc.kind.value)
+            except Exception as exc:  # best effort: the action is committed and audited
+                logger.error("support_notice_failed event=%s error=%s", event, type(exc).__name__)
 
     async def _notify_access_if_due(self, grant, institution_id: uuid.UUID, staff: Actor) -> None:
-        """At most once an hour per grant; a due notice that cannot be sent refuses the access."""
+        """At most one access notice an hour per grant, and no access before it went out.
+
+        The marker is `pending` while one request sends the notice and `sent` only after every
+        owner mail succeeded; a concurrent request meanwhile is refused (503), never let through
+        on a notice that may still fail. A send that does not finish, for any reason, clears the
+        marker so the next access tries again."""
         key = NOTICE_KEY_PREFIX + grant.public_id
-        due = await call_redis(
-            "support_notice", self._redis.set(key, "1", nx=True, px=int(NOTICE_INTERVAL.total_seconds() * 1000))
-        )
-        if not due:
-            return
-        if self._mailer is None:
-            await call_redis("support_notice", self._redis.delete(key))
-            logger.error("support_access_refused reason=no_mailer grant=%s", grant.public_id)
+        claimed = await call_redis("support_notice", self._redis.set(key, NOTICE_PENDING, nx=True, px=NOTICE_PENDING_MS))
+        if not claimed:
+            state = await call_redis("support_notice", self._redis.get(key))
+            if state in (NOTICE_SENT, NOTICE_SENT.encode()):
+                return
             raise ProblemError(503, "service_degraded")
         try:
+            if self._mailer is None:
+                raise RuntimeError("no mailer configured")
             async with tenant_session(self._db, institution_id, user_id=staff.user_id) as s:
                 owners, name = await self._owners(s, institution_id)
                 staff_email = (await s.execute(select(User.email).where(User.id == staff.user_id))).scalar_one_or_none()
@@ -382,9 +404,17 @@ class SupportService:
                         at=self._clock(),
                     )
                 )
-        except ProviderError:
-            await call_redis("support_notice", self._redis.delete(key))
-            logger.error("support_access_refused reason=notice_failed grant=%s", grant.public_id)
+            await call_redis(
+                "support_notice", self._redis.set(key, NOTICE_SENT, px=int(NOTICE_INTERVAL.total_seconds() * 1000))
+            )
+        except BaseException as exc:
+            try:
+                await call_redis("support_notice", self._redis.delete(key))
+            except Exception:
+                logger.error("support_notice_marker_stuck grant=%s", grant.public_id)
+            if not isinstance(exc, Exception):
+                raise
+            logger.error("support_access_refused reason=notice_failed grant=%s error=%s", grant.public_id, type(exc).__name__)
             raise ProblemError(503, "service_degraded") from None
 
 
@@ -396,16 +426,25 @@ class SupportMemberView:
     joined_at: datetime
 
 
-async def support_members(service: SupportService, staff: Actor, institution_public_id: str, *, ip_hash: str | None) -> list[SupportMemberView]:
-    """The members of an institution, for staff holding a metadata (or content) grant."""
+async def support_members(
+    service: SupportService, staff: Actor, institution_public_id: str, *, limit: int, cursor: str | None, ip_hash: str | None
+) -> Page[SupportMemberView]:
+    """The members of an institution, for staff holding a metadata (or content) grant; paged (API-006)."""
+    name = f"support-members/{institution_public_id}"
+    after = None
+    if cursor is not None:
+        after = service._cursors.decode(name, cursor)
+        if after is None:
+            raise ProblemError(400, "invalid_request")
     async with service.open_support_session(staff, institution_public_id, "metadata", "members", ip_hash=ip_hash) as ctx:
-        rows = (
-            await ctx.session.execute(
-                select(User.public_id, User.email, Membership.role, Membership.created_at)
-                .join(User, User.id == Membership.user_id)
-                .where(Membership.institution_id == ctx.institution_id)
-                .order_by(Membership.created_at, Membership.id)
-                .limit(MAX_PAGE * 10)
-            )
-        ).all()
-    return [SupportMemberView(r.public_id, r.email, r.role, r.created_at) for r in rows]
+        query = (
+            select(Membership.id, Membership.created_at, User.public_id, User.email, Membership.role)
+            .join(User, User.id == Membership.user_id)
+            .where(Membership.institution_id == ctx.institution_id)
+        )
+        rows = (await ctx.session.execute(_paged(query, Membership.created_at, Membership.id, after, limit))).all()
+    items = rows[:limit]
+    next_cursor = None
+    if len(rows) > limit:
+        next_cursor = service._cursors.encode(name, Position(items[-1].created_at, items[-1].id))
+    return Page([SupportMemberView(r.public_id, r.email, r.role, r.created_at) for r in items], next_cursor)

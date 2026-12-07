@@ -15,7 +15,8 @@ from hypothesis import strategies as st
 from app.errors import ProblemError
 from app.security.cursor import CursorCodec
 from app.services.identity.members import TenantPrincipal
-from app.services.identity.support import SupportService
+from app.services.identity.invites import Actor
+from app.services.identity.support import SupportService, support_members
 
 CTX = TenantPrincipal(None, uuid.UUID(int=1), "usr_x", uuid.UUID(int=2), "inst_x", "owner")  # type: ignore[arg-type]
 
@@ -56,3 +57,30 @@ def test_malformed_grant_ids_are_404_without_io(raw: str) -> None:
     with pytest.raises(ProblemError) as caught:
         asyncio.run(service().revoke(CTX, raw, ip_hash=None))
     assert caught.value.status == 404
+
+
+STAFF = Actor(uuid.UUID(int=5), "usr_y", "staff")
+
+
+@given(st.text(max_size=60).filter(lambda s: not s.startswith("inst_") or len(s) != 27))
+@example("inst_")
+@example("sag_" + "A" * 22)
+def test_malformed_institution_ids_are_404_for_staff_without_io(raw: str) -> None:
+    async def run() -> None:
+        async with service().open_support_session(STAFF, raw, "metadata", "members", ip_hash=None):
+            raise AssertionError("no session for a malformed id")
+
+    with pytest.raises(ProblemError) as caught:
+        asyncio.run(run())
+    assert caught.value.status == 404
+
+
+@given(st.text(max_size=128))
+@example("")
+def test_forged_cursors_are_400_without_io(raw: str) -> None:
+    with pytest.raises(ProblemError) as caught:
+        asyncio.run(service().list_grants(CTX, limit=10, cursor=raw))
+    assert caught.value.status == 400
+    with pytest.raises(ProblemError) as caught:
+        asyncio.run(support_members(service(), STAFF, "inst_" + "A" * 22, limit=10, cursor=raw, ip_hash=None))
+    assert caught.value.status == 400

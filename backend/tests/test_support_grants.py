@@ -187,7 +187,8 @@ async def test_revocation_waits_for_a_running_read(panel_app, http, clock, super
             staff_get(http, staff, f"/institutions/{pid}/members"),
             req(http, "POST", f"/{pid}/support-grants/{gid}/revoke", owner),
         )
-        assert all(r.status_code in (200, 404) for r in results[:2]), [r.text for r in results]
+        # 503: the other read raced the first access notice of a fresh grant (never 500, never data first).
+        assert all(r.status_code in (200, 404, 503) for r in results[:2]), [r.text for r in results]
         assert results[2].status_code in (204, 404)
         gid = (await grant(http, owner, pid, staff)).json()["id"] if results[2].status_code == 204 else gid
     await req(http, "POST", f"/{pid}/support-grants/{gid}/revoke", owner)
@@ -229,3 +230,102 @@ async def test_database_policies_for_grants_and_staff_lookups(panel_app, http, c
     async with tenant_session(app_db, other_iid, user_id=owner.user_id) as s:  # owner elsewhere, not here
         assert (await s.execute(lookup, {"e": staff.email})).scalar() is None
         assert (await s.execute(reverse, {"u": staff.user_id})).scalar() is None
+
+
+# --- review regressions -------------------------------------------------------------------------------------------
+
+
+async def test_no_read_slips_through_while_the_first_notice_is_pending(panel_app, http, clock, superuser_conn, gate_open) -> None:
+    """Regression: a second request saw the marker of a notice that then failed and read the data."""
+    iid, pid, owner, staff = await setup(panel_app, http, clock, superuser_conn)
+    gid = (await grant(http, owner, pid, staff)).json()["id"]
+    panel_app.state.mailer.injection.delay_s = 0.3
+    panel_app.state.mailer.injection.fail_with = ProviderError(ProviderErrorKind.UNAVAILABLE, "fake-mailer")
+    try:
+        results = await asyncio.gather(*(staff_get(http, staff, f"/institutions/{pid}/members") for _ in range(4)))
+    finally:
+        panel_app.state.mailer.injection.delay_s = 0.0
+        panel_app.state.mailer.injection.fail_with = None
+    assert [r.status_code for r in results] == [503] * 4
+    assert [a for a in await audit(superuser_conn, iid) if a[0] == "support.accessed"] == []
+    assert await panel_app.state.redis.get("notify:support:" + gid) is None
+
+
+@pytest.mark.parametrize("failure", ["mailer_bug", "cancelled"])
+async def test_an_unfinished_notice_never_leaves_the_marker_set(panel_app, http, clock, superuser_conn, gate_open, failure) -> None:
+    """Regression: only ProviderError cleared the marker; any other failure left an hour of silent access."""
+    from app.services.identity.members import TenantPrincipal  # noqa: F401
+    from app.services.identity.invites import Actor
+
+    iid, pid, owner, staff = await setup(panel_app, http, clock, superuser_conn)
+    gid = (await grant(http, owner, pid, staff)).json()["id"]
+    mailer = panel_app.state.mailer
+    original = mailer.send
+
+    async def broken(message):
+        if failure == "cancelled":
+            raise asyncio.CancelledError
+        raise ValueError("unexpected mailer bug")
+
+    mailer.send = broken
+    service = panel_app.state.support
+    actor = Actor(staff.user_id, await superuser_conn.fetchval("SELECT public_id FROM users WHERE id = $1", staff.user_id), "staff")
+    try:
+        expected = asyncio.CancelledError if failure == "cancelled" else Exception
+        with pytest.raises(expected):
+            async with service.open_support_session(actor, pid, "metadata", "members", ip_hash=None):
+                pass
+    finally:
+        mailer.send = original
+    assert await panel_app.state.redis.get("notify:support:" + gid) is None
+    assert (await staff_get(http, staff, f"/institutions/{pid}/members")).status_code == 200
+    assert len(notices(panel_app, "support_accessed")) == 1
+
+
+async def test_grants_stop_working_when_the_institution_is_not_active(panel_app, http, clock, superuser_conn, gate_open) -> None:
+    """Regression: owners of a suspended institution cannot reach the panel, but staff kept using grants."""
+    iid, pid, owner, staff = await setup(panel_app, http, clock, superuser_conn)
+    gid = (await grant(http, owner, pid, staff)).json()["id"]
+    await superuser_conn.execute("UPDATE institutions SET status = 'suspended' WHERE id = $1", iid)
+    assert_problem(await staff_get(http, staff, f"/institutions/{pid}/members"), 404)
+    # Revoking still works in the service whatever the status (narrowing access is always allowed).
+    from app.services.identity.members import TenantPrincipal
+
+    ctx = TenantPrincipal(None, owner.user_id, owner.public_id, iid, pid, "owner")  # type: ignore[arg-type]
+    await panel_app.state.support.revoke(ctx, gid, ip_hash=None)
+    await superuser_conn.execute("UPDATE institutions SET status = 'active' WHERE id = $1", iid)
+    assert_problem(await staff_get(http, staff, f"/institutions/{pid}/members"), 404)
+
+
+async def test_a_support_session_cannot_write(panel_app, http, clock, superuser_conn, gate_open) -> None:
+    """Hardening from review: the scope is enforced in code, so the session itself is read only."""
+    from sqlalchemy import text
+    from sqlalchemy.exc import DBAPIError
+
+    from app.services.identity.invites import Actor
+
+    iid, pid, owner, staff = await setup(panel_app, http, clock, superuser_conn)
+    assert (await grant(http, owner, pid, staff)).status_code == 201
+    actor = Actor(staff.user_id, await superuser_conn.fetchval("SELECT public_id FROM users WHERE id = $1", staff.user_id), "staff")
+    with pytest.raises(DBAPIError, match="read-only"):
+        async with panel_app.state.support.open_support_session(actor, pid, "metadata", "members", ip_hash=None) as ctx:
+            await ctx.session.execute(text("UPDATE memberships SET role = 'owner' WHERE institution_id = :i"), {"i": iid})
+    assert [a for a in await audit(superuser_conn, iid) if a[0] == "support.accessed"] == []  # rolled back with it
+    assert await superuser_conn.fetchval("SELECT count(*) FROM memberships WHERE institution_id = $1 AND role = 'owner'", iid) == 1
+
+
+async def test_support_member_list_pages_with_a_bound_cursor(panel_app, http, clock, superuser_conn, gate_open) -> None:
+    iid, pid, owner, staff = await setup(panel_app, http, clock, superuser_conn)
+    for _ in range(2):
+        await join(panel_app, http, clock, superuser_conn, iid, "viewer")
+    assert (await grant(http, owner, pid, staff)).status_code == 201
+    seen, cursor = [], None
+    while True:
+        page = (await staff_get(http, staff, f"/institutions/{pid}/members?limit=2" + (f"&cursor={cursor}" if cursor else ""))).json()
+        seen += [m["id"] for m in page["items"]]
+        cursor = page["next_cursor"]
+        if cursor is None:
+            break
+    assert len(seen) == len(set(seen)) == 3
+    first = (await staff_get(http, staff, f"/institutions/{pid}/members?limit=1")).json()["next_cursor"]
+    assert_problem(await req(http, "GET", f"/{pid}/support-grants?cursor={first}", owner), 400)  # bound to its list

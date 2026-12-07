@@ -15,6 +15,9 @@ Platform personeli varsayılan olarak kurum verisini göremiyor (SEC-050). Deste
 - **Her istekte kontrol:** izin, veriyle aynı transaction'da `FOR SHARE` ile okunuyor. Süresi dolmuş ya da iptal edilmiş izin bir sonraki istekte geçersiz; iptal, sürmekte olan bir okumanın bitmesini bekliyor. İzin yoksa yanıt 404.
 - **Bildirim:** Owner'lara izin verildiğinde, iptal edildiğinde ve personel eriştiğinde e-posta gidiyor. Erişim bildirimi izin başına ilk erişimde hemen, sonra **saatte en çok bir kez** gönderiliyor (Redis `SET NX`). Her istekte e-posta göndermek Owner'ın gelen kutusunu boğar; ama her erişim ayrıca denetim kaydına yazılıyor.
 - **Kapalı başarısız:** erişim bildirimi gönderilmesi gerekirken gönderilemezse (posta ya da Redis hatası) erişim 503 dönüyor ve veri verilmiyor. Bildirilmemiş erişim olmuyor.
+- **Bildirim işareti:** Redis'te izin başına `pending` (gönderiliyor, 60 sn) ya da `sent` (1 sa). `pending` iken gelen başka istek 503 alıyor; veri bildirimden önce asla verilmiyor. Gönderim herhangi bir sebeple (posta hatası, beklenmeyen istisna, iptal edilen istek) bitmezse işaret siliniyor.
+- **Kurum etkin değilse:** personel erişimi 404 (askıdaki kurumun Owner'ı panele giremediği için izni iptal edemez; izin de çalışmamalı). İptal servis düzeyinde her durumda çalışıyor.
+- **Salt okunur oturum:** kapsam uygulama kodunda zorlanıyor; bu yüzden destek oturumu denetim kaydı yazıldıktan sonra `SET TRANSACTION READ ONLY` ile salt okunur. M3'te içerik tabloları gelince, `metadata` izninin içerik tablolarını okuyamaması için DB düzeyinde bir kapsam işareti (politika koşulu) eklenecek.
 - **Denetim kaydı:** `support.granted`, `support.revoked`, `support.accessed` (izin, kapsam, kaynak).
 
 ## Alternatifler
