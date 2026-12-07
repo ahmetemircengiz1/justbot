@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import base64
 import logging
+import uuid
 from datetime import timedelta
 
 import httpx
@@ -286,3 +287,162 @@ async def test_codes_shape_is_validated(panel_app, http) -> None:
     access = await signed_in(http, email)
     for body in ({"code": "12345"}, {"code": "abcdef"}, {"code": "1234567"}, {}, {"code": "123456", "extra": 1}):
         assert_problem(await post(http, "/totp/verify", access, body), 422)
+
+
+# --- review regressions ------------------------------------------------------------
+
+
+async def test_mfa_stamp_reaches_a_head_inserted_by_a_concurrent_refresh(panel_app, http, superuser_conn) -> None:
+    """Regression: a refresh holding the head while MFA was stamped left the new head unverified."""
+    import asyncio
+
+    from app.db import user_session
+
+    _, email = await make_account(panel_app)
+    access = await signed_in(http, email)
+    principal = await panel_app.state.sessions.authenticate(access)
+    # A "refresh" in flight: old head rotated and a new head inserted, not yet committed.
+    tx = superuser_conn.transaction()
+    await tx.start()
+    await superuser_conn.execute("UPDATE user_sessions SET rotated_at = now() WHERE id = $1", principal.session_id)
+    new_head = uuid.uuid4()
+    await superuser_conn.execute(
+        """INSERT INTO user_sessions (id, user_id, family_id, family_public_id, refresh_token_hash,
+                                      created_at, last_used_at, expires_at)
+           SELECT $1, user_id, family_id, family_public_id, sha256(gen_random_uuid()::text::bytea),
+                  created_at, last_used_at, expires_at
+             FROM user_sessions WHERE id = $2""",
+        new_head,
+        principal.session_id,
+    )
+
+    async def stamp() -> None:
+        async with user_session(panel_app.state.db, principal.user_id) as s:
+            await panel_app.state.sessions.mark_mfa_verified(s, principal, panel_app.state.clock())
+
+    task = asyncio.create_task(stamp())
+    await asyncio.sleep(0.3)
+    assert not task.done()  # waiting for the refresh's row lock
+    await tx.commit()
+    await asyncio.wait_for(task, timeout=5)
+    assert await superuser_conn.fetchval("SELECT mfa_verified_at FROM user_sessions WHERE id = $1", new_head) is not None
+
+
+async def test_concurrent_confirmations_enable_once(panel_app, http, clock) -> None:
+    """Regression: two confirmations could both succeed and the second replaced the codes."""
+    import asyncio
+
+    _, email = await make_account(panel_app)
+    access = await signed_in(http, email)
+    secret = decode_secret((await post(http, "/totp/setup", access)).json()["secret"])
+    step = totp.step_at(clock.now.timestamp())
+    results = await asyncio.gather(
+        post(http, "/totp/confirm", access, {"code": totp.hotp(secret, step - 1)}),
+        post(http, "/totp/confirm", access, {"code": totp.hotp(secret, step)}),
+    )
+    assert sorted(r.status_code for r in results) in ([200, 409], [200, 400])
+
+
+async def test_setup_racing_a_confirmation_never_enables_an_unseen_secret(panel_app, http, clock) -> None:
+    import asyncio
+
+    _, email = await make_account(panel_app)
+    access = await signed_in(http, email)
+    secret = decode_secret((await post(http, "/totp/setup", access)).json()["secret"])
+    confirm, setup = await asyncio.gather(
+        post(http, "/totp/confirm", access, {"code": code_now(secret, clock)}),
+        post(http, "/totp/setup", access),
+    )
+    if confirm.status_code == 200:
+        assert setup.status_code == 409
+        # The enabled secret is the one the confirming caller saw: its next code verifies.
+        clock.advance(timedelta(seconds=30))
+        clock_access = await signed_in(http, email)
+        assert (await post(http, "/totp/verify", clock_access, {"code": code_now(secret, clock)})).status_code == 204
+    else:
+        assert confirm.status_code == 400 and setup.status_code == 200
+
+
+async def test_password_holder_cannot_lock_a_signed_in_user_out_of_step_up(panel_app, http, clock) -> None:
+    """Regression: sign-in and step-up shared one per-user counter."""
+    _, email = await make_account(panel_app)
+    secret, _, user_access = await enroll(http, email, clock)
+    clock.advance(timedelta(seconds=30))
+    attacker = await signed_in(http, email)
+    bad = "000000" if code_now(secret, clock) != "000000" else "111111"
+    for _ in range(6):
+        await post(http, "/totp/verify", attacker, {"code": bad})
+    assert_problem(await post(http, "/totp/verify", attacker, {"code": code_now(secret, clock)}), 429)
+    stepped = await post(http, "/step-up", user_access, {"code": code_now(secret, clock)})
+    assert stepped.status_code == 204
+
+
+async def test_success_keeps_the_escalation_level(panel_app, http, clock) -> None:
+    """Regression: a success reset the level, so a guesser got fresh cheap attempts."""
+    _, email = await make_account(panel_app)
+    secret, _, _ = await enroll(http, email, clock)
+    clock.advance(timedelta(seconds=30))
+    access = await signed_in(http, email)
+    bad = "000000" if code_now(secret, clock) != "000000" else "111111"
+    for _ in range(5):
+        await post(http, "/totp/verify", access, {"code": bad})
+    clock.advance(timedelta(minutes=1))
+    assert (await post(http, "/totp/verify", access, {"code": code_now(secret, clock)})).status_code == 204
+    clock.advance(timedelta(seconds=30))
+    other = await signed_in(http, email)
+    bad = "000000" if code_now(secret, clock) != "000000" else "111111"
+    for _ in range(5):
+        await post(http, "/totp/verify", other, {"code": bad})
+    assert (await post(http, "/totp/verify", other, {"code": code_now(secret, clock)})).headers["Retry-After"] == "300"
+
+
+async def test_signed_in_session_cannot_use_sign_in_steps(panel_app, http, clock) -> None:
+    """Regression: a recovery code refreshed the step-up window of a signed-in session."""
+    _, email = await make_account(panel_app)
+    secret, codes, access = await enroll(http, email, clock)
+    clock.advance(timedelta(seconds=30))
+    assert_problem(await post(http, "/recovery", access, {"code": codes[0]}), 409)
+    assert_problem(await post(http, "/totp/verify", access, {"code": code_now(secret, clock)}), 409)
+    # The recovery code was not spent by the refused call.
+    pending = await signed_in(http, email)
+    assert (await post(http, "/recovery", pending, {"code": codes[0]})).status_code == 200
+
+
+async def test_confirm_without_setup_is_a_conflict_and_costs_nothing(panel_app, http) -> None:
+    _, email = await make_account(panel_app)
+    access = await signed_in(http, email)
+    for _ in range(7):
+        assert_problem(await post(http, "/totp/confirm", access, {"code": "123456"}), 409)
+
+
+async def test_redis_failure_after_success_does_not_fail_the_request(panel_app, http, clock, monkeypatch) -> None:
+    """Regression: TOTP got enabled but the response (with the recovery codes) was a 503."""
+    from app.services.limits import LimiterUnavailable
+
+    _, email = await make_account(panel_app)
+    access = await signed_in(http, email)
+    secret = decode_secret((await post(http, "/totp/setup", access)).json()["secret"])
+
+    async def broken_clear(*_args, **_kwargs):
+        raise LimiterUnavailable()
+
+    monkeypatch.setattr(panel_app.state.mfa._lockout, "clear", broken_clear)
+    confirmed = await post(http, "/totp/confirm", access, {"code": code_now(secret, clock)})
+    assert confirmed.status_code == 200
+    assert len(confirmed.json()["recovery_codes"]) == 10
+
+
+async def test_app_refuses_to_start_without_a_totp_key(redis_settings, pg) -> None:
+    """Regression: an ephemeral key would make enrolled secrets unreadable after a restart."""
+    from pydantic import SecretStr
+
+    from app.main import create_app
+    from app.security.keys import MissingSecretError
+
+    settings = redis_settings.model_copy(
+        update={"totp_encryption_key": SecretStr(""), "postgres_app_password": SecretStr(pg.passwords.app)}
+    )
+    app = create_app(settings)
+    with pytest.raises(MissingSecretError, match="TOTP_ENCRYPTION_KEY"):
+        async with app.router.lifespan_context(app):
+            pass

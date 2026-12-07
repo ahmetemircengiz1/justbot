@@ -25,7 +25,7 @@ from app.security.keys import (
     TOTP_SECRET_PURPOSE,
     IpHasher,
     derive_key,
-    resolve_secret,
+    MissingSecretError,
     resolve_session_secret,
 )
 from app.services.auth import mfa, totp
@@ -137,7 +137,11 @@ def _build_auth(app: FastAPI, settings: Settings, resources: AsyncExitStack) -> 
         ip_limit_per_minute=settings.login_ip_limit_per_minute,
         clock=clock,
     )
-    totp_master = resolve_secret(settings, "totp_encryption_key")
+    # No ephemeral fallback here (unlike SESSION_SECRET): secrets sealed under a temporary
+    # key would be unreadable after a restart and lock every enrolled user out.
+    totp_master = settings.totp_encryption_key.get_secret_value()
+    if not totp_master:
+        raise MissingSecretError("TOTP_ENCRYPTION_KEY is required (set it in .env, also locally)")
     app.state.mfa = MfaService(
         app.state.db,
         totp.SecretBox(derive_key(totp_master, TOTP_SECRET_PURPOSE)),

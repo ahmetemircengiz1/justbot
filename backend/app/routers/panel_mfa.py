@@ -75,5 +75,5 @@ async def recovery(request: Request, body: RecoveryCodeIn, principal: PendingMfa
 
 @router.post("/step-up", status_code=204, responses=CODE_ERRORS)
 async def step_up(request: Request, body: TotpCodeIn, principal: AdminSession) -> Response:
-    await request.app.state.mfa.verify(principal, body.code)
+    await request.app.state.mfa.step_up(principal, body.code)
     return Response(status_code=204)

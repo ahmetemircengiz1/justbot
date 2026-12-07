@@ -20,6 +20,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 
 from sqlalchemy import func, select, text, update
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.clock import Clock
 from app.config import Settings
@@ -229,19 +230,23 @@ class SessionService:
         access, access_expires = self._issue_access(found.user_id, found.family_id, now, found.expires_at)
         return IssuedSession(access, access_expires, next_refresh, found.expires_at, rotated.family_public_id)
 
-    async def mark_mfa_verified(self, s, principal: SessionPrincipal, now: datetime) -> None:
-        """Record a passed MFA check on the caller's family, inside the caller's transaction.
+    async def mark_mfa_verified(self, s: AsyncSession, principal: SessionPrincipal, now: datetime) -> None:
+        """Record a passed MFA check on the caller's family head, inside the caller's transaction.
 
-        Every live row of the family is stamped, so a refresh racing with this
-        call still hands the new head a verified state."""
+        Race with a refresh: the first statement locks the family's live rows and
+        waits for a refresh that holds the head. Under READ COMMITTED the UPDATE
+        that follows takes a fresh snapshot, so it also sees a head that refresh
+        inserted meanwhile. If this lock is taken first, the refresh's own UPDATE
+        waits and its RETURNING then reads the stamped value it copies forward.
+        """
+        family = (
+            UserSession.user_id == principal.user_id,
+            UserSession.family_id == principal.family_id,
+            UserSession.revoked_at.is_(None),
+        )
+        await s.execute(select(UserSession.id).where(*family).with_for_update())
         await s.execute(
-            update(UserSession)
-            .where(
-                UserSession.user_id == principal.user_id,
-                UserSession.family_id == principal.family_id,
-                UserSession.revoked_at.is_(None),
-            )
-            .values(mfa_verified_at=now)
+            update(UserSession).where(*family, UserSession.rotated_at.is_(None)).values(mfa_verified_at=now)
         )
 
     async def _revoke_on_reuse(self, user_id: uuid.UUID, family_id: uuid.UUID, now: datetime) -> None:
