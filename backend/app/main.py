@@ -12,17 +12,25 @@ from app.db import create_database
 from app.errors import install_error_handlers
 from app.logging_setup import configure_logging
 from app.middleware import RequestContextMiddleware
+from app.providers import Providers, build_providers
 from app.routers import health
 from app.services import http
 
 
-def create_app(settings: Settings | None = None) -> FastAPI:
+def create_app(settings: Settings | None = None, providers: Providers | None = None) -> FastAPI:
     """Build the app. Settings validation (weak secrets refused) happens before anything starts."""
     settings = settings or get_settings()
     configure_logging(settings.log_level)
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+        # Built first: a failure here must not leave the DB pool or HTTP client open.
+        app.state.providers = providers if providers is not None else build_providers(settings)
+
+        async def providers_ready() -> bool:
+            return app.state.providers is not None
+
+        app.state.health_checks.setdefault("providers", providers_ready)
         await http.start_client(
             settings.outbound_allowed_hosts,
             settings.outbound_timeout_seconds,
