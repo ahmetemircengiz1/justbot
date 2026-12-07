@@ -81,6 +81,7 @@ class Actor:
 class CreatedInvite:
     public_id: str
     expires_at: datetime
+    email: str
 
 
 @dataclass(frozen=True)
@@ -118,6 +119,15 @@ class StoredInvite:
     token: str  # shown once: mailed, or printed to the operator by manage.py
     email: str
     institution_name: str
+
+
+async def _is_owner(s: AsyncSession, institution_id: uuid.UUID, user_id: uuid.UUID | None) -> bool:
+    role = (
+        await s.execute(
+            select(Membership.role).where(Membership.institution_id == institution_id, Membership.user_id == user_id)
+        )
+    ).scalar_one_or_none()
+    return role == "owner"
 
 
 async def _has_owner(s: AsyncSession, institution_id: uuid.UUID) -> bool:
@@ -200,6 +210,9 @@ async def store_invite(
     expires_at = now + INVITE_TTL
     async with tenant_session(db, institution_id, user_id=actor.user_id) as s:
         checked = await _check(s, institution_id, address, first_owner_only=first_owner_only, lock=True)
+        if actor.kind == "user" and not await _is_owner(s, institution_id, actor.user_id):
+            # Re-checked under the institution lock: a demotion that raced the request wins.
+            raise ProblemError(403, "forbidden")
         replaced = Invite.email == address
         if first_owner_only:
             replaced = or_(replaced, Invite.role == "owner")
@@ -306,7 +319,7 @@ class InviteService:
             ip_hash=self._sessions.ip_key(ip),
             token=token,
         )
-        return CreatedInvite(stored.public_id, stored.expires_at)
+        return CreatedInvite(stored.public_id, stored.expires_at, stored.email)
 
     # --- acceptance -------------------------------------------------------------------
 

@@ -4,6 +4,7 @@ Kullanıcıya dönük her değişiklik `## Yayımlanmamış` altına tek satır 
 
 ## Yayımlanmamış
 
+- Roller ve üyeler: kurum seçimi, Owner/Editor/Viewer yetkisi her istekte DB'den, üye listesi, davet/iptal, rol değiştirme ve çıkarma (yeniden doğrulama ve e-posta onayıyla), son Owner koruması; askıdaki kurumun paneli kapalı.
 - Platform kapısı (`/platform/api`, IP allowlist, personel rolü): kurum oluşturma/onay/askıya alma, ilk Owner daveti; davetle katılım (72 sa, tek kullanımlık, alan adı kontrollü), kabulde e-posta doğrulaması; SMTP posta adaptörü ve geliştirme için Mailpit; `manage.py` ile ilk personel kurulumu.
 - Zorunlu TOTP 2FA: ilk girişte kayıt, şifreli saklanan sır, tekrar oynatma koruması, 10 tek kullanımlık kurtarma kodu, hassas işlemler için 10 dakikalık yeniden doğrulama ve kod denemelerinde artan kilit.
 - Panel girişi: e-posta + parola, IP başına 10/dk sınır, 5 hatalı denemede artan kilit (1/5/15/60 dk; var olmayan e-postada da aynı), Redis yoksa kapalı başarısız; Redis kayan pencere sınırlayıcısı.

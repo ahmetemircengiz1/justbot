@@ -18,6 +18,7 @@ from hypothesis import strategies as st
 
 from tests.openapi_strategies import GeneratedRequest, operations, requests
 
+PER_OPERATION_MIN = 10
 FUZZ = settings(suppress_health_check=[HealthCheck.function_scoped_fixture, HealthCheck.too_slow], deadline=None)
 
 
@@ -73,14 +74,22 @@ def _fuzz(app, token: str, leaks: list[str]) -> None:
         "origin": [app.state.settings.public_panel_origin],
     }
     with _client(app) as client:
-        assert operations(doc), "schema lists no operations"
+        ops = operations(doc)
+        assert ops, "schema lists no operations"
+        # Every operation gets its own budget: a draw over all of them is skewed under
+        # derandomize, so a rarely drawn route could go unfuzzed as the schema grows.
+        per_operation = max(PER_OPERATION_MIN, settings.default.max_examples // len(ops))
+        for operation in ops:
+            _fuzz_operation(client, doc, known, leaks, operation, per_operation)
 
-        @FUZZ
-        @given(data=st.data())
-        def run(data: st.DataObject) -> None:
-            _check(client, doc, data.draw(requests(doc, known)), leaks)
 
-        run()
+def _fuzz_operation(client, doc, known, leaks, operation, budget: int) -> None:
+    @settings(FUZZ, max_examples=budget)
+    @given(data=st.data())
+    def run(data: st.DataObject) -> None:
+        _check(client, doc, data.draw(requests(doc, known, operation)), leaks)
+
+    run()
 
 
 def _unwired_app(strong_secrets: dict[str, str]):
