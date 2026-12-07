@@ -4,6 +4,7 @@ Kullanıcıya dönük her değişiklik `## Yayımlanmamış` altına tek satır 
 
 ## Yayımlanmamış
 
+- Docker Compose yığını (postgres, redis, migrate, api, worker): sertleştirilmiş konteynerler, `/health/deep` uçtan uca yeşil; iş kuyruğu taskiq.
 - Sağlayıcı arayüzleri (LLM, embedding, reranker, e-posta, bot doğrulama) ve testler için deterministik sahte sürümleri; testlerde dış ağ soket seviyesinde kapalı.
 - Veritabanı katmanı: üç ayrı rol (owner/app/maint), Alembic baseline, kiracı izolasyonu için Row-Level Security, yalnız eklemeye açık ve hash zincirli denetim kaydı.
 - Backend iskeleti: ayarlar (zayıf secret reddi), JSON log + redaksiyon, problem+json hatalar, güvenlik başlıkları, `/health` ve `/health/deep`, allowlist'li dış HTTP istemcisi.

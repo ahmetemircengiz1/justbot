@@ -31,6 +31,7 @@ SECRET_FIELDS = (
     "widget_token_secret",
     "health_deep_token",
     "postgres_app_password",
+    "redis_password",
 )
 PLACEHOLDER_MARKERS = ("change-me", "changeme", "secret", "password", "example", "placeholder", "dummy", "test")
 MIN_SECRET_LENGTH = 32
@@ -93,6 +94,22 @@ class Settings(BaseSettings):
     postgres_pool_size: int = Field(default=10, ge=1, le=200)
     postgres_max_overflow: int = Field(default=10, ge=0, le=200)
     postgres_statement_timeout_ms: int = Field(default=15_000, ge=100)
+
+    # Redis: rate limits, quota ledger, task queue (SEC-062, SEC-065). Internal network only.
+    redis_host: str = "127.0.0.1"
+    redis_port: int = Field(default=6379, ge=1, le=65535)
+    redis_db: int = Field(default=0, ge=0, le=15)
+    redis_password: SecretStr = SecretStr("")
+    redis_tls: bool = False
+
+    def redis_url(self) -> str:
+        """Built from parts so the password is URL-quoted; never log the result."""
+        from urllib.parse import quote
+
+        scheme = "rediss" if self.redis_tls else "redis"
+        password = self.redis_password.get_secret_value()
+        auth = f":{quote(password, safe='')}@" if password else ""
+        return f"{scheme}://{auth}{self.redis_host}:{self.redis_port}/{self.redis_db}"
 
     # Providers (ARC-001). `fake` is for local/test only; staging/prod must use real adapters.
     provider_mode: Literal["fake", "real"] = "fake"

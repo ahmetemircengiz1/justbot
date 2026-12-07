@@ -13,6 +13,7 @@ from app.errors import install_error_handlers
 from app.logging_setup import configure_logging
 from app.middleware import RequestContextMiddleware
 from app.providers import Providers, build_providers
+from app.redis_client import create_redis, redis_ping
 from app.routers import health
 from app.services import http
 
@@ -44,9 +45,17 @@ def create_app(settings: Settings | None = None, providers: Providers | None = N
         )
         app.state.db = db
         app.state.health_checks.setdefault("postgres", db.ping)
+        redis = create_redis(settings)
+        app.state.redis = redis
+
+        async def redis_ready() -> bool:
+            return await redis_ping(redis)
+
+        app.state.health_checks.setdefault("redis", redis_ready)
         try:
             yield
         finally:
+            await redis.aclose()
             await db.dispose()
             await http.close_client()
 

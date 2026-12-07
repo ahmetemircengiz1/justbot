@@ -14,21 +14,22 @@ uv pip install -r requirements-tools.txt --python .venv/Scripts/python.exe   # L
 .venv/Scripts/python scripts/verify_local.py --all
 ```
 
-### Yerel veritabanı (Postgres 17 + pgvector)
+### Yerel yığın (Docker Compose)
 
-`.env.example`'ı `.env`'e kopyala, `change-me` değerlerinin her birine ayrı rastgele değer ver (`python -c "import secrets; print(secrets.token_urlsafe(48))"`), `JUSTBOT_ENV=local`, `POSTGRES_HOST=127.0.0.1`.
+`.env.example`'ı `.env`'e kopyala ve `change-me` değerlerinin her birine ayrı bir rastgele değer ver (`python -c "import secrets; print(secrets.token_urlsafe(48))"`). Ayrıca `JUSTBOT_ENV=local`, `POSTGRES_HOST=127.0.0.1`, `REDIS_HOST=127.0.0.1` yap. Bu host değerleri testlerin makineden bağlanması içindir; konteynerler kendi aralarında `postgres`/`redis` adlarını kullanır.
 
 ```bash
-docker run -d --name justbot-dev-postgres --restart unless-stopped \
-  -e POSTGRES_PASSWORD="<.env'deki POSTGRES_SUPERUSER_PASSWORD>" -e POSTGRES_DB=justbot \
-  -p 127.0.0.1:5432:5432 -v justbot-dev-pgdata:/var/lib/postgresql/data pgvector/pgvector:pg17
-cd backend
-../.venv/Scripts/python manage.py db-bootstrap --env-file ../.env      # roller, veritabanı, uzantılar (idempotent)
-../.venv/Scripts/python -m alembic -x env_file=../.env upgrade head      # şema (owner rolüyle)
-../.venv/Scripts/python -m pytest -q                                     # db testleri geçici bir veritabanı açıp siler
+docker compose -f docker-compose.yml -f docker-compose.dev.yml up -d --build
+# postgres, redis → migrate (roller + şema, bir kez çalışıp çıkar) → api (127.0.0.1:8000) + worker
+curl -s http://127.0.0.1:8000/health
+curl -s -H "X-Internal-Token: <.env'deki HEALTH_DEEP_TOKEN>" http://127.0.0.1:8000/health/deep
+cd backend && ../.venv/Scripts/python -m pytest -q   # db/redis testleri bu yığına bağlanır
 ```
 
-Docker Compose ile tam geliştirme ortamı issue #4'te gelecek; o zamana kadar bu konteyner yeterli.
+- Portlar yalnız `127.0.0.1`'e açılır. Postgres ve Redis üretimde dışarıya hiç açılmaz; bu portları yalnız `docker-compose.dev.yml` açar.
+- Tüm konteynerler root olmayan kullanıcıyla, salt okunur dosya sistemiyle, `cap_drop: ALL` ve bellek sınırıyla çalışır.
+- Durdurmak için `docker compose down` (veriler volume'de kalır). `down -v` ve `prune` yasaktır (OPS-002).
+- Repo yolundaki `İ` derlemeyi etkilemiyor; bind-mount kullanılmadığı için sorun yok. Bind-mount gerekirse repo ASCII bir yola taşınır.
 
 Claude Code kancaları `.claude/settings.json` ile kendiliğinden devreye girer. Kurallar: [CLAUDE.md](CLAUDE.md).
 

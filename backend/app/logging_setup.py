@@ -88,11 +88,19 @@ def configure_logging(level: str = "INFO") -> None:
     handler.addFilter(RedactionFilter())
     handler.setFormatter(JsonFormatter())
     root = logging.getLogger()
+    # We own the root logger: any handler a framework added (e.g. taskiq's plain-text
+    # basicConfig) would bypass redaction, so all of them are replaced.
+    # pytest's capture handlers are kept so test reports still show logs.
     for existing in list(root.handlers):
-        if getattr(existing, "_justbot", False):
+        if not type(existing).__module__.startswith("_pytest"):
             root.removeHandler(existing)
     handler._justbot = True  # type: ignore[attr-defined]
     root.addHandler(handler)
     root.setLevel(level.upper())
-    for noisy in ("uvicorn.access",):
-        logging.getLogger(noisy).setLevel("WARNING")
+    # Uvicorn installs its own handlers before the app factory runs; route its records
+    # through ours so they are JSON and redacted too (client IPs, request lines).
+    for name in ("uvicorn", "uvicorn.error", "uvicorn.access", "taskiq"):
+        third_party = logging.getLogger(name)
+        third_party.handlers.clear()
+        third_party.propagate = True
+    logging.getLogger("uvicorn.access").setLevel("WARNING")

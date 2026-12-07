@@ -1,0 +1,152 @@
+# justbot stack (ARC-002, SEC-110). Base file = hardened defaults for every environment;
+# docker-compose.dev.yml only adds 127.0.0.1 port bindings for local work.
+# Secrets come from .env via interpolation and are passed per service (least privilege):
+# only `migrate` sees the superuser/owner passwords; api and worker see the app role only.
+name: justbot
+
+x-hardening: &hardening
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  restart: unless-stopped
+  init: true
+
+x-app-env: &app-env
+  JUSTBOT_ENV: ${JUSTBOT_ENV:?set JUSTBOT_ENV in .env}
+  PUBLIC_API_ORIGIN: ${PUBLIC_API_ORIGIN}
+  PUBLIC_CHAT_ORIGIN: ${PUBLIC_CHAT_ORIGIN}
+  PUBLIC_PANEL_ORIGIN: ${PUBLIC_PANEL_ORIGIN}
+  SESSION_SECRET: ${SESSION_SECRET}
+  KEY_PEPPER: ${KEY_PEPPER}
+  TOTP_ENCRYPTION_KEY: ${TOTP_ENCRYPTION_KEY}
+  WIDGET_TOKEN_SECRET: ${WIDGET_TOKEN_SECRET}
+  HEALTH_DEEP_TOKEN: ${HEALTH_DEEP_TOKEN}
+  LOG_LEVEL: ${LOG_LEVEL:-INFO}
+  POSTGRES_HOST: postgres
+  POSTGRES_PORT: "5432"
+  POSTGRES_DB: ${POSTGRES_DB:-justbot}
+  POSTGRES_APP_PASSWORD: ${POSTGRES_APP_PASSWORD:?set in .env}
+  REDIS_HOST: redis
+  REDIS_PORT: "6379"
+  REDIS_PASSWORD: ${REDIS_PASSWORD:?set in .env}
+  PROVIDER_MODE: ${PROVIDER_MODE:-fake}
+  LLM_MODEL_ID: ${LLM_MODEL_ID:-}
+  EMBEDDING_MODEL_ID: ${EMBEDDING_MODEL_ID:-gemini-embedding-001}
+
+services:
+  postgres:
+    <<: *hardening
+    image: pgvector/pgvector@sha256:cf134a767f474095eeba57e0117be8e568e011a63f33fbf252f14c9b760f8e6f # pg17 + pgvector 0.8
+    user: "999:999"
+    environment:
+      POSTGRES_PASSWORD: ${POSTGRES_SUPERUSER_PASSWORD:?set in .env}
+      POSTGRES_DB: ${POSTGRES_DB:-justbot}
+      PGDATA: /var/lib/postgresql/data/pgdata
+    tmpfs:
+      - /tmp:size=64m
+      - /var/run/postgresql:size=8m,uid=999,gid=999,mode=0775
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    shm_size: 256m
+    mem_limit: 1g
+    cpus: 1.0
+    networks: [backend]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U postgres -q"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  redis:
+    <<: *hardening
+    image: redis@sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe # 7.4-alpine
+    user: "999:1000"
+    environment:
+      REDIS_PASSWORD: ${REDIS_PASSWORD:?set in .env}
+      REDISCLI_AUTH: ${REDIS_PASSWORD:?set in .env}
+    # The password is fed through stdin config so it never appears in the process arguments.
+    entrypoint: ["sh", "-c"]
+    command:
+      - >-
+        printf 'requirepass %s\n' "$$REDIS_PASSWORD" |
+        exec redis-server - --appendonly yes --dir /data --maxmemory 256mb
+        --maxmemory-policy noeviction --protected-mode yes
+    volumes:
+      - redisdata:/data
+    mem_limit: 384m
+    cpus: 0.5
+    networks: [backend]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  migrate:
+    <<: *hardening
+    build: ./backend
+    image: justbot-backend:dev
+    restart: "no"
+    command: ["sh", "-c", "python manage.py db-bootstrap && alembic upgrade head"]
+    environment:
+      JUSTBOT_ENV: ${JUSTBOT_ENV:?set JUSTBOT_ENV in .env}
+      POSTGRES_HOST: postgres
+      POSTGRES_PORT: "5432"
+      POSTGRES_DB: ${POSTGRES_DB:-justbot}
+      POSTGRES_SUPERUSER: postgres
+      POSTGRES_SUPERUSER_PASSWORD: ${POSTGRES_SUPERUSER_PASSWORD:?set in .env}
+      POSTGRES_OWNER_PASSWORD: ${POSTGRES_OWNER_PASSWORD:?set in .env}
+      POSTGRES_APP_PASSWORD: ${POSTGRES_APP_PASSWORD:?set in .env}
+      POSTGRES_MAINT_PASSWORD: ${POSTGRES_MAINT_PASSWORD:?set in .env}
+    tmpfs: ["/tmp:size=16m"]
+    mem_limit: 256m
+    cpus: 0.5
+    networks: [backend]
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  api:
+    <<: *hardening
+    image: justbot-backend:dev
+    environment: *app-env
+    tmpfs: ["/tmp:size=64m"]
+    mem_limit: 768m
+    cpus: 1.0
+    networks: [backend, edge]
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request as u; u.urlopen('http://127.0.0.1:8000/health', timeout=3)"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+  worker:
+    <<: *hardening
+    image: justbot-backend:dev
+    command: ["taskiq", "worker", "app.workers.broker:broker", "app.workers.tasks", "--workers", "1", "--no-configure-logging"]
+    environment: *app-env
+    tmpfs: ["/tmp:size=64m"]
+    mem_limit: 768m
+    cpus: 1.0
+    # `egress` is for provider calls (Gemini) once real adapters land; the crawler gets its own network (SEC-081).
+    networks: [backend, egress]
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      redis:
+        condition: service_healthy
+
+networks:
+  backend:
+    internal: true # Postgres and Redis are never reachable from outside (SEC-110)
+  edge: {}
+  egress: {}
+
+volumes:
+  pgdata: {}
+  redisdata: {}
