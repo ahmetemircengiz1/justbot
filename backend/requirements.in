@@ -1,4 +1,4 @@
-# Compile: uv pip compile requirements.in -o requirements.txt --python-version 3.12 --universal
+# Compile: uv pip compile requirements.in -o requirements.txt --python-version 3.12 --universal --generate-hashes
 fastapi
 uvicorn[standard]
 pydantic
@@ -8,3 +8,6 @@ sqlalchemy[asyncio]
 asyncpg
 alembic
 pgvector
+redis
+taskiq
+taskiq-redis

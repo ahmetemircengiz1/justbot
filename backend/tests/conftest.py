@@ -14,6 +14,9 @@ from hypothesis import settings as hypothesis_settings
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+# Modules that read settings at import time (the task broker) see a test environment.
+os.environ.setdefault("JUSTBOT_ENV", "test")
+
 hypothesis_settings.register_profile("ci", max_examples=200, derandomize=True, deadline=None)
 hypothesis_settings.register_profile("deep", max_examples=5000, deadline=None)
 hypothesis_settings.load_profile(os.environ.get("HYPOTHESIS_PROFILE", "ci"))
@@ -47,15 +50,11 @@ def network_lock(request: pytest.FixtureRequest):
 
 def _infrastructure_hosts() -> tuple[str, ...]:
     """Hosts the suite may reach: the configured Postgres and Redis (env or repo .env), nothing else."""
-    from urllib.parse import urlsplit
-
     from app.config import DatabaseAdminSettings
 
     env_file = REPO_ENV_FILE if REPO_ENV_FILE.exists() else None
     hosts = [DatabaseAdminSettings(_env_file=env_file, justbot_env="test").postgres_host]
-    redis_url = os.environ.get("REDIS_URL") or _dotenv_value(env_file, "REDIS_URL")
-    if redis_url:
-        hosts.append(urlsplit(redis_url).hostname or "")
+    hosts.append(os.environ.get("REDIS_HOST") or _dotenv_value(env_file, "REDIS_HOST") or "")
     return tuple(h for h in hosts if h)
 
 
@@ -121,7 +120,7 @@ def _db_admin_settings():
 
 def _no_database(reason: str) -> None:
     """CI must run the db tests; a developer without a local Postgres gets an explicit skip."""
-    message = f"{reason}; see README 'Yerel veritabani'"
+    message = f"{reason}; start the compose stack (README: 'Yerel yigin (Docker Compose)')"
     if os.environ.get("CI", "").lower() == "true":
         pytest.fail(message)
     pytest.skip(message)
@@ -261,3 +260,41 @@ async def superuser_conn(pg):
     conn = await asyncpg.connect(database=pg.name, **pg.superuser)
     yield conn
     await conn.close()
+
+
+# ---------------------------------------------------------------------------
+# Redis fixture (@pytest.mark.redis): the configured Redis (compose dev layer or CI container).
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture
+def redis_settings(strong_secrets):
+    from app.config import Environment, Settings
+
+    env_file = REPO_ENV_FILE if REPO_ENV_FILE.exists() else None
+    values = dict(strong_secrets)
+    values["redis_password"] = os.environ.get("REDIS_PASSWORD") or _dotenv_value(env_file, "REDIS_PASSWORD") or ""
+    return Settings(
+        justbot_env=Environment.TEST,
+        redis_host=os.environ.get("REDIS_HOST") or _dotenv_value(env_file, "REDIS_HOST") or "127.0.0.1",
+        redis_port=int(os.environ.get("REDIS_PORT") or _dotenv_value(env_file, "REDIS_PORT") or 6379),
+        # A separate logical DB so tests never touch the dev stack's queue and limits (DB 0).
+        redis_db=int(os.environ.get("REDIS_TEST_DB") or 15),
+        **values,
+    )
+
+
+@pytest.fixture
+async def redis_client(redis_settings):
+    from redis.exceptions import RedisError
+
+    from app.redis_client import create_redis
+
+    client = create_redis(redis_settings)
+    try:
+        await client.ping()
+    except (RedisError, OSError) as exc:
+        await client.aclose()
+        _no_database(f"cannot reach Redis at {redis_settings.redis_host}:{redis_settings.redis_port} ({type(exc).__name__})")
+    yield client
+    await client.aclose()

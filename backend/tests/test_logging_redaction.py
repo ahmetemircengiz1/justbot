@@ -74,3 +74,18 @@ def test_filter_scrubs_args_and_exceptions() -> None:
     assert STRIPE_LIKE not in output
     first = json.loads(output.splitlines()[0])
     assert first["event"] == "login_failed email=[EMAIL]"
+
+
+def test_configure_logging_owns_root_and_third_party_loggers() -> None:
+    from app.logging_setup import configure_logging
+
+    root = logging.getLogger()
+    foreign = logging.StreamHandler(io.StringIO())  # e.g. a framework's basicConfig
+    root.addHandler(foreign)
+    uvicorn_error = logging.getLogger("uvicorn.error")
+    uvicorn_error.addHandler(logging.StreamHandler(io.StringIO()))
+    uvicorn_error.propagate = False
+    configure_logging("INFO")
+    assert foreign not in root.handlers
+    assert sum(1 for h in root.handlers if getattr(h, "_justbot", False)) == 1
+    assert uvicorn_error.handlers == [] and uvicorn_error.propagate

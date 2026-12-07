@@ -47,3 +47,39 @@ def test_host_check_never_raises_on_odd_urls(raw: str) -> None:
     except Exception:
         return
     assert host_allowed(url, ["generativelanguage.googleapis.com"]) in (True, False)
+
+
+_redis_password = st.text(
+    alphabet=st.characters(codec="utf-8", exclude_categories=("Cs", "Cc", "Zs", "Zl", "Zp"), exclude_characters="\\\"'"),
+    max_size=64,
+).filter(lambda s: all(c.isprintable() and not c.isspace() for c in s))
+_redis_host = st.one_of(
+    st.ip_addresses().map(str),
+    st.from_regex(r"\A[a-z0-9]([a-z0-9-]{0,20}[a-z0-9])?(\.[a-z0-9]{1,10}){0,2}\Z"),
+)
+
+
+@given(_redis_password, _redis_host, st.integers(1, 65535), st.integers(0, 15), st.booleans())
+def test_redis_url_round_trips(password: str, host: str, port: int, db: int, tls: bool) -> None:
+    from urllib.parse import unquote, urlsplit
+
+    from app.config import Environment, Settings
+
+    s = Settings(justbot_env=Environment.TEST, redis_password=password, redis_host=host, redis_port=port, redis_db=db, redis_tls=tls)
+    parts = urlsplit(s.redis_url())
+    assert parts.scheme == ("rediss" if tls else "redis")
+    assert unquote(parts.password or "") == password
+    assert parts.hostname == host.lower()
+    assert parts.port == port and parts.path == f"/{db}"
+
+
+@given(st.text(max_size=40))
+def test_redis_settings_reject_or_accept_without_crashing(value: str) -> None:
+    from pydantic import ValidationError
+
+    from app.config import Environment, Settings
+
+    try:
+        Settings(justbot_env=Environment.TEST, redis_password=value, redis_host=value or "x")
+    except ValidationError:
+        pass

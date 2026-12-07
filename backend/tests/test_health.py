@@ -63,15 +63,19 @@ async def test_hanging_check_times_out(app, client: httpx.AsyncClient, monkeypat
 
 
 @pytest.mark.db
-async def test_deep_health_pings_real_postgres(pg) -> None:
+@pytest.mark.redis
+async def test_deep_health_pings_real_postgres_and_redis(pg, redis_client, redis_settings) -> None:
     from app.config import Environment, Settings
     from app.main import create_app
     from tests.conftest import make_strong_secrets
 
     values = make_strong_secrets()
     values["postgres_app_password"] = pg.passwords.app
+    values["redis_password"] = redis_settings.redis_password.get_secret_value()
     settings = Settings(
         justbot_env=Environment.TEST,
+        redis_host=redis_settings.redis_host,
+        redis_port=redis_settings.redis_port,
         postgres_host=pg.superuser["host"],
         postgres_port=pg.superuser["port"],
         postgres_db=pg.name,
@@ -82,4 +86,4 @@ async def test_deep_health_pings_real_postgres(pg) -> None:
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://t") as c:
             r = await c.get("/health/deep", headers={"x-internal-token": values["health_deep_token"]})
     assert r.status_code == 200
-    assert r.json()["checks"] == {"postgres": "ok", "providers": "ok"}
+    assert r.json()["checks"] == {"postgres": "ok", "providers": "ok", "redis": "ok"}

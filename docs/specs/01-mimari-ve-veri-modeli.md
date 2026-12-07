@@ -11,7 +11,7 @@
 | ORM / sürücü | SQLAlchemy 2 async + asyncpg | Alembic migration |
 | Veritabanı | PostgreSQL 17 + pgvector ≥0.8 + `pg_trgm` + `unaccent` | Türkçe tam metin için yerleşik `turkish` snowball yapılandırması |
 | Önbellek / kuyruk / limit | Redis 7 | Dışa yayımlanmaz |
-| Arka plan işleri | `arq` (async, Redis tabanlı) **[D]** | Kodlamada bakım durumu yeniden doğrulanır; yedek aday `taskiq` |
+| Arka plan işleri | `taskiq` + `taskiq-redis` (async, Redis tabanlı) **[D]** | arq yalnız bakım modunda; karar: `docs/kararlar/2026-12-07-is-kuyrugu-taskiq.md` |
 | LLM | Gemini 3.1 Flash Lite (tam sürüm kimliğiyle sabit) | Sağlayıcı arayüzü arkasında |
 | Embedding | Gemini `gemini-embedding-001`, 768 boyut, L2-normalize | Sağlayıcı arayüzü arkasında; chunk başına model kimliği saklanır |
 | Reranker | Yerel cross-encoder servisi **[D]** (aday: `BAAI/bge-reranker-v2-m3`, ONNX/int8, CPU) | Ayrı konteyner; zaman aşımında reranksız devam (Spec 03 §5) |
@@ -41,7 +41,7 @@
                       api (FastAPI, N worker)
              ┌──────────┬────┴─────┬───────────┬─────────────┐
              ▼          ▼          ▼           ▼             ▼
-        Postgres     Redis     reranker    worker (arq)   Gemini API
+        Postgres     Redis     reranker    worker (taskiq) Gemini API
        (+pgvector)  (cache,   (CPU, iç ağ) ingestion,     (dış; yalnız
                     limit,                 tarama, eval,  egress proxy
                     kuyruk)                bakım işleri   allowlist)
@@ -87,7 +87,7 @@ justbot/
 │   │   │   └── http.py      # tek dış HTTP istemcisi
 │   │   ├── providers/       # LLM/embedding/reranker portları + fake'ler
 │   │   ├── prompts/         # sürümlü prompt dosyaları
-│   │   ├── workers/         # arq görevleri
+│   │   ├── workers/         # taskiq görevleri
 │   │   └── i18n/            # backend kullanıcı mesajları TR/EN
 │   ├── alembic/
 │   └── tests/
