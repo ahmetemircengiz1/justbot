@@ -10,6 +10,8 @@
 - New table → RLS policy + grants in the same migration + isolation test extended.
 - New query → runs inside a tenant session; no raw SQL bypassing RLS; explicit filters.
 - New endpoint → role check matches the matrix; response model has no hidden columns.
+- New endpoint taking another object's id in its JSON body → its own isolation test for that field (a foreign id is 404 and changes nothing); `test_tenant_isolation.py` covers path and query ids only (decision record 2026-12-08-kiraci-izolasyon-testi).
+- New path parameter kind → a canary in `PATH_PARAMS` of `test_tenant_isolation.py` (the scan fails until then).
 - Cache keys include tenant + bot + content version.
 
 ## Known and accepted
