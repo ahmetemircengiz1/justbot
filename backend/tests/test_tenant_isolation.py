@@ -1,0 +1,376 @@
+# covers: ARC-020, ARC-021, ARC-022, ARC-023, ARC-024, SEC-002
+"""Tenant isolation, end to end and in the database (Spec 01 ARC-020...024 acceptance).
+
+Two institutions, each with marked canary data: members, open invites, signed-in sessions,
+a support grant and audit entries. Then:
+
+- HTTP: every operation of the OpenAPI schema is driven from institution A's owner (and from
+  a staff member holding a grant on A only). Reads with A's identifiers, and with every
+  string query parameter set to each of B's identifiers, never return any of B's markers;
+  every operation whose path carries one of B's identifiers is a 404 and changes nothing of
+  B's (full rows compared). New operations join by themselves; a new path parameter fails
+  the scan until a canary of its kind is added to PATH_PARAMS.
+  Scope: identifiers in the path and the query string. An operation that takes another
+  object's identifier in its JSON body must carry its own isolation test for that field
+  (decision record 2026-12-08-kiraci-izolasyon-testi).
+- Database: every table with an `institution_id` column (found in the catalog, so new tables
+  join too) has forced RLS, shows zero rows to a session without a tenant and none of B's
+  rows to a session scoped to A.
+- The scans themselves are mutation-checked: a leaking policy and a skipped membership check
+  each turn them red.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+import uuid
+from dataclasses import dataclass, field
+
+import pytest
+from sqlalchemy import text
+
+from app.db import tenant_session, unscoped_session
+from tests.openapi_strategies import operations
+from tests.test_members import Member, join, req
+from tests.test_panel_sessions import (  # noqa: F401  (fixtures)
+    CSRF,
+    clock,
+    cookies,
+    http,
+    panel_app,
+)
+from tests.test_platform_invites import Staff, gate_open, make_staff  # noqa: F401  (fixture)
+
+pytestmark = [pytest.mark.db, pytest.mark.redis]
+
+# Path parameter -> which canary identifier stands in for it.
+PATH_PARAMS = {
+    "institution_id": "institution",
+    "member_id": "member",
+    "invite_id": "invite",
+    "grant_id": "grant",
+    "session_id": "session",
+}
+STATE_CHANGING = ("POST", "PUT", "PATCH", "DELETE")
+
+
+@dataclass
+class Tenant:
+    iid: uuid.UUID
+    ids: dict[str, str]  # canary identifiers by kind (public ids)
+    owner: Member
+    markers: set[str] = field(default_factory=set)  # strings that must never reach the other tenant
+    data_markers: set[str] = field(default_factory=set)  # its data only (not its name, slug, id)
+    target: str = ""
+
+
+async def make_tenant(panel_app, http, clock, superuser_conn, label: str, grant_to: list[Staff]) -> Tenant:
+    tag = f"canary{label}{uuid.uuid4().hex[:10]}"
+    iid = uuid.uuid4()
+    pid = "inst_" + uuid.uuid4().hex[:22]
+    await superuser_conn.execute(
+        "INSERT INTO institutions (id, public_id, name, slug, status, allowed_email_domains) VALUES ($1, $2, $3, $4, 'active', $5)",
+        iid, pid, f"{tag} Universitesi", tag.lower(), [f"{tag.lower()}.edu.tr"],
+    )
+    owner = await join(panel_app, http, clock, superuser_conn, iid, "owner")
+    viewer = await join(panel_app, http, clock, superuser_conn, iid, "viewer")
+    invite_email = f"invitee-{tag.lower()}@{tag.lower()}.edu.tr"
+    invited = await req(http, "POST", f"/{pid}/invites", owner, {"email": invite_email, "role": "editor"})
+    assert invited.status_code == 201, invited.text
+    # A second row in each list, so every list pages (and its cursors can be replayed).
+    second_email = f"second-{tag.lower()}@{tag.lower()}.edu.tr"
+    assert (await req(http, "POST", f"/{pid}/invites", owner, {"email": second_email, "role": "viewer"})).status_code == 201
+    session = await superuser_conn.fetchval(
+        "SELECT family_public_id FROM user_sessions WHERE user_id = $1 AND revoked_at IS NULL AND rotated_at IS NULL ORDER BY created_at DESC LIMIT 1",
+        owner.user_id,
+    )
+    await superuser_conn.execute(
+        "INSERT INTO audit_log (id, institution_id, actor_type, actor_id, action, target, metadata)"
+        " VALUES ($1, $2, 'user', $3, 'member.role_changed', $4, $5::jsonb)",
+        uuid.uuid4(), iid, viewer.public_id, f"{tag}-target", json.dumps({"marker": tag}),
+    )
+    ids = {"institution": pid, "member": viewer.public_id, "invite": invited.json()["id"], "session": session}
+    tenant = Tenant(iid, ids, owner)
+    for staff in grant_to:
+        granted = await req(
+            http, "POST", f"/{pid}/support-grants", owner,
+            {"staff_email": staff.email, "scope": "metadata", "hours": 4, "reason": "Isolation canary grant."},
+        )
+        assert granted.status_code == 201, granted.text
+        ids.setdefault("grant", granted.json()["id"])
+    tenant.target = f"{tag}-target"
+    # Data: what only members (or staff under a grant) may read.
+    tenant.data_markers = {owner.email, viewer.email, invite_email, second_email, tenant.target, ids["member"], ids["invite"], ids["grant"], ids["session"]}
+    # Everything, including the name, slug, domains and id that platform staff see in their list.
+    tenant.markers = tenant.data_markers | {tag, tag.lower(), pid}
+    return tenant
+
+
+def fill(template: str, ids: dict[str, str]) -> str:
+    def one(match: re.Match) -> str:
+        name = match.group(1)
+        assert name in PATH_PARAMS, f"path parameter {{{name}}} has no canary: add one to PATH_PARAMS"
+        return ids[PATH_PARAMS[name]]
+
+    return re.sub(r"\{([^}]+)\}", one, template)
+
+
+def string_query_params(op: dict) -> list[str]:
+    return [
+        p["name"]
+        for p in op.get("parameters", [])
+        if p["in"] == "query" and "string" in json.dumps(p.get("schema", {})) and p["name"] != "cursor"
+    ]
+
+
+async def call(http, method: str, path: str, access: str):
+    headers = {**CSRF, **cookies(access=access)}
+    body = {} if method in STATE_CHANGING else None
+    return await http.request(method, path, json=body, headers=headers)
+
+
+@dataclass
+class ScanResult:
+    leaks: list[str] = field(default_factory=list)  # "METHOD path -> marker"
+    not_404: list[str] = field(default_factory=list)  # requests with a foreign id that were not 404
+    own_markers_seen: set[str] = field(default_factory=set)
+    reads: int = 0
+
+
+async def scan(http, doc: dict, access: str, own: Tenant, foreign: Tenant, *, forbidden: set[str], foreign_ids_must_404) -> ScanResult:
+    """Drive every operation as one caller. Reads use the caller's own ids (and every string
+    query parameter set to each foreign id); every request with a foreign id must be a 404."""
+    result = ScanResult()
+
+    def check(method: str, path: str, response) -> None:
+        blob = response.text + json.dumps(dict(response.headers))
+        for marker in forbidden:
+            if marker in blob:
+                result.leaks.append(f"{method} {path} -> {marker}")
+        result.own_markers_seen |= {m for m in own.markers if m in blob}
+
+    for method, template, op in operations(doc):
+        if method in ("HEAD", "OPTIONS"):
+            continue
+        has_ids = "{" in template
+        if method == "GET":
+            path = fill(template, own.ids)
+            response = await call(http, method, path, access)
+            result.reads += 1
+            check(method, path, response)
+            for name in string_query_params(op):
+                for value in foreign.ids.values():
+                    probe = f"{path}?{name}={value}"
+                    check(method, probe, await call(http, method, probe, access))
+        if has_ids and foreign_ids_must_404(template):
+            path = fill(template, foreign.ids)
+            response = await call(http, method, path, access)
+            check(method, path, response)
+            if response.status_code != 404:
+                result.not_404.append(f"{method} {path} -> {response.status_code}")
+    return result
+
+
+async def snapshot(superuser_conn, tenant: Tenant) -> list:
+    """Everything of a tenant that a foreign request could change."""
+    # Whole rows (every column), so a change in any column is seen.
+    queries = [
+        "SELECT to_jsonb(t)::text FROM memberships t WHERE institution_id = $1 ORDER BY id",
+        "SELECT to_jsonb(t)::text FROM invites t WHERE institution_id = $1 ORDER BY id",
+        "SELECT to_jsonb(t)::text FROM support_access_grants t WHERE institution_id = $1 ORDER BY id",
+        "SELECT to_jsonb(t)::text FROM institutions t WHERE id = $1",
+        "SELECT to_jsonb(t)::text FROM audit_log t WHERE institution_id = $1 ORDER BY chain_index",
+        "SELECT to_jsonb(t)::text FROM user_sessions t"
+        " WHERE user_id IN (SELECT user_id FROM memberships WHERE institution_id = $1) ORDER BY id",
+        "SELECT to_jsonb(t)::text FROM users t"
+        " WHERE id IN (SELECT user_id FROM memberships WHERE institution_id = $1) ORDER BY id",
+    ]
+    return [[r[0] for r in await superuser_conn.fetch(q, tenant.iid)] for q in queries]
+
+
+@pytest.fixture
+async def tenants(panel_app, http, clock, superuser_conn, gate_open):
+    staff = await make_staff(panel_app, http, clock, superuser_conn, role="support")  # a grant on A only
+    both = await make_staff(panel_app, http, clock, superuser_conn, role="support")  # grants on A and B
+    b_staff = await make_staff(panel_app, http, clock, superuser_conn, role="support")
+    a = await make_tenant(panel_app, http, clock, superuser_conn, "a", grant_to=[staff, both])
+    b = await make_tenant(panel_app, http, clock, superuser_conn, "b", grant_to=[b_staff, both])
+    return a, b, staff, both
+
+
+@pytest.fixture(autouse=True)
+async def no_leftover_mutants(superuser_conn):
+    """The mutation tests change the shared schema; whatever happened, put it back."""
+
+    async def restore() -> None:
+        await superuser_conn.execute("DROP POLICY IF EXISTS isolation_mutant ON memberships")
+        await superuser_conn.execute("DROP POLICY IF EXISTS isolation_mutant_inst ON institutions")
+        await superuser_conn.execute("ALTER TABLE invites FORCE ROW LEVEL SECURITY")
+
+    await restore()
+    yield
+    await restore()
+
+
+async def owner_scan(panel_app, http, a: Tenant, b: Tenant) -> ScanResult:
+    doc = panel_app.openapi()
+    return await scan(http, doc, a.owner.access, a, b, forbidden=b.markers, foreign_ids_must_404=lambda _t: True)
+
+
+async def test_an_owner_never_sees_or_touches_another_institution(panel_app, http, superuser_conn, tenants) -> None:
+    a, b, *_ = tenants
+    before = await snapshot(superuser_conn, b)
+    result = await owner_scan(panel_app, http, a, b)
+    assert result.leaks == []
+    assert result.not_404 == []
+    assert await snapshot(superuser_conn, b) == before  # 404s that changed nothing
+    # Not vacuous: the scan reached A's own data (institution, members, invites, audit, grant).
+    assert {a.ids["institution"], a.owner.email, a.ids["invite"], a.ids["grant"], a.target} <= result.own_markers_seen
+    assert result.reads >= 8
+
+
+async def test_a_staff_member_with_a_grant_on_one_institution_sees_nothing_of_another(panel_app, http, clock, superuser_conn, tenants) -> None:
+    a, b, staff, _ = tenants
+    staff_view = Tenant(a.iid, a.ids, Member(staff.user_id, "", staff.email, staff.secret, staff.access), a.markers)
+    # Platform staff legitimately see every institution's name, slug and id in the platform
+    # list; what they must never see without a grant is the institution's data.
+    tenant_data = b.data_markers
+    before = await snapshot(superuser_conn, b)
+    result = await scan(
+        http, panel_app.openapi(), staff.access, staff_view, b,
+        # Every route with an id, except the platform admin routes (cross-tenant by design,
+        # and closed to a support role with 403 anyway).
+        forbidden=tenant_data, foreign_ids_must_404=lambda t: not t.startswith("/platform/api/institutions"),
+    )
+    assert result.leaks == []
+    assert result.not_404 == []
+    assert await snapshot(superuser_conn, b) == before
+    assert a.owner.email in result.own_markers_seen  # the grant on A works
+
+
+async def test_cursors_of_one_institution_never_page_another(panel_app, http, tenants) -> None:
+    """Every paged list of an institution: a cursor taken from B's list is refused on A's.
+    Each list must actually produce a cursor here, so the test cannot pass by skipping."""
+    a, b, _, both = tenants
+    doc = panel_app.openapi()
+    paged = [
+        template
+        for method, template, op in operations(doc)
+        if method == "GET" and "{institution_id}" in template and "cursor" in {p["name"] for p in op.get("parameters", [])}
+    ]
+    assert paged, "no paged institution list found"
+    problems = []
+    for template in paged:
+        # Staff routes are read by the staff member holding grants on both; panel routes by each owner.
+        reader_b, reader_a = (both.access, both.access) if template.startswith("/platform/") else (b.owner.access, a.owner.access)
+        b_page = await call(http, "GET", fill(template, b.ids) + "?limit=1", reader_b)
+        cursor = b_page.json().get("next_cursor") if b_page.status_code == 200 else None
+        if cursor is None:
+            problems.append(f"{template}: B's list gave no cursor ({b_page.status_code})")
+            continue
+        replay = await call(http, "GET", fill(template, a.ids) + f"?cursor={cursor}", reader_a)
+        if replay.status_code != 400 or any(m in replay.text for m in b.data_markers):
+            problems.append(f"{template}: replay -> {replay.status_code}")
+    assert problems == []
+
+
+# --- the database -------------------------------------------------------------------------------------------------
+
+TENANT_TABLES_SQL = """
+SELECT c.relname, c.relrowsecurity, c.relforcerowsecurity
+  FROM pg_class c
+  JOIN pg_namespace n ON n.oid = c.relnamespace
+ WHERE n.nspname = 'public' AND c.relkind IN ('r', 'p')
+   AND (c.relname = 'institutions'  -- the tenant table itself, keyed by id
+        OR EXISTS (SELECT 1 FROM pg_attribute a
+                    WHERE a.attrelid = c.oid AND a.attname = 'institution_id' AND NOT a.attisdropped))
+ ORDER BY c.relname
+"""
+
+
+async def tenant_tables(superuser_conn) -> list:
+    return await superuser_conn.fetch(TENANT_TABLES_SQL)
+
+
+async def foreign_rows(app_db, a: uuid.UUID, b: uuid.UUID, tables: list[str]) -> dict[str, int]:
+    """Rows of B visible to a session scoped to A, and any rows visible without a tenant."""
+    seen: dict[str, int] = {}
+    for table in tables:
+        key = "id" if table == "institutions" else "institution_id"
+        async with tenant_session(app_db, a) as s:
+            count = (await s.execute(text(f"SELECT count(*) FROM {table} WHERE {key} = :b"), {"b": b})).scalar_one()  # noqa: S608 - catalog name
+        if count:
+            seen[f"{table} (tenant A)"] = count
+        async with unscoped_session(app_db) as s:
+            count = (await s.execute(text(f"SELECT count(*) FROM {table}"))).scalar_one()  # noqa: S608 - catalog name
+        if count:
+            seen[f"{table} (no tenant)"] = count
+    return seen
+
+
+async def test_every_tenant_table_is_fenced_by_forced_rls(app_db, superuser_conn, tenants) -> None:
+    a, b, *_ = tenants
+    tables = await tenant_tables(superuser_conn)
+    assert {"institutions", "memberships", "invites", "support_access_grants", "audit_log"} <= {t["relname"] for t in tables}
+    assert [t["relname"] for t in tables if not (t["relrowsecurity"] and t["relforcerowsecurity"])] == []
+    # B really has rows in each table that holds tenant data, so "0 rows" means fenced, not empty.
+    for name in ("memberships", "invites", "support_access_grants", "audit_log"):
+        assert await superuser_conn.fetchval(f"SELECT count(*) FROM {name} WHERE institution_id = $1", b.iid) > 0  # noqa: S608
+    assert await foreign_rows(app_db, a.iid, b.iid, [t["relname"] for t in tables]) == {}
+
+
+async def test_no_tenant_session_sees_no_institution_either(app_db, tenants) -> None:
+    async with unscoped_session(app_db) as s:
+        assert (await s.execute(text("SELECT count(*) FROM institutions"))).scalar_one() == 0
+        assert (await s.execute(text("SELECT count(*) FROM users"))).scalar_one() == 0
+
+
+# --- the scans are mutation-checked ---------------------------------------------------------------------------------
+
+
+async def test_a_leaking_policy_turns_the_database_scan_red(app_db, superuser_conn, tenants) -> None:
+    a, b, *_ = tenants
+    await superuser_conn.execute("CREATE POLICY isolation_mutant ON memberships FOR SELECT TO justbot_app USING (true)")
+    try:
+        leaked = await foreign_rows(app_db, a.iid, b.iid, ["memberships"])
+    finally:
+        await superuser_conn.execute("DROP POLICY isolation_mutant ON memberships")
+    assert set(leaked) == {"memberships (tenant A)", "memberships (no tenant)"}
+
+
+async def test_disabled_rls_turns_the_catalog_check_red(superuser_conn, tenants) -> None:
+    await superuser_conn.execute("ALTER TABLE invites NO FORCE ROW LEVEL SECURITY")
+    try:
+        tables = await tenant_tables(superuser_conn)
+    finally:
+        await superuser_conn.execute("ALTER TABLE invites FORCE ROW LEVEL SECURITY")
+    assert [t["relname"] for t in tables if not (t["relrowsecurity"] and t["relforcerowsecurity"])] == ["invites"]
+
+
+async def test_a_skipped_membership_check_turns_the_http_scan_red(panel_app, http, tenants, monkeypatch) -> None:
+    """If tenant resolution stopped reading the caller's membership, the scan must catch it."""
+    from app.services.identity.members import MemberService, TenantPrincipal
+
+    a, b, *_ = tenants
+    real = MemberService.resolve
+
+    async def any_institution(self, principal, institution_public_id):
+        if institution_public_id == b.ids["institution"]:  # the mutant: no membership read
+            return TenantPrincipal(principal, principal.user_id, a.owner.public_id, b.iid, b.ids["institution"], "owner")
+        return await real(self, principal, institution_public_id)
+
+    monkeypatch.setattr(MemberService, "resolve", any_institution)
+    result = await owner_scan(panel_app, http, a, b)
+    assert result.leaks and result.not_404
+
+
+async def test_a_leaking_institutions_policy_turns_the_database_scan_red(app_db, superuser_conn, tenants) -> None:
+    """Regression from review: the institutions table itself was outside the scan."""
+    a, b, *_ = tenants
+    await superuser_conn.execute("CREATE POLICY isolation_mutant_inst ON institutions FOR SELECT TO justbot_app USING (status = 'active')")
+    try:
+        leaked = await foreign_rows(app_db, a.iid, b.iid, ["institutions"])
+    finally:
+        await superuser_conn.execute("DROP POLICY isolation_mutant_inst ON institutions")
+    assert "institutions (tenant A)" in leaked
