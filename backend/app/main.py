@@ -18,6 +18,7 @@ from app.redis_client import create_redis, redis_ping
 from app.security.route_auth import route_auth_violations
 from app.routers import (
     health,
+    panel_audit,
     panel_invites,
     panel_members,
     panel_mfa,
@@ -51,6 +52,7 @@ from app.security.platform_auth import parse_networks
 from app.services.identity.institutions import InstitutionService
 from app.services.identity.invites import InviteService
 from app.services.identity.members import MemberService
+from app.services.audit.log import AuditLogService
 from app.services.identity.support import SupportService
 
 
@@ -122,6 +124,7 @@ def create_app(settings: Settings | None = None, providers: Providers | None = N
     app.include_router(panel_invites.router)
     app.include_router(panel_members.router)
     app.include_router(panel_support.router)
+    app.include_router(panel_audit.router)
     app.include_router(platform_institutions.router)
     app.include_router(platform_support.router)
     _enforce_route_auth(app, settings)
@@ -194,6 +197,7 @@ def _build_auth(app: FastAPI, settings: Settings, resources: AsyncExitStack) -> 
     )
     list_cursors = CursorCodec(derive_key(secret, LIST_CURSOR_PURPOSE))
     app.state.members = MemberService(app.state.db, list_cursors, clock)
+    app.state.audit = AuditLogService(app.state.db, list_cursors, clock)
     app.state.support = SupportService(app.state.db, app.state.redis, app.state.mailer, list_cursors, clock)
     app.state.institutions = InstitutionService(
         app.state.db, list_cursors, clock

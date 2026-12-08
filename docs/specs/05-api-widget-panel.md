@@ -39,6 +39,8 @@ Platform yönetimi (personel) ayrı önek `/platform/api/*`, ayrı rol, IP allow
 | `GET …/{id}/support-grants` | Owner | Destek erişim izinleri (etkin ve geçmiş) |
 | `POST …/{id}/support-grants` | Owner + son 10 dk TOTP | Personel e-postası, kapsam (`metadata`/`content`), 1–72 sa, gerekçe (SEC-050) |
 | `POST …/{id}/support-grants/{sag}/revoke` | Owner | İzni iptal; bir sonraki istekte geçersiz |
+| `GET …/{id}/audit` | Owner | Denetim kaydı; filtre `action` (ad ya da kategori), `actor`, `since`/`until`; imleçli (karar: `docs/kararlar/2026-12-08-denetim-kaydi-ekrani.md`) |
+| `GET …/{id}/audit/export?format=csv\|jsonl` | Owner + son 10 dk TOTP | Dışa aktarma; `ip_hash` ve özetler yok, metadata yalnız güvenli belirteçler, CSV formülleri etkisiz |
 
 **Destek erişimi (personel)** (karar: `docs/kararlar/2026-12-07-destek-erisim-izinleri.md`). Platform kapısının arkasında; ayrıca geçerli izin gerekiyor, yoksa 404. Her erişim `support.accessed` olarak denetim kaydına yazılıyor; Owner'lara ilk erişimde ve sonra izin başına saatte en çok bir kez e-posta gidiyor; bildirim gönderilemezse erişim 503 (SEC-051).
 
