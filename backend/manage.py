@@ -5,6 +5,7 @@
     python manage.py invite --institution platform --email you@example.org --role owner
     python manage.py grant-staff --email you@example.org --role admin
     python manage.py revoke-staff --email you@example.org
+    python manage.py audit-verify --anchors /anchors/audit-anchors.jsonl [--institution slug] [--init]
 
 `db-bootstrap` needs superuser credentials once per cluster: it creates or
 re-asserts the three roles, the database, extensions and schema privileges.
@@ -14,12 +15,22 @@ The staff commands bootstrap the platform gate (decision record
 2026-12-07-platform-kapisi-ve-davetler) and run as the maintenance role.
 `invite` prints the acceptance link to this terminal only: it is never
 logged, and it is the only copy.
+
+`audit-verify` checks every institution's audit hash chain against the last
+head anchors in `--anchors` (a file kept outside the database), appends the
+new heads to it and prints one JSON line per institution. Exit code 0 only
+when every chain is intact; 1 when any is broken or cut short; 2 on usage
+errors (unknown institution; a missing, unreadable, damaged or unwritable
+anchor file). `--init` is for the very first run only: without it a missing
+anchor file is an error, so a mistyped path never turns truncation
+detection off.
 """
 
 from __future__ import annotations
 
 import argparse
 import asyncio
+import json
 import logging
 import sys
 
@@ -79,6 +90,8 @@ async def _operator(settings: DatabaseAdminSettings, args: argparse.Namespace) -
         elif args.command == "grant-staff":
             await operator.grant_staff(db, args.email, args.role, now)
             logger.info("staff_granted role=%s", args.role)
+        elif args.command == "audit-verify":
+            return await _audit_verify(db, args, now)
         elif args.command == "revoke-staff":
             removed = await operator.revoke_staff(db, args.email)
             logger.info("staff_revoked removed=%s", removed)
@@ -88,6 +101,49 @@ async def _operator(settings: DatabaseAdminSettings, args: argparse.Namespace) -
     finally:
         await db.dispose()
     return 0
+
+
+async def _audit_verify(db, args: argparse.Namespace, now) -> int:
+    from pathlib import Path
+
+    from app.services.audit.verify import AnchorFileError, anchor_line, append_anchors, check_writable, read_anchors, verify_all
+
+    path = Path(args.anchors)
+    try:
+        check_writable(path)
+        anchors = read_anchors(path, init=args.init)
+    except AnchorFileError as exc:
+        print(f"error: {exc}", file=sys.stderr)  # noqa: T201 - operator terminal
+        return 2
+    results = await verify_all(db, anchors, slug=args.institution)
+    if args.institution is not None and not results:
+        print("error: no such institution", file=sys.stderr)  # noqa: T201 - operator terminal
+        return 2
+    new_lines = []
+    for result in results:
+        print(  # noqa: T201 - operator terminal (the report itself)
+            json.dumps(
+                {
+                    "institution": result.slug,
+                    "rows": result.rows,
+                    "broken": list(result.broken),
+                    "truncated": result.truncated,
+                    "ok": result.ok,
+                }
+            )
+        )
+        line = anchor_line(result, now) if result.ok else None
+        if line is not None:
+            new_lines.append(line)
+    failed = [r.slug for r in results if not r.ok]
+    try:
+        # Only intact heads become anchors: a damaged chain must not overwrite the last good one.
+        append_anchors(path, new_lines)
+    except AnchorFileError as exc:
+        print(f"error: {exc}", file=sys.stderr)  # noqa: T201 - operator terminal
+        return 1 if failed else 2
+    logger.info("audit_verify_done institutions=%d failed=%d", len(results), len(failed))
+    return 1 if failed else 0
 
 
 def main(argv: list[str]) -> int:
@@ -106,7 +162,11 @@ def main(argv: list[str]) -> int:
     grant.add_argument("--role", required=True, choices=["support", "admin"])
     revoke = sub.add_parser("revoke-staff", help="remove an account's platform staff role")
     revoke.add_argument("--email", required=True)
-    for command in (domains, invite, grant, revoke):
+    verify = sub.add_parser("audit-verify", help="verify audit hash chains and append head anchors")
+    verify.add_argument("--anchors", required=True, help="anchor file (JSON lines), kept outside the database")
+    verify.add_argument("--institution", default=None, help="only this institution slug")
+    verify.add_argument("--init", action="store_true", help="first run only: start a new anchor file")
+    for command in (domains, invite, grant, revoke, verify):
         command.add_argument("--env-file", default=None, help="read settings from this dotenv file (local only)")
     args = parser.parse_args(argv)
     configure_logging()

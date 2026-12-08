@@ -19,6 +19,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.ids import uuid7
 from app.models import AuditLog
+from app.services.audit.safety import check_metadata
 
 _VERIFY_SQL = text(
     r"""
@@ -74,6 +75,7 @@ async def record(
     metadata: dict[str, Any] | None = None,
     ip_hash: str | None = None,
 ) -> uuid.UUID:
+    check_metadata(metadata)
     row = AuditLog(
         id=uuid7(),
         institution_id=institution_id,

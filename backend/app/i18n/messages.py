@@ -35,6 +35,7 @@ PROBLEM_TITLES: dict[str, dict[Lang, str]] = {
         "en": "The institution's last owner cannot be demoted or removed; appoint another owner first.",
     },
     "payload_too_large": {"tr": "Gönderilen veri çok büyük.", "en": "The payload is too large."},
+    "export_too_large": {"tr": "Dışa aktarılacak kayıt sayısı sınırı aşıyor; tarih ya da eylem filtresiyle daraltın.", "en": "Too many entries to export; narrow it with a date or action filter."},
     "unsupported_type": {"tr": "Bu dosya türü desteklenmiyor.", "en": "This file type is not supported."},
     "rate_limited": {"tr": "Çok fazla istek gönderildi, lütfen biraz bekleyin.", "en": "Too many requests, please wait a moment."},
     "usage_limit_reached": {"tr": "Soru hakkınız doldu.", "en": "You have used all your questions for now."},

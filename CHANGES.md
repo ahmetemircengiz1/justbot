@@ -4,6 +4,7 @@ Kullanıcıya dönük her değişiklik `## Yayımlanmamış` altına tek satır 
 
 ## Yayımlanmamış
 
+- Denetim kaydı ekranı: Owner kaydı eylem, kişi ve tarihe göre süzüp sayfalayabiliyor, CSV/JSONL olarak dışa aktarabiliyor (yeniden doğrulamayla, kişisel veri olmadan); `manage.py audit-verify` zincirleri doğruluyor ve zincir başını dışarı yazıyor.
 - Destek erişimi: Owner, belirli bir platform personeline kapsamı ve süresi (en çok 72 sa) belli izin veriyor ve iptal edebiliyor; personel yalnız geçerli izinle erişiyor, her erişim denetim kaydında ve Owner'a e-postayla bildiriliyor.
 - Roller ve üyeler: kurum seçimi, Owner/Editor/Viewer yetkisi her istekte DB'den, üye listesi, davet/iptal, rol değiştirme ve çıkarma (yeniden doğrulama ve e-posta onayıyla), son Owner koruması; askıdaki kurumun paneli kapalı.
 - Platform kapısı (`/platform/api`, IP allowlist, personel rolü): kurum oluşturma/onay/askıya alma, ilk Owner daveti; davetle katılım (72 sa, tek kullanımlık, alan adı kontrollü), kabulde e-posta doğrulaması; SMTP posta adaptörü ve geliştirme için Mailpit; `manage.py` ile ilk personel kurulumu.
