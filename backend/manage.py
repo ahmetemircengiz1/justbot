@@ -5,7 +5,7 @@
     python manage.py invite --institution platform --email you@example.org --role owner
     python manage.py grant-staff --email you@example.org --role admin
     python manage.py revoke-staff --email you@example.org
-    python manage.py audit-verify --anchors /secure/audit-anchors.jsonl [--institution slug]
+    python manage.py audit-verify --anchors /anchors/audit-anchors.jsonl [--institution slug] [--init]
 
 `db-bootstrap` needs superuser credentials once per cluster: it creates or
 re-asserts the three roles, the database, extensions and schema privileges.
@@ -20,7 +20,10 @@ logged, and it is the only copy.
 head anchors in `--anchors` (a file kept outside the database), appends the
 new heads to it and prints one JSON line per institution. Exit code 0 only
 when every chain is intact; 1 when any is broken or cut short; 2 on usage
-errors (unknown institution, damaged anchor file).
+errors (unknown institution; a missing, unreadable, damaged or unwritable
+anchor file). `--init` is for the very first run only: without it a missing
+anchor file is an error, so a mistyped path never turns truncation
+detection off.
 """
 
 from __future__ import annotations
@@ -103,11 +106,12 @@ async def _operator(settings: DatabaseAdminSettings, args: argparse.Namespace) -
 async def _audit_verify(db, args: argparse.Namespace, now) -> int:
     from pathlib import Path
 
-    from app.services.audit.verify import AnchorFileError, anchor_line, read_anchors, verify_all
+    from app.services.audit.verify import AnchorFileError, anchor_line, append_anchors, check_writable, read_anchors, verify_all
 
     path = Path(args.anchors)
     try:
-        anchors = read_anchors(path)
+        check_writable(path)
+        anchors = read_anchors(path, init=args.init)
     except AnchorFileError as exc:
         print(f"error: {exc}", file=sys.stderr)  # noqa: T201 - operator terminal
         return 2
@@ -131,11 +135,13 @@ async def _audit_verify(db, args: argparse.Namespace, now) -> int:
         line = anchor_line(result, now) if result.ok else None
         if line is not None:
             new_lines.append(line)
-    # Only intact heads become anchors: a damaged chain must not overwrite the last good one.
-    if new_lines:
-        with path.open("a", encoding="utf-8") as anchor_file:
-            anchor_file.write("\n".join(new_lines) + "\n")
     failed = [r.slug for r in results if not r.ok]
+    try:
+        # Only intact heads become anchors: a damaged chain must not overwrite the last good one.
+        append_anchors(path, new_lines)
+    except AnchorFileError as exc:
+        print(f"error: {exc}", file=sys.stderr)  # noqa: T201 - operator terminal
+        return 1 if failed else 2
     logger.info("audit_verify_done institutions=%d failed=%d", len(results), len(failed))
     return 1 if failed else 0
 
@@ -159,6 +165,7 @@ def main(argv: list[str]) -> int:
     verify = sub.add_parser("audit-verify", help="verify audit hash chains and append head anchors")
     verify.add_argument("--anchors", required=True, help="anchor file (JSON lines), kept outside the database")
     verify.add_argument("--institution", default=None, help="only this institution slug")
+    verify.add_argument("--init", action="store_true", help="first run only: start a new anchor file")
     for command in (domains, invite, grant, revoke, verify):
         command.add_argument("--env-file", default=None, help="read settings from this dotenv file (local only)")
     args = parser.parse_args(argv)

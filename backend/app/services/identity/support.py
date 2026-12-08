@@ -33,6 +33,7 @@ from app.providers.base import ProviderError
 from app.providers.mailer import Mailer
 from app.security.cursor import CursorCodec, Position
 from app.services.audit.chain import record as audit_record
+from app.services.audit.safety import SAFE_TOKEN
 from app.services.identity.domains import normalize_email
 from app.services.identity.invites import Actor
 from app.services.identity.members import MAX_PAGE, Page, TenantPrincipal, _paged
@@ -250,6 +251,8 @@ class SupportService:
         """A tenant transaction for staff, only under a valid grant covering `scope`; 404 otherwise."""
         if scope not in SUPPORT_SCOPES:
             raise ValueError("unknown support scope")
+        if SAFE_TOKEN.fullmatch(resource) is None:  # it goes into audit metadata
+            raise ValueError("support resource must be a short token")
         institution_id = await self._institution_id(staff, institution_public_id)
         grant = await self._valid_grant(staff, institution_id, scope)
         if grant is None:

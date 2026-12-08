@@ -15,7 +15,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
 
-from sqlalchemy import Select, select
+from sqlalchemy import Select, func, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.clock import Clock
@@ -31,6 +31,8 @@ ACTION_FILTER = re.compile(r"[a-z_]{1,32}(\.[a-z_]{1,32})?")
 ACTOR_FILTER = re.compile(r"(usr|key)_[0-9A-Za-z]{22}")
 EXPORT_BATCH = 500
 EXPORT_MAX_ROWS = 100_000
+# The same lock the chain trigger takes for each append (migration 001).
+_CHAIN_LOCK = text("SELECT pg_advisory_xact_lock(hashtextextended('audit_log:' || :institution, 0))")
 
 
 @dataclass(frozen=True)
@@ -68,7 +70,10 @@ class AuditFilter:
 def _utc(value: datetime | None) -> datetime | None:
     if value is None:
         return None
-    return value.replace(tzinfo=UTC) if value.tzinfo is None else value.astimezone(UTC)
+    try:
+        return value.replace(tzinfo=UTC) if value.tzinfo is None else value.astimezone(UTC)
+    except (OverflowError, ValueError):  # e.g. 0001-01-01T00:00+01:00 has no UTC form
+        raise ProblemError(400, "invalid_request") from None
 
 
 @dataclass(frozen=True)
@@ -121,37 +126,49 @@ class AuditLogService:
 
     async def export(
         self, ctx: TenantPrincipal, filters: AuditFilter, *, fmt: str, ip_hash: str | None
-    ) -> AsyncIterator[AuditEntry]:
-        """Record the export, then return the rows (newest first) up to the chain head at that moment.
+    ) -> tuple[int, AsyncIterator[AuditEntry]]:
+        """Record the export, then return the exact row count and the rows (newest first) below it.
 
-        Rows are read in short transactions of EXPORT_BATCH; no connection is held while the
-        client reads."""
+        The chain is held still (its own append lock) while the rows are counted and the export
+        recorded, so the count is exact and the export's own entry is the upper bound. An export
+        over EXPORT_MAX_ROWS is refused rather than cut short. Rows are then read in short
+        transactions; no connection is held while the client reads."""
         filters = filters.checked()
         async with tenant_session(self._db, ctx.institution_id, user_id=ctx.user_id) as s:
+            await s.execute(_CHAIN_LOCK, {"institution": str(ctx.institution_id)})
+            query = select(func.count()).select_from(AuditLog).where(AuditLog.institution_id == ctx.institution_id)
+            rows = (await s.execute(filters.apply(query))).scalar_one()
+            if rows > EXPORT_MAX_ROWS:
+                raise ProblemError(400, "export_too_large")
             own = await audit_record(
                 s,
                 institution_id=ctx.institution_id,
                 actor_type="user",
                 actor_id=ctx.user_public_id,
                 action="audit.exported",
-                metadata={"format": fmt, "filtered": filters != AuditFilter()},
+                metadata={"format": fmt, "filtered": filters != AuditFilter(), "rows": rows},
                 ip_hash=ip_hash,
             )
-            # The export's own entry is the upper bound: it and anything newer are left out.
             head = await self._index_of(s, ctx.institution_id, own)
-        return self._stream(ctx, filters, head)
+        return rows, self._stream(ctx, filters, head, rows)
 
-    async def _stream(self, ctx: TenantPrincipal, filters: AuditFilter, below: int) -> AsyncIterator[AuditEntry]:
+    async def _stream(
+        self, ctx: TenantPrincipal, filters: AuditFilter, below: int, expected: int
+    ) -> AsyncIterator[AuditEntry]:
         sent = 0
-        while sent < EXPORT_MAX_ROWS:
+        while sent < expected:
             async with tenant_session(self._db, ctx.institution_id, user_id=ctx.user_id) as s:
-                rows = await self._batch(s, ctx.institution_id, filters, below, min(EXPORT_BATCH, EXPORT_MAX_ROWS - sent))
+                rows = await self._batch(s, ctx.institution_id, filters, below, min(EXPORT_BATCH, expected - sent))
             if not rows:
-                return
+                break
             for row in rows:
                 yield _entry(row)
             sent += len(rows)
             below = rows[-1].chain_index
+        if sent != expected:
+            # Append-only rows below the bound cannot vanish; if they did, abort the body so
+            # the client sees a broken transfer instead of a short file that looks complete.
+            raise RuntimeError("audit export ended short of its counted rows")
 
     @staticmethod
     async def _index_of(s: AsyncSession, institution_id: uuid.UUID, row_id: uuid.UUID) -> int | None:

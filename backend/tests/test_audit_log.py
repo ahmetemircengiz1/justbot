@@ -52,7 +52,7 @@ async def test_only_owners_read_the_audit_log(panel_app, http, clock, superuser_
     iid, pid = await new_institution(superuser_conn)
     who = await join(panel_app, http, clock, superuser_conn, iid, role)
     assert_problem(await req(http, "GET", f"/{pid}/audit", who), 403)
-    assert_problem(await req(http, "GET", f"/{pid}/audit/export", who), 403)
+    assert_problem(await req(http, "POST", f"/{pid}/audit/export", who, {}), 403)
 
 
 async def test_another_institutions_log_is_never_visible(panel_app, http, clock, superuser_conn) -> None:
@@ -118,12 +118,12 @@ async def test_export_needs_step_up_holds_no_pii_and_is_audited(panel_app, http,
     await append(superuser_conn, iid, "=cmd|calc", target="-2+3", metadata={"note": "ali@example.edu.tr", "ok": "editor"})
 
     clock.advance(timedelta(minutes=11))
-    refused = await req(http, "GET", f"/{pid}/audit/export", owner)
+    refused = await req(http, "POST", f"/{pid}/audit/export", owner, {})
     assert_problem(refused, 403)
     assert refused.json()["code"] == "step_up_required"
     assert (await mfa_post(http, "/step-up", owner.access, {"code": code_now(owner.secret, clock)})).status_code == 204
 
-    exported = await req(http, "GET", f"/{pid}/audit/export?format=csv", owner)
+    exported = await req(http, "POST", f"/{pid}/audit/export", owner, {"format": "csv"})
     assert exported.status_code == 200, exported.text
     assert exported.headers["content-type"].startswith("text/csv")
     assert exported.headers["content-disposition"].startswith(f'attachment; filename="audit-{pid}-')
@@ -133,16 +133,23 @@ async def test_export_needs_step_up_holds_no_pii_and_is_audited(panel_app, http,
     assert rows[0]["target"] == "'-2+3"
     assert "@" not in exported.text and owner.email not in exported.text and "feedface" not in exported.text
     assert json.loads(rows[0]["metadata"]) == {"note": "[redacted]", "ok": "editor"}
+    assert (await req(http, "GET", f"/{pid}/audit/export", owner)).status_code == 405  # never a GET
     assert "audit.exported" not in {r["action"] for r in rows}  # the export's own entry is left out
 
-    lines = (await req(http, "GET", f"/{pid}/audit/export?format=jsonl&action=member", owner)).text.splitlines()
+    filtered = await req(http, "POST", f"/{pid}/audit/export", owner, {"format": "jsonl", "action": "member"})
+    assert filtered.headers["x-audit-export-rows"] == "1"
+    lines = filtered.text.splitlines()
     entries = [json.loads(line) for line in lines]
     assert [e["action"] for e in entries] == ["member.role_changed"]
     assert set(entries[0]) == {"chain_index", "created_at", "actor_type", "actor_id", "action", "target", "metadata"}
     exports = await superuser_conn.fetch(
         "SELECT metadata FROM audit_log WHERE institution_id = $1 AND action = 'audit.exported' ORDER BY chain_index", iid
     )
-    assert [json.loads(r["metadata"]) for r in exports] == [{"format": "csv", "filtered": False}, {"format": "jsonl", "filtered": True}]
+    assert [json.loads(r["metadata"]) for r in exports] == [
+        {"format": "csv", "filtered": False, "rows": len(rows)},
+        {"format": "jsonl", "filtered": True, "rows": 1},
+    ]
+    assert exported.headers["x-audit-export-rows"] == str(len(rows))
 
 
 async def test_personal_data_cannot_be_written_to_audit_metadata(app_db, superuser_conn) -> None:
@@ -160,13 +167,13 @@ async def test_personal_data_cannot_be_written_to_audit_metadata(app_db, superus
 # --- manage.py audit-verify -----------------------------------------------------------------------------------------
 
 
-async def run_verify(maint_db, anchors, slug: str | None) -> tuple[int, list[dict]]:
+async def run_verify(maint_db, anchors, slug: str | None, *, init: bool = True) -> tuple[int, list[dict]]:
     import contextlib
 
     import manage
 
     out = io.StringIO()
-    args = argparse.Namespace(anchors=str(anchors), institution=slug)
+    args = argparse.Namespace(anchors=str(anchors), institution=slug, init=init)
     with contextlib.redirect_stdout(out):
         code = await manage._audit_verify(maint_db, args, __import__("datetime").datetime(2026, 12, 8, tzinfo=__import__("datetime").UTC))
     return code, [json.loads(line) for line in out.getvalue().splitlines()]
@@ -188,7 +195,7 @@ async def test_audit_verify_passes_an_intact_chain_and_writes_its_anchor(maint_d
     assert anchor["institution_id"] == str(iid) and anchor["chain_index"] == 3 and anchor["row_hash"] == bytes(head["row_hash"]).hex()
     # Still intact as the chain grows past the anchor.
     await append(superuser_conn, iid, "member.removed")
-    assert (await run_verify(maint_db, anchors, await slug_of(superuser_conn, iid)))[0] == 0
+    assert (await run_verify(maint_db, anchors, await slug_of(superuser_conn, iid), init=False))[0] == 0
     assert len(anchors.read_text(encoding="utf-8").splitlines()) == 2
 
 
@@ -211,12 +218,86 @@ async def test_audit_verify_fails_on_a_chain_cut_back_past_its_anchor(maint_db, 
     slug = await slug_of(superuser_conn, iid)
     assert (await run_verify(maint_db, anchors, slug))[0] == 0
     await superuser_conn.execute("DELETE FROM audit_log WHERE institution_id = $1 AND chain_index = 3", iid)
-    code, report = await run_verify(maint_db, anchors, slug)
+    code, report = await run_verify(maint_db, anchors, slug, init=False)
     assert code == 1 and report[0]["truncated"] is True and report[0]["broken"] == []
 
 
 async def test_audit_verify_refuses_a_damaged_anchor_file_or_unknown_institution(maint_db, superuser_conn, tmp_path) -> None:
     anchors = tmp_path / "anchors.jsonl"
     anchors.write_text('{"institution_id": "not-a-uuid"}\n', encoding="utf-8")
-    assert (await run_verify(maint_db, anchors, None))[0] == 2
+    assert (await run_verify(maint_db, anchors, None, init=False))[0] == 2
     assert (await run_verify(maint_db, tmp_path / "fresh.jsonl", "no-such-slug"))[0] == 2
+
+
+# --- review regressions -------------------------------------------------------------------------------------------
+
+
+async def test_out_of_range_dates_are_400_not_500(panel_app, http, clock, superuser_conn) -> None:
+    iid, pid = await new_institution(superuser_conn)
+    owner = await join(panel_app, http, clock, superuser_conn, iid, "owner")
+    for bad in ("since=0001-01-01T00:00:00%2B01:00", "until=9999-12-31T23:59:59-01:00"):
+        assert_problem(await req(http, "GET", f"/{pid}/audit?{bad}", owner), 400)
+    assert_problem(await req(http, "POST", f"/{pid}/audit/export", owner, {"since": "0001-01-01T00:00:00+01:00"}), 400)
+
+
+async def test_an_export_over_the_cap_is_refused_not_cut_short(panel_app, http, clock, superuser_conn, monkeypatch) -> None:
+    import app.services.audit.log as audit_log
+
+    iid, pid = await new_institution(superuser_conn)
+    owner = await join(panel_app, http, clock, superuser_conn, iid, "owner")
+    for _ in range(4):
+        await append(superuser_conn, iid, "member.removed")
+    monkeypatch.setattr(audit_log, "EXPORT_MAX_ROWS", 3)
+    refused = await req(http, "POST", f"/{pid}/audit/export", owner, {})
+    assert_problem(refused, 400)
+    assert refused.json()["code"] == "export_too_large"
+    assert await superuser_conn.fetchval("SELECT count(*) FROM audit_log WHERE institution_id = $1 AND action = 'audit.exported'", iid) == 0
+    narrowed = await req(http, "POST", f"/{pid}/audit/export", owner, {"format": "jsonl", "action": "member.removed", "until": "2000-01-01T00:00:00Z"})
+    assert narrowed.status_code == 200 and narrowed.headers["x-audit-export-rows"] == "0" and narrowed.text == ""
+
+
+async def test_audit_verify_needs_init_for_a_missing_anchor_file(maint_db, superuser_conn, tmp_path) -> None:
+    """Regression: a mistyped anchor path silently turned truncation detection off."""
+    iid, _ = await new_institution(superuser_conn)
+    await append(superuser_conn, iid, "member.removed")
+    slug = await slug_of(superuser_conn, iid)
+    missing = tmp_path / "typo.jsonl"
+    assert (await run_verify(maint_db, missing, slug, init=False))[0] == 2
+    assert not missing.exists()
+    assert (await run_verify(maint_db, missing, slug, init=True))[0] == 0 and missing.exists()
+
+
+async def test_audit_verify_file_problems_are_usage_errors_not_tamper_alarms(maint_db, superuser_conn, tmp_path) -> None:
+    """Regression: unreadable, non-UTF-8 or unwritable anchor files exited 1 (the tamper code)."""
+    iid, _ = await new_institution(superuser_conn)
+    await append(superuser_conn, iid, "member.removed")
+    slug = await slug_of(superuser_conn, iid)
+    binary = tmp_path / "binary.jsonl"
+    binary.write_bytes(b"\xff\xfe\x00garbage")
+    assert (await run_verify(maint_db, binary, slug, init=False))[0] == 2
+    directory = tmp_path / "a-directory"
+    directory.mkdir()
+    assert (await run_verify(maint_db, directory, slug, init=False))[0] == 2
+    assert (await run_verify(maint_db, tmp_path / "no-such-dir" / "anchors.jsonl", slug, init=True))[0] == 2
+
+
+async def test_audit_verify_appends_cleanly_after_a_hand_edited_last_line(maint_db, superuser_conn, tmp_path) -> None:
+    iid, _ = await new_institution(superuser_conn)
+    await append(superuser_conn, iid, "member.removed")
+    slug = await slug_of(superuser_conn, iid)
+    anchors = tmp_path / "anchors.jsonl"
+    assert (await run_verify(maint_db, anchors, slug))[0] == 0
+    anchors.write_text(anchors.read_text(encoding="utf-8").rstrip("\n"), encoding="utf-8")
+    await append(superuser_conn, iid, "member.removed")
+    assert (await run_verify(maint_db, anchors, slug, init=False))[0] == 0
+    assert (await run_verify(maint_db, anchors, slug, init=False))[0] == 0
+    assert len(anchors.read_text(encoding="utf-8").splitlines()) == 3
+
+
+async def test_support_resources_must_be_safe_tokens_before_any_access(panel_app) -> None:
+    from app.services.identity.invites import Actor
+
+    staff = Actor(uuid.uuid4(), "usr_" + "s" * 22, "staff")
+    with pytest.raises(ValueError, match="short token"):
+        async with panel_app.state.support.open_support_session(staff, "inst_" + "A" * 22, "metadata", "sources/src_x", ip_hash=None):
+            pass

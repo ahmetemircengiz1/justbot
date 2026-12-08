@@ -28,8 +28,13 @@ def safe_value(value: Any) -> bool:
 def safe_metadata(metadata: dict[str, Any] | None) -> dict[str, Any]:
     """Only flat, safe values; nested or unsafe values become a fixed marker."""
     out: dict[str, Any] = {}
+    hidden = 0
     for key, value in (metadata or {}).items():
-        name = key if SAFE_TOKEN.fullmatch(str(key)) else REDACTED
+        if SAFE_TOKEN.fullmatch(str(key)):
+            name = key
+        else:  # numbered, so several hidden keys never overwrite one another
+            hidden += 1
+            name = f"{REDACTED}#{hidden}"
         out[name] = value if safe_value(value) else REDACTED
     return out
 

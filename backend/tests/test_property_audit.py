@@ -46,12 +46,14 @@ def test_safe_metadata_lets_out_only_safe_values_and_is_idempotent(raw: dict) ->
     assert all(v == REDACTED or safe_value(v) for v in out.values())
     assert all("@" not in str(v) and " " not in str(v) for v in out.values() if v != REDACTED)
     assert safe_metadata(out) == out
-    check_metadata({k: v for k, v in out.items() if k != REDACTED and v != REDACTED})
+    check_metadata({k: v for k, v in out.items() if not k.startswith(REDACTED) and v != REDACTED})
+    # Every input key survives as a key of its own (hidden ones numbered, never merged).
+    assert len(out) == len(raw)
 
 
 @given(st.dictionaries(st.text(max_size=70), JSONISH, max_size=6))
 def test_check_metadata_accepts_exactly_what_safe_metadata_keeps(raw: dict) -> None:
-    unchanged = safe_metadata(raw) == raw and REDACTED not in raw and REDACTED not in raw.values()
+    unchanged = safe_metadata(raw) == raw and REDACTED not in raw.values()
     if unchanged:
         check_metadata(raw)
     else:

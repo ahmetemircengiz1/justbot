@@ -39,12 +39,21 @@ class AnchorFileError(ValueError):
     """The anchor file exists but cannot be trusted as written by this tool."""
 
 
-def read_anchors(path: Path) -> dict[uuid.UUID, ChainHead]:
-    """The latest anchor per institution; a damaged file is an error, never silently skipped."""
+def read_anchors(path: Path, *, init: bool = False) -> dict[uuid.UUID, ChainHead]:
+    """The latest anchor per institution; a damaged file is an error, never silently skipped.
+
+    A missing file is an error too unless `init` (the first run): a mistyped path must not
+    quietly turn truncation detection off."""
     anchors: dict[uuid.UUID, ChainHead] = {}
     if not path.exists():
-        return anchors
-    for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), start=1):
+        if init:
+            return anchors
+        raise AnchorFileError("anchor file not found (pass --init only for the very first run)")
+    try:
+        content = path.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as exc:
+        raise AnchorFileError(f"anchor file cannot be read ({type(exc).__name__})") from exc
+    for number, line in enumerate(content.splitlines(), start=1):
         if not line.strip():
             continue
         try:
@@ -91,3 +100,24 @@ async def verify_all(
                 ChainResult(institution_id, institution_slug, report.rows, report.broken, report.truncated, report.head)
             )
     return results
+
+
+def check_writable(path: Path) -> None:
+    """Fail before any work when the new anchors could not be stored."""
+    import os
+
+    target = path if path.exists() else path.parent
+    if not target.exists() or (path.exists() and not path.is_file()) or not os.access(target, os.W_OK):
+        raise AnchorFileError("anchor file is not writable here (mount a writable directory for it)")
+
+
+def append_anchors(path: Path, lines: list[str]) -> None:
+    """Append whole lines; a file whose last line lacks its newline gets one first."""
+    if not lines:
+        return
+    try:
+        needs_break = path.exists() and path.stat().st_size > 0 and not path.read_bytes().endswith(b"\n")
+        with path.open("a", encoding="utf-8") as anchor_file:
+            anchor_file.write(("\n" if needs_break else "") + "\n".join(lines) + "\n")
+    except OSError as exc:
+        raise AnchorFileError(f"anchor file cannot be written ({type(exc).__name__})") from exc

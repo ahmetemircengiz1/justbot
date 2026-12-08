@@ -14,7 +14,7 @@ from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Depends, Query, Request
 from fastapi.responses import StreamingResponse
-from pydantic import BaseModel
+from pydantic import BaseModel, ConfigDict, Field
 
 from app.security.panel_auth import client_ip, require_csrf
 from app.security.tenant_auth import Owner, OwnerRecentMfa
@@ -108,24 +108,30 @@ async def list_audit_log(
     return AuditPageOut(items=[_out(e) for e in page.items], next_cursor=page.next_cursor)
 
 
-@router.get(
+class ExportIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    format: Literal["csv", "jsonl"] = "csv"
+    action: str | None = Field(default=None, max_length=65)
+    actor: str | None = Field(default=None, max_length=64)
+    since: datetime | None = None
+    until: datetime | None = None
+
+
+# POST, not GET: an export writes its own audit entry, so it sits behind the CSRF check
+# and is never triggered by a prefetch or a plain link.
+@router.post(
     "/{institution_id}/audit/export",
     responses={**ERRORS, 200: {"content": {"text/csv": {}, "application/x-ndjson": {}}}},
     response_class=StreamingResponse,
 )
-async def export_audit_log(
-    request: Request,
-    ctx: OwnerRecentMfa,
-    format: Literal["csv", "jsonl"] = "csv",  # noqa: A002 - query parameter name
-    action: ActionQ = None,
-    actor: ActorQ = None,
-    since: datetime | None = None,
-    until: datetime | None = None,
-) -> StreamingResponse:
+async def export_audit_log(request: Request, body: ExportIn, ctx: OwnerRecentMfa) -> StreamingResponse:
     ip_hash = request.app.state.sessions.ip_key(client_ip(request))
-    entries = await request.app.state.audit.export(ctx, AuditFilter(action, actor, since, until), fmt=format, ip_hash=ip_hash)
+    filters = AuditFilter(body.action, body.actor, body.since, body.until)
+    rows, entries = await request.app.state.audit.export(ctx, filters, fmt=body.format, ip_hash=ip_hash)
     stamp = request.app.state.clock().strftime("%Y%m%dT%H%M%SZ")
-    name = f"audit-{ctx.institution_public_id}-{stamp}.{format}"
-    media = "text/csv; charset=utf-8" if format == "csv" else "application/x-ndjson"
-    body = _csv(entries) if format == "csv" else _jsonl(entries)
-    return StreamingResponse(body, media_type=media, headers={"Content-Disposition": f'attachment; filename="{name}"'})
+    name = f"audit-{ctx.institution_public_id}-{stamp}.{body.format}"
+    media = "text/csv; charset=utf-8" if body.format == "csv" else "application/x-ndjson"
+    stream = _csv(entries) if body.format == "csv" else _jsonl(entries)
+    headers = {"Content-Disposition": f'attachment; filename="{name}"', "X-Audit-Export-Rows": str(rows)}
+    return StreamingResponse(stream, media_type=media, headers=headers)
