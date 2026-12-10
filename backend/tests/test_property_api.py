@@ -185,16 +185,24 @@ def test_generator_reaches_every_operation(strong_secrets: dict[str, str]) -> No
     templates = {t for _, t, _ in operations(doc)}
     assert {"/health", "/health/deep", "/probe/{item_id}"} <= templates
 
+    # The fuzzer walks operations(doc) one by one with its own budget each, so reaching every
+    # operation is structural, not a matter of luck: a single draw over all of them is skewed
+    # under derandomize and missed one as the schema grew. Each operation yields requests of its own.
+    known = {"x-internal-token": [strong_secrets["health_deep_token"]]}
+    for operation in operations(doc):
+        assert _templates_drawn(doc, known, operation) == {operation[1]}
+
+
+def _templates_drawn(doc: dict[str, Any], known: dict[str, list[str]], operation: tuple[str, str, dict[str, Any]]) -> set[str]:
     seen: set[str] = set()
 
-    # Scales with the schema: a uniform draw over n operations needs about n*ln(n) draws.
-    @settings(max_examples=max(200, 20 * len(templates)), derandomize=True, deadline=None)
-    @given(requests(doc, {"x-internal-token": [strong_secrets["health_deep_token"]]}))
+    @settings(max_examples=5, derandomize=True, deadline=None)
+    @given(requests(doc, known, operation))
     def collect(req: GeneratedRequest) -> None:
         seen.add(req.template)
 
     collect()
-    assert seen == templates
+    return seen
 
 
 def test_fuzzer_catches_a_crashing_endpoint(strong_secrets: dict[str, str]) -> None:

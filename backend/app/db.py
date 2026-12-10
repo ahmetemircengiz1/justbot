@@ -20,6 +20,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
 
 TENANT_SETTING = "app.institution_id"
 USER_SETTING = "app.user_id"
+SUPPORT_SCOPE_SETTING = "app.support_scope"
 
 
 @dataclass(frozen=True)
@@ -93,6 +94,14 @@ async def scope_to_institution(session: AsyncSession, institution_id: uuid.UUID)
     if not isinstance(institution_id, uuid.UUID):
         raise TypeError("institution_id must be a UUID")
     await session.execute(select(func.set_config(TENANT_SETTING, str(institution_id), True)))
+
+
+async def limit_support_scope(session: AsyncSession, scope: str) -> None:
+    """Tell the policies which support scope this transaction runs under: with `metadata`,
+    document content (versions, chunks) reads as empty whatever the caller queries."""
+    if scope not in ("metadata", "content"):
+        raise ValueError("unknown support scope")
+    await session.execute(select(func.set_config(SUPPORT_SCOPE_SETTING, scope, True)))
 
 
 async def _set_user(session: AsyncSession, user_id: uuid.UUID) -> None:

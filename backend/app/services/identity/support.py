@@ -23,7 +23,7 @@ from sqlalchemy import and_, or_, select, text, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.clock import Clock
-from app.db import Database, tenant_session, user_session
+from app.db import Database, limit_support_scope, tenant_session, user_session
 from app.errors import ProblemError
 from app.i18n.mail import support_message
 from app.ids import PLATFORM_INSTITUTION_ID, is_public_id, public_id, uuid7
@@ -260,6 +260,8 @@ class SupportService:
         # Outside any transaction: no connection is held while mail is sent.
         await self._notify_access_if_due(grant, institution_id, staff)
         async with tenant_session(self._db, institution_id, user_id=staff.user_id) as s:
+            # The scope asked for, not the grant's: a content grant opened for metadata reads no content.
+            await limit_support_scope(s, scope)
             # Lock order as on the owner side (institution row, then grant): a revocation either
             # committed first and is seen here, or waits until this read is over. The grant is
             # the one the owners were told about, re-checked by id.

@@ -329,3 +329,24 @@ async def test_support_member_list_pages_with_a_bound_cursor(panel_app, http, cl
     assert len(seen) == len(set(seen)) == 3
     first = (await staff_get(http, staff, f"/institutions/{pid}/members?limit=1")).json()["next_cursor"]
     assert_problem(await req(http, "GET", f"/{pid}/support-grants?cursor={first}", owner), 400)  # bound to its list
+
+
+async def test_a_metadata_session_reads_no_document_content_at_the_database(panel_app, http, clock, superuser_conn, gate_open) -> None:
+    """The scope is also a policy condition: opened for metadata, content tables read as empty."""
+    from sqlalchemy import text
+
+    from app.services.identity.invites import Actor
+    from tests.content_seed import seed_content
+
+    iid, pid, owner, staff = await setup(panel_app, http, clock, superuser_conn)
+    await seed_content(superuser_conn, iid, "scope")
+    assert (await grant(http, owner, pid, staff, scope="content")).status_code == 201
+    actor = Actor(staff.user_id, await superuser_conn.fetchval("SELECT public_id FROM users WHERE id = $1", staff.user_id), "staff")
+    tables = ("bots", "sources", "documents", "jobs", "document_versions", "chunks")
+
+    async def counts(scope: str) -> dict[str, int]:
+        async with panel_app.state.support.open_support_session(actor, pid, scope, "documents", ip_hash=None) as ctx:
+            return {t: (await ctx.session.execute(text(f"SELECT count(*) FROM {t}"))).scalar_one() for t in tables}  # noqa: S608
+
+    assert await counts("metadata") == {"bots": 1, "sources": 1, "documents": 1, "jobs": 1, "document_versions": 0, "chunks": 0}
+    assert await counts("content") == dict.fromkeys(tables, 1)

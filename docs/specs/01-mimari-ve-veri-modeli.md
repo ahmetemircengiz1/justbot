@@ -142,15 +142,17 @@ Kimlikler: iç birincil anahtar `uuid` (v7); dışa görünen kimlikler önekli 
 
 | Tablo | Ana alanlar |
 |---|---|
-| `sources` | id, public_id, institution_id, bot_id (NULL = platform koleksiyonu), kind (`file/note/crawl_section/push`), tier (1–4), title, status, approved_at, created_by |
-| `documents` | id, source_id, institution_id, external_url, title, content_type, sha256, language, published_at (duyuru tarihi), is_announcement, pinned, expires_at, current_version_id |
-| `document_versions` | id, document_id, version_no, storage_key, sha256, parsed_at, parser_version, page_count, status, error_code |
-| `chunks` | id, institution_id, bot_id, document_version_id, ordinal, heading_path (text[]), article_no, page_from/page_to, text, text_folded, token_count, tsv (tsvector, `turkish`), tsv_folded (tsvector, `simple` + katlanmış), embedding vector(768), embedding_model, tier, published_at, expires_at, pinned, is_active |
+| `sources` | id, public_id, institution_id, bot_id (NULL = platform koleksiyonu, yalnız platform kiracısında), kind (`file/note/crawl_section/push`), tier (1–4), title, status (`pending/active/disabled`), external_id (bot başına tekil, ING-100), approved_at, created_by |
+| `documents` | id, public_id, source_id, institution_id, external_url, title, original_filename (yalnız görüntü, SEC-070), content_type, language, published_at (duyuru tarihi), is_announcement, pinned, expires_at, current_version_id (sha256 sürümde) |
+| `document_versions` | id, institution_id, document_id, version_no, storage_key, sha256, byte_size, parsed_at, parser_version, page_count, quality (jsonb, ING-025), status (`pending/ready/failed`), error_code |
+| `chunks` | id, institution_id, bot_id, document_version_id, ordinal, heading_path (text[]), context_header (ING-036), article_no, page_from/page_to, text, text_folded, token_count, content_sha (ING-053), tsv (üretilmiş: `turkish`, bağlam başlığı + metin), tsv_folded (üretilmiş: `simple`, katlanmış metin), embedding vector(768), embedding_model, tier, published_at, expires_at, pinned, is_active, flags[], review_status (`none/pending/approved/rejected`; ING-041: inceleme bitmeden `is_active` olamaz), attrs (jsonb, ör. `ocr`) |
 | `bot_vocabulary` | bot_id, term_folded, frequency — yazım düzeltme sözlüğü (trigram indeksli) |
 | `conflicts` | id, institution_id, bot_id, chunk_a, chunk_b, kind (`date/number/policy`), detected_at, status (`open/resolved/dismissed`), resolved_by |
 | `crawl_targets` | id, institution_id, bot_id, domain_id, start_urls[], include_patterns[], exclude_patterns[], is_announcement_section, schedule, max_pages |
 | `crawl_pages` | id, target_id, url, etag, last_modified, content_hash, last_status, consecutive_failures, last_crawled_at, document_id |
 | `domains` | id, institution_id, hostname, verification_method (`dns_txt/meta`), token, verified_at, last_checked_at |
+
+İçerik tablolarında üst kayda bağlantı bileşik yabancı anahtarla (`(parent_id, institution_id)` → üstün `UNIQUE (id, institution_id)`) kurulur: FK denetimi RLS'den geçmediği için, bir kurumun satırı başka kurumun botuna/belgesine bağlanamaz. Destek oturumu `metadata` kapsamıyla açıldığında `app.support_scope` ayarlanır ve `document_versions`, `chunks` politikaları (`app_content_readable()`) içeriği gizler (karar kaydı 2026-12-10-icerik-veri-modeli).
 
 İndeksler: `chunks.embedding` HNSW (`vector_cosine_ops`, m=16, ef_construction=64 — DOE/perf ile ayarlanır); `tsv`, `tsv_folded` GIN; `bot_vocabulary.term_folded` GIN `gin_trgm_ops`; `(bot_id, is_active)` kısmi indeksler.
 
@@ -164,7 +166,7 @@ Kimlikler: iç birincil anahtar `uuid` (v7); dışa görünen kimlikler önekli 
 | `feedback` | message_id, institution_id, rating (`up/down`), reason_code, comment_masked |
 | `knowledge_gaps` | id, institution_id, bot_id, normalized_question_masked, count, last_seen_at, status — cevapsız kalan soruların kümesi |
 | `usage_daily` | institution_id, bot_id, day, questions, tokens_in, tokens_out, cost_micro_usd, cache_hits, refusals |
-| `jobs` | id, institution_id, kind, status, progress, error_code, created_at, finished_at |
+| `jobs` | id, public_id, institution_id, bot_id, document_version_id, kind (`ingest/reembed/delete`), state (Spec 02 §12), error_code (Spec 02 §12; `failed` ⇔ sert hata kodu, `injection_flagged` yalnız uyarı), progress, attempts, locked_until, created_by, created_at, updated_at, finished_at |
 | `audit_log` | id, institution_id, actor (user/staff/system/api_key), action, target, metadata (jsonb, PII'siz), ip_hash, created_at, prev_hash, row_hash |
 
 - **ARC-030 (MUST)** `audit_log` yalnızca eklemeye açıktır: `justbot_app` rolünün UPDATE/DELETE yetkisi yoktur; her satır önceki satırın özetini taşır (hash zinciri). **Kabul:** UPDATE denemesi yetki hatası verir; zincir doğrulama script'i bozulmuş satırı bulur.
