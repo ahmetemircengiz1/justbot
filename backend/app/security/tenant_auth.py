@@ -11,7 +11,9 @@ every request, and answers:
 
 Role matrix (SEC-049 table, decision record 2026-12-07-roller-ve-aktif-kurum):
 members, invites, role changes and removal are owner-only; role changes,
-removal and owner invites also need a recent TOTP check.
+removal and owner invites also need a recent TOTP check. Bots (Spec 04 §7.4):
+every member reads them, owners and editors create and edit them, deleting
+one is owner-only with a recent TOTP check.
 """
 
 from __future__ import annotations
@@ -58,5 +60,6 @@ def require_role(
 
 
 Owner = Annotated[TenantPrincipal, Depends(require_role(*OWNER))]
+Editor = Annotated[TenantPrincipal, Depends(require_role(*EDITOR_UP))]
 OwnerRecentMfa = Annotated[TenantPrincipal, Depends(require_role(*OWNER, recent_mfa=True))]
 AnyMember = Annotated[TenantPrincipal, Depends(require_role(*ANY_MEMBER))]

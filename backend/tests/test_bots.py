@@ -1,0 +1,237 @@
+# covers: SEC-002, SEC-045, SEC-050, API-006, API-061, ING-071
+"""Bot management in the panel: role matrix (Spec 04 §7.4), validation, step-up deletion, support reads."""
+
+from __future__ import annotations
+
+import json
+import uuid
+from datetime import timedelta
+
+import httpx
+import pytest
+
+from app.errors import ProblemError
+from app.services.content.bots import MAX_BOTS_PER_INSTITUTION
+from app.services.identity.members import TenantPrincipal
+from tests.content_seed import public, seed_content
+from tests.test_members import Member, audit, join, new_institution, req
+from tests.test_panel_mfa import code_now, post as mfa_post
+from tests.test_panel_sessions import (  # noqa: F401  (fixtures)
+    CSRF,
+    assert_problem,
+    clock,
+    cookies,
+    http,
+    panel_app,
+)
+from tests.test_platform_invites import gate_open, make_staff  # noqa: F401  (fixture)
+from tests.test_support_grants import grant, staff_get
+
+pytestmark = [pytest.mark.db, pytest.mark.redis]
+
+
+async def create(http, pid: str, who: Member, **body) -> httpx.Response:
+    return await req(http, "POST", f"/{pid}/bots", who, {"name": "Öğrenci İşleri Asistanı", **body})
+
+
+async def bot_count(superuser_conn, iid: uuid.UUID) -> int:
+    return await superuser_conn.fetchval("SELECT count(*) FROM bots WHERE institution_id = $1", iid)
+
+
+async def audit_metadata(superuser_conn, iid: uuid.UUID, action: str) -> list[dict]:
+    rows = await superuser_conn.fetch(
+        "SELECT metadata FROM audit_log WHERE institution_id = $1 AND action = $2 ORDER BY chain_index", iid, action
+    )
+    return [json.loads(r["metadata"]) for r in rows]
+
+
+# --- the role matrix (Spec 04 §7.4) --------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("role", ["owner", "editor", "viewer"])
+async def test_role_matrix_for_bots(panel_app, http, clock, superuser_conn, role) -> None:
+    iid, pid = await new_institution(superuser_conn)
+    owner = await join(panel_app, http, clock, superuser_conn, iid, "owner")
+    caller = owner if role == "owner" else await join(panel_app, http, clock, superuser_conn, iid, role)
+    existing = (await create(http, pid, owner, slug="existing")).json()["id"]
+    writer = role in ("owner", "editor")
+
+    def expect(response: httpx.Response, ok: int, allowed: bool) -> None:
+        if allowed:
+            assert response.status_code == ok, response.text
+        else:
+            assert_problem(response, 403)
+
+    expect(await req(http, "GET", f"/{pid}/bots", caller), 200, True)
+    expect(await req(http, "GET", f"/{pid}/bots/{existing}", caller), 200, True)
+    expect(await create(http, pid, caller, slug="new-one"), 201, writer)
+    expect(await req(http, "PATCH", f"/{pid}/bots/{existing}", caller, {"description": "Yeni açıklama"}), 200, writer)
+    expect(await req(http, "POST", f"/{pid}/bots/{existing}/delete", caller, {"confirm_name": "Öğrenci İşleri Asistanı"}), 204, role == "owner")
+    assert await bot_count(superuser_conn, iid) == {"owner": 1, "editor": 2, "viewer": 1}[role]
+
+
+async def test_a_role_lowered_after_the_check_is_refused_inside_the_write(panel_app, http, clock, superuser_conn) -> None:
+    """The service re-reads the role in its own transaction: a stale principal cannot write."""
+    iid, pid = await new_institution(superuser_conn)
+    editor = await join(panel_app, http, clock, superuser_conn, iid, "editor")
+    stale = TenantPrincipal(None, editor.user_id, editor.public_id, iid, pid, "editor")  # type: ignore[arg-type]
+    await superuser_conn.execute("UPDATE memberships SET role = 'viewer' WHERE user_id = $1", editor.user_id)
+    with pytest.raises(ProblemError) as caught:
+        await panel_app.state.bots.create(
+            stale, name="X", slug=None, description="", topic_profile="", sample_questions=[], languages=["tr"],
+            announcement_ttl_days=180, contact_info="", ip_hash=None,
+        )
+    assert (caught.value.status, caught.value.code) == (403, "forbidden")
+    assert await bot_count(superuser_conn, iid) == 0
+
+
+# --- creating and editing ----------------------------------------------------------------------------------
+
+
+async def test_create_derives_a_turkish_aware_slug_and_audits(panel_app, http, clock, superuser_conn) -> None:
+    iid, pid = await new_institution(superuser_conn)
+    owner = await join(panel_app, http, clock, superuser_conn, iid, "owner")
+    created = await create(http, pid, owner, sample_questions=["Yaz okulu ne zaman?"], languages=["tr", "en"])
+    assert created.status_code == 201, created.text
+    body = created.json()
+    assert body["slug"] == "ogrenci-isleri-asistani"
+    assert body["status"] == "draft" and body["content_version"] == 0 and body["published_version"] is None
+    assert body["settings"] == {"announcement_ttl_days": 180, "contact_info": ""}
+    assert body["languages"] == ["tr", "en"]
+    assert ("bot.created", "user", body["id"]) in await audit(superuser_conn, iid)
+    # The same slug again in this institution is a conflict; elsewhere it is free.
+    again = await create(http, pid, owner)
+    assert_problem(again, 409)
+    assert again.json()["code"] == "slug_taken"
+    other_iid, other_pid = await new_institution(superuser_conn)
+    other = await join(panel_app, http, clock, superuser_conn, other_iid, "owner")
+    assert (await create(http, other_pid, other)).status_code == 201
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        {"name": "   "},
+        {"name": "Asistan‮"},  # bidi override
+        {"name": "Asis​tan"},  # zero-width space
+        {"name": "Satır\nsonu"},
+        {"name": "Asistan", "slug": "Büyük"},
+        {"name": "Asistan", "slug": "-dash"},
+        {"name": "Asistan", "slug": "a" * 64},
+        {"name": "!!!"},  # no slug can be derived
+        {"name": "Asistan", "languages": []},
+        {"name": "Asistan", "languages": ["tr", "tr"]},
+        {"name": "Asistan", "languages": ["de"]},
+        {"name": "Asistan", "sample_questions": ["?"]},
+        {"name": "Asistan", "sample_questions": ["Soru nedir?"] * 9},
+        {"name": "Asistan", "settings": {"announcement_ttl_days": 0}},
+        {"name": "Asistan", "settings": {"contact_info": "x\u0000y"}},
+        {"name": "Asistan", "status": "published"},  # not settable here
+        {"name": "Asistan", "content_version": 7},
+    ],
+)
+async def test_invalid_bots_are_refused(panel_app, http, clock, superuser_conn, body) -> None:
+    iid, pid = await new_institution(superuser_conn)
+    owner = await join(panel_app, http, clock, superuser_conn, iid, "owner")
+    response = await req(http, "POST", f"/{pid}/bots", owner, body)
+    assert response.status_code in (400, 422), response.text
+    assert response.headers["content-type"].startswith("application/problem+json")
+    assert await bot_count(superuser_conn, iid) == 0
+
+
+async def test_update_changes_only_what_was_sent_and_audits_the_fields(panel_app, http, clock, superuser_conn) -> None:
+    iid, pid = await new_institution(superuser_conn)
+    owner = await join(panel_app, http, clock, superuser_conn, iid, "owner")
+    bot = (await create(http, pid, owner, description="Eski", settings={"contact_info": "ogrenci@uni.edu.tr"})).json()
+    taken = (await create(http, pid, owner, name="Kütüphane")).json()
+    patched = await req(http, "PATCH", f"/{pid}/bots/{bot['id']}", owner, {"name": "Öğrenci Asistanı", "settings": {"announcement_ttl_days": 90}})
+    assert patched.status_code == 200, patched.text
+    body = patched.json()
+    assert body["name"] == "Öğrenci Asistanı" and body["slug"] == bot["slug"] and body["description"] == "Eski"
+    assert body["settings"] == {"announcement_ttl_days": 90, "contact_info": "ogrenci@uni.edu.tr"}
+    # Sending the current values changes nothing and writes no audit entry.
+    assert (await req(http, "PATCH", f"/{pid}/bots/{bot['id']}", owner, {"description": "Eski"})).status_code == 200
+    assert await audit_metadata(superuser_conn, iid, "bot.updated") == [{"fields": "name.settings"}]
+    clash = await req(http, "PATCH", f"/{pid}/bots/{bot['id']}", owner, {"slug": taken["slug"]})
+    assert clash.json()["code"] == "slug_taken"
+    assert (await req(http, "PATCH", f"/{pid}/bots/{bot['id']}", owner, {"slug": bot["slug"]})).status_code == 200
+
+
+async def test_the_institution_bot_cap_holds(panel_app, http, clock, superuser_conn) -> None:
+    iid, pid = await new_institution(superuser_conn)
+    owner = await join(panel_app, http, clock, superuser_conn, iid, "owner")
+    for n in range(MAX_BOTS_PER_INSTITUTION - 1):
+        await superuser_conn.execute(
+            "INSERT INTO bots (id, public_id, institution_id, name, slug) VALUES ($1, $2, $3, $4, $5)",
+            uuid.uuid4(), public("bot"), iid, f"bot {n}", f"bot-{n}",
+        )
+    assert (await create(http, pid, owner)).status_code == 201
+    over = await create(http, pid, owner, slug="one-too-many")
+    assert_problem(over, 409)
+    assert over.json()["code"] == "bot_limit_reached"
+
+
+async def test_bot_list_pages_with_a_bound_cursor(panel_app, http, clock, superuser_conn) -> None:
+    iid, pid = await new_institution(superuser_conn)
+    owner = await join(panel_app, http, clock, superuser_conn, iid, "owner")
+    made = [(await create(http, pid, owner, name=f"Asistan {n}")).json()["id"] for n in range(3)]
+    first = (await req(http, "GET", f"/{pid}/bots?limit=2", owner)).json()
+    second = (await req(http, "GET", f"/{pid}/bots?limit=2&cursor={first['next_cursor']}", owner)).json()
+    assert [b["id"] for b in first["items"] + second["items"]] == made
+    assert second["next_cursor"] is None
+    assert_problem(await req(http, "GET", f"/{pid}/bots?cursor=forged", owner), 400)
+
+
+# --- deleting (SEC-045, API-061) ---------------------------------------------------------------------------
+
+
+async def test_delete_needs_a_recent_totp_and_the_typed_name_and_takes_the_content(panel_app, http, clock, superuser_conn) -> None:
+    iid, pid = await new_institution(superuser_conn)
+    owner = await join(panel_app, http, clock, superuser_conn, iid, "owner")
+    seeded = await seed_content(superuser_conn, iid, "Silinecek")
+    keep = await seed_content(superuser_conn, iid, "Kalacak")
+    name = await superuser_conn.fetchval("SELECT name FROM bots WHERE id = $1", seeded.bot)
+    path = f"/{pid}/bots/{seeded.bot_public}/delete"
+
+    clock.advance(timedelta(minutes=11))
+    stale = await req(http, "POST", path, owner, {"confirm_name": name})
+    assert_problem(stale, 403)
+    assert stale.json()["code"] == "step_up_required"
+    assert (await mfa_post(http, "/step-up", owner.access, {"code": code_now(owner.secret, clock)})).status_code == 204
+    assert_problem(await req(http, "POST", path, owner, {"confirm_name": "yanlış ad"}), 400)
+    assert await bot_count(superuser_conn, iid) == 2
+
+    assert (await req(http, "POST", path, owner, {"confirm_name": f"  {name} "})).status_code == 204
+    for table in ("sources", "documents", "document_versions", "chunks", "jobs"):
+        assert await superuser_conn.fetchval(f"SELECT count(*) FROM {table} WHERE institution_id = $1", iid) == 1, table  # noqa: S608
+    assert await superuser_conn.fetchval("SELECT count(*) FROM chunks WHERE bot_id = $1", keep.bot) == 1
+    assert await audit_metadata(superuser_conn, iid, "bot.deleted") == [{"status": "draft"}]
+    assert_problem(await req(http, "GET", f"/{pid}/bots/{seeded.bot_public}", owner), 404)
+
+
+async def test_foreign_and_malformed_bot_ids_are_404(panel_app, http, clock, superuser_conn) -> None:
+    iid, pid = await new_institution(superuser_conn)
+    other_iid, _ = await new_institution(superuser_conn)
+    owner = await join(panel_app, http, clock, superuser_conn, iid, "owner")
+    foreign = await seed_content(superuser_conn, other_iid, "Yabanci")
+    for bot_id in (foreign.bot_public, "bot_x", "inst_0000000000000000000000", "bot_0000000000000000000000"):
+        assert_problem(await req(http, "GET", f"/{pid}/bots/{bot_id}", owner), 404)
+        assert_problem(await req(http, "PATCH", f"/{pid}/bots/{bot_id}", owner, {"description": "x"}), 404)
+    assert await superuser_conn.fetchval("SELECT description FROM bots WHERE id = $1", foreign.bot) == ""
+
+
+# --- support staff (SEC-050, SEC-051) ----------------------------------------------------------------------
+
+
+async def test_staff_read_bots_only_under_a_grant(panel_app, http, clock, superuser_conn, gate_open) -> None:
+    iid, pid = await new_institution(superuser_conn)
+    owner = await join(panel_app, http, clock, superuser_conn, iid, "owner")
+    staff = await make_staff(panel_app, http, clock, superuser_conn, role="support")
+    made = (await create(http, pid, owner)).json()
+    assert_problem(await staff_get(http, staff, f"/institutions/{pid}/bots"), 404)
+    assert (await grant(http, owner, pid, staff, scope="metadata")).status_code == 201
+    listed = await staff_get(http, staff, f"/institutions/{pid}/bots")
+    assert listed.status_code == 200, listed.text
+    assert [b["id"] for b in listed.json()["items"]] == [made["id"]]
+    accessed = await audit_metadata(superuser_conn, iid, "support.accessed")
+    assert accessed[-1]["resource"] == "bots" and accessed[-1]["scope"] == "metadata"

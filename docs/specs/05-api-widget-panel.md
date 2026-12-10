@@ -40,6 +40,10 @@ Platform yönetimi (personel) ayrı önek `/platform/api/*`, ayrı rol, IP allow
 | `POST …/{id}/support-grants` | Owner + son 10 dk TOTP | Personel e-postası, kapsam (`metadata`/`content`), 1–72 sa, gerekçe (SEC-050) |
 | `POST …/{id}/support-grants/{sag}/revoke` | Owner | İzni iptal; bir sonraki istekte geçersiz |
 | `GET …/{id}/audit` | Owner | Denetim kaydı; filtre `action` (ad ya da kategori), `actor`, `since`/`until`; imleçli (karar: `docs/kararlar/2026-12-08-denetim-kaydi-ekrani.md`) |
+| `GET …/{id}/bots`, `GET …/{id}/bots/{bot}` | her üye | Bot listesi (imleçli) ve ayrıntısı |
+| `POST …/{id}/bots` | Owner, Editor | Bot oluştur (taslak); `slug` verilmezse addan türetilir; çakışma 409 `slug_taken`; kurum başına 50 bot, aşımda 409 `bot_limit_reached` (karar: `docs/kararlar/2026-12-10-bot-yonetimi.md`) |
+| `PATCH …/{id}/bots/{bot}` | Owner, Editor | Ad, slug, açıklama, konu profili, örnek sorular, diller, ayarlar (`announcement_ttl_days`, `contact_info`) |
+| `POST …/{id}/bots/{bot}/delete` | Owner + son 10 dk TOTP; gövdede `confirm_name` (API-061) | Bot silme; kaynakları, belgeleri, chunk'ları ve işleriyle |
 | `POST …/{id}/audit/export` | Owner + son 10 dk TOTP | Dışa aktarma (gövde: `format` csv/jsonl ve liste filtreleri); `X-Audit-Export-Rows` satır sayısı; 100 000 satırı aşarsa 400 `export_too_large`; `ip_hash` ve özetler yok, metadata yalnız güvenli belirteçler, CSV formülleri etkisiz |
 
 **Destek erişimi (personel)** (karar: `docs/kararlar/2026-12-07-destek-erisim-izinleri.md`). Platform kapısının arkasında; ayrıca geçerli izin gerekiyor, yoksa 404. Her erişim `support.accessed` olarak denetim kaydına yazılıyor; Owner'lara ilk erişimde ve sonra izin başına saatte en çok bir kez e-posta gidiyor; bildirim gönderilemezse erişim 503 (SEC-051).
@@ -48,12 +52,13 @@ Platform yönetimi (personel) ayrı önek `/platform/api/*`, ayrı rol, IP allow
 |---|---|---|
 | `GET /platform/api/support/grants` | personel | Kendisine verilmiş geçerli izinler |
 | `GET /platform/api/support/institutions/{id}/members` | personel + `metadata` izni | Kurumun üyeleri |
+| `GET /platform/api/support/institutions/{id}/bots` | personel + `metadata` izni | Kurumun botları |
 
 ## 2. Genel sözleşme
 
 - **API-001 (MUST)** Sürümlü yollar (`/v1`); geriye dönük uyumsuz değişiklik yeni sürüm ister; eski sürüm en az 6 ay desteklenir ve `Deprecation`/`Sunset` başlıklarıyla duyurulur.
 - **API-002 (MUST)** JSON (UTF-8), `snake_case`; zaman damgaları ISO 8601 UTC; kimlikler önekli dizge.
-- **API-003 (MUST)** Hatalar RFC 9457 `application/problem+json`: `{type, title, status, code, request_id}`; `title` genel ve yerelleştirilmiş (`Accept-Language` TR/EN). Kod listesi: `invalid_request`, `unauthorized`, `invalid_credentials` (panel girişi; var olan ve olmayan hesapta aynı, SEC-043), `invalid_mfa_code` (TOTP/kurtarma kodu, SEC-044), `step_up_required` (hassas işlem için son 10 dk içinde TOTP gerekir, SEC-045), `password_too_short`, `password_too_long`, `password_breached`, `password_invalid` (yeni parola SEC-042 politikasına uymuyor; davet kabulü ve parola değişikliği), `forbidden`, `last_owner` (son Owner düşürülemez/çıkarılamaz, SEC-049), `not_found`, `rate_limited`, `usage_limit_reached`, `budget_exhausted`, `origin_not_allowed`, `human_check_failed`, `payload_too_large`, `export_too_large` (denetim kaydı dışa aktarma sınırı; filtreyle daraltılır), `unsupported_type`, `conflict`, `service_degraded`, `internal`.
+- **API-003 (MUST)** Hatalar RFC 9457 `application/problem+json`: `{type, title, status, code, request_id}`; `title` genel ve yerelleştirilmiş (`Accept-Language` TR/EN). Kod listesi: `invalid_request`, `unauthorized`, `invalid_credentials` (panel girişi; var olan ve olmayan hesapta aynı, SEC-043), `invalid_mfa_code` (TOTP/kurtarma kodu, SEC-044), `step_up_required` (hassas işlem için son 10 dk içinde TOTP gerekir, SEC-045), `password_too_short`, `password_too_long`, `password_breached`, `password_invalid` (yeni parola SEC-042 politikasına uymuyor; davet kabulü ve parola değişikliği), `forbidden`, `last_owner` (son Owner düşürülemez/çıkarılamaz, SEC-049), `not_found`, `rate_limited`, `usage_limit_reached`, `budget_exhausted`, `origin_not_allowed`, `human_check_failed`, `payload_too_large`, `export_too_large` (denetim kaydı dışa aktarma sınırı; filtreyle daraltılır), `unsupported_type`, `slug_taken` (bot kısa adı kurumda kullanılıyor), `bot_limit_reached` (kurumun bot üst sınırı), `conflict`, `service_degraded`, `internal`.
 - **API-004 (MUST)** Her yanıtta `X-Request-Id`; limitli uçlarda `RateLimit-Limit`, `RateLimit-Remaining`, `RateLimit-Reset`, aşımda `Retry-After`.
 - **API-005 (MUST)** `sk_` ile yapılan yazma işlemleri `Idempotency-Key` başlığını destekler (24 sa).
 - **API-006 (MUST)** Liste uçları imleç tabanlı sayfalama (`limit` ≤ 100, `cursor` opak ve imzalı).
