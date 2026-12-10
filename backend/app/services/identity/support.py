@@ -23,7 +23,7 @@ from sqlalchemy import and_, or_, select, text, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.clock import Clock
-from app.db import Database, tenant_session, user_session
+from app.db import Database, limit_support_scope, tenant_session, user_session
 from app.errors import ProblemError
 from app.i18n.mail import support_message
 from app.ids import PLATFORM_INSTITUTION_ID, is_public_id, public_id, uuid7
@@ -260,6 +260,8 @@ class SupportService:
         # Outside any transaction: no connection is held while mail is sent.
         await self._notify_access_if_due(grant, institution_id, staff)
         async with tenant_session(self._db, institution_id, user_id=staff.user_id) as s:
+            # The scope asked for, not the grant's: a content grant opened for metadata reads no content.
+            await limit_support_scope(s, scope)
             # Lock order as on the owner side (institution row, then grant): a revocation either
             # committed first and is seen here, or waits until this read is over. The grant is
             # the one the owners were told about, re-checked by id.
@@ -278,12 +280,13 @@ class SupportService:
                 actor_id=staff.public_id,
                 action="support.accessed",
                 target=locked.public_id,
-                metadata={"scope": locked.scope, "resource": resource},
+                # The scope in effect (asked for), and the grant that allowed it.
+                metadata={"scope": scope, "grant_scope": locked.scope, "resource": resource},
                 ip_hash=ip_hash,
             )
             # From here on the session reads only, whatever a handler does with it.
             await s.execute(text("SET TRANSACTION READ ONLY"))
-            yield SupportContext(s, institution_id, locked.public_id, locked.scope)
+            yield SupportContext(s, institution_id, locked.public_id, scope)
 
     # --- helpers ------------------------------------------------------------------------------------
 

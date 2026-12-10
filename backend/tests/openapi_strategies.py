@@ -99,10 +99,10 @@ def requests(
     draw: st.DrawFn,
     doc: dict[str, Any],
     known_header_values: dict[str, list[str]],
-    operation: tuple[str, str, dict[str, Any]] | None = None,
+    operation: tuple[str, str, dict[str, Any]],
 ) -> GeneratedRequest:
-    """One request against one operation of the schema (a given one, or any)."""
-    method, template, op = operation if operation is not None else draw(st.sampled_from(operations(doc)))
+    """One request against one given operation of the schema (the fuzzer walks them one by one)."""
+    method, template, op = operation
     if draw(st.integers(0, 9)) == 0:
         method = draw(st.sampled_from(METHODS))
     path = template

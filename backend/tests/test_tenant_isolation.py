@@ -31,6 +31,7 @@ import pytest
 from sqlalchemy import text
 
 from app.db import tenant_session, unscoped_session
+from tests.content_seed import seed_content
 from tests.openapi_strategies import operations
 from tests.test_members import Member, join, req
 from tests.test_panel_sessions import (  # noqa: F401  (fixtures)
@@ -90,6 +91,7 @@ async def make_tenant(panel_app, http, clock, superuser_conn, label: str, grant_
         " VALUES ($1, $2, 'user', $3, 'member.role_changed', $4, $5::jsonb)",
         uuid.uuid4(), iid, viewer.public_id, f"{tag}-target", json.dumps({"marker": tag}),
     )
+    await seed_content(superuser_conn, iid, tag)
     ids = {"institution": pid, "member": viewer.public_id, "invite": invited.json()["id"], "session": session}
     tenant = Tenant(iid, ids, owner)
     for staff in grant_to:
@@ -314,9 +316,14 @@ async def test_every_tenant_table_is_fenced_by_forced_rls(app_db, superuser_conn
     tables = await tenant_tables(superuser_conn)
     assert {"institutions", "memberships", "invites", "support_access_grants", "audit_log"} <= {t["relname"] for t in tables}
     assert [t["relname"] for t in tables if not (t["relrowsecurity"] and t["relforcerowsecurity"])] == []
-    # B really has rows in each table that holds tenant data, so "0 rows" means fenced, not empty.
-    for name in ("memberships", "invites", "support_access_grants", "audit_log"):
-        assert await superuser_conn.fetchval(f"SELECT count(*) FROM {name} WHERE institution_id = $1", b.iid) > 0  # noqa: S608
+    # B really has rows in every tenant table, so "0 rows" means fenced, not empty. A new tenant
+    # table fails here until make_tenant seeds canary rows into it.
+    empty = []
+    for t in tables:
+        key = "id" if t["relname"] == "institutions" else "institution_id"
+        if not await superuser_conn.fetchval(f"SELECT count(*) FROM {t['relname']} WHERE {key} = $1", b.iid):  # noqa: S608
+            empty.append(t["relname"])
+    assert empty == [], f"no canary rows of tenant B in {empty}: seed them in make_tenant"
     assert await foreign_rows(app_db, a.iid, b.iid, [t["relname"] for t in tables]) == {}
 
 

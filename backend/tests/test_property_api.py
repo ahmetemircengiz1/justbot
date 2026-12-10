@@ -4,6 +4,7 @@ undocumented 5xx are failures, every error is a generic problem+json."""
 
 from __future__ import annotations
 
+import sys
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -169,7 +170,7 @@ def test_api_survives_fuzzing_against_real_stack(pg, redis_client, redis_setting
     _fuzz(app, values["health_deep_token"], list(values.values()))
 
 
-def test_generator_reaches_every_operation(strong_secrets: dict[str, str]) -> None:
+def test_generator_reaches_every_operation(strong_secrets: dict[str, str], monkeypatch: pytest.MonkeyPatch) -> None:
     """Acceptance: a new endpoint enters the fuzzer without being listed anywhere."""
     from fastapi import Depends
 
@@ -185,15 +186,17 @@ def test_generator_reaches_every_operation(strong_secrets: dict[str, str]) -> No
     templates = {t for _, t, _ in operations(doc)}
     assert {"/health", "/health/deep", "/probe/{item_id}"} <= templates
 
+    # Drive the real fuzz loop and record what it sends: every operation of the schema,
+    # the new probe included, must be requested.
     seen: set[str] = set()
+    check = _check
 
-    # Scales with the schema: a uniform draw over n operations needs about n*ln(n) draws.
-    @settings(max_examples=max(200, 20 * len(templates)), derandomize=True, deadline=None)
-    @given(requests(doc, {"x-internal-token": [strong_secrets["health_deep_token"]]}))
-    def collect(req: GeneratedRequest) -> None:
+    def recording(client, doc, req: GeneratedRequest, leaks) -> None:
         seen.add(req.template)
+        check(client, doc, req, leaks)
 
-    collect()
+    monkeypatch.setattr(sys.modules[__name__], "_check", recording)
+    _fuzz(app, strong_secrets["health_deep_token"], [])
     assert seen == templates
 
 

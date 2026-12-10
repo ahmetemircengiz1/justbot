@@ -1,0 +1,68 @@
+"""Seed content rows (bot -> source -> document -> version -> chunk, job) straight into the database.
+
+Used by the content-model tests and as tenant canary data in the isolation suite. Goes through the
+superuser connection: it sets up state, it does not exercise the app's write path.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import uuid
+from dataclasses import dataclass
+
+
+@dataclass(frozen=True)
+class SeededContent:
+    bot: uuid.UUID
+    bot_public: str
+    source: uuid.UUID
+    document: uuid.UUID
+    version: uuid.UUID
+    chunk: uuid.UUID
+    job: uuid.UUID
+
+
+def sha(value: str) -> str:
+    return hashlib.sha256(value.encode()).hexdigest()
+
+
+def public(prefix: str) -> str:
+    return f"{prefix}_{uuid.uuid4().hex[:22]}"
+
+
+async def seed_content(conn, iid: uuid.UUID, tag: str) -> SeededContent:
+    bot, source, document, version, chunk, job = (uuid.uuid4() for _ in range(6))
+    bot_public = public("bot")
+    await conn.execute(
+        "INSERT INTO bots (id, public_id, institution_id, name, slug) VALUES ($1, $2, $3, $4, $5)",
+        bot, bot_public, iid, f"{tag} bot", f"{tag.lower()}-bot",
+    )
+    await conn.execute(
+        "INSERT INTO sources (id, public_id, institution_id, bot_id, kind, tier, title, external_id)"
+        " VALUES ($1, $2, $3, $4, 'file', 2, $5, $6)",
+        source, public("src"), iid, bot, f"{tag} source", f"{tag}-external",
+    )
+    await conn.execute(
+        "INSERT INTO documents (id, public_id, institution_id, source_id, bot_id, title, original_filename, content_type)"
+        " VALUES ($1, $2, $3, $4, $5, $6, $7, 'pdf')",
+        document, public("doc"), iid, source, bot, f"{tag} document", f"{tag}.pdf",
+    )
+    await conn.execute(
+        "INSERT INTO document_versions (id, institution_id, document_id, bot_id, version_no, storage_key, sha256, byte_size, status)"
+        " VALUES ($1, $2, $3, $4, 1, $5, $6, 10, 'ready')",
+        version, iid, document, bot, f"{iid}/{uuid.uuid4().hex}", sha(tag),
+    )
+    await conn.execute("UPDATE documents SET current_version_id = $1 WHERE id = $2", version, document)
+    body = f"MADDE 1 - {tag} canary text"
+    await conn.execute(
+        "INSERT INTO chunks (id, institution_id, bot_id, document_version_id, ordinal, heading_path, context_header,"
+        " text, text_folded, token_count, content_sha, tier, is_active)"
+        " VALUES ($1, $2, $3, $4, 0, $5, $6, $7, $8, 6, $9, 2, true)",
+        chunk, iid, bot, version, [f"{tag} document"], f"{tag} document", body, body.lower(), sha(body),
+    )
+    await conn.execute(
+        "INSERT INTO jobs (id, public_id, institution_id, bot_id, document_version_id, kind, state, finished_at)"
+        " VALUES ($1, $2, $3, $4, $5, 'ingest', 'done', now())",
+        job, public("job"), iid, bot, version,
+    )
+    return SeededContent(bot, bot_public, source, document, version, chunk, job)

@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import uuid
 from datetime import timedelta
 
@@ -329,3 +330,51 @@ async def test_support_member_list_pages_with_a_bound_cursor(panel_app, http, cl
     assert len(seen) == len(set(seen)) == 3
     first = (await staff_get(http, staff, f"/institutions/{pid}/members?limit=1")).json()["next_cursor"]
     assert_problem(await req(http, "GET", f"/{pid}/support-grants?cursor={first}", owner), 400)  # bound to its list
+
+
+async def test_a_metadata_session_reads_no_document_content_at_the_database(panel_app, http, clock, superuser_conn, gate_open) -> None:
+    """The scope is also a policy condition: opened for metadata, content tables read as empty."""
+    from sqlalchemy import text
+
+    from app.services.identity.invites import Actor
+    from tests.content_seed import seed_content
+
+    iid, pid, owner, staff = await setup(panel_app, http, clock, superuser_conn)
+    await seed_content(superuser_conn, iid, "scope")
+    assert (await grant(http, owner, pid, staff, scope="content")).status_code == 201
+    actor = Actor(staff.user_id, await superuser_conn.fetchval("SELECT public_id FROM users WHERE id = $1", staff.user_id), "staff")
+    tables = ("bots", "sources", "documents", "jobs", "document_versions", "chunks")
+
+    async def counts(scope: str) -> dict[str, int]:
+        async with panel_app.state.support.open_support_session(actor, pid, scope, "documents", ip_hash=None) as ctx:
+            return {t: (await ctx.session.execute(text(f"SELECT count(*) FROM {t}"))).scalar_one() for t in tables}  # noqa: S608
+
+    assert await counts("metadata") == {"bots": 1, "sources": 1, "documents": 1, "jobs": 1, "document_versions": 0, "chunks": 0}
+    assert await counts("content") == dict.fromkeys(tables, 1)
+    # The audit trail and the context name the scope in effect, and the grant behind it.
+    rows = await superuser_conn.fetch(
+        "SELECT metadata FROM audit_log WHERE institution_id = $1 AND action = 'support.accessed' ORDER BY chain_index", iid
+    )
+    assert [(json.loads(r["metadata"])["scope"], json.loads(r["metadata"])["grant_scope"]) for r in rows] == [("metadata", "content"), ("content", "content")]
+    async with panel_app.state.support.open_support_session(actor, pid, "metadata", "documents", ip_hash=None) as ctx:
+        assert ctx.scope == "metadata"
+
+
+async def test_content_fails_closed_for_a_staff_session_opened_any_other_way(panel_app, http, clock, superuser_conn, gate_open, app_db) -> None:
+    """Without a support scope, only members (and sessions without a user, i.e. workers) read content."""
+    from sqlalchemy import text
+
+    from app.db import tenant_session
+    from tests.content_seed import seed_content
+
+    iid, pid, owner, staff = await setup(panel_app, http, clock, superuser_conn)
+    await seed_content(superuser_conn, iid, "fence")
+    assert (await grant(http, owner, pid, staff, scope="content")).status_code == 201
+
+    async def chunks(user_id) -> int:
+        async with tenant_session(app_db, iid, user_id=user_id) as s:
+            return (await s.execute(text("SELECT count(*) FROM chunks"))).scalar_one()
+
+    assert await chunks(staff.user_id) == 0  # a grant alone opens nothing outside open_support_session
+    assert await chunks(owner.user_id) == 1
+    assert await chunks(None) == 1

@@ -2,6 +2,7 @@
 
 from app.models.audit import AuditLog
 from app.models.base import Base
+from app.models.content import Bot, Chunk, Document, DocumentVersion, Job, Source
 from app.models.identity import (
     Invite,
     Membership,
@@ -16,11 +17,17 @@ from app.models.institution import Institution
 __all__ = [
     "AuditLog",
     "Base",
+    "Bot",
+    "Chunk",
+    "Document",
+    "DocumentVersion",
     "Institution",
     "Invite",
+    "Job",
     "Membership",
     "PlatformStaff",
     "RecoveryCode",
+    "Source",
     "SupportAccessGrant",
     "User",
     "UserSession",
