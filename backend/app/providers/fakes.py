@@ -278,3 +278,13 @@ class FakeObjectStore(ObjectStore):
 async def _chunked(data: bytes) -> AsyncIterator[bytes]:
     for start in range(0, len(data), READ_CHUNK):
         yield data[start : start + READ_CHUNK]
+
+
+class RecordingJobQueue:
+    """Test job queue: remembers what was enqueued, runs nothing."""
+
+    def __init__(self) -> None:
+        self.enqueued: list[tuple[uuid.UUID, uuid.UUID]] = []
+
+    async def enqueue(self, institution_id: uuid.UUID, job_id: uuid.UUID) -> None:
+        self.enqueued.append((institution_id, job_id))

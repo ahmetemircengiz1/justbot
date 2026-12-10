@@ -4,6 +4,7 @@ Kullanıcıya dönük her değişiklik `## Yayımlanmamış` altına tek satır 
 
 ## Yayımlanmamış
 
+- Dosya yükleme ve kurum notları: Owner ve Editor bir bota PDF, DOCX, TXT, Markdown ya da HTML yükleyebiliyor (dosya başına 25 MB, kurum başına depolama kotası) ve Markdown not ekleyebiliyor; tür dosya adından değil içerikten belirleniyor, sahte uzantılı dosyalar ve arşiv bombaları reddediliyor; içerikte T.C. kimlik no ya da IBAN görünürse uyarı veriliyor; orijinal belge yalnız indirme olarak açılıyor.
 - Belge işleme işleri: panelde işlerin durumu (sıradaki, işleniyor, bitti, başarısız) ve başarısızlık nedeni Türkçe/İngilizce görünüyor; çöken ya da takılan işler otomatik olarak yeniden deneniyor, aynı iş iki kez işlenmiyor.
 - Yüklenen dosyalar için nesne deposu: dosyalar ayrı `objects` biriminde, kurum başına klasörde, sunucunun ürettiği rastgele adlarla saklanıyor (`OBJECT_STORE_ROOT`); bir kurum başka kurumun dosyasına erişemiyor, dosyaların üzerine yazılamıyor.
 - Bot yönetimi: kurum üyeleri botları görüyor; Owner ve Editor taslak bot oluşturup düzenliyor (Türkçe uyumlu kısa ad, diller, örnek sorular, duyuru süresi, iletişim bilgisi); Owner botu yeniden doğrulama ve adını yazarak siliyor; destek personeli `metadata` izniyle bot listesini görüyor.

@@ -39,6 +39,23 @@ PROBLEM_TITLES: dict[str, dict[Lang, str]] = {
     "payload_too_large": {"tr": "Gönderilen veri çok büyük.", "en": "The payload is too large."},
     "export_too_large": {"tr": "Dışa aktarılacak kayıt sayısı sınırı aşıyor; tarih ya da eylem filtresiyle daraltın.", "en": "Too many entries to export; narrow it with a date or action filter."},
     "unsupported_type": {"tr": "Bu dosya türü desteklenmiyor.", "en": "This file type is not supported."},
+    "archive_bomb": {
+        "tr": "Dosya açıldığında güvenli sınırları aşıyor; yüklenmedi.",
+        "en": "The file expands beyond safe limits when opened; it was not uploaded.",
+    },
+    "empty_document": {"tr": "Dosya boş ya da okunabilir metin içermiyor.", "en": "The file is empty or has no readable text."},
+    "storage_quota_exceeded": {
+        "tr": "Kurumun dosya depolama kotası doldu; yer açmak için eski belgeleri kaldırın.",
+        "en": "The institution's storage quota is full; remove old documents to make room.",
+    },
+    "duplicate_document": {
+        "tr": "Bu dosya bu botta zaten yüklü.",
+        "en": "This file is already uploaded to this bot.",
+    },
+    "request_timeout": {
+        "tr": "Yükleme zamanında tamamlanmadı; bağlantınızı kontrol edip yeniden deneyin.",
+        "en": "The upload did not finish in time; check your connection and try again.",
+    },
     "rate_limited": {"tr": "Çok fazla istek gönderildi, lütfen biraz bekleyin.", "en": "Too many requests, please wait a moment."},
     "usage_limit_reached": {"tr": "Soru hakkınız doldu.", "en": "You have used all your questions for now."},
     "budget_exhausted": {"tr": "Bu asistanın kullanım bütçesi doldu.", "en": "This assistant's usage budget is exhausted."},
@@ -82,6 +99,21 @@ JOB_MESSAGES: dict[str, dict[Lang, str]] = {
     },
     "internal": {"tr": "Belge işlenirken beklenmeyen bir hata oluştu.", "en": "An unexpected error occurred while processing the document."},
 }
+
+
+# Warnings on an added source (ING-054): it was stored, but the institution should look at it.
+SOURCE_WARNINGS: dict[str, dict[Lang, str]] = {
+    "personal_data": {
+        "tr": "İçerikte T.C. kimlik numarası ya da IBAN gibi görünen bilgiler var. Kişisel veri yüklememeyi kabul ettiniz; "
+        "gerekmiyorsa bu bilgileri çıkarıp yeniden yükleyin.",
+        "en": "The content seems to include a Turkish ID number or an IBAN. You agreed not to upload personal data; "
+        "if it is not needed, remove it and upload again.",
+    },
+}
+
+
+def source_warning(code: str, lang: Lang) -> str:
+    return SOURCE_WARNINGS[code][lang]
 
 
 def job_message(code: str, lang: Lang) -> str:

@@ -5,8 +5,11 @@ from __future__ import annotations
 from collections.abc import AsyncIterator
 from contextlib import AsyncExitStack, asynccontextmanager
 
+import re
+
 from fastapi import FastAPI
 
+from app.body_limit import BodyLimitMiddleware
 from app.clock import system_clock
 from app.config import Environment, Settings, get_settings
 from app.db import create_database
@@ -25,6 +28,7 @@ from app.routers import (
     panel_members,
     panel_mfa,
     panel_sessions,
+    panel_sources,
     panel_support,
     platform_institutions,
     platform_support,
@@ -56,8 +60,29 @@ from app.services.identity.invites import InviteService
 from app.services.identity.members import MemberService
 from app.services.audit.log import AuditLogService
 from app.services.content.bots import BotService
-from app.services.content.jobs import JobService
+from app.services.content.jobs import JobQueue, JobService
+from app.services.content.sources import SourceService, UploadLimits
 from app.services.identity.support import SupportService
+
+
+# Every JSON body the API accepts is far below this; uploads get the per-file limit.
+JSON_BODY_LIMIT = 1024 * 1024
+UPLOAD_PATH = re.compile(r"/admin/api/institutions/[^/]+/bots/[^/]+/sources/files")
+
+
+async def _start_job_queue(settings: Settings, resources: AsyncExitStack) -> JobQueue:
+    """The taskiq queue the worker reads. Tests get an in-memory recorder instead, so they
+    never push messages into a real queue."""
+    if settings.justbot_env == Environment.TEST:
+        from app.providers.fakes import RecordingJobQueue
+
+        return RecordingJobQueue()
+    from app.workers.broker import broker
+    from app.workers.tasks import TaskiqJobQueue
+
+    await broker.startup()
+    resources.push_async_callback(broker.shutdown)
+    return TaskiqJobQueue()
 
 
 def create_app(settings: Settings | None = None, providers: Providers | None = None) -> FastAPI:
@@ -96,6 +121,7 @@ def create_app(settings: Settings | None = None, providers: Providers | None = N
             redis = create_redis(settings)
             resources.push_async_callback(redis.aclose)
             app.state.redis = redis
+            app.state.job_queue = await _start_job_queue(settings, resources)
             _build_auth(app, settings, resources)
 
             async def redis_ready() -> bool:
@@ -116,6 +142,12 @@ def create_app(settings: Settings | None = None, providers: Providers | None = N
     app.state.health_checks = {}
     app.state.clock = system_clock
     install_error_handlers(app)
+    # Inside the request-context middleware, so its 413 carries the request id and headers.
+    app.add_middleware(
+        BodyLimitMiddleware,
+        default_limit=JSON_BODY_LIMIT,
+        overrides=((UPLOAD_PATH, settings.upload_max_file_bytes),),
+    )
     app.add_middleware(
         RequestContextMiddleware,
         hsts=settings.is_production,
@@ -131,6 +163,7 @@ def create_app(settings: Settings | None = None, providers: Providers | None = N
     app.include_router(panel_audit.router)
     app.include_router(panel_bots.router)
     app.include_router(panel_jobs.router)
+    app.include_router(panel_sources.router)
     app.include_router(platform_institutions.router)
     app.include_router(platform_support.router)
     _enforce_route_auth(app, settings)
@@ -207,6 +240,19 @@ def _build_auth(app: FastAPI, settings: Settings, resources: AsyncExitStack) -> 
     app.state.audit = AuditLogService(app.state.db, list_cursors, clock)
     app.state.bots = BotService(app.state.db, list_cursors, clock)
     app.state.jobs = JobService(app.state.db, list_cursors, clock)
+    app.state.sources = SourceService(
+        app.state.db,
+        app.state.object_store,
+        app.state.job_queue,
+        app.state.limiter,
+        UploadLimits(
+            max_file_bytes=settings.upload_max_file_bytes,
+            quota_bytes=settings.institution_storage_quota_bytes,
+            timeout_seconds=settings.upload_timeout_seconds,
+            rate_per_minute=settings.upload_rate_per_minute,
+        ),
+        clock,
+    )
     app.state.support = SupportService(app.state.db, app.state.redis, app.state.mailer, list_cursors, clock)
     app.state.institutions = InstitutionService(
         app.state.db, list_cursors, clock
