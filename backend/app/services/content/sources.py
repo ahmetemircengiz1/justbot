@@ -24,6 +24,7 @@ pipeline. Originals are downloaded as attachments only (SEC-072).
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
 import re
 import unicodedata
@@ -64,13 +65,18 @@ MEDIA_TYPES = {
 }
 TEXT_MEDIA_TYPE = "text/plain; charset=utf-8"  # HTML is never served as text/html (SEC-072)
 DOWNLOAD_EXTENSIONS = {"pdf": ".pdf", "docx": ".docx", "txt": ".txt", "md": ".md", "html": ".html", "note": ".md"}
+# Names that already end in one of these keep it (`kurallar.markdown`, `sayfa.htm`).
+KEPT_EXTENSIONS = {"md": (".md", ".markdown"), "html": (".html", ".htm"), "note": (".md", ".markdown")}
 DOWNLOAD_CSP = "default-src 'none'; sandbox; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"
 
 # Raw HTML (tags, comments, declarations, processing instructions, autolinks) and images.
 _NOTE_HTML = re.compile(r"<[A-Za-z!?/]")
 _NOTE_IMAGE = re.compile(r"!\[")
 _INLINE_LINK = re.compile(r"\]\(\s*<?([^)\s>]*)")
-_REFERENCE_LINK = re.compile(r"^[ \t]{0,3}\[[^\]\n]+\]:[ \t]*<?(\S*?)>?(?:[ \t]|$)", re.MULTILINE)
+# Any `]:` is treated as a link reference definition, wherever it stands: CommonMark accepts them
+# inside block quotes and list items, with escaped or multi-line labels, and the target may
+# start on the next line. Prose rarely holds `]:`; a refused note can be reworded.
+_REFERENCE_LINK = re.compile(r"\]:[ \t]*(?:\r?\n[ \t]*)?<?([^\s>]*)")
 _LINK_SCHEMES = ("http://", "https://", "mailto:", "tel:")
 _FALLBACK_NAME = re.compile(r"[^A-Za-z0-9._-]+")
 
@@ -157,10 +163,14 @@ def check_note_markdown(body: str) -> None:
 
 def download_names(filename: str | None, title: str, content_type: str) -> tuple[str, str]:
     """(UTF-8 name, ASCII fallback) for Content-Disposition; both end in the type's extension."""
-    extension = DOWNLOAD_EXTENSIONS[content_type]
     name = filename or title
-    if extension_of(name) != extension:
-        name = f"{name}{extension}"
+    current = extension_of(name)
+    if current in KEPT_EXTENSIONS.get(content_type, ()):
+        extension = current
+    else:
+        extension = DOWNLOAD_EXTENSIONS[content_type]
+        if current != extension:
+            name = f"{name}{extension}"
     stem = name[: -len(extension)]
     ascii_stem = _FALLBACK_NAME.sub("_", unicodedata.normalize("NFKD", stem.replace("ı", "i")).encode("ascii", "ignore").decode())
     ascii_stem = ascii_stem.strip("._-")[:100] or "document"
@@ -219,34 +229,36 @@ class SourceService:
             if by_quota:
                 raise ProblemError(409, "storage_quota_exceeded") from None
             raise ProblemError(413, "payload_too_large") from None
-        except TimeoutError:
-            raise ProblemError(408, "request_timeout") from None
-        try:
-            try:
-                content_type = sniffer.finish(display)
-                check_extension(display, content_type)
-            except SniffRejected as rejected:
-                logger.info("upload_rejected code=%s bytes=%d", rejected.code, stored.size)
-                raise ProblemError(SNIFF_STATUS[rejected.code], rejected.code) from None
-            personal = scanner.found if FAMILY[content_type] == "text" else []
-            created, job_id = await self._record(
-                ctx,
-                bot_public_id,
-                kind="file",
-                tier=FILE_TIER,
-                title=title_from(display),
-                filename=display,
-                content_type=content_type,
-                pinned=False,
-                key=key,
-                size=stored.size,
-                sha256=stored.sha256,
-                personal=personal,
-                ip_hash=ip_hash,
-            )
-        except BaseException:
+        except BaseException as error:
+            # The deadline (or a cancellation) may land after the object was already in place.
             await self._discard(store, key, ctx.institution_id)
+            if isinstance(error, TimeoutError):
+                raise ProblemError(408, "request_timeout") from None
             raise
+        try:
+            content_type = sniffer.finish(display)
+            check_extension(display, content_type)
+        except SniffRejected as rejected:
+            logger.info("upload_rejected code=%s bytes=%d", rejected.code, stored.size)
+            await self._discard(store, key, ctx.institution_id)
+            raise ProblemError(SNIFF_STATUS[rejected.code], rejected.code) from None
+        personal = scanner.found if FAMILY[content_type] == "text" else []
+        created, job_id = await self._record_or_discard(
+            store,
+            ctx,
+            bot_public_id,
+            kind="file",
+            tier=FILE_TIER,
+            title=title_from(display),
+            filename=display,
+            content_type=content_type,
+            pinned=False,
+            key=key,
+            size=stored.size,
+            sha256=stored.sha256,
+            personal=personal,
+            ip_hash=ip_hash,
+        )
         await self._enqueue(ctx.institution_id, job_id)
         return created
 
@@ -269,26 +281,27 @@ class SourceService:
         async def one() -> AsyncIterator[bytes]:
             yield data
 
-        stored = await store.put(key, ctx.institution_id, one(), max_bytes=len(data))
         try:
-            created, job_id = await self._record(
-                ctx,
-                bot_public_id,
-                kind="note",
-                tier=NOTE_TIER,
-                title=clean_title,
-                filename=None,
-                content_type="note",
-                pinned=pinned,
-                key=key,
-                size=stored.size,
-                sha256=stored.sha256,
-                personal=scan(body),
-                ip_hash=ip_hash,
-            )
+            stored = await store.put(key, ctx.institution_id, one(), max_bytes=len(data))
         except BaseException:
             await self._discard(store, key, ctx.institution_id)
             raise
+        created, job_id = await self._record_or_discard(
+            store,
+            ctx,
+            bot_public_id,
+            kind="note",
+            tier=NOTE_TIER,
+            title=clean_title,
+            filename=None,
+            content_type="note",
+            pinned=pinned,
+            key=key,
+            size=stored.size,
+            sha256=stored.sha256,
+            personal=scan(body),
+            ip_hash=ip_hash,
+        )
         await self._enqueue(ctx.institution_id, job_id)
         return created
 
@@ -361,6 +374,28 @@ class SourceService:
         if remaining < self._limits.max_file_bytes:
             return remaining, True
         return self._limits.max_file_bytes, False
+
+    async def _record_or_discard(
+        self, store: ObjectStore, ctx: TenantPrincipal, bot_public_id: str, **values: Any
+    ) -> tuple[SourceCreated, uuid.UUID]:
+        """Write the rows; delete the stored bytes only when the write certainly did not commit.
+
+        The write runs as its own task: a cancelled request (client gone) waits for it rather
+        than cutting a commit in half, so rows never point at deleted bytes. If even that wait
+        is cut short, the bytes stay (an orphan the sweep removes, #45) rather than risk it."""
+        key = values["key"]
+        write = asyncio.ensure_future(self._record(ctx, bot_public_id, **values))
+        try:
+            return await asyncio.shield(write)
+        except asyncio.CancelledError:
+            with contextlib.suppress(BaseException):
+                await asyncio.wait({write})
+            if write.done() and not write.cancelled() and write.exception() is not None:
+                await self._discard(store, key, ctx.institution_id)
+            raise
+        except BaseException:
+            await self._discard(store, key, ctx.institution_id)
+            raise
 
     async def _record(
         self,

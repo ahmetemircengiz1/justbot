@@ -19,9 +19,8 @@ KINDS = ("iban", "tckn")
 _CARRY = 64  # longer than any match below, spaces included
 _TCKN = re.compile(r"(?<![0-9])[1-9][0-9]{10}(?![0-9])")
 # Country code, two check digits, then 11-30 letters or digits, optionally in groups of four.
-_IBAN = re.compile(r"(?<![A-Za-z0-9])[A-Z]{2}[0-9]{2}(?: ?[A-Z0-9]{4}){2,7}(?: ?[A-Z0-9]{1,4})?(?![A-Za-z0-9])")
+_IBAN = re.compile(r"(?<![A-Za-z0-9])[A-Z]{2}[0-9]{2}(?: ?[A-Z0-9]{4}){2,7}(?: ?[A-Z0-9]{1,4})?(?![A-Za-z0-9])", re.IGNORECASE)
 _IBAN_LENGTHS = {"TR": 26}
-_LEADING_RUN = re.compile(r"\A\w+")
 
 
 def tckn_valid(digits: str) -> bool:
@@ -35,7 +34,7 @@ def tckn_valid(digits: str) -> bool:
 
 def iban_valid(candidate: str) -> bool:
     """ISO 13616 mod-97 check; Turkish IBANs must also have their fixed length."""
-    compact = candidate.replace(" ", "")
+    compact = candidate.replace(" ", "").upper()
     if not 15 <= len(compact) <= 34 or not compact.isascii() or not compact.isalnum():
         return False
     expected = _IBAN_LENGTHS.get(compact[:2])
@@ -51,23 +50,29 @@ def iban_valid(candidate: str) -> bool:
 
 class PersonalDataScanner:
     def __init__(self) -> None:
+        self._before = ""  # the character just before the carry, so lookbehinds see real context
         self._carry = ""
         self._found: set[str] = set()
 
     def feed(self, text: str) -> None:
         if not text or len(self._found) == len(KINDS):
             return
-        window = self._carry + text
-        if "tckn" not in self._found and any(tckn_valid(m.group(0)) for m in _TCKN.finditer(window)):
+        window = self._before + self._carry + text
+        # A match starting on `before` lay wholly inside the previous window: already judged.
+        skip = len(self._before)
+        if "tckn" not in self._found and any(
+            m.start() >= skip and tckn_valid(m.group(0)) for m in _TCKN.finditer(window)
+        ):
             self._found.add("tckn")
-        if "iban" not in self._found and any(iban_valid(m.group(0)) for m in _IBAN.finditer(window.upper())):
+        if "iban" not in self._found and any(
+            m.start() >= skip and iban_valid(m.group(0)) for m in _IBAN.finditer(window)
+        ):
             self._found.add("iban")
-        carry = window[-_CARRY:]
-        if len(window) > _CARRY and window[-_CARRY - 1].isalnum():
-            # The carry starts inside a run of letters or digits: without the run's start the
-            # lookbehinds above would see a boundary that is not there.
-            carry = _LEADING_RUN.sub("", carry)
-        self._carry = carry
+        tail = window[-(_CARRY + 1) :]
+        if len(tail) > _CARRY:
+            self._before, self._carry = tail[0], tail[1:]
+        else:
+            self._before, self._carry = "", tail
 
     @property
     def found(self) -> list[str]:

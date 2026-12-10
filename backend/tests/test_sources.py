@@ -505,3 +505,61 @@ async def test_bad_file_names_are_refused_before_reading(panel_app, http, clock,
     )
     assert response.status_code in (400, 422), response.text
     assert body.read == 0
+
+
+async def test_a_deadline_after_the_bytes_were_stored_still_removes_them(panel_app, http, clock, superuser_conn) -> None:
+    """The timeout can land while the store finishes (link in place, directory fsync pending)."""
+    from app.providers.fakes import FakeObjectStore
+
+    class SlowFinish(FakeObjectStore):
+        async def put(self, key, institution_id, chunks, *, max_bytes):
+            stored = await super().put(key, institution_id, chunks, max_bytes=max_bytes)
+            await asyncio.sleep(1)
+            return stored
+
+    iid, pid, owner, _, bot = await setup(panel_app, http, clock, superuser_conn)
+    slow = SlowFinish()
+    panel_app.state.sources._store = slow
+    limits(panel_app, timeout_seconds=0.2)
+    response = await upload(http, pid, bot, owner, b"tamamlandi")
+    assert_problem(response, 408)
+    assert slow.objects == {} and (await rows(superuser_conn, iid))["sources"] == 0
+
+
+async def test_a_request_cancelled_during_the_write_keeps_rows_and_bytes_together(panel_app, http, clock, superuser_conn) -> None:
+    iid, pid, owner, editor, bot = await setup(panel_app, http, clock, superuser_conn, "editor")
+    principal = TenantPrincipal(None, editor.user_id, editor.public_id, iid, pid, "editor")  # type: ignore[arg-type]
+    service = panel_app.state.sources
+    original = service._record
+    entered = asyncio.Event()
+
+    async def slow_record(*args, **kwargs):
+        entered.set()
+        await asyncio.sleep(0.3)
+        return await original(*args, **kwargs)
+
+    service._record = slow_record
+    before = dict(store(panel_app))
+    task = asyncio.create_task(
+        service.upload_file(principal, bot, filename="a.txt", body=Watched(b"iptal"), declared_length=None, ip_hash=None)
+    )
+    await entered.wait()
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    # The write finished; its bytes stayed with it.
+    key = await superuser_conn.fetchval("SELECT storage_key FROM document_versions WHERE institution_id = $1", iid)
+    assert key is not None and store(panel_app)[key] == b"iptal"
+    assert len(store(panel_app)) == len(before) + 1
+
+
+async def test_a_raw_non_ascii_file_name_header_is_refused(panel_app, http, clock, superuser_conn) -> None:
+    _, pid, owner, _, bot = await setup(panel_app, http, clock, superuser_conn)
+    body = Watched(b"metin")
+    response = await http.post(
+        f"{BASE}/{pid}/bots/{bot}/sources/files",
+        content=body,
+        headers={**headers(owner, None), "X-Filename": "Yönetmelik.txt".encode()},
+    )
+    assert_problem(response, 400)
+    assert body.read == 0

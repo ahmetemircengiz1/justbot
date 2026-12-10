@@ -85,6 +85,7 @@ def test_extension_helpers_are_total(name: str) -> None:
 @given(st.text(max_size=2000), st.integers(min_value=1, max_value=200))
 @example("TR33 0006 1005 1978 6457 8413 26", 7)
 @example("kimlik 10000000146 no", 5)
+@example("9" * 70 + "10000000146", 70)
 def test_personal_data_scan_does_not_depend_on_chunking(text: str, step: int) -> None:
     scanner = PersonalDataScanner()
     for start in range(0, len(text), step):

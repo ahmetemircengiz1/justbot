@@ -58,3 +58,20 @@ def test_a_carry_inside_a_long_number_does_not_invent_a_match() -> None:
     scanner.feed(" son")
     assert scanner.found == []
     assert scan(first + " son") == []
+
+
+def test_a_long_run_split_before_a_valid_tail_gives_the_same_answer_as_one_piece() -> None:
+    text = "9" * 70 + TCKN
+    assert scan(text) == []
+    for cut in (1, 60, 64, 65, 70, 75):
+        scanner = PersonalDataScanner()
+        scanner.feed(text[:cut])
+        scanner.feed(text[cut:])
+        assert scanner.found == [], cut
+    # An underscore-joined run before a real IBAN does not hide it.
+    joined = "a_" * 40 + " " + IBAN_SPACED
+    for cut in (70, 81, 85):
+        scanner = PersonalDataScanner()
+        scanner.feed(joined[:cut])
+        scanner.feed(joined[cut:])
+        assert scanner.found == ["iban"], cut

@@ -55,7 +55,10 @@ class BodyLimitMiddleware:
             if message["type"] == "http.request":
                 received += len(message.get("body", b""))
                 if received > limit:
-                    if not started and not answered:
+                    if started:
+                        # The app already answered: end its body quietly, as if the client left.
+                        return {"type": "http.disconnect"}
+                    if not answered:
                         answered = True
                         await problem_response(Request(scope), 413, "payload_too_large")(scope, _closed, send)
                     raise _BodyTooLarge()

@@ -78,6 +78,9 @@ async def _body(request: Request) -> AsyncIterator[bytes]:
     "/{institution_id}/bots/{bot_id}/sources/files", status_code=201, responses=ERRORS, openapi_extra=UPLOAD_BODY
 )
 async def upload_file(request: Request, bot_id: BotId, ctx: Editor, x_filename: FilenameHeader) -> SourceCreatedOut:
+    # The contract is percent-encoding: raw non-ASCII would arrive decoded as Latin-1, garbled.
+    if not all(" " <= ch <= "~" for ch in x_filename):
+        raise ProblemError(400, "invalid_request")
     try:
         filename = unquote(x_filename, errors="strict")
     except UnicodeDecodeError:
