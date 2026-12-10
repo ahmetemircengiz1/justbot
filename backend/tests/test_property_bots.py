@@ -17,7 +17,7 @@ TEXT = st.text(max_size=300)
 @given(TEXT)
 @example("Öğrenci İşleri Asistanı")
 @example("IŞIK Üniversitesi")
-@example("‮evil")
+@example("\u202eevil")
 def test_slug_from_gives_a_valid_slug_or_nothing(name: str) -> None:
     slug = slug_from(name)
     assert slug == "" or SLUG.fullmatch(slug)
@@ -29,7 +29,7 @@ def test_slug_from_is_turkish_aware() -> None:
 
 
 @given(TEXT, st.booleans())
-@example("ad​", False)
+@example("ad\u200b", False)
 @example("satır\nsonu", True)
 @example("satır\nsonu", False)
 def test_clean_text_refuses_or_returns_a_clean_idempotent_value(value: str, multiline: bool) -> None:

@@ -39,14 +39,18 @@ LANGUAGES = ("tr", "en")
 MAX_BOTS_PER_INSTITUTION = 50  # decision record 2026-12-10-bot-yonetimi
 MAX_SAMPLE_QUESTIONS = 8
 DEFAULT_ANNOUNCEMENT_TTL_DAYS = 180  # ING-071
-SLUG = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?")
+MAX_SLUG = 63
+# Lower-case ASCII words joined by single dashes; length checked separately.
+SLUG = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*")
+_LINE_SEPARATORS = (chr(0x2028), chr(0x2029))
+CR, LF, TAB = chr(13), chr(10), chr(9)
 _FOLD = str.maketrans({"ç": "c", "ğ": "g", "ı": "i", "ö": "o", "ş": "s", "ü": "u", "â": "a", "î": "i", "û": "u"})
 # Zero-width, bidirectional and byte-order marks (ING-024 list): never part of a name.
 _INVISIBLE = frozenset(
     [chr(c) for c in range(0x200B, 0x2010)]
     + [chr(c) for c in range(0x202A, 0x202F)]
     + [chr(c) for c in range(0x2066, 0x206A)]
-    + ["﻿"]
+    + [chr(0xFEFF)]
 )
 
 
@@ -59,12 +63,20 @@ def _not_found() -> ProblemError:
 
 
 def clean_text(value: str, *, max_length: int, min_length: int = 0, multiline: bool = False) -> str:
-    """NFC, trimmed; refuses control, invisible and bidi characters (newlines only if multiline)."""
-    text = unicodedata.normalize("NFC", value).strip()
+    """NFC, trimmed; refuses control, invisible and bidi characters.
+
+    Multiline fields keep newlines (CRLF and CR become LF) and tabs. Zero-width
+    joiners are refused too, emoji sequences included: they are on the ING-024 list.
+    Unassigned code points are refused, so nothing renders unpredictably later."""
+    text = unicodedata.normalize("NFC", value)
+    if multiline:
+        text = text.replace(CR + LF, LF).replace(CR, LF)
+    text = text.strip()
+    allowed = (LF, TAB) if multiline else ()
     for char in text:
-        if char in _INVISIBLE or char in "  ":
+        if char in _INVISIBLE or char in _LINE_SEPARATORS:
             raise _invalid()
-        if unicodedata.category(char) in ("Cc", "Cf", "Cs", "Co", "Cn") and not (multiline and char == "\n"):
+        if unicodedata.category(char) in ("Cc", "Cf", "Cs", "Co", "Cn") and char not in allowed:
             raise _invalid()
     if not min_length <= len(text) <= max_length:
         raise _invalid()
@@ -75,11 +87,11 @@ def slug_from(name: str) -> str:
     """A URL slug from a bot name: Turkish-aware lower case, folded to ASCII, dashes between words."""
     lowered = name.replace("I", "ı").replace("İ", "i").lower().translate(_FOLD)
     ascii_only = unicodedata.normalize("NFKD", lowered).encode("ascii", "ignore").decode()
-    return re.sub(r"[^a-z0-9]+", "-", ascii_only).strip("-")[:63].strip("-")
+    return re.sub(r"[^a-z0-9]+", "-", ascii_only).strip("-")[:MAX_SLUG].strip("-")
 
 
 def check_slug(slug: str) -> str:
-    if SLUG.fullmatch(slug) is None:
+    if len(slug) > MAX_SLUG or SLUG.fullmatch(slug) is None:
         raise _invalid()
     return slug
 
@@ -91,9 +103,13 @@ class BotSettings:
 
     @classmethod
     def from_json(cls, raw: dict[str, Any]) -> BotSettings:
+        """Tolerant of rows this service did not write: anything unexpected reads as the default."""
+        ttl = raw.get("announcement_ttl_days")
+        contact = raw.get("contact_info")
+        valid_ttl = isinstance(ttl, int) and not isinstance(ttl, bool) and 1 <= ttl <= 3650
         return cls(
-            announcement_ttl_days=int(raw.get("announcement_ttl_days", DEFAULT_ANNOUNCEMENT_TTL_DAYS)),
-            contact_info=str(raw.get("contact_info", "")),
+            announcement_ttl_days=ttl if valid_ttl else DEFAULT_ANNOUNCEMENT_TTL_DAYS,  # type: ignore[arg-type]
+            contact_info=contact if isinstance(contact, str) else "",
         )
 
     def to_json(self) -> dict[str, Any]:
@@ -222,7 +238,7 @@ class BotService:
         ip_hash: str | None,
     ) -> BotView:
         clean_name = clean_text(name, min_length=1, max_length=120)
-        clean_slug = check_slug(slug if slug is not None else slug_from(clean_name))
+        chosen_slug = check_slug(slug) if slug is not None else None
         settings = BotSettings(_ttl(announcement_ttl_days), clean_text(contact_info, max_length=500, multiline=True))
         values = {
             "description": clean_text(description, max_length=2000, multiline=True),
@@ -239,7 +255,11 @@ class BotService:
             ).scalar_one()
             if count >= MAX_BOTS_PER_INSTITUTION:
                 raise ProblemError(409, "bot_limit_reached")
-            await self._slug_free(s, ctx.institution_id, clean_slug, except_bot=None)
+            if chosen_slug is not None:
+                await self._slug_free(s, ctx.institution_id, chosen_slug, except_bot=None)
+                clean_slug = chosen_slug
+            else:
+                clean_slug = await self._derived_slug(s, ctx.institution_id, clean_name)
             s.add(
                 Bot(
                     id=bot_id,
@@ -285,7 +305,8 @@ class BotService:
                     contact if contact is not None else current.contact_info,
                 )
                 if updated != current:
-                    values["settings"] = updated.to_json()
+                    # Merge: keys other services own (retrieval settings, collections) stay.
+                    values["settings"] = {**(row.settings or {}), **updated.to_json()}
             changed = sorted(k for k, v in values.items() if v != getattr(row, k))
             if "slug" in changed:
                 await self._slug_free(s, ctx.institution_id, values["slug"], except_bot=row.id)
@@ -295,7 +316,7 @@ class BotService:
                     .where(Bot.id == row.id)
                     .values(**{k: values[k] for k in changed}, updated_at=self._clock())
                 )
-                await self._audit(s, ctx, "bot.updated", bot_public_id, {"fields": ".".join(changed)}, ip_hash)
+                await self._audit(s, ctx, "bot.updated", bot_public_id, dict.fromkeys(changed, True), ip_hash)
             return _view(await self._row(s, ctx.institution_id, bot_public_id))
 
     async def delete(self, ctx: TenantPrincipal, bot_public_id: str, confirm_name: str, *, ip_hash: str | None) -> None:
@@ -344,6 +365,21 @@ class BotService:
         if row is None:
             raise _not_found()
         return row
+
+    @staticmethod
+    async def _derived_slug(s: AsyncSession, institution_id: uuid.UUID, name: str) -> str:
+        """The slug from the name, made unique with a number (`-2`, `-3`, ...); `bot` for names
+        without Latin letters or digits. The caller holds the institution lock."""
+        base = slug_from(name) or "bot"
+        taken = set((await s.execute(select(Bot.slug).where(Bot.institution_id == institution_id))).scalars())
+        if base not in taken:
+            return base
+        for n in range(2, MAX_BOTS_PER_INSTITUTION + 2):
+            suffix = f"-{n}"
+            candidate = base[: MAX_SLUG - len(suffix)].rstrip("-") + suffix
+            if candidate not in taken:
+                return candidate
+        raise ProblemError(409, "slug_taken")  # unreachable while the bot cap holds
 
     @staticmethod
     async def _slug_free(s: AsyncSession, institution_id: uuid.UUID, slug: str, *, except_bot: uuid.UUID | None) -> None:

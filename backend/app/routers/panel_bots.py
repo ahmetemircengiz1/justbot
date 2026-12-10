@@ -6,7 +6,6 @@ each route (roles read from the database), re-checked by the service on writes.
 
 from __future__ import annotations
 
-from datetime import datetime
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, Path, Query, Request, Response
@@ -14,7 +13,8 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from app.security.panel_auth import client_ip, require_csrf
 from app.security.tenant_auth import AnyMember, Editor, OwnerRecentMfa
-from app.services.content.bots import DEFAULT_ANNOUNCEMENT_TTL_DAYS, MAX_SAMPLE_QUESTIONS, BotChanges, BotView
+from app.schemas.bots import BotsOut, BotOut, bot_out
+from app.services.content.bots import DEFAULT_ANNOUNCEMENT_TTL_DAYS, MAX_SAMPLE_QUESTIONS, BotChanges
 
 router = APIRouter(prefix="/admin/api/institutions", tags=["panel-bots"], dependencies=[Depends(require_csrf)])
 
@@ -32,32 +32,6 @@ Questions = Annotated[list[Annotated[str, Field(max_length=200)]], Field(max_len
 Languages = Annotated[list[Language], Field(min_length=1, max_length=2)]
 TtlDays = Annotated[int, Field(ge=1, le=3650)]
 Contact = Annotated[str, Field(max_length=500)]
-
-
-class BotSettingsOut(BaseModel):
-    announcement_ttl_days: int
-    contact_info: str
-
-
-class BotOut(BaseModel):
-    id: str
-    name: str
-    slug: str
-    description: str
-    topic_profile: str
-    sample_questions: list[str]
-    languages: list[str]
-    status: Literal["draft", "published", "paused"]
-    content_version: int
-    published_version: int | None
-    settings: BotSettingsOut
-    created_at: datetime
-    updated_at: datetime
-
-
-class BotsOut(BaseModel):
-    items: list[BotOut]
-    next_cursor: str | None
 
 
 class BotSettingsIn(BaseModel):
@@ -96,26 +70,6 @@ class DeleteIn(BaseModel):
 
     # API-061: the caller types the bot's name to confirm the deletion.
     confirm_name: Name
-
-
-def bot_out(view: BotView) -> BotOut:
-    return BotOut(
-        id=view.public_id,
-        name=view.name,
-        slug=view.slug,
-        description=view.description,
-        topic_profile=view.topic_profile,
-        sample_questions=view.sample_questions,
-        languages=view.languages,
-        status=view.status,  # type: ignore[arg-type]
-        content_version=view.content_version,
-        published_version=view.published_version,
-        settings=BotSettingsOut(
-            announcement_ttl_days=view.settings.announcement_ttl_days, contact_info=view.settings.contact_info
-        ),
-        created_at=view.created_at,
-        updated_at=view.updated_at,
-    )
 
 
 def _ip_hash(request: Request) -> str | None:

@@ -99,8 +99,8 @@ async def test_create_derives_a_turkish_aware_slug_and_audits(panel_app, http, c
     assert body["settings"] == {"announcement_ttl_days": 180, "contact_info": ""}
     assert body["languages"] == ["tr", "en"]
     assert ("bot.created", "user", body["id"]) in await audit(superuser_conn, iid)
-    # The same slug again in this institution is a conflict; elsewhere it is free.
-    again = await create(http, pid, owner)
+    # A chosen slug already used in this institution is a conflict; elsewhere it is free.
+    again = await create(http, pid, owner, slug=body["slug"])
     assert_problem(again, 409)
     assert again.json()["code"] == "slug_taken"
     other_iid, other_pid = await new_institution(superuser_conn)
@@ -112,13 +112,13 @@ async def test_create_derives_a_turkish_aware_slug_and_audits(panel_app, http, c
     "body",
     [
         {"name": "   "},
-        {"name": "Asistan‮"},  # bidi override
-        {"name": "Asis​tan"},  # zero-width space
+        {"name": "Asistan\u202e"},  # bidi override
+        {"name": "Asis\u200btan"},  # zero-width space
         {"name": "Satır\nsonu"},
         {"name": "Asistan", "slug": "Büyük"},
         {"name": "Asistan", "slug": "-dash"},
         {"name": "Asistan", "slug": "a" * 64},
-        {"name": "!!!"},  # no slug can be derived
+        {"name": "Asistan", "slug": "a--b"},  # one dash between words
         {"name": "Asistan", "languages": []},
         {"name": "Asistan", "languages": ["tr", "tr"]},
         {"name": "Asistan", "languages": ["de"]},
@@ -151,7 +151,7 @@ async def test_update_changes_only_what_was_sent_and_audits_the_fields(panel_app
     assert body["settings"] == {"announcement_ttl_days": 90, "contact_info": "ogrenci@uni.edu.tr"}
     # Sending the current values changes nothing and writes no audit entry.
     assert (await req(http, "PATCH", f"/{pid}/bots/{bot['id']}", owner, {"description": "Eski"})).status_code == 200
-    assert await audit_metadata(superuser_conn, iid, "bot.updated") == [{"fields": "name.settings"}]
+    assert await audit_metadata(superuser_conn, iid, "bot.updated") == [{"name": True, "settings": True}]
     clash = await req(http, "PATCH", f"/{pid}/bots/{bot['id']}", owner, {"slug": taken["slug"]})
     assert clash.json()["code"] == "slug_taken"
     assert (await req(http, "PATCH", f"/{pid}/bots/{bot['id']}", owner, {"slug": bot["slug"]})).status_code == 200
@@ -235,3 +235,63 @@ async def test_staff_read_bots_only_under_a_grant(panel_app, http, clock, superu
     assert [b["id"] for b in listed.json()["items"]] == [made["id"]]
     accessed = await audit_metadata(superuser_conn, iid, "support.accessed")
     assert accessed[-1]["resource"] == "bots" and accessed[-1]["scope"] == "metadata"
+
+
+# --- review findings (regressions) -------------------------------------------------------------------------
+
+
+async def test_a_patch_of_every_field_at_once_is_saved_and_audited(panel_app, http, clock, superuser_conn) -> None:
+    iid, pid = await new_institution(superuser_conn)
+    owner = await join(panel_app, http, clock, superuser_conn, iid, "owner")
+    bot = (await create(http, pid, owner)).json()
+    everything = {
+        "name": "Yeni Ad", "slug": "yeni-ad", "description": "Açıklama", "topic_profile": "Konu",
+        "sample_questions": ["Kayıt ne zaman?"], "languages": ["en"],
+        "settings": {"announcement_ttl_days": 30, "contact_info": "bilgi@uni.edu.tr"},
+    }
+    patched = await req(http, "PATCH", f"/{pid}/bots/{bot['id']}", owner, everything)
+    assert patched.status_code == 200, patched.text
+    fields = ("description", "languages", "name", "sample_questions", "settings", "slug", "topic_profile")
+    assert await audit_metadata(superuser_conn, iid, "bot.updated") == [dict.fromkeys(fields, True)]
+
+
+async def test_settings_keys_owned_elsewhere_survive_an_update(panel_app, http, clock, superuser_conn) -> None:
+    iid, pid = await new_institution(superuser_conn)
+    owner = await join(panel_app, http, clock, superuser_conn, iid, "owner")
+    bot = (await create(http, pid, owner)).json()
+    await superuser_conn.execute(
+        """UPDATE bots SET settings = settings || '{"top_k": 8, "shared_collections": ["kvkk"]}'::jsonb WHERE public_id = $1""", bot["id"]
+    )
+    assert (await req(http, "PATCH", f"/{pid}/bots/{bot['id']}", owner, {"settings": {"contact_info": "x@uni.edu.tr"}})).status_code == 200
+    stored = json.loads(await superuser_conn.fetchval("SELECT settings FROM bots WHERE public_id = $1", bot["id"]))
+    assert stored == {"top_k": 8, "shared_collections": ["kvkk"], "announcement_ttl_days": 180, "contact_info": "x@uni.edu.tr"}
+
+
+async def test_a_derived_slug_never_fails_a_valid_name(panel_app, http, clock, superuser_conn) -> None:
+    iid, pid = await new_institution(superuser_conn)
+    owner = await join(panel_app, http, clock, superuser_conn, iid, "owner")
+    slugs = [(await create(http, pid, owner, name=name)).json()["slug"] for name in ("Öğrenci İşleri", "Ogrenci Isleri", "ÖĞRENCİ İŞLERİ", "Ω", "!!!")]
+    assert slugs == ["ogrenci-isleri", "ogrenci-isleri-2", "ogrenci-isleri-3", "bot", "bot-2"]
+    # A slug the caller chose is never renumbered: a clash is theirs to resolve.
+    assert (await create(http, pid, owner, name="X", slug="bot")).json()["code"] == "slug_taken"
+
+
+async def test_pasted_multiline_text_keeps_tabs_and_normalizes_line_ends(panel_app, http, clock, superuser_conn) -> None:
+    iid, pid = await new_institution(superuser_conn)
+    owner = await join(panel_app, http, clock, superuser_conn, iid, "owner")
+    created = await create(http, pid, owner, topic_profile="MADDE 1\r\n\tfıkra \rson")
+    assert created.status_code == 201, created.text
+    assert created.json()["topic_profile"] == "MADDE 1\n\tfıkra \nson"
+    assert_problem(await create(http, pid, owner, name="Ad \t sekmeli"), 400)  # single-line fields stay strict
+
+
+async def test_settings_a_service_did_not_write_read_as_defaults(panel_app, http, clock, superuser_conn) -> None:
+    iid, pid = await new_institution(superuser_conn)
+    owner = await join(panel_app, http, clock, superuser_conn, iid, "owner")
+    bot = (await create(http, pid, owner)).json()
+    await superuser_conn.execute(
+        """UPDATE bots SET settings = '{"announcement_ttl_days": null, "contact_info": 5}'::jsonb WHERE public_id = $1""", bot["id"]
+    )
+    listed = await req(http, "GET", f"/{pid}/bots", owner)
+    assert listed.status_code == 200, listed.text
+    assert listed.json()["items"][0]["settings"] == {"announcement_ttl_days": 180, "contact_info": ""}

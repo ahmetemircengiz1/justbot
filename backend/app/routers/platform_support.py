@@ -14,7 +14,7 @@ from pydantic import BaseModel
 
 from app.security.panel_auth import client_ip, require_csrf
 from app.security.platform_auth import PlatformStaff, require_platform_network
-from app.routers.panel_bots import BotsOut, bot_out
+from app.schemas.bots import BotsOut, bot_out
 from app.services.content.bots import support_bots
 from app.services.identity.support import support_members
 

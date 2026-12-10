@@ -41,7 +41,7 @@ Platform yönetimi (personel) ayrı önek `/platform/api/*`, ayrı rol, IP allow
 | `POST …/{id}/support-grants/{sag}/revoke` | Owner | İzni iptal; bir sonraki istekte geçersiz |
 | `GET …/{id}/audit` | Owner | Denetim kaydı; filtre `action` (ad ya da kategori), `actor`, `since`/`until`; imleçli (karar: `docs/kararlar/2026-12-08-denetim-kaydi-ekrani.md`) |
 | `GET …/{id}/bots`, `GET …/{id}/bots/{bot}` | her üye | Bot listesi (imleçli) ve ayrıntısı |
-| `POST …/{id}/bots` | Owner, Editor | Bot oluştur (taslak); `slug` verilmezse addan türetilir; çakışma 409 `slug_taken`; kurum başına 50 bot, aşımda 409 `bot_limit_reached` (karar: `docs/kararlar/2026-12-10-bot-yonetimi.md`) |
+| `POST …/{id}/bots` | Owner, Editor | Bot oluştur (taslak); `slug` verilmezse addan türetilir ve çakışırsa numaralanır; seçilen slug çakışırsa 409 `slug_taken`; kurum başına 50 bot, aşımda 409 `bot_limit_reached` (karar: `docs/kararlar/2026-12-10-bot-yonetimi.md`) |
 | `PATCH …/{id}/bots/{bot}` | Owner, Editor | Ad, slug, açıklama, konu profili, örnek sorular, diller, ayarlar (`announcement_ttl_days`, `contact_info`) |
 | `POST …/{id}/bots/{bot}/delete` | Owner + son 10 dk TOTP; gövdede `confirm_name` (API-061) | Bot silme; kaynakları, belgeleri, chunk'ları ve işleriyle |
 | `POST …/{id}/audit/export` | Owner + son 10 dk TOTP | Dışa aktarma (gövde: `format` csv/jsonl ve liste filtreleri); `X-Audit-Export-Rows` satır sayısı; 100 000 satırı aşarsa 400 `export_too_large`; `ip_hash` ve özetler yok, metadata yalnız güvenli belirteçler, CSV formülleri etkisiz |
