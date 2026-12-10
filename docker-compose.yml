@@ -38,6 +38,9 @@ x-app-env: &app-env
   FORWARDED_ALLOW_IPS: ${FORWARDED_ALLOW_IPS:-127.0.0.1}
   INVITE_IP_LIMIT_PER_MINUTE: ${INVITE_IP_LIMIT_PER_MINUTE:-10}
   PLATFORM_ALLOWED_CIDRS: ${PLATFORM_ALLOWED_CIDRS:-[]}
+  # The worker's view of the parser-sandbox; the same timeout as the sandbox's own.
+  PARSER_TIMEOUT_SECONDS: ${PARSER_TIMEOUT_SECONDS:-120}
+  PARSER_MAX_OUTPUT_BYTES: ${PARSER_MAX_OUTPUT_BYTES:-67108864}
   SMTP_HOST: ${SMTP_HOST:-}
   SMTP_PORT: ${SMTP_PORT:-587}
   SMTP_SECURITY: ${SMTP_SECURITY:-starttls}
@@ -154,18 +157,54 @@ services:
     mem_limit: 768m
     cpus: 1.0
     # `egress` is for provider calls (Gemini) once real adapters land; the crawler gets its own network (SEC-081).
-    networks: [backend, egress]
+    # `sandbox` reaches only the parser (ARC-010).
+    networks: [backend, egress, sandbox]
     depends_on:
       migrate:
         condition: service_completed_successfully
       redis:
         condition: service_healthy
+      parser:
+        condition: service_healthy
+
+  # parser-sandbox (ARC-010, ING-012; decision record 2026-12-11-parser-sandbox): untrusted
+  # documents are parsed only here. Its own image and user, no secrets, nothing mounted but a
+  # small tmpfs, and only the `sandbox` network: no internet, no Postgres, no Redis; the only
+  # peer is the worker. One job at a time, each in a fresh child process under rlimits.
+  parser:
+    <<: *hardening
+    build: ./parser
+    image: justbot-parser:dev
+    environment:
+      PARSER_PORT: "8700"
+      PARSER_TIMEOUT_SECONDS: ${PARSER_TIMEOUT_SECONDS:-120}
+      PARSER_MEMORY_BYTES: ${PARSER_MEMORY_BYTES:-1073741824}
+      PARSER_MAX_INPUT_BYTES: ${PARSER_MAX_INPUT_BYTES:-26214400}
+      PARSER_MAX_OUTPUT_BYTES: ${PARSER_MAX_OUTPUT_BYTES:-67108864}
+      PARSER_WORK_ROOT: /tmp
+      PARSER_REAP_STRAYS: "1"
+    tmpfs: ["/tmp:size=128m,mode=1777"]
+    # 1 GiB for the child (rlimit) plus room for the supervisor; no swap.
+    mem_limit: 1536m
+    memswap_limit: 1536m
+    pids_limit: 64
+    cpus: 1.0
+    networks: [sandbox]
+    # A TCP connect only: it queues behind a running job instead of waiting for it.
+    healthcheck:
+      test: ["CMD", "python", "-c", "import socket; socket.create_connection(('127.0.0.1', 8700), timeout=3).close()"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 5s
 
 networks:
   backend:
     internal: true # Postgres and Redis are never reachable from outside (SEC-110)
   edge: {}
   egress: {}
+  sandbox:
+    internal: true # worker <-> parser only; no route out (ARC-010)
 
 volumes:
   pgdata: {}

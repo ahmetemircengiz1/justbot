@@ -159,6 +159,15 @@ class Settings(BaseSettings):
     upload_timeout_seconds: int = Field(default=300, ge=10, le=3600)
     upload_rate_per_minute: int = Field(default=30, ge=1, le=1000)
 
+    # parser-sandbox (ARC-010, ING-012; decision record 2026-12-11-parser-sandbox). The worker
+    # sends one document at a time over the internal `sandbox` network. The timeout is the
+    # sandbox's own per-job limit (compose passes the same value to both); the worker allows a
+    # transfer margin on top before it gives up on the sandbox.
+    parser_host: str = "parser"
+    parser_port: int = Field(default=8700, ge=1, le=65535)
+    parser_timeout_seconds: int = Field(default=120, ge=1, le=3600)
+    parser_max_output_bytes: int = Field(default=64 * 1024 * 1024, ge=1024, le=1024**3)
+
     @field_validator("platform_allowed_cidrs")
     @classmethod
     def _cidrs_valid(cls, value: list[str]) -> list[str]:

@@ -48,7 +48,7 @@
                                                │
                                                ▼
                                         parser-sandbox
-                                     (ağsız, salt okunur,
+                                     (dışa ağsız, salt okunur,
                                       kaynak sınırlı)
 ```
 
@@ -56,13 +56,13 @@
 |---|---|---|
 | `api` | HTTP uçları, sohbet hattı, kimlik, limit | iç ağ + egress (yalnız allowlist) |
 | `worker` | Ingestion, embedding toplu iş, tarama, zamanlanmış işler, yayın kapısı, saklama/silme | iç ağ + egress (tarayıcı istisnası, Spec 04 §10) |
-| `parser-sandbox` | Dosya ayrıştırma + OCR | **ağ yok**; yalnız worker'dan iş alır |
+| `parser-sandbox` | Dosya ayrıştırma + OCR | **dışa çıkış yok**: yalnız worker'ın bulunduğu iç `sandbox` ağı; yalnız worker'dan iş alır (karar 2026-12-11-parser-sandbox) |
 | `reranker` | Cross-encoder skoru | yalnız iç ağ, egress yok |
 | `postgres`, `redis` | Durum | yalnız iç ağ, host'a yayımlanmaz |
 | `caddy` | TLS, statik dosyalar, başlıklar | dış |
 | `prometheus`, `grafana`, `alertmanager` | Gözlemleme | iç ağ; Grafana yalnız VPN/IP allowlist |
 
-- **ARC-010 (MUST)** Ayrıştırma (parse) asla `api` ya da `worker` sürecinde yapılmaz; yalnızca ağsız `parser-sandbox` konteynerinde, iş başına zaman ve bellek sınırıyla yapılır. **Kabul:** sandbox içinden dış ağa bağlantı denemesi başarısız olur (entegrasyon testi).
+- **ARC-010 (MUST)** Ayrıştırma (parse) asla `api` ya da `worker` sürecinde yapılmaz; yalnızca dışa çıkışı olmayan (yalnız worker'a açık iç ağ) `parser-sandbox` konteynerinde, iş başına zaman ve bellek sınırıyla yapılır. **Kabul:** sandbox içinden dış ağa bağlantı denemesi başarısız olur (entegrasyon testi).
 - **ARC-011 (MUST)** Uzun süren işler (ingestion, tarama, toplu embedding, yayın kapısı, değerlendirme) istek-yanıt yolunda çalışmaz; kuyruğa alınır, iş durumu `jobs` tablosundan izlenir.
 
 ## 3. Repo düzeni

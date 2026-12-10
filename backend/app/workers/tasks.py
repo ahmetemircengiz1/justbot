@@ -19,6 +19,7 @@ from taskiq import TaskiqEvents, TaskiqState
 from app.config import Settings, get_settings
 from app.db import create_database
 from app.services.content.jobs import JobRunner, RunPolicy, StageHandler, recovery_loop
+from app.services.content.parser_client import ParserClient
 from app.workers.broker import broker
 
 logger = logging.getLogger(__name__)
@@ -33,6 +34,17 @@ class TaskiqJobQueue:
 
     async def enqueue(self, institution_id: uuid.UUID, job_id: uuid.UUID) -> None:
         await run_job.kiq(str(institution_id), str(job_id))
+
+
+def parser_client(settings: Settings) -> ParserClient:
+    """The one connection to the parser-sandbox for this worker process (ARC-010)."""
+    return ParserClient(
+        settings.parser_host,
+        settings.parser_port,
+        timeout_seconds=settings.parser_timeout_seconds,
+        max_input_bytes=settings.upload_max_file_bytes,
+        max_output_bytes=settings.parser_max_output_bytes,
+    )
 
 
 def run_policy(settings: Settings) -> RunPolicy:
@@ -75,6 +87,8 @@ async def _start_jobs(state: TaskiqState) -> None:
         application_name="justbot-worker",
     )
     state.job_db = db
+    # Used by the parsing stage once the pipeline is assembled (#45).
+    state.parser_client = parser_client(settings)
     state.job_runner = JobRunner(db, STAGE_HANDLERS, run_policy(settings))
     state.job_recovery = asyncio.create_task(
         recovery_loop(
