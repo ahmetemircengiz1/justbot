@@ -249,8 +249,11 @@ class FakeObjectStore(ObjectStore):
         digest = Digest(max_bytes)
         parts: list[bytes] = []
         async for chunk in chunks:
-            digest.add(bytes(chunk))
-            parts.append(bytes(chunk))
+            if not isinstance(chunk, bytes | bytearray | memoryview):
+                raise TypeError("object chunks must be bytes")
+            data = bytes(chunk)
+            digest.add(data)
+            parts.append(data)
         if key in self.objects:
             raise ObjectExists("object already stored")
         self.objects[key] = b"".join(parts)
@@ -261,8 +264,7 @@ class FakeObjectStore(ObjectStore):
         data = self.objects.get(key)
         if data is None:
             raise ObjectNotFound("object not found")
-        for start in range(0, len(data), READ_CHUNK):
-            yield data[start : start + READ_CHUNK]
+        return _chunked(data)
 
     async def delete(self, key: str, institution_id: uuid.UUID) -> bool:
         check_key(key, institution_id)
@@ -271,3 +273,8 @@ class FakeObjectStore(ObjectStore):
     async def exists(self, key: str, institution_id: uuid.UUID) -> bool:
         check_key(key, institution_id)
         return key in self.objects
+
+
+async def _chunked(data: bytes) -> AsyncIterator[bytes]:
+    for start in range(0, len(data), READ_CHUNK):
+        yield data[start : start + READ_CHUNK]

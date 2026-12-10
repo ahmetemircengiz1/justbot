@@ -20,7 +20,9 @@ ENV PATH=/opt/venv/bin:$PATH \
     PYTHONUNBUFFERED=1
 # Uploaded files live on a dedicated volume mounted here; the runtime user owns only this
 # directory (a fresh named volume copies its owner and mode).
-RUN mkdir -p /var/lib/justbot/objects \n    && chown 10001:10001 /var/lib/justbot/objects \n    && chmod 700 /var/lib/justbot/objects
+RUN mkdir -p /var/lib/justbot/objects \
+    && chown 10001:10001 /var/lib/justbot/objects \
+    && chmod 700 /var/lib/justbot/objects
 # Code is owned by root and read-only for the runtime user.
 USER 10001:10001
 EXPOSE 8000

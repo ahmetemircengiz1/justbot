@@ -97,8 +97,10 @@ class ObjectStore(ABC):
         """Store the stream under `key`; ObjectTooLarge past `max_bytes`, ObjectExists if taken."""
 
     @abstractmethod
-    def get(self, key: str, institution_id: uuid.UUID) -> AsyncIterator[bytes]:
-        """Stream the object back; ObjectNotFound if missing."""
+    async def get(self, key: str, institution_id: uuid.UUID) -> AsyncIterator[bytes]:
+        """The object's content as a stream. Every error a caller must answer before sending a
+        response (malformed or foreign key, missing object, link) is raised by this await, not
+        by the stream, so a download endpoint can still answer 404."""
 
     @abstractmethod
     async def delete(self, key: str, institution_id: uuid.UUID) -> bool:

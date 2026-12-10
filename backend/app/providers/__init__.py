@@ -62,9 +62,20 @@ def build_object_store(settings: Settings) -> ObjectStore | None:
     """The local volume adapter when OBJECT_STORE_ROOT is set; in local/test with fake
     providers an in-memory store; otherwise none (upload endpoints answer 503)."""
     if settings.object_store_root:
+        from datetime import timedelta
+
         from app.providers.local_object_store import LocalObjectStore
 
-        return LocalObjectStore(settings.object_store_root)
+        # A configured but unusable root is a deployment error: fail startup loudly rather
+        # than run without uploads. The message names no path (ING-120).
+        try:
+            store = LocalObjectStore(settings.object_store_root)
+        except (OSError, ValueError):
+            raise RuntimeError("OBJECT_STORE_ROOT is not an existing real directory") from None
+        removed = store.sweep_partials(older_than=timedelta(hours=1))
+        if removed:
+            logger.warning("object_store_partials_removed count=%d", removed)
+        return store
     if settings.provider_mode == "fake" and settings.justbot_env in (Environment.LOCAL, Environment.TEST):
         from app.providers.fakes import FakeObjectStore
 

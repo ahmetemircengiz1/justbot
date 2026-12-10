@@ -6,7 +6,9 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import os
+import time
 import uuid
+from datetime import timedelta
 from collections.abc import AsyncIterator
 from pathlib import Path
 
@@ -35,7 +37,7 @@ async def stream(*parts: bytes) -> AsyncIterator[bytes]:
 
 
 async def read(store: ObjectStore, key: str, institution: uuid.UUID) -> bytes:
-    return b"".join([chunk async for chunk in store.get(key, institution)])
+    return b"".join([chunk async for chunk in await store.get(key, institution)])
 
 
 def leftovers(root: Path) -> list[str]:
@@ -158,6 +160,28 @@ async def test_malformed_keys_never_reach_the_store(store, key, tmp_path) -> Non
     assert [p for p in tmp_path.rglob("*") if p.is_file()] == []
 
 
+async def test_errors_come_before_the_stream_is_read(store) -> None:
+    # A download endpoint awaits get() before sending headers, so it can still answer 404.
+    key = new_key(A)
+    with pytest.raises(ObjectNotFound):
+        await store.get(key, A)  # nothing stored for A yet
+    await store.put(new_key(A), A, stream(b"other"), max_bytes=MB)
+    with pytest.raises(ObjectNotFound):
+        await store.get(key, A)  # A has objects, just not this one
+    await store.put(key, A, stream(b"x"), max_bytes=MB)
+    with pytest.raises(ObjectKeyError):
+        await store.get(key, B)
+    with pytest.raises(ObjectKeyError):
+        await store.get("../" + key, A)
+
+
+async def test_only_bytes_are_accepted_as_chunks(store) -> None:
+    key = new_key(A)
+    with pytest.raises(TypeError):
+        await store.put(key, A, stream(b"ok", 3), max_bytes=MB)  # type: ignore[arg-type]
+    assert not await store.exists(key, A)
+
+
 def test_keys_are_random_and_carry_the_institution_prefix() -> None:
     keys = {new_key(A) for _ in range(100)}
     assert len(keys) == 100
@@ -243,3 +267,139 @@ def test_builder_picks_the_adapter_from_settings(tmp_path, strong_secrets) -> No
     assert isinstance(build_object_store(Settings(justbot_env=Environment.TEST, **base)), FakeObjectStore)
     with pytest.raises(ValueError, match="absolute"):
         Settings(justbot_env=Environment.TEST, object_store_root="relative/dir", **base)
+
+
+def test_an_unusable_root_stops_startup_without_naming_the_path(tmp_path, strong_secrets) -> None:
+    from app.config import Environment, Settings
+    from app.providers import build_object_store
+
+    missing = tmp_path / "not-created"
+    with pytest.raises(RuntimeError) as caught:
+        build_object_store(Settings(justbot_env=Environment.TEST, object_store_root=str(missing), **strong_secrets))
+    assert str(missing) not in str(caught.value) and "not-created" not in str(caught.value)
+    assert caught.value.__cause__ is None and caught.value.__suppress_context__
+
+
+def test_the_image_creates_the_object_folder_in_one_shell_command() -> None:
+    # A literal backslash-n instead of a line continuation once made the shell create a stray,
+    # runtime-writable folder next to the code.
+    dockerfile = (Path(__file__).resolve().parents[1] / "Dockerfile").read_text(encoding="utf-8")
+    assert chr(92) + "n " not in dockerfile and chr(92) + "n\t" not in dockerfile
+    lines = [line.rstrip() for line in dockerfile.splitlines()]
+    start = next(i for i, line in enumerate(lines) if line.startswith("RUN mkdir -p /var/lib/justbot/objects"))
+    command = []
+    for line in lines[start:]:
+        command.append(line.removesuffix(chr(92)).strip())
+        if not line.endswith(chr(92)):
+            break
+    assert " ".join(command).removeprefix("RUN ").split(" && ") == [
+        "mkdir -p /var/lib/justbot/objects",
+        "chown 10001:10001 /var/lib/justbot/objects",
+        "chmod 700 /var/lib/justbot/objects",
+    ]
+
+
+# --- local adapter: cancellation, durability, housekeeping -----------------------------------------------
+
+
+class FdLedger:
+    """Wraps os.open/os.close to see which descriptors the adapter opened and closed."""
+
+    def __init__(self, monkeypatch, *, open_delay: float = 0.0) -> None:
+        self.opened: list[int] = []
+        self.closed: list[int] = []
+        real_open, real_close = os.open, os.close
+
+        def slow_open(*args, **kwargs):
+            time.sleep(open_delay)
+            fd = real_open(*args, **kwargs)
+            self.opened.append(fd)
+            return fd
+
+        def tracked_close(fd):
+            self.closed.append(fd)
+            real_close(fd)
+
+        monkeypatch.setattr(os, "open", slow_open)
+        monkeypatch.setattr(os, "close", tracked_close)
+
+    def leaked(self) -> set[int]:
+        return set(self.opened) - set(self.closed)
+
+
+async def test_cancelling_a_write_during_open_leaks_nothing(tmp_path, monkeypatch) -> None:
+    store = LocalObjectStore(tmp_path)
+    ledger = FdLedger(monkeypatch, open_delay=0.3)
+    key = new_key(A)
+    task = asyncio.create_task(store.put(key, A, stream(b"x" * 100), max_bytes=MB))
+    await asyncio.sleep(0.1)  # the open is now running in its thread
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert ledger.opened and ledger.leaked() == set()
+    assert leftovers(tmp_path) == [] and not await store.exists(key, A)
+
+
+async def test_cancelling_a_write_mid_stream_leaks_nothing(tmp_path, monkeypatch) -> None:
+    store = LocalObjectStore(tmp_path)
+    ledger = FdLedger(monkeypatch)
+    started = asyncio.Event()
+
+    async def stalled() -> AsyncIterator[bytes]:
+        yield b"first"
+        started.set()
+        await asyncio.sleep(3600)
+        yield b"never"
+
+    key = new_key(A)
+    task = asyncio.create_task(store.put(key, A, stalled(), max_bytes=MB))
+    await started.wait()
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert ledger.opened and ledger.leaked() == set()
+    assert leftovers(tmp_path) == [] and not await store.exists(key, A)
+
+
+async def test_a_stream_left_unread_or_abandoned_holds_no_descriptor(tmp_path, monkeypatch) -> None:
+    store = LocalObjectStore(tmp_path)
+    key = new_key(A)
+    await store.put(key, A, stream(os.urandom(300_000)), max_bytes=MB)
+    ledger = FdLedger(monkeypatch)
+    body = await store.get(key, A)
+    assert ledger.opened == []  # nothing is opened until the stream is read
+    first = await anext(body)
+    assert len(first) > 0 and len(ledger.opened) == 1
+    await body.aclose()  # the client went away after the first chunk
+    assert ledger.leaked() == set()
+
+
+async def test_a_failed_folder_sync_does_not_orphan_a_stored_object(tmp_path, monkeypatch) -> None:
+    import app.providers.local_object_store as local
+
+    def failing(directory) -> None:
+        raise OSError("EIO")
+
+    monkeypatch.setattr(local, "_fsync_directory", failing)
+    store = LocalObjectStore(tmp_path)
+    key = new_key(A)
+    stored = await store.put(key, A, stream(b"kept"), max_bytes=MB)
+    assert stored.size == 4 and await read(store, key, A) == b"kept"
+
+
+def test_the_sweep_removes_only_old_partial_writes(tmp_path) -> None:
+    store = LocalObjectStore(tmp_path)
+    folder = tmp_path / str(A)
+    folder.mkdir()
+    old_part, new_part, kept_object = folder / ".part-old", folder / ".part-new", folder / ("0" * 32)
+    for path in (old_part, new_part, kept_object):
+        path.write_bytes(b"x")
+    stranger = tmp_path / "not-an-institution"
+    stranger.mkdir()
+    (stranger / ".part-old").write_bytes(b"x")
+    two_hours_ago = time.time() - 7200
+    for path in (old_part, kept_object, stranger / ".part-old"):
+        os.utime(path, (two_hours_ago, two_hours_ago))
+    assert store.sweep_partials(timedelta(hours=1)) == 1
+    assert not old_part.exists()
+    assert new_part.exists() and kept_object.exists() and (stranger / ".part-old").exists()

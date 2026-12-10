@@ -17,6 +17,9 @@ Yüklenen belgeler (PDF, DOCX…) veritabanına değil, ayrı bir depoya yazılm
   - var olan nesnenin üzerine asla yazılmaz (eşzamanlı yazanlar dahil).
 - **v1 adaptörü (`LocalObjectStore`):** ayrı bir Docker birimi (`objects`, `/var/lib/justbot/objects`). api ve worker kök dosya sistemi salt okunur kalır; bu birim tek yazılabilir yoldur (`/tmp` dışında). Dizinler `0700`, dosyalar `0600`, sahibi çalışma kullanıcısı (10001).
 - **Sembolik bağ yok:** kurum dizini gerçek dizin olmalı. Dosyalar `O_NOFOLLOW` ile açılıyor (platformda varsa). Açılan dosyanın kimliği (`st_dev`, `st_ino`), açmadan önceki `lstat` ile karşılaştırılıyor. Böylece bağ izlenmiyor, kontrol ile açma arasındaki değiş tokuş da yakalanıyor.
+- **Okuma:** `get` beklendiğinde anahtar, kurum, nesnenin varlığı ve bağ kontrolü yapılır; hata varsa yanıt başlıkları gönderilmeden çıkar (indirme ucu 404 verebilir). Dosya akış okunurken açılır, okunmayan ya da yarıda bırakılan akış dosya tanıtıcısı tutmaz.
+- **İptal:** istek iptal edilince (istemci koptu, zaman aşımı) dosya tanıtıcısı yine kapanır, yarım `.part-*` dosyası silinir. Çökme gibi durumlarda kalan `.part-*` dosyaları başlangıçta 1 saatten eskiyse temizlenir.
+- **Yapılandırma hatası:** `OBJECT_STORE_ROOT` verilmiş ama gerçek bir dizin değilse uygulama başlamaz (yol hata mesajında yer almaz). Sessizce yüklemesiz çalışmak yerine açık hata seçildi.
 - **Testler:** bellek içi `FakeObjectStore` aynı kuralları uyguluyor. `OBJECT_STORE_ROOT` yoksa local/test'te sahte depo kullanılıyor, başka ortamlarda depo yok ve yükleme uçları 503 veriyor.
 
 ## Alternatifler
