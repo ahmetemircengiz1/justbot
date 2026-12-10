@@ -16,7 +16,8 @@ import asyncio
 import hashlib
 import re
 import unicodedata
-from collections.abc import AsyncIterator, Callable, Sequence
+import uuid
+from collections.abc import AsyncIterable, AsyncIterator, Callable, Sequence
 from dataclasses import dataclass, field
 
 from app.providers.base import ProviderError, ProviderErrorKind
@@ -24,6 +25,15 @@ from app.providers.embedding import EMBEDDING_DIM, EmbeddingProvider, EmbeddingT
 from app.providers.human_check import HumanCheck, HumanCheckResult
 from app.providers.llm import Finished, FinishReason, LLMEvent, LLMProvider, LLMRequest, TextDelta, TokenUsage
 from app.providers.mailer import Mailer, MailMessage
+from app.providers.object_store import (
+    READ_CHUNK,
+    Digest,
+    ObjectExists,
+    ObjectNotFound,
+    ObjectStore,
+    StoredObject,
+    check_key,
+)
 from app.providers.reranker import RerankCandidate, Reranker, RerankScore
 
 _FOLD = str.maketrans({"ı": "i", "İ": "i", "I": "i", "ş": "s", "Ş": "s", "ğ": "g", "Ğ": "g",
@@ -220,3 +230,44 @@ class FakeHumanCheck(HumanCheck):
         if token in self.valid_tokens:
             return HumanCheckResult(ok=True)
         return HumanCheckResult(ok=False, reason="invalid_token")
+
+
+class FakeObjectStore(ObjectStore):
+    """In memory, with the same key rules, cap and no-replace behaviour as the real adapters."""
+
+    name = "fake"
+
+    def __init__(self) -> None:
+        self.objects: dict[str, bytes] = {}
+
+    async def put(
+        self, key: str, institution_id: uuid.UUID, chunks: AsyncIterable[bytes], *, max_bytes: int
+    ) -> StoredObject:
+        check_key(key, institution_id)
+        if key in self.objects:
+            raise ObjectExists("object already stored")
+        digest = Digest(max_bytes)
+        parts: list[bytes] = []
+        async for chunk in chunks:
+            digest.add(bytes(chunk))
+            parts.append(bytes(chunk))
+        if key in self.objects:
+            raise ObjectExists("object already stored")
+        self.objects[key] = b"".join(parts)
+        return StoredObject(key, digest.size, digest.hexdigest)
+
+    async def get(self, key: str, institution_id: uuid.UUID) -> AsyncIterator[bytes]:
+        check_key(key, institution_id)
+        data = self.objects.get(key)
+        if data is None:
+            raise ObjectNotFound("object not found")
+        for start in range(0, len(data), READ_CHUNK):
+            yield data[start : start + READ_CHUNK]
+
+    async def delete(self, key: str, institution_id: uuid.UUID) -> bool:
+        check_key(key, institution_id)
+        return self.objects.pop(key, None) is not None
+
+    async def exists(self, key: str, institution_id: uuid.UUID) -> bool:
+        check_key(key, institution_id)
+        return key in self.objects

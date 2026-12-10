@@ -7,12 +7,13 @@ from dataclasses import dataclass
 
 from fastapi import Request
 
-from app.config import Settings
+from app.config import Environment, Settings
 from app.errors import ProblemError
 from app.providers.embedding import EmbeddingProvider
 from app.providers.human_check import HumanCheck
 from app.providers.llm import LLMProvider
 from app.providers.mailer import Mailer
+from app.providers.object_store import ObjectStore
 from app.providers.reranker import Reranker
 
 logger = logging.getLogger(__name__)
@@ -55,6 +56,21 @@ def require_providers(request: Request) -> Providers:
     if providers is None:
         raise ProblemError(503, "service_degraded")
     return providers
+
+
+def build_object_store(settings: Settings) -> ObjectStore | None:
+    """The local volume adapter when OBJECT_STORE_ROOT is set; in local/test with fake
+    providers an in-memory store; otherwise none (upload endpoints answer 503)."""
+    if settings.object_store_root:
+        from app.providers.local_object_store import LocalObjectStore
+
+        return LocalObjectStore(settings.object_store_root)
+    if settings.provider_mode == "fake" and settings.justbot_env in (Environment.LOCAL, Environment.TEST):
+        from app.providers.fakes import FakeObjectStore
+
+        return FakeObjectStore()
+    logger.warning("object_store_unavailable reason=not_configured")
+    return None
 
 
 def build_mailer(settings: Settings, providers: Providers | None) -> Mailer | None:

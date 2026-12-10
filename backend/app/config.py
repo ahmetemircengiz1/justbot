@@ -7,6 +7,7 @@ Outside `local`, weak or placeholder secrets make startup fail.
 from __future__ import annotations
 
 import math
+from pathlib import Path
 from collections import Counter
 from enum import StrEnum
 from functools import lru_cache
@@ -132,6 +133,11 @@ class Settings(BaseSettings):
     smtp_timeout_seconds: float = Field(default=15.0, gt=0, le=120)
     mail_from: str = ""
 
+    # Object store for uploaded files (SEC-070): an absolute path on a dedicated volume.
+    # Unset: an in-memory store in local/test with fake providers, none elsewhere
+    # (upload endpoints answer 503).
+    object_store_root: str = ""
+
     @field_validator("platform_allowed_cidrs")
     @classmethod
     def _cidrs_valid(cls, value: list[str]) -> list[str]:
@@ -144,6 +150,16 @@ class Settings(BaseSettings):
                 continue
             networks.append(str(ipaddress.ip_network(raw, strict=True)))
         return networks
+
+    @field_validator("object_store_root")
+    @classmethod
+    def _object_store_root_absolute(cls, value: str) -> str:
+        import posixpath
+
+        value = value.strip()
+        if value and not (posixpath.isabs(value) or Path(value).is_absolute()):
+            raise ValueError("OBJECT_STORE_ROOT must be an absolute path")
+        return value
 
     @model_validator(mode="after")
     def _mail_settings(self) -> Settings:
