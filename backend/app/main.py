@@ -47,7 +47,7 @@ from app.services.auth.login import LoginService
 from app.services.auth.passwords import PasswordService
 from app.services.auth.sessions import SessionService
 from app.services.limits import AccountLockout, SlidingWindowLimiter
-from app.providers import build_mailer
+from app.providers import build_mailer, build_object_store
 from app.security.cursor import CursorCodec
 from app.security.platform_auth import parse_networks
 from app.services.identity.institutions import InstitutionService
@@ -188,6 +188,7 @@ def _build_auth(app: FastAPI, settings: Settings, resources: AsyncExitStack) -> 
     )
     app.state.platform_networks = parse_networks(settings.platform_allowed_cidrs)
     app.state.mailer = build_mailer(settings, app.state.providers)
+    app.state.object_store = build_object_store(settings)
     app.state.invites = InviteService(
         app.state.db,
         passwords,

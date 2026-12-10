@@ -4,6 +4,7 @@ Kullanıcıya dönük her değişiklik `## Yayımlanmamış` altına tek satır 
 
 ## Yayımlanmamış
 
+- Yüklenen dosyalar için nesne deposu: dosyalar ayrı `objects` biriminde, kurum başına klasörde, sunucunun ürettiği rastgele adlarla saklanıyor (`OBJECT_STORE_ROOT`); bir kurum başka kurumun dosyasına erişemiyor, dosyaların üzerine yazılamıyor.
 - Bot yönetimi: kurum üyeleri botları görüyor; Owner ve Editor taslak bot oluşturup düzenliyor (Türkçe uyumlu kısa ad, diller, örnek sorular, duyuru süresi, iletişim bilgisi); Owner botu yeniden doğrulama ve adını yazarak siliyor; destek personeli `metadata` izniyle bot listesini görüyor.
 - İçerik veri modeli (botlar, kaynaklar, belgeler, sürümler, chunk'lar, işler): her tablo kiracı sınırında, kurumlar arası bağlantı veritabanında imkânsız; `metadata` destek izniyle açılan oturum belge içeriğini veritabanı düzeyinde de göremiyor.
 - Denetim kaydı ekranı: Owner kaydı eylem, kişi ve tarihe göre süzüp sayfalayabiliyor, CSV/JSONL olarak dışa aktarabiliyor (yeniden doğrulamayla, kişisel veri olmadan); `manage.py audit-verify` zincirleri doğruluyor ve zincir başını dışarı yazıyor.

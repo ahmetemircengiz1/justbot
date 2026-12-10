@@ -44,6 +44,8 @@ x-app-env: &app-env
   SMTP_USERNAME: ${SMTP_USERNAME:-}
   SMTP_PASSWORD: ${SMTP_PASSWORD:-}
   MAIL_FROM: ${MAIL_FROM:-}
+  # Uploaded files (SEC-070): the only writable path of api and worker besides /tmp.
+  OBJECT_STORE_ROOT: /var/lib/justbot/objects
 
 services:
   postgres:
@@ -125,6 +127,8 @@ services:
     image: justbot-backend:dev
     environment: *app-env
     tmpfs: ["/tmp:size=64m"]
+    volumes:
+      - objects:/var/lib/justbot/objects
     mem_limit: 768m
     cpus: 1.0
     networks: [backend, edge]
@@ -145,6 +149,8 @@ services:
     command: ["taskiq", "worker", "app.workers.entry:broker", "app.workers.tasks", "--workers", "1", "--no-configure-logging"]
     environment: *app-env
     tmpfs: ["/tmp:size=64m"]
+    volumes:
+      - objects:/var/lib/justbot/objects
     mem_limit: 768m
     cpus: 1.0
     # `egress` is for provider calls (Gemini) once real adapters land; the crawler gets its own network (SEC-081).
@@ -164,3 +170,4 @@ networks:
 volumes:
   pgdata: {}
   redisdata: {}
+  objects: {} # uploaded files; backed up with the database (OPS-050)
