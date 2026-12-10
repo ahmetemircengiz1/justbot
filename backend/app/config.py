@@ -150,6 +150,15 @@ class Settings(BaseSettings):
     job_recovery_interval_seconds: int = Field(default=30, ge=5, le=3600)
     job_idle_requeue_seconds: int = Field(default=120, ge=10, le=86_400)
 
+    # Uploads (ING-010; decision record 2026-12-10-yukleme-ve-notlar). Per-file cap enforced while
+    # the body streams; a total per institution (every stored version counts); a deadline for
+    # the whole body (a slow sender cannot hold a connection open); uploads and notes per
+    # user and minute.
+    upload_max_file_bytes: int = Field(default=25 * 1024 * 1024, ge=1024, le=100 * 1024 * 1024)
+    institution_storage_quota_bytes: int = Field(default=2 * 1024**3, ge=1024 * 1024, le=1024**4)
+    upload_timeout_seconds: int = Field(default=300, ge=10, le=3600)
+    upload_rate_per_minute: int = Field(default=30, ge=1, le=1000)
+
     @field_validator("platform_allowed_cidrs")
     @classmethod
     def _cidrs_valid(cls, value: list[str]) -> list[str]:
