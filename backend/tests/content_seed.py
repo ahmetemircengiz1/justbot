@@ -20,6 +20,7 @@ class SeededContent:
     version: uuid.UUID
     chunk: uuid.UUID
     job: uuid.UUID
+    job_public: str = ""
 
 
 def sha(value: str) -> str:
@@ -33,6 +34,7 @@ def public(prefix: str) -> str:
 async def seed_content(conn, iid: uuid.UUID, tag: str) -> SeededContent:
     bot, source, document, version, chunk, job = (uuid.uuid4() for _ in range(6))
     bot_public = public("bot")
+    job_public = public("job")
     await conn.execute(
         "INSERT INTO bots (id, public_id, institution_id, name, slug) VALUES ($1, $2, $3, $4, $5)",
         bot, bot_public, iid, f"{tag} bot", f"{tag.lower()}-bot",
@@ -63,6 +65,6 @@ async def seed_content(conn, iid: uuid.UUID, tag: str) -> SeededContent:
     await conn.execute(
         "INSERT INTO jobs (id, public_id, institution_id, bot_id, document_version_id, kind, state, finished_at)"
         " VALUES ($1, $2, $3, $4, $5, 'ingest', 'done', now())",
-        job, public("job"), iid, bot, version,
+        job, job_public, iid, bot, version,
     )
-    return SeededContent(bot, bot_public, source, document, version, chunk, job)
+    return SeededContent(bot, bot_public, source, document, version, chunk, job, job_public)

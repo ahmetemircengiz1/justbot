@@ -139,6 +139,17 @@ class Settings(BaseSettings):
     # (upload endpoints answer 503).
     object_store_root: str = ""
 
+    # Ingestion jobs (ARC-011; decision record 2026-12-10-is-durumu-ve-kuyruk). A claim holds a
+    # job for `job_lease_seconds` (renewed while a stage works); a job is tried at most
+    # `job_max_attempts` times, retries wait `job_retry_base_seconds` doubled per attempt. The
+    # worker re-enqueues jobs whose lease ran out, or that sat queued for
+    # `job_idle_requeue_seconds`, every `job_recovery_interval_seconds`.
+    job_lease_seconds: int = Field(default=300, ge=30, le=3600)
+    job_max_attempts: int = Field(default=3, ge=1, le=10)
+    job_retry_base_seconds: int = Field(default=30, ge=1, le=3600)
+    job_recovery_interval_seconds: int = Field(default=30, ge=5, le=3600)
+    job_idle_requeue_seconds: int = Field(default=120, ge=10, le=86_400)
+
     @field_validator("platform_allowed_cidrs")
     @classmethod
     def _cidrs_valid(cls, value: list[str]) -> list[str]:
