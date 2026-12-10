@@ -12,6 +12,7 @@ from datetime import timedelta
 import asyncpg
 import pytest
 
+from app.clock import system_clock
 from app.db import tenant_session
 from app.i18n.messages import JOB_MESSAGES
 from app.models.content import JOB_ERROR_CODES, JOB_KINDS, JOB_STATES
@@ -20,7 +21,6 @@ from app.services.content.jobs import JobRunner, RunPolicy, StageContext, create
 from tests.content_seed import seed_content
 from tests.test_members import join, new_institution, req
 from tests.test_panel_sessions import (  # noqa: F401  (fixtures)
-    FrozenClock,
     clock,
     http,
     panel_app,
@@ -71,7 +71,7 @@ def test_backoff_doubles_and_is_capped() -> None:
 def test_a_handler_for_a_state_that_is_not_a_stage_is_refused(app_db) -> None:
     for key in (("ingest", "queued"), ("ingest", "done"), ("reembed", "parsing"), ("bogus", "parsing")):
         with pytest.raises(ValueError):
-            JobRunner(app_db, FrozenClock(), {key: _noop}, POLICY)
+            JobRunner(app_db, {key: _noop}, POLICY)
 
 
 async def _noop(ctx: StageContext) -> None:
@@ -109,7 +109,7 @@ async def test_the_database_enforces_the_same_transition_table(superuser_conn) -
     assert mismatches == []
 
 
-# --- the runner ----------------------------------------------------------------------------------------------
+# --- the runner (lease times are the database clock: tests move rows back in time) ------------------------
 
 
 class Recorder:
@@ -137,27 +137,42 @@ class Queue:
         self.sent.append((institution_id, job_id))
 
 
-async def new_job(app_db, superuser_conn, clock, kind: str = "ingest") -> tuple[uuid.UUID, uuid.UUID]:
+async def new_job(app_db, superuser_conn, kind: str = "ingest") -> tuple[uuid.UUID, uuid.UUID]:
     iid, _ = await new_institution(superuser_conn)
     content = await seed_content(superuser_conn, iid, "Run")
     async with tenant_session(app_db, iid) as s:
         job, _ = await create_job(
             s, institution_id=iid, bot_id=content.bot, kind=kind, document_version_id=content.version,
-            created_by=None, now=clock(),
+            created_by=None, now=system_clock(),
         )
     return iid, job
 
 
 async def job_row(superuser_conn, job: uuid.UUID):
     return await superuser_conn.fetchrow(
-        "SELECT state, error_code, attempts, locked_until, finished_at, progress FROM jobs WHERE id = $1", job
+        "SELECT state, error_code, attempts, locked_until, updated_at, finished_at, progress,"
+        " locked_until - updated_at AS lease_left FROM jobs WHERE id = $1",
+        job,
     )
+
+
+async def expire(superuser_conn, job: uuid.UUID) -> None:
+    """The lease (or backoff) ran out."""
+    await superuser_conn.execute("UPDATE jobs SET locked_until = now() - interval '1 second' WHERE id = $1", job)
+
+
+async def age(superuser_conn, job: uuid.UUID, by: timedelta) -> None:
+    """The job sat untouched for `by`."""
+    await superuser_conn.execute("UPDATE jobs SET updated_at = now() - $2::interval WHERE id = $1", job, by)
+
+
+def short(lease: float = 0.3) -> RunPolicy:
+    return RunPolicy(lease=timedelta(seconds=lease), max_attempts=3, retry_base=timedelta(seconds=30))
 
 
 @pytest.mark.db
 async def test_a_job_runs_every_stage_in_order_and_finishes(app_db, superuser_conn) -> None:
-    clock = FrozenClock()
-    iid, job = await new_job(app_db, superuser_conn, clock)
+    iid, job = await new_job(app_db, superuser_conn)
     recorder = Recorder()
 
     async def scanning(ctx: StageContext) -> None:
@@ -166,12 +181,12 @@ async def test_a_job_runs_every_stage_in_order_and_finishes(app_db, superuser_co
         await ctx.report(chunks=14)
         await ctx.flag("injection_flagged")
 
-    runner = JobRunner(app_db, clock, recorder.handlers(scanning=scanning), POLICY)
+    runner = JobRunner(app_db, recorder.handlers(scanning=scanning), POLICY)
     assert await runner.run(iid, job) == "done"
     assert [stage for stage, _ in recorder.calls] == list(stages("ingest"))
     row = await job_row(superuser_conn, job)
     assert (row["state"], row["error_code"], row["attempts"], row["locked_until"]) == ("done", "injection_flagged", 1, None)
-    assert row["finished_at"] == clock() and json.loads(row["progress"]) == {"pages": 3, "chunks": 14}
+    assert row["finished_at"] == row["updated_at"] and json.loads(row["progress"]) == {"pages": 3, "chunks": 14}
     # A second delivery of the same message finds a finished job and does nothing.
     assert await runner.run(iid, job) is None
     assert len(recorder.calls) == len(stages("ingest"))
@@ -179,8 +194,7 @@ async def test_a_job_runs_every_stage_in_order_and_finishes(app_db, superuser_co
 
 @pytest.mark.db
 async def test_progress_and_warnings_take_only_safe_values(app_db, superuser_conn) -> None:
-    clock = FrozenClock()
-    iid, job = await new_job(app_db, superuser_conn, clock)
+    iid, job = await new_job(app_db, superuser_conn)
     seen: list[type[BaseException]] = []
 
     async def sniffing(ctx: StageContext) -> None:
@@ -195,22 +209,19 @@ async def test_progress_and_warnings_take_only_safe_values(app_db, superuser_con
                 await call()
             seen.append(caught.type)
 
-    runner = JobRunner(app_db, clock, Recorder().handlers(sniffing=sniffing), POLICY)
-    assert await runner.run(iid, job) == "done"
+    assert await JobRunner(app_db, Recorder().handlers(sniffing=sniffing), POLICY).run(iid, job) == "done"
     assert len(seen) == 5
 
 
 @pytest.mark.db
 async def test_a_stage_failure_fails_the_job_with_its_code(app_db, superuser_conn) -> None:
-    clock = FrozenClock()
-    iid, job = await new_job(app_db, superuser_conn, clock)
+    iid, job = await new_job(app_db, superuser_conn)
 
     async def parsing(ctx: StageContext) -> None:
         raise JobFailure("encrypted_pdf")
 
     recorder = Recorder()
-    runner = JobRunner(app_db, clock, recorder.handlers(parsing=parsing), POLICY)
-    assert await runner.run(iid, job) == "failed"
+    assert await JobRunner(app_db, recorder.handlers(parsing=parsing), POLICY).run(iid, job) == "failed"
     row = await job_row(superuser_conn, job)
     assert (row["state"], row["error_code"], row["locked_until"]) == ("failed", "encrypted_pdf", None)
     assert [stage for stage, _ in recorder.calls] == ["sniffing"]
@@ -218,34 +229,31 @@ async def test_a_stage_failure_fails_the_job_with_its_code(app_db, superuser_con
 
 @pytest.mark.db
 async def test_a_missing_stage_fails_with_internal(app_db, superuser_conn) -> None:
-    clock = FrozenClock()
-    iid, job = await new_job(app_db, superuser_conn, clock)
+    iid, job = await new_job(app_db, superuser_conn)
     handlers = Recorder().handlers()
     del handlers[("ingest", "chunking")]
-    assert await JobRunner(app_db, clock, handlers, POLICY).run(iid, job) == "failed"
+    assert await JobRunner(app_db, handlers, POLICY).run(iid, job) == "failed"
     assert (await job_row(superuser_conn, job))["error_code"] == "internal"
 
 
 @pytest.mark.db
 async def test_unexpected_errors_are_retried_with_backoff_then_fail(app_db, superuser_conn) -> None:
-    clock = FrozenClock()
-    iid, job = await new_job(app_db, superuser_conn, clock)
+    iid, job = await new_job(app_db, superuser_conn)
     calls: list[int] = []
 
     async def chunking(ctx: StageContext) -> None:
         calls.append(ctx.attempt)
         raise RuntimeError("/srv/secret/path.pdf exploded")
 
-    runner = JobRunner(app_db, clock, Recorder().handlers(chunking=chunking), POLICY)
+    runner = JobRunner(app_db, Recorder().handlers(chunking=chunking), POLICY)
     assert await runner.run(iid, job) == "queued"
     row = await job_row(superuser_conn, job)
-    assert (row["state"], row["error_code"], row["attempts"]) == ("queued", None, 1)
-    assert row["locked_until"] == clock() + timedelta(seconds=30)
+    assert (row["state"], row["error_code"], row["attempts"], row["lease_left"]) == ("queued", None, 1, timedelta(seconds=30))
     assert await runner.run(iid, job) is None  # still waiting out the backoff
-    clock.advance(timedelta(seconds=30))
+    await expire(superuser_conn, job)
     assert await runner.run(iid, job) == "queued"
-    assert (await job_row(superuser_conn, job))["locked_until"] == clock() + timedelta(seconds=60)
-    clock.advance(timedelta(seconds=60))
+    assert (await job_row(superuser_conn, job))["lease_left"] == timedelta(seconds=60)
+    await expire(superuser_conn, job)
     assert await runner.run(iid, job) == "failed"  # the third and last attempt
     row = await job_row(superuser_conn, job)
     assert (row["state"], row["error_code"], row["attempts"]) == ("failed", "internal", 3)
@@ -253,9 +261,33 @@ async def test_unexpected_errors_are_retried_with_backoff_then_fail(app_db, supe
 
 
 @pytest.mark.db
+async def test_a_retry_forgets_what_the_failed_attempt_recorded(app_db, superuser_conn) -> None:
+    iid, job = await new_job(app_db, superuser_conn)
+    fail = [True]
+
+    async def scanning(ctx: StageContext) -> None:
+        if fail[0]:
+            await ctx.report(chunks=120)
+            await ctx.flag("injection_flagged")
+
+    async def embedding(ctx: StageContext) -> None:
+        if fail[0]:
+            fail[0] = False
+            raise TimeoutError()
+
+    runner = JobRunner(app_db, Recorder().handlers(scanning=scanning, embedding=embedding), POLICY)
+    assert await runner.run(iid, job) == "queued"
+    row = await job_row(superuser_conn, job)
+    assert row["error_code"] is None  # no stale warning on a job waiting to start over
+    await expire(superuser_conn, job)
+    assert await runner.run(iid, job) == "done"
+    row = await job_row(superuser_conn, job)
+    assert (row["error_code"], json.loads(row["progress"])) == (None, {})
+
+
+@pytest.mark.db
 async def test_concurrent_deliveries_run_the_job_once(app_db, superuser_conn) -> None:
-    clock = FrozenClock()
-    iid, job = await new_job(app_db, superuser_conn, clock)
+    iid, job = await new_job(app_db, superuser_conn)
     started, release = asyncio.Event(), asyncio.Event()
     runs: list[int] = []
 
@@ -264,7 +296,7 @@ async def test_concurrent_deliveries_run_the_job_once(app_db, superuser_conn) ->
         started.set()
         await release.wait()
 
-    runner = JobRunner(app_db, clock, Recorder().handlers(sniffing=sniffing), POLICY)
+    runner = JobRunner(app_db, Recorder().handlers(sniffing=sniffing), POLICY)
     first = asyncio.create_task(runner.run(iid, job))
     await started.wait()
     assert await asyncio.gather(*(runner.run(iid, job) for _ in range(3))) == [None, None, None]
@@ -275,40 +307,50 @@ async def test_concurrent_deliveries_run_the_job_once(app_db, superuser_conn) ->
 
 @pytest.mark.db
 async def test_a_worker_that_lost_its_lease_stops_writing(app_db, superuser_conn) -> None:
-    clock = FrozenClock()
-    iid, job = await new_job(app_db, superuser_conn, clock)
+    iid, job = await new_job(app_db, superuser_conn)
     later = Recorder()
 
     async def sniffing(ctx: StageContext) -> None:
-        # Meanwhile the lease ran out and another worker claimed the job (attempt 2).
-        clock.advance(POLICY.lease + timedelta(seconds=1))
-        other = JobRunner(app_db, clock, later.handlers(), POLICY)
-        assert await other.run(iid, job) == "done"
+        # Meanwhile the lease ran out and another worker claimed and finished the job.
+        await expire(superuser_conn, job)
+        assert await JobRunner(app_db, later.handlers(), POLICY).run(iid, job) == "done"
 
-    stale = JobRunner(app_db, clock, Recorder().handlers(sniffing=sniffing), POLICY)
-    assert await stale.run(iid, job) is None
+    assert await JobRunner(app_db, Recorder().handlers(sniffing=sniffing), POLICY).run(iid, job) is None
     row = await job_row(superuser_conn, job)
     assert (row["state"], row["attempts"]) == ("done", 2)
     assert {attempt for _, attempt in later.calls} == {2}
 
 
 @pytest.mark.db
+async def test_a_worker_whose_lease_ran_out_stops_even_before_anyone_else_claims(app_db, superuser_conn) -> None:
+    # Recovery may already be handing the job out; the late worker must not carry on.
+    iid, job = await new_job(app_db, superuser_conn)
+
+    async def sniffing(ctx: StageContext) -> None:
+        await expire(superuser_conn, job)
+
+    recorder = Recorder()
+    assert await JobRunner(app_db, recorder.handlers(sniffing=sniffing), POLICY).run(iid, job) is None
+    row = await job_row(superuser_conn, job)
+    assert (row["state"], row["attempts"]) == ("sniffing", 1) and recorder.calls == []
+
+
+@pytest.mark.db
 async def test_writes_of_a_replaced_worker_are_refused_even_under_a_live_lease(app_db, superuser_conn) -> None:
     # The new claim holds a live lease, so only the attempt number tells the two workers apart.
-    clock = FrozenClock()
-    iid, job = await new_job(app_db, superuser_conn, clock)
+    iid, job = await new_job(app_db, superuser_conn)
     refused: list[str] = []
 
     async def sniffing(ctx: StageContext) -> None:
-        clock.advance(POLICY.lease + timedelta(seconds=1))
-        assert await JobRunner(app_db, clock, {}, POLICY)._claim(iid, job) is not None
+        await expire(superuser_conn, job)
+        assert await JobRunner(app_db, {}, POLICY)._claim(iid, job) is not None
         for name, write in (("report", ctx.report(pages=1)), ("flag", ctx.flag("injection_flagged"))):
             try:
                 await write
             except LeaseLost:
                 refused.append(name)
 
-    assert await JobRunner(app_db, clock, Recorder().handlers(sniffing=sniffing), POLICY).run(iid, job) is None
+    assert await JobRunner(app_db, Recorder().handlers(sniffing=sniffing), POLICY).run(iid, job) is None
     assert refused == ["report", "flag"]
     row = await job_row(superuser_conn, job)
     assert (row["state"], row["attempts"], row["error_code"], json.loads(row["progress"])) == ("queued", 2, None, {})
@@ -316,63 +358,87 @@ async def test_writes_of_a_replaced_worker_are_refused_even_under_a_live_lease(a
 
 @pytest.mark.db
 async def test_the_lease_is_renewed_while_a_long_stage_works(app_db, superuser_conn) -> None:
-    clock = FrozenClock()
-    iid, job = await new_job(app_db, superuser_conn, clock)
-    policy = RunPolicy(lease=timedelta(seconds=0.3), max_attempts=3, retry_base=timedelta(seconds=30))
+    iid, job = await new_job(app_db, superuser_conn)
 
     async def parsing(ctx: StageContext) -> None:
-        clock.advance(timedelta(seconds=0.2))
-        await asyncio.sleep(0.25)  # one renewal (every 0.1 s) writes now + lease
-        clock.advance(timedelta(seconds=0.2))  # past the first lease, inside the renewed one
+        await asyncio.sleep(0.45)  # longer than one lease; renewals every 0.1 s keep it
 
-    runner = JobRunner(app_db, clock, Recorder().handlers(parsing=parsing), policy)
-    assert await runner.run(iid, job) == "done"
+    assert await JobRunner(app_db, Recorder().handlers(parsing=parsing), short()).run(iid, job) == "done"
 
 
 @pytest.mark.db
-async def test_a_lost_lease_cancels_the_running_stage(app_db, superuser_conn) -> None:
-    clock = FrozenClock()
-    iid, job = await new_job(app_db, superuser_conn, clock)
-    policy = RunPolicy(lease=timedelta(seconds=0.3), max_attempts=3, retry_base=timedelta(seconds=30))
+async def test_a_failed_renewal_is_tried_again_while_the_lease_holds(app_db, superuser_conn, monkeypatch) -> None:
+    iid, job = await new_job(app_db, superuser_conn)
+    runner = JobRunner(app_db, Recorder().handlers(parsing=lambda ctx: asyncio.sleep(0.45)), short())
+    real_renew, blips = runner._renew, [ConnectionResetError()]
+
+    async def flaky(ctx: StageContext) -> None:
+        if blips:
+            raise blips.pop()
+        await real_renew(ctx)
+
+    monkeypatch.setattr(runner, "_renew", flaky)
+    assert await runner.run(iid, job) == "done"
+    assert (await job_row(superuser_conn, job))["attempts"] == 1
+
+
+@pytest.mark.db
+async def test_renewals_failing_for_a_whole_lease_give_the_job_up(app_db, superuser_conn, monkeypatch) -> None:
+    iid, job = await new_job(app_db, superuser_conn)
     finished = []
 
     async def parsing(ctx: StageContext) -> None:
-        clock.advance(timedelta(minutes=1))  # the renewal will find the lease gone
         await asyncio.sleep(5)
         finished.append(True)
 
-    runner = JobRunner(app_db, clock, Recorder().handlers(parsing=parsing), policy)
+    runner = JobRunner(app_db, Recorder().handlers(parsing=parsing), short())
+
+    async def down(ctx: StageContext) -> None:
+        raise ConnectionRefusedError()
+
+    monkeypatch.setattr(runner, "_renew", down)
     assert await asyncio.wait_for(runner.run(iid, job), timeout=3) is None
     assert finished == []
 
 
 @pytest.mark.db
-async def test_recovery_requeues_crashed_and_forgotten_jobs_only(app_db, superuser_conn) -> None:
-    clock = FrozenClock()
+async def test_a_lost_lease_cancels_the_running_stage(app_db, superuser_conn) -> None:
+    iid, job = await new_job(app_db, superuser_conn)
+    finished = []
+
+    async def parsing(ctx: StageContext) -> None:
+        await superuser_conn.execute("UPDATE jobs SET attempts = attempts + 1 WHERE id = $1", job)  # replaced
+        await asyncio.sleep(5)
+        finished.append(True)
+
+    runner = JobRunner(app_db, Recorder().handlers(parsing=parsing), short())
+    assert await asyncio.wait_for(runner.run(iid, job), timeout=3) is None
+    assert finished == []
+
+
+@pytest.mark.db
+async def test_recovery_hands_out_crashed_and_forgotten_jobs_once_per_idle_window(app_db, superuser_conn) -> None:
     idle = timedelta(minutes=2)
-    crashed_iid, crashed = await new_job(app_db, superuser_conn, clock)
-    forgotten_iid, forgotten = await new_job(app_db, superuser_conn, clock)
-    runner = JobRunner(app_db, clock, Recorder().handlers(), POLICY)
+    crashed_iid, crashed = await new_job(app_db, superuser_conn)
+    forgotten_iid, forgotten = await new_job(app_db, superuser_conn)
+    runner = JobRunner(app_db, Recorder().handlers(), POLICY)
     assert await runner._claim(crashed_iid, crashed) is not None  # then the worker died
 
-    queue = Queue()
-    await recover_jobs(app_db, clock, queue, idle=idle)
-    assert {(crashed_iid, crashed), (forgotten_iid, forgotten)}.isdisjoint(queue.sent)
+    async def due() -> set[tuple[uuid.UUID, uuid.UUID]]:
+        queue = Queue()
+        await recover_jobs(app_db, queue, idle=idle, limit=1000)
+        return set(queue.sent) & {(crashed_iid, crashed), (forgotten_iid, forgotten)}
 
-    clock.advance(idle)
-    queue = Queue()
-    await recover_jobs(app_db, clock, queue, idle=idle, limit=1000)
-    assert (forgotten_iid, forgotten) in queue.sent and (crashed_iid, crashed) not in queue.sent
-
-    clock.advance(POLICY.lease)
-    queue = Queue()
-    await recover_jobs(app_db, clock, queue, idle=idle, limit=1000)
-    assert {(crashed_iid, crashed), (forgotten_iid, forgotten)} <= set(queue.sent)
+    assert await due() == set()  # a live lease, and a job queued just now
+    await age(superuser_conn, forgotten, idle + timedelta(seconds=1))
+    assert await due() == {(forgotten_iid, forgotten)}
+    assert await due() == set()  # stamped: not handed out again within the idle window
+    await expire(superuser_conn, crashed)
+    assert await due() == {(crashed_iid, crashed)}
     assert await runner.run(crashed_iid, crashed) == "done"
     assert (await job_row(superuser_conn, crashed))["attempts"] == 2
-    queue = Queue()
-    await recover_jobs(app_db, clock, queue, idle=idle, limit=1000)
-    assert (crashed_iid, crashed) not in queue.sent  # finished jobs are never due
+    await age(superuser_conn, crashed, idle * 10)
+    assert (crashed_iid, crashed) not in await due()  # finished jobs are never due
 
 
 @pytest.mark.db
@@ -381,37 +447,31 @@ async def test_the_recovery_lookup_returns_only_identifiers(app_db, superuser_co
 
     from app.db import unscoped_session
 
-    clock = FrozenClock()
-    await new_job(app_db, superuser_conn, clock)
+    await new_job(app_db, superuser_conn)
     async with unscoped_session(app_db) as s:
-        result = await s.execute(
-            text("SELECT * FROM jobs_due(:now, :now, 5000)"), {"now": clock() + timedelta(days=1)}
-        )
-        rows = result.mappings().all()
-        assert (await s.execute(text("SELECT count(*) FROM jobs_due(:now, :now, -5)"), {"now": clock()})).scalar() == 0
+        rows = (await s.execute(text("SELECT * FROM jobs_due(interval '0', 5000)"))).mappings().all()
+        assert (await s.execute(text("SELECT count(*) FROM jobs_due(interval '0', -5)"))).scalar() == 0
     assert rows and set(rows[0].keys()) == {"job_id", "institution_id"}
     assert len(rows) <= 1000  # the lookup caps its own page
 
 
 @pytest.mark.db
 async def test_a_job_out_of_attempts_fails_at_its_next_claim(app_db, superuser_conn) -> None:
-    clock = FrozenClock()
-    iid, job = await new_job(app_db, superuser_conn, clock)
+    iid, job = await new_job(app_db, superuser_conn)
     await superuser_conn.execute("UPDATE jobs SET attempts = 3 WHERE id = $1", job)
     recorder = Recorder()
-    assert await JobRunner(app_db, clock, recorder.handlers(), POLICY).run(iid, job) is None
+    assert await JobRunner(app_db, recorder.handlers(), POLICY).run(iid, job) is None
     row = await job_row(superuser_conn, job)
-    assert (row["state"], row["error_code"], row["finished_at"]) == ("failed", "internal", clock())
-    assert recorder.calls == []
+    assert (row["state"], row["error_code"]) == ("failed", "internal")
+    assert row["finished_at"] == row["updated_at"] and recorder.calls == []
 
 
 @pytest.mark.db
 async def test_a_job_is_claimed_only_in_its_own_institution(app_db, superuser_conn) -> None:
-    clock = FrozenClock()
-    _, job = await new_job(app_db, superuser_conn, clock)
+    _, job = await new_job(app_db, superuser_conn)
     other, _ = await new_institution(superuser_conn)
     recorder = Recorder()
-    assert await JobRunner(app_db, clock, recorder.handlers(), POLICY).run(other, job) is None
+    assert await JobRunner(app_db, recorder.handlers(), POLICY).run(other, job) is None
     assert (await job_row(superuser_conn, job))["attempts"] == 0 and recorder.calls == []
 
 

@@ -16,7 +16,6 @@ from datetime import timedelta
 
 from taskiq import TaskiqEvents, TaskiqState
 
-from app.clock import system_clock
 from app.config import Settings, get_settings
 from app.db import create_database
 from app.services.content.jobs import JobRunner, RunPolicy, StageHandler, recovery_loop
@@ -73,13 +72,13 @@ async def _start_jobs(state: TaskiqState) -> None:
         pool_size=settings.postgres_pool_size,
         max_overflow=settings.postgres_max_overflow,
         statement_timeout_ms=settings.postgres_statement_timeout_ms,
+        application_name="justbot-worker",
     )
     state.job_db = db
-    state.job_runner = JobRunner(db, system_clock, STAGE_HANDLERS, run_policy(settings))
+    state.job_runner = JobRunner(db, STAGE_HANDLERS, run_policy(settings))
     state.job_recovery = asyncio.create_task(
         recovery_loop(
             db,
-            system_clock,
             TaskiqJobQueue(),
             every=timedelta(seconds=settings.job_recovery_interval_seconds),
             idle=timedelta(seconds=settings.job_idle_requeue_seconds),

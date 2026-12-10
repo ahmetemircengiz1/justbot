@@ -18,13 +18,16 @@ Ingestion işleri worker'da çalışır; taskiq mesajı "en az bir kez" teslim e
 - **Sahiplenme (claim) ve kira:**
   - İşi çalıştırmak, satırı kilitleyip kirayı (`locked_until`) almakla başlar; kira başkasındayken sahiplenme reddedilir.
   - Her sahiplenme `attempts`'i artırır. Bu sayı, sonraki her yazmanın taşıdığı "fencing" belirtecidir: kirası dolmuş ve yerine başkası geçmiş bir worker'ın yazmaları reddedilir, o worker durur.
-  - Aşama çalışırken kira arka planda yenilenir; kira kaybedilirse aşama iptal edilir.
+  - Aşama çalışırken kira arka planda yenilenir; kira kaybedilirse aşama iptal edilir. Yenileme geçici bir veritabanı hatası alırsa bir sonraki turda yeniden denenir; aşama yalnız son başarılı yenilemeden bu yana bir kira süresi geçmişse bırakılır.
+  - **Bütün kira zamanları veritabanı saatiyle (`now()`)** hesaplanır, worker'ın kendi saatiyle değil. Saatleri farklı iki makine aynı işi tutamaz.
 - **Hatalar:**
   - Aşama kalıcı hata verirse (`JobFailure(kod)`) iş o kodla `failed` olur.
   - Diğer her hata yeniden denenir: iş `queued`'a döner, `locked_until` üstel bekleme kadar ileri alınır (30 sn, 60 sn…, en çok 1 sa).
   - `JOB_MAX_ATTEMPTS` (varsayılan 3) sahiplenme tükenince iş `internal` ile `failed` olur.
   - Yeniden denenen iş yoluna baştan başlar; aşamalar idempotent yazılır.
 - **Kurtarma:** worker her 30 sn'de kirası dolmuş ya da 2 dk'dan uzun süredir worker'sız bekleyen bitmemiş işleri kuyruğa yeniden koyar. Gerisine sahiplenme karar verir.
+  - Kurtarma döndürdüğü her satırı damgalar (kira temizlenir, `updated_at` şimdi). Böylece iş birikse bile her iş bekleme penceresi başına en fazla bir kez kuyruğa girer.
+  - Yeniden deneme ve yeniden sahiplenme, önceki denemenin ilerleme sayaçlarını ve uyarısını siler.
   - Worker kiracı oturumunda çalıştığı için kurumlar arası liste göremez. Bu liste dar bir SECURITY DEFINER fonksiyonundan (`jobs_due`) gelir; fonksiyon yalnız iç kimlikleri döndürür (içerik, ad, durum yok).
 - **Hata metinleri:** her kodun TR/EN açıklaması `i18n/messages.py`'de. Yol, kütüphane adı ya da yığın izi içermez (ING-120). Loglarda hata yalnız tür adıyla geçer.
 - **Panel:** `GET …/jobs` ve `GET …/jobs/{job}`, her üye. İlerleme alanından yalnız negatif olmayan tam sayı sayaçlar gösterilir.

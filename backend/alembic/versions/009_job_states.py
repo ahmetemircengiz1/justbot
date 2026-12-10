@@ -6,8 +6,9 @@
 - Workers act inside one institution's tenant session, so they cannot list
   jobs across institutions. The narrow SECURITY DEFINER function `jobs_due`
   returns only the ids of unfinished jobs whose lease ran out, or that sat
-  queued without one: the recovery loop re-enqueues those, and the claim
-  itself then runs in the job's own tenant session.
+  queued without one, and stamps them so each is handed out once per idle
+  window: the recovery loop re-enqueues those, and the claim itself then runs
+  in the job's own tenant session.
 """
 
 from __future__ import annotations
@@ -54,30 +55,45 @@ DROP TRIGGER IF EXISTS jobs_transition ON jobs;
 CREATE TRIGGER jobs_transition BEFORE UPDATE OF state ON jobs
     FOR EACH ROW EXECUTE FUNCTION jobs_check_transition();
 
--- jobs is under FORCE RLS, which binds the owner role too: the definer below sees
--- unfinished jobs only.
+-- jobs is under FORCE RLS, which binds the owner role too: the definer below sees and
+-- stamps unfinished jobs only, and may not change their state.
 DROP POLICY IF EXISTS jobs_owner_due ON jobs;
 CREATE POLICY jobs_owner_due ON jobs FOR SELECT TO justbot_owner USING (state NOT IN ('done', 'failed'));
+DROP POLICY IF EXISTS jobs_owner_stamp ON jobs;
+CREATE POLICY jobs_owner_stamp ON jobs FOR UPDATE TO justbot_owner
+    USING (state NOT IN ('done', 'failed')) WITH CHECK (state NOT IN ('done', 'failed'));
 
-CREATE OR REPLACE FUNCTION jobs_due(p_now timestamptz, p_idle_before timestamptz, p_limit integer)
+-- Due: the lease ran out, or the job sat queued without a lease for p_idle. Each returned
+-- row is stamped (lease cleared, updated_at now), so it is handed out again only after
+-- another p_idle, however long the backlog. Times are the database clock.
+CREATE OR REPLACE FUNCTION jobs_due(p_idle interval, p_limit integer)
 RETURNS TABLE (job_id uuid, institution_id uuid)
-LANGUAGE sql STABLE SECURITY DEFINER
+LANGUAGE sql VOLATILE SECURITY DEFINER
 SET search_path = pg_catalog, public, pg_temp
 AS $$
-    SELECT j.id, j.institution_id
-      FROM public.jobs j
-     WHERE j.state NOT IN ('done', 'failed')
-       AND ((j.locked_until IS NOT NULL AND j.locked_until <= p_now)
-            OR (j.locked_until IS NULL AND j.updated_at <= p_idle_before))
-     ORDER BY coalesce(j.locked_until, j.updated_at), j.id
-     LIMIT least(greatest(p_limit, 0), 1000)
+    WITH due AS (
+        SELECT j.id
+          FROM public.jobs j
+         WHERE j.state NOT IN ('done', 'failed')
+           AND ((j.locked_until IS NOT NULL AND j.locked_until <= now())
+                OR (j.locked_until IS NULL AND j.updated_at <= now() - greatest(p_idle, interval '0')))
+         ORDER BY coalesce(j.locked_until, j.updated_at), j.id
+         LIMIT least(greatest(p_limit, 0), 1000)
+           FOR UPDATE SKIP LOCKED
+    )
+    UPDATE public.jobs j
+       SET locked_until = NULL, updated_at = now()
+      FROM due
+     WHERE j.id = due.id
+    RETURNING j.id, j.institution_id
 $$;
-REVOKE ALL ON FUNCTION jobs_due(timestamptz, timestamptz, integer) FROM PUBLIC;
-GRANT EXECUTE ON FUNCTION jobs_due(timestamptz, timestamptz, integer) TO justbot_app;
+REVOKE ALL ON FUNCTION jobs_due(interval, integer) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION jobs_due(interval, integer) TO justbot_app;
 """
 
 DOWNGRADE = r"""
-DROP FUNCTION IF EXISTS jobs_due(timestamptz, timestamptz, integer);
+DROP FUNCTION IF EXISTS jobs_due(interval, integer);
+DROP POLICY IF EXISTS jobs_owner_stamp ON jobs;
 DROP POLICY IF EXISTS jobs_owner_due ON jobs;
 DROP TRIGGER IF EXISTS jobs_transition ON jobs;
 DROP FUNCTION IF EXISTS jobs_check_transition();

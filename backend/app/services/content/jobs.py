@@ -17,6 +17,8 @@ so running a job starts with a claim:
 - A worker that dies leaves its lease to run out. The recovery loop lists such
   jobs (and queued jobs whose queue message was lost) through `jobs_due` and
   enqueues them again; the claim then decides.
+- Every lease time is the database's clock (`now()`), so workers on hosts whose
+  clocks disagree still agree on who holds a job.
 """
 
 from __future__ import annotations
@@ -30,7 +32,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from typing import Any, Protocol
 
-from sqlalchemy import and_, literal, select, text, update
+from sqlalchemy import and_, func, literal, select, text, update
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -142,15 +144,18 @@ class _Claim:
     document_version_id: uuid.UUID | None
 
 
+def _db_now():
+    """Lease times come from the database clock, never a worker's own: two hosts whose clocks
+    disagree must still agree on who holds a lease."""
+    return func.now()
+
+
 class JobRunner:
-    def __init__(
-        self, db: Database, clock: Clock, handlers: Mapping[tuple[str, str], StageHandler], policy: RunPolicy
-    ) -> None:
+    def __init__(self, db: Database, handlers: Mapping[tuple[str, str], StageHandler], policy: RunPolicy) -> None:
         unknown = [key for key in handlers if key[0] not in PATHS or key[1] not in stages(key[0])]
         if unknown:
             raise ValueError("handler registered for a state that is not a stage of its kind")
         self._db = db
-        self._clock = clock
         self._handlers = dict(handlers)
         self._policy = policy
 
@@ -197,53 +202,63 @@ class JobRunner:
     # --- claim and fenced writes ------------------------------------------------------------
 
     async def _claim(self, institution_id: uuid.UUID, job_id: uuid.UUID) -> _Claim | None:
-        now = self._clock()
         async with tenant_session(self._db, institution_id) as s:
             row = (
                 await s.execute(
-                    select(Job.kind, Job.state, Job.attempts, Job.locked_until, Job.bot_id, Job.document_version_id)
+                    select(
+                        Job.kind,
+                        Job.state,
+                        Job.attempts,
+                        Job.bot_id,
+                        Job.document_version_id,
+                        (Job.locked_until.is_not(None) & (Job.locked_until > _db_now())).label("leased"),
+                    )
                     .where(Job.id == job_id, Job.institution_id == institution_id)
                     .with_for_update()
                 )
             ).one_or_none()
-            if row is None or row.state in FINAL or (row.locked_until is not None and row.locked_until > now):
+            if row is None or row.state in FINAL or row.leased:
                 return None
             if row.attempts >= self._policy.max_attempts:
                 # Every claim so far ended without finishing (crash, lost lease, retried errors).
                 await s.execute(
                     update(Job)
                     .where(Job.id == job_id)
-                    .values(state="failed", error_code="internal", locked_until=None, updated_at=now, finished_at=now)
+                    .values(
+                        state="failed", error_code="internal", locked_until=None,
+                        updated_at=_db_now(), finished_at=_db_now(),
+                    )
                 )
                 logger.warning("job_failed kind=%s stage=%s code=internal reason=attempts", row.kind, row.state)
                 return None
             attempt = row.attempts + 1
-            # A job claimed again after a crash starts its path over: stages are idempotent.
+            # A job claimed again after a crash starts its path over (stages are idempotent), so
+            # what the earlier attempt recorded is cleared with it.
             await s.execute(
                 update(Job)
                 .where(Job.id == job_id)
                 .values(
                     state="queued",
                     error_code=None,
+                    progress=literal({}, JSONB),
                     attempts=attempt,
-                    locked_until=now + self._policy.lease,
-                    updated_at=now,
+                    locked_until=_db_now() + self._policy.lease,
+                    updated_at=_db_now(),
                 )
             )
         return _Claim(row.kind, attempt, row.bot_id, row.document_version_id)
 
     async def _fenced(self, ctx: StageContext, *, expect_state: str | None = None, **values: Any) -> None:
-        now = self._clock()
         conditions = [
             Job.id == ctx.job_id,
             Job.attempts == ctx.attempt,
-            Job.locked_until > now,
+            Job.locked_until > _db_now(),
             Job.state.notin_(tuple(FINAL)),
         ]
         if expect_state is not None:
             conditions.append(Job.state == expect_state)
         async with tenant_session(self._db, ctx.institution_id) as s:
-            result = await s.execute(update(Job).where(and_(*conditions)).values(updated_at=now, **values))
+            result = await s.execute(update(Job).where(and_(*conditions)).values(updated_at=_db_now(), **values))
             if result.rowcount != 1:
                 raise LeaseLost()
 
@@ -252,27 +267,38 @@ class JobRunner:
     ) -> None:
         if not can_move(ctx.kind, current, target):
             raise ValueError("job state change not allowed")
-        now = self._clock()
-        values: dict[str, Any] = {"state": target, "locked_until": now + self._policy.lease}
+        values: dict[str, Any] = {"state": target, "locked_until": _db_now() + self._policy.lease}
         if finished:
-            values.update(locked_until=None, finished_at=now)
+            values.update(locked_until=None, finished_at=_db_now())
         if error_code is not None:
             values["error_code"] = error_code
         await self._fenced(ctx, expect_state=current, **values)
 
     async def _renew(self, ctx: StageContext) -> None:
-        await self._fenced(ctx, locked_until=self._clock() + self._policy.lease)
+        await self._fenced(ctx, locked_until=_db_now() + self._policy.lease)
 
     async def _while_leased(self, ctx: StageContext, work: Awaitable[None]) -> None:
-        """Run a stage while renewing the lease every third of it; a lost lease cancels the stage."""
+        """Run a stage while renewing the lease every third of it. A lost lease cancels the stage;
+        a renewal that fails for another reason (a database blip) is tried again on the next tick,
+        until the last successful renewal is a whole lease ago."""
         task = asyncio.ensure_future(work)
-        interval = self._policy.lease.total_seconds() / 3
+        loop = asyncio.get_running_loop()
+        lease = self._policy.lease.total_seconds()
+        renewed_at = loop.time()
         try:
             while True:
-                done, _ = await asyncio.wait({task}, timeout=interval)
+                done, _ = await asyncio.wait({task}, timeout=lease / 3)
                 if done:
                     return task.result()
-                await self._renew(ctx)
+                try:
+                    await self._renew(ctx)
+                    renewed_at = loop.time()
+                except LeaseLost:
+                    raise
+                except Exception as error:  # noqa: BLE001 - retried on the next tick
+                    logger.warning("job_lease_renew_failed kind=%s error=%s", ctx.kind, type(error).__name__)
+                    if loop.time() - renewed_at >= lease:
+                        raise LeaseLost() from None
         finally:
             if not task.done():
                 task.cancel()
@@ -285,7 +311,11 @@ class JobRunner:
                 await self._move(ctx, state, "failed", finished=True, error_code="internal")
                 logger.warning("job_failed kind=%s stage=%s code=internal reason=attempts", ctx.kind, state)
                 return "failed"
-            values: dict[str, Any] = {"locked_until": self._clock() + self._policy.backoff(ctx.attempt)}
+            # A warning of this attempt does not describe a job that has to start over.
+            values: dict[str, Any] = {
+                "locked_until": _db_now() + self._policy.backoff(ctx.attempt),
+                "error_code": None,
+            }
             if state != "queued":
                 values["state"] = "queued"
             await self._fenced(ctx, expect_state=state, **values)
@@ -298,16 +328,16 @@ class JobRunner:
 # --- recovery -----------------------------------------------------------------------------------
 
 
-async def recover_jobs(
-    db: Database, clock: Clock, queue: JobQueue, *, idle: timedelta, limit: int = 200
-) -> int:
-    """Enqueue unfinished jobs whose lease ran out or that sat queued for `idle` without one."""
-    now = clock()
+async def recover_jobs(db: Database, queue: JobQueue, *, idle: timedelta, limit: int = 200) -> int:
+    """Enqueue unfinished jobs whose lease ran out or that sat queued for `idle` without one.
+
+    `jobs_due` stamps each row it returns (lease cleared, `updated_at` now), so a job is handed
+    out again at most once per `idle`, however long the backlog."""
     async with unscoped_session(db) as s:
         rows = (
             await s.execute(
-                text("SELECT job_id, institution_id FROM jobs_due(:now, :idle_before, :limit)"),
-                {"now": now, "idle_before": now - idle, "limit": limit},
+                text("SELECT job_id, institution_id FROM jobs_due(:idle, :limit)"),
+                {"idle": idle, "limit": limit},
             )
         ).all()
     for row in rows:
@@ -317,13 +347,11 @@ async def recover_jobs(
     return len(rows)
 
 
-async def recovery_loop(
-    db: Database, clock: Clock, queue: JobQueue, *, every: timedelta, idle: timedelta
-) -> None:
+async def recovery_loop(db: Database, queue: JobQueue, *, every: timedelta, idle: timedelta) -> None:
     """Run `recover_jobs` forever; one failing round is logged and the loop goes on."""
     while True:
         try:
-            await recover_jobs(db, clock, queue, idle=idle)
+            await recover_jobs(db, queue, idle=idle)
         except asyncio.CancelledError:
             raise
         except Exception as error:  # noqa: BLE001 - the loop must outlive a database hiccup
