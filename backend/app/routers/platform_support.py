@@ -14,6 +14,8 @@ from pydantic import BaseModel
 
 from app.security.panel_auth import client_ip, require_csrf
 from app.security.platform_auth import PlatformStaff, require_platform_network
+from app.schemas.bots import BotsOut, bot_out
+from app.services.content.bots import support_bots
 from app.services.identity.support import support_members
 
 router = APIRouter(
@@ -76,3 +78,14 @@ async def support_institution_members(
         items=[SupportMemberOut(id=m.public_id, email=m.email, role=m.role, joined_at=m.joined_at) for m in page.items],  # type: ignore[arg-type]
         next_cursor=page.next_cursor,
     )
+
+
+@router.get("/institutions/{institution_id}/bots", responses=ERRORS)
+async def support_institution_bots(
+    request: Request, institution_id: InstitutionId, staff: PlatformStaff, limit: Limit = 50, cursor: Cursor = None
+) -> BotsOut:
+    ip_hash = request.app.state.sessions.ip_key(client_ip(request))
+    page = await support_bots(
+        request.app.state.support, staff.actor, institution_id, limit=limit, cursor=cursor, ip_hash=ip_hash
+    )
+    return BotsOut(items=[bot_out(b) for b in page.items], next_cursor=page.next_cursor)

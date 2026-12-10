@@ -18,7 +18,7 @@ from hypothesis import strategies as st
 
 METHODS = ("GET", "POST", "PUT", "PATCH", "DELETE")
 HOSTILE_TEXT = st.sampled_from(
-    ["", " ", "null", "0", "-1", "1e309", "NaN", "../../etc/passwd", "%00", "' OR 1=1 --", "<script>", "İıŞşĞğ", "‮", "a" * 5000]
+    ["", " ", "null", "0", "-1", "1e309", "NaN", "../../etc/passwd", "%00", "' OR 1=1 --", "<script>", "İıŞşĞğ", "\u202e", "a" * 5000]
 )
 # Header values must be encodable on the wire (latin-1, no CR/LF/NUL).
 HEADER_TEXT = st.text(
