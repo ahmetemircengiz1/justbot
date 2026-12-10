@@ -49,6 +49,45 @@ PROBLEM_TITLES: dict[str, dict[Lang, str]] = {
 }
 
 
+# Ingestion job outcomes (Spec 02 §12). No internal detail: no paths, library names or
+# stack traces (ING-120). `injection_flagged` is a warning on a finished job.
+JOB_MESSAGES: dict[str, dict[Lang, str]] = {
+    "unsupported_type": {"tr": "Bu dosya türü desteklenmiyor.", "en": "This file type is not supported."},
+    "too_large": {"tr": "Dosya izin verilen boyutu aşıyor.", "en": "The file is larger than allowed."},
+    "too_many_pages": {"tr": "Belgenin sayfa sayısı sınırı aşıyor.", "en": "The document has too many pages."},
+    "archive_bomb": {
+        "tr": "Dosya açıldığında güvenli sınırları aşıyor; yüklenmedi.",
+        "en": "The file expands beyond safe limits when opened; it was not processed.",
+    },
+    "encrypted_pdf": {
+        "tr": "Parola korumalı belge işlenemiyor; parolasız sürümünü yükleyin.",
+        "en": "Password-protected documents cannot be processed; upload a version without a password.",
+    },
+    "parse_timeout": {
+        "tr": "Belge zamanında işlenemedi; daha küçük parçalara bölerek yeniden deneyin.",
+        "en": "The document could not be processed in time; try splitting it into smaller files.",
+    },
+    "ocr_failed": {
+        "tr": "Taranmış sayfalardaki metin okunamadı.",
+        "en": "The text on the scanned pages could not be read.",
+    },
+    "empty_document": {"tr": "Belgede okunabilir metin bulunamadı.", "en": "No readable text was found in the document."},
+    "injection_flagged": {
+        "tr": "Belgede talimat gibi görünen ifadeler bulundu; ilgili bölümler incelemenizi bekliyor.",
+        "en": "Parts of the document look like instructions; those passages are waiting for your review.",
+    },
+    "embedding_quota": {
+        "tr": "Belge şu an dizinlenemedi (kota doldu); daha sonra yeniden deneyin.",
+        "en": "The document could not be indexed right now (quota reached); try again later.",
+    },
+    "internal": {"tr": "Belge işlenirken beklenmeyen bir hata oluştu.", "en": "An unexpected error occurred while processing the document."},
+}
+
+
+def job_message(code: str, lang: Lang) -> str:
+    return (JOB_MESSAGES.get(code) or JOB_MESSAGES["internal"])[lang]
+
+
 def negotiate_language(accept_language: str | None) -> Lang:
     """Pick tr/en from an Accept-Language header; tolerant of any input (CON-031)."""
     if not accept_language:

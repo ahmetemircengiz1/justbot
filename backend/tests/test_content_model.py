@@ -183,9 +183,17 @@ async def test_a_flagged_chunk_cannot_be_active_until_approved(app_db, two) -> N
 async def test_a_job_fails_exactly_when_it_carries_a_hard_error_code(app_db, two, state, code, ok) -> None:
     a, ca, *_ = two
 
+    # Written as a new row: the state machine trigger (migration 009) refuses changing the
+    # seeded job's state, and here only the CHECK is under test.
     async def write() -> None:
+        job = uuid.uuid4()
         async with tenant_session(app_db, a) as s:
-            await s.execute(update(Job).where(Job.id == ca.job).values(state=state, error_code=code))
+            s.add(
+                Job(
+                    id=job, public_id="job_" + job.hex[:22], institution_id=a, bot_id=ca.bot,
+                    document_version_id=ca.version, kind="ingest", state=state, error_code=code,
+                )
+            )
 
     if ok:
         await write()

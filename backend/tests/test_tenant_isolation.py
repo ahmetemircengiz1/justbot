@@ -53,6 +53,7 @@ PATH_PARAMS = {
     "grant_id": "grant",
     "session_id": "session",
     "bot_id": "bot",
+    "job_id": "job",
 }
 STATE_CHANGING = ("POST", "PUT", "PATCH", "DELETE")
 
@@ -94,7 +95,7 @@ async def make_tenant(panel_app, http, clock, superuser_conn, label: str, grant_
     )
     content = await seed_content(superuser_conn, iid, tag)
     await seed_content(superuser_conn, iid, f"{tag}second")  # a second bot, so the bot lists page too
-    ids = {"institution": pid, "member": viewer.public_id, "invite": invited.json()["id"], "session": session, "bot": content.bot_public}
+    ids = {"institution": pid, "member": viewer.public_id, "invite": invited.json()["id"], "session": session, "bot": content.bot_public, "job": content.job_public}
     tenant = Tenant(iid, ids, owner)
     for staff in grant_to:
         granted = await req(
@@ -105,7 +106,7 @@ async def make_tenant(panel_app, http, clock, superuser_conn, label: str, grant_
         ids.setdefault("grant", granted.json()["id"])
     tenant.target = f"{tag}-target"
     # Data: what only members (or staff under a grant) may read.
-    tenant.data_markers = {owner.email, viewer.email, invite_email, second_email, tenant.target, ids["member"], ids["invite"], ids["grant"], ids["session"], ids["bot"]}
+    tenant.data_markers = {owner.email, viewer.email, invite_email, second_email, tenant.target, ids["member"], ids["invite"], ids["grant"], ids["session"], ids["bot"], ids["job"]}
     # Everything, including the name, slug, domains and id that platform staff see in their list.
     tenant.markers = tenant.data_markers | {tag, tag.lower(), pid}
     return tenant
