@@ -280,12 +280,13 @@ class SupportService:
                 actor_id=staff.public_id,
                 action="support.accessed",
                 target=locked.public_id,
-                metadata={"scope": locked.scope, "resource": resource},
+                # The scope in effect (asked for), and the grant that allowed it.
+                metadata={"scope": scope, "grant_scope": locked.scope, "resource": resource},
                 ip_hash=ip_hash,
             )
             # From here on the session reads only, whatever a handler does with it.
             await s.execute(text("SET TRANSACTION READ ONLY"))
-            yield SupportContext(s, institution_id, locked.public_id, locked.scope)
+            yield SupportContext(s, institution_id, locked.public_id, scope)
 
     # --- helpers ------------------------------------------------------------------------------------
 

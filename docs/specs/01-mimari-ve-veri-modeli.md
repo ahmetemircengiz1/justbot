@@ -143,8 +143,8 @@ Kimlikler: iç birincil anahtar `uuid` (v7); dışa görünen kimlikler önekli 
 | Tablo | Ana alanlar |
 |---|---|
 | `sources` | id, public_id, institution_id, bot_id (NULL = platform koleksiyonu, yalnız platform kiracısında), kind (`file/note/crawl_section/push`), tier (1–4), title, status (`pending/active/disabled`), external_id (bot başına tekil, ING-100), approved_at, created_by |
-| `documents` | id, public_id, source_id, institution_id, external_url, title, original_filename (yalnız görüntü, SEC-070), content_type, language, published_at (duyuru tarihi), is_announcement, pinned, expires_at, current_version_id (sha256 sürümde) |
-| `document_versions` | id, institution_id, document_id, version_no, storage_key, sha256, byte_size, parsed_at, parser_version, page_count, quality (jsonb, ING-025), status (`pending/ready/failed`), error_code |
+| `documents` | id, public_id, source_id, bot_id (kaynağınki), institution_id, external_url, title, original_filename (yalnız görüntü, SEC-070), content_type, language, published_at (duyuru tarihi), is_announcement, pinned, expires_at, current_version_id (yalnız kendi sürümü; sha256 sürümde) |
+| `document_versions` | id, institution_id, document_id, bot_id (belgeninki), version_no, storage_key, sha256, byte_size, parsed_at, parser_version, page_count, quality (jsonb, ING-025), status (`pending/ready/failed`), error_code |
 | `chunks` | id, institution_id, bot_id, document_version_id, ordinal, heading_path (text[]), context_header (ING-036), article_no, page_from/page_to, text, text_folded, token_count, content_sha (ING-053), tsv (üretilmiş: `turkish`, bağlam başlığı + metin), tsv_folded (üretilmiş: `simple`, katlanmış metin), embedding vector(768), embedding_model, tier, published_at, expires_at, pinned, is_active, flags[], review_status (`none/pending/approved/rejected`; ING-041: inceleme bitmeden `is_active` olamaz), attrs (jsonb, ör. `ocr`) |
 | `bot_vocabulary` | bot_id, term_folded, frequency — yazım düzeltme sözlüğü (trigram indeksli) |
 | `conflicts` | id, institution_id, bot_id, chunk_a, chunk_b, kind (`date/number/policy`), detected_at, status (`open/resolved/dismissed`), resolved_by |
@@ -152,7 +152,7 @@ Kimlikler: iç birincil anahtar `uuid` (v7); dışa görünen kimlikler önekli 
 | `crawl_pages` | id, target_id, url, etag, last_modified, content_hash, last_status, consecutive_failures, last_crawled_at, document_id |
 | `domains` | id, institution_id, hostname, verification_method (`dns_txt/meta`), token, verified_at, last_checked_at |
 
-İçerik tablolarında üst kayda bağlantı bileşik yabancı anahtarla (`(parent_id, institution_id)` → üstün `UNIQUE (id, institution_id)`) kurulur: FK denetimi RLS'den geçmediği için, bir kurumun satırı başka kurumun botuna/belgesine bağlanamaz. Destek oturumu `metadata` kapsamıyla açıldığında `app.support_scope` ayarlanır ve `document_versions`, `chunks` politikaları (`app_content_readable()`) içeriği gizler (karar kaydı 2026-12-10-icerik-veri-modeli).
+İçerik tablolarında üst kayda bağlantı bileşik yabancı anahtarla (`(parent_id, institution_id)` → üstün `UNIQUE (id, institution_id)`) kurulur: FK denetimi RLS'den geçmediği için, bir kurumun satırı başka kurumun botuna/belgesine bağlanamaz. `bot_id` kaynak → belge → sürüm boyunca taşınır ve chunk/iş `(sürüm, kurum, bot)` ile bağlanır: chunk yalnız kendi botunun belgesine ait olabilir. Destek oturumu `metadata` kapsamıyla açıldığında `app.support_scope` ayarlanır ve `document_versions`, `chunks` politikaları (`app_content_readable()`) içeriği gizler; kapsam yazılmamışsa içeriği yalnız üye ya da kullanıcısız (worker) oturum okur (karar kaydı 2026-12-10-icerik-veri-modeli).
 
 İndeksler: `chunks.embedding` HNSW (`vector_cosine_ops`, m=16, ef_construction=64 — DOE/perf ile ayarlanır); `tsv`, `tsv_folded` GIN; `bot_vocabulary.term_folded` GIN `gin_trgm_ops`; `(bot_id, is_active)` kısmi indeksler.
 

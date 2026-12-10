@@ -43,14 +43,14 @@ async def seed_content(conn, iid: uuid.UUID, tag: str) -> SeededContent:
         source, public("src"), iid, bot, f"{tag} source", f"{tag}-external",
     )
     await conn.execute(
-        "INSERT INTO documents (id, public_id, institution_id, source_id, title, original_filename, content_type)"
-        " VALUES ($1, $2, $3, $4, $5, $6, 'pdf')",
-        document, public("doc"), iid, source, f"{tag} document", f"{tag}.pdf",
+        "INSERT INTO documents (id, public_id, institution_id, source_id, bot_id, title, original_filename, content_type)"
+        " VALUES ($1, $2, $3, $4, $5, $6, $7, 'pdf')",
+        document, public("doc"), iid, source, bot, f"{tag} document", f"{tag}.pdf",
     )
     await conn.execute(
-        "INSERT INTO document_versions (id, institution_id, document_id, version_no, storage_key, sha256, byte_size, status)"
-        " VALUES ($1, $2, $3, 1, $4, $5, 10, 'ready')",
-        version, iid, document, f"{iid}/{uuid.uuid4().hex}", sha(tag),
+        "INSERT INTO document_versions (id, institution_id, document_id, bot_id, version_no, storage_key, sha256, byte_size, status)"
+        " VALUES ($1, $2, $3, $4, 1, $5, $6, 10, 'ready')",
+        version, iid, document, bot, f"{iid}/{uuid.uuid4().hex}", sha(tag),
     )
     await conn.execute("UPDATE documents SET current_version_id = $1 WHERE id = $2", version, document)
     body = f"MADDE 1 - {tag} canary text"

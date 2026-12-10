@@ -101,16 +101,19 @@ class Source(Base):
     __tablename__ = "sources"
     __table_args__ = (
         UniqueConstraint("id", "institution_id"),
+        UniqueConstraint("id", "institution_id", "bot_id"),
         ForeignKeyConstraint(["bot_id", "institution_id"], ["bots.id", "bots.institution_id"], ondelete="CASCADE"),
         CheckConstraint(_in("kind", SOURCE_KINDS), name="kind"),
         CheckConstraint("tier BETWEEN 1 AND 4", name="tier"),
         CheckConstraint(_in("status", SOURCE_STATUSES), name="status"),
         CheckConstraint(_PLATFORM_ONLY_WITHOUT_BOT, name="platform_collection"),
         Index(
-            "uq_sources_bot_id_external_id",
+            "uq_sources_external_id",
+            "institution_id",
             "bot_id",
             "external_id",
             unique=True,
+            postgresql_nulls_not_distinct=True,
             postgresql_where=sql("external_id IS NOT NULL"),
         ),
         Index("ix_sources_bot_id", "bot_id"),
@@ -135,23 +138,36 @@ class Document(Base):
     __tablename__ = "documents"
     __table_args__ = (
         UniqueConstraint("id", "institution_id"),
+        UniqueConstraint("id", "institution_id", "bot_id"),
         ForeignKeyConstraint(
             ["source_id", "institution_id"], ["sources.id", "sources.institution_id"], ondelete="CASCADE"
         ),
         ForeignKeyConstraint(
-            ["current_version_id", "institution_id"],
-            ["document_versions.id", "document_versions.institution_id"],
+            ["source_id", "institution_id", "bot_id"],
+            ["sources.id", "sources.institution_id", "sources.bot_id"],
+            ondelete="CASCADE",
+            name="fk_documents_source_bot",
+        ),
+        # Only the document's own versions; only current_version_id is nulled on delete
+        # (institution_id is NOT NULL), which plain SET NULL would not do.
+        ForeignKeyConstraint(
+            ["current_version_id", "id", "institution_id"],
+            ["document_versions.id", "document_versions.document_id", "document_versions.institution_id"],
             ondelete="SET NULL (current_version_id)",
             use_alter=True,
+            name="fk_documents_current_version",
         ),
+        CheckConstraint(_PLATFORM_ONLY_WITHOUT_BOT, name="platform_collection"),
         CheckConstraint(_in("content_type", CONTENT_TYPES), name="content_type"),
         Index("ix_documents_source_id", "source_id"),
+        Index("ix_documents_current_version_id", "current_version_id"),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True)
     public_id: Mapped[str] = mapped_column(String(40), unique=True)
     institution_id: Mapped[uuid.UUID] = _institution_fk()
     source_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True))
+    bot_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))
     title: Mapped[str] = mapped_column(String(300))
     # Display only; never used as a storage path (SEC-070).
     original_filename: Mapped[str | None] = mapped_column(String(255))
@@ -171,10 +187,19 @@ class DocumentVersion(Base):
     __tablename__ = "document_versions"
     __table_args__ = (
         UniqueConstraint("id", "institution_id"),
+        UniqueConstraint("id", "institution_id", "bot_id"),
+        UniqueConstraint("id", "document_id", "institution_id"),
         UniqueConstraint("document_id", "version_no"),
         ForeignKeyConstraint(
             ["document_id", "institution_id"], ["documents.id", "documents.institution_id"], ondelete="CASCADE"
         ),
+        ForeignKeyConstraint(
+            ["document_id", "institution_id", "bot_id"],
+            ["documents.id", "documents.institution_id", "documents.bot_id"],
+            ondelete="CASCADE",
+            name="fk_document_versions_document_bot",
+        ),
+        CheckConstraint(_PLATFORM_ONLY_WITHOUT_BOT, name="platform_collection"),
         CheckConstraint(_in("status", VERSION_STATUSES), name="status"),
         CheckConstraint("version_no >= 1", name="version_no"),
         CheckConstraint("byte_size >= 0", name="byte_size"),
@@ -184,6 +209,7 @@ class DocumentVersion(Base):
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True)
     institution_id: Mapped[uuid.UUID] = _institution_fk()
     document_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True))
+    bot_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))
     version_no: Mapped[int] = mapped_column(Integer)
     storage_key: Mapped[str | None] = mapped_column(String(255))
     sha256: Mapped[str] = mapped_column(String(64))
@@ -206,6 +232,12 @@ class Chunk(Base):
             ["document_version_id", "institution_id"],
             ["document_versions.id", "document_versions.institution_id"],
             ondelete="CASCADE",
+        ),
+        ForeignKeyConstraint(
+            ["document_version_id", "institution_id", "bot_id"],
+            ["document_versions.id", "document_versions.institution_id", "document_versions.bot_id"],
+            ondelete="CASCADE",
+            name="fk_chunks_version_bot",
         ),
         CheckConstraint("tier BETWEEN 1 AND 4", name="tier"),
         CheckConstraint(_in("review_status", REVIEW_STATUSES), name="review_status"),
@@ -270,6 +302,12 @@ class Job(Base):
             ["document_versions.id", "document_versions.institution_id"],
             ondelete="CASCADE",
         ),
+        ForeignKeyConstraint(
+            ["document_version_id", "institution_id", "bot_id"],
+            ["document_versions.id", "document_versions.institution_id", "document_versions.bot_id"],
+            ondelete="CASCADE",
+            name="fk_jobs_version_bot",
+        ),
         CheckConstraint(_in("kind", JOB_KINDS), name="kind"),
         CheckConstraint(_in("state", JOB_STATES), name="state"),
         CheckConstraint("error_code IS NULL OR " + _in("error_code", JOB_ERROR_CODES), name="error_code"),
@@ -280,6 +318,8 @@ class Job(Base):
         CheckConstraint("attempts >= 0", name="attempts"),
         Index("ix_jobs_state_locked_until", "state", "locked_until"),
         Index("ix_jobs_document_version_id", "document_version_id"),
+        Index("ix_jobs_institution_id_created_at", "institution_id", "created_at"),
+        Index("ix_jobs_bot_id_created_at", "bot_id", "created_at"),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True)

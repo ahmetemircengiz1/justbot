@@ -18,7 +18,14 @@ Support scope (decision record 2026-12-07-destek-erisim-izinleri): a support
 session opened for `metadata` sets `app.support_scope = 'metadata'`, and
 `app_content_readable()` then hides document content (`document_versions`,
 `chunks`) at the policy level, whatever the handler queries. Bot, source and
-document headers are metadata and stay visible.
+document headers are metadata and stay visible. With no scope set, content is
+readable only by a member of the institution or a session without a user
+(workers), so a staff tenant session opened any other way reads none of it.
+
+`bot_id` is carried down source -> document -> version, and chunks and jobs
+link to a version through `(version, institution, bot)`: a chunk can only
+belong to the bot that owns its document. A NULL bot_id (platform collections
+only) skips those keys; the plain `(parent, institution)` keys still hold.
 """
 
 from __future__ import annotations
@@ -77,6 +84,7 @@ CREATE TABLE IF NOT EXISTS sources (
     CONSTRAINT pk_sources PRIMARY KEY (id),
     CONSTRAINT uq_sources_public_id UNIQUE (public_id),
     CONSTRAINT uq_sources_id_institution_id UNIQUE (id, institution_id),
+    CONSTRAINT uq_sources_id_institution_id_bot_id UNIQUE (id, institution_id, bot_id),
     CONSTRAINT fk_sources_institution_id_institutions FOREIGN KEY (institution_id)
         REFERENCES institutions (id) ON DELETE CASCADE,
     CONSTRAINT fk_sources_bot_id_institution_id_bots FOREIGN KEY (bot_id, institution_id)
@@ -90,8 +98,9 @@ CREATE TABLE IF NOT EXISTS sources (
         bot_id IS NOT NULL OR institution_id = '{PLATFORM}'::uuid
     )
 );
-CREATE UNIQUE INDEX IF NOT EXISTS uq_sources_bot_id_external_id
-    ON sources (bot_id, external_id) WHERE external_id IS NOT NULL;
+-- NULLS NOT DISTINCT: platform collections (bot_id NULL) are deduplicated as well.
+CREATE UNIQUE INDEX IF NOT EXISTS uq_sources_external_id
+    ON sources (institution_id, bot_id, external_id) NULLS NOT DISTINCT WHERE external_id IS NOT NULL;
 CREATE INDEX IF NOT EXISTS ix_sources_bot_id ON sources (bot_id);
 
 CREATE TABLE IF NOT EXISTS documents (
@@ -99,6 +108,7 @@ CREATE TABLE IF NOT EXISTS documents (
     public_id varchar(40) NOT NULL,
     institution_id uuid NOT NULL,
     source_id uuid NOT NULL,
+    bot_id uuid,
     title varchar(300) NOT NULL,
     original_filename varchar(255),
     external_url text,
@@ -114,18 +124,26 @@ CREATE TABLE IF NOT EXISTS documents (
     CONSTRAINT pk_documents PRIMARY KEY (id),
     CONSTRAINT uq_documents_public_id UNIQUE (public_id),
     CONSTRAINT uq_documents_id_institution_id UNIQUE (id, institution_id),
+    CONSTRAINT uq_documents_id_institution_id_bot_id UNIQUE (id, institution_id, bot_id),
     CONSTRAINT fk_documents_institution_id_institutions FOREIGN KEY (institution_id)
         REFERENCES institutions (id) ON DELETE CASCADE,
     CONSTRAINT fk_documents_source_id_institution_id_sources FOREIGN KEY (source_id, institution_id)
         REFERENCES sources (id, institution_id) ON DELETE CASCADE,
+    CONSTRAINT fk_documents_source_bot FOREIGN KEY (source_id, institution_id, bot_id)
+        REFERENCES sources (id, institution_id, bot_id) ON DELETE CASCADE,
+    CONSTRAINT ck_documents_platform_collection CHECK (
+        bot_id IS NOT NULL OR institution_id = '{PLATFORM}'::uuid
+    ),
     CONSTRAINT ck_documents_content_type CHECK (content_type IN ('pdf', 'docx', 'txt', 'md', 'html', 'note'))
 );
 CREATE INDEX IF NOT EXISTS ix_documents_source_id ON documents (source_id);
+CREATE INDEX IF NOT EXISTS ix_documents_current_version_id ON documents (current_version_id);
 
 CREATE TABLE IF NOT EXISTS document_versions (
     id uuid NOT NULL,
     institution_id uuid NOT NULL,
     document_id uuid NOT NULL,
+    bot_id uuid,
     version_no integer NOT NULL,
     storage_key varchar(255),
     sha256 varchar(64) NOT NULL,
@@ -139,19 +157,27 @@ CREATE TABLE IF NOT EXISTS document_versions (
     created_at timestamptz NOT NULL DEFAULT now(),
     CONSTRAINT pk_document_versions PRIMARY KEY (id),
     CONSTRAINT uq_document_versions_id_institution_id UNIQUE (id, institution_id),
+    CONSTRAINT uq_document_versions_id_institution_id_bot_id UNIQUE (id, institution_id, bot_id),
+    CONSTRAINT uq_document_versions_id_document_id_institution_id UNIQUE (id, document_id, institution_id),
     CONSTRAINT uq_document_versions_document_id_version_no UNIQUE (document_id, version_no),
     CONSTRAINT fk_document_versions_institution_id_institutions FOREIGN KEY (institution_id)
         REFERENCES institutions (id) ON DELETE CASCADE,
     CONSTRAINT fk_document_versions_document_id_institution_id_documents FOREIGN KEY (document_id, institution_id)
         REFERENCES documents (id, institution_id) ON DELETE CASCADE,
+    CONSTRAINT fk_document_versions_document_bot FOREIGN KEY (document_id, institution_id, bot_id)
+        REFERENCES documents (id, institution_id, bot_id) ON DELETE CASCADE,
+    CONSTRAINT ck_document_versions_platform_collection CHECK (
+        bot_id IS NOT NULL OR institution_id = '{PLATFORM}'::uuid
+    ),
     CONSTRAINT ck_document_versions_status CHECK (status IN ('pending', 'ready', 'failed')),
     CONSTRAINT ck_document_versions_version_no CHECK (version_no >= 1),
     CONSTRAINT ck_document_versions_byte_size CHECK (byte_size >= 0),
     CONSTRAINT ck_document_versions_sha256 CHECK (sha256 ~ '^[0-9a-f]{{64}}$')
 );
-ALTER TABLE documents DROP CONSTRAINT IF EXISTS fk_documents_current_version_id_institution_id_document_versions;
-ALTER TABLE documents ADD CONSTRAINT fk_documents_current_version_id_institution_id_document_versions
-    FOREIGN KEY (current_version_id, institution_id) REFERENCES document_versions (id, institution_id)
+-- The current version is one of this document's own versions.
+ALTER TABLE documents DROP CONSTRAINT IF EXISTS fk_documents_current_version;
+ALTER TABLE documents ADD CONSTRAINT fk_documents_current_version
+    FOREIGN KEY (current_version_id, id, institution_id) REFERENCES document_versions (id, document_id, institution_id)
     ON DELETE SET NULL (current_version_id);
 
 CREATE TABLE IF NOT EXISTS chunks (
@@ -190,6 +216,9 @@ CREATE TABLE IF NOT EXISTS chunks (
         REFERENCES bots (id, institution_id) ON DELETE CASCADE,
     CONSTRAINT fk_chunks_document_version_id_institution_id_document_versions FOREIGN KEY (document_version_id, institution_id)
         REFERENCES document_versions (id, institution_id) ON DELETE CASCADE,
+    -- The chunk's bot is its document's bot (bot_id is carried down source -> document -> version).
+    CONSTRAINT fk_chunks_version_bot FOREIGN KEY (document_version_id, institution_id, bot_id)
+        REFERENCES document_versions (id, institution_id, bot_id) ON DELETE CASCADE,
     CONSTRAINT ck_chunks_tier CHECK (tier BETWEEN 1 AND 4),
     CONSTRAINT ck_chunks_review_status CHECK (review_status IN ('none', 'pending', 'approved', 'rejected')),
     CONSTRAINT ck_chunks_pages CHECK (page_from IS NULL OR page_to IS NULL OR page_from <= page_to),
@@ -233,6 +262,8 @@ CREATE TABLE IF NOT EXISTS jobs (
         REFERENCES bots (id, institution_id) ON DELETE CASCADE,
     CONSTRAINT fk_jobs_document_version_id_institution_id_document_versions FOREIGN KEY (document_version_id, institution_id)
         REFERENCES document_versions (id, institution_id) ON DELETE CASCADE,
+    CONSTRAINT fk_jobs_version_bot FOREIGN KEY (document_version_id, institution_id, bot_id)
+        REFERENCES document_versions (id, institution_id, bot_id) ON DELETE CASCADE,
     CONSTRAINT fk_jobs_created_by_users FOREIGN KEY (created_by)
         REFERENCES users (id) ON DELETE SET NULL,
     CONSTRAINT ck_jobs_kind CHECK (kind IN ('ingest', 'reembed', 'delete')),
@@ -249,12 +280,25 @@ CREATE TABLE IF NOT EXISTS jobs (
 );
 CREATE INDEX IF NOT EXISTS ix_jobs_state_locked_until ON jobs (state, locked_until);
 CREATE INDEX IF NOT EXISTS ix_jobs_document_version_id ON jobs (document_version_id);
+CREATE INDEX IF NOT EXISTS ix_jobs_institution_id_created_at ON jobs (institution_id, created_at);
+CREATE INDEX IF NOT EXISTS ix_jobs_bot_id_created_at ON jobs (bot_id, created_at);
 
 -- Support scope ----------------------------------------------------------------
 CREATE OR REPLACE FUNCTION app_content_readable() RETURNS boolean
 LANGUAGE sql STABLE PARALLEL SAFE
 SET search_path = pg_catalog, public, pg_temp
-AS $$ SELECT coalesce(current_setting('app.support_scope', true), '') IN ('', 'content') $$;
+AS $$
+    SELECT CASE coalesce(current_setting('app.support_scope', true), '')
+        WHEN 'content' THEN true
+        -- No scope set: readable for a member of the institution or a session without a user
+        -- (workers). A staff member who is not a member reads no content unless a support
+        -- session opened for content says so: fail closed.
+        WHEN '' THEN app_current_user() IS NULL OR EXISTS (
+            SELECT 1 FROM memberships m
+             WHERE m.user_id = app_current_user() AND m.institution_id = app_current_institution())
+        ELSE false
+    END
+$$;
 REVOKE ALL ON FUNCTION app_content_readable() FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION app_content_readable() TO justbot_app, justbot_maint;
 
@@ -279,7 +323,7 @@ BEGIN
         EXECUTE format('DROP POLICY IF EXISTS %I ON %I', t || '_tenant', t);
         fence := 'institution_id = app_current_institution()';
         IF t IN ('document_versions', 'chunks') THEN
-            fence := fence || ' AND app_content_readable()';
+            fence := fence || ' AND (SELECT app_content_readable())';  -- evaluated once per statement
         END IF;
         EXECUTE format('CREATE POLICY %I ON %I FOR ALL TO justbot_app USING (%s) WITH CHECK (%s)',
                        t || '_tenant', t, fence, fence);
@@ -308,7 +352,7 @@ GRANT SELECT, INSERT, UPDATE, DELETE ON bots, sources, documents, document_versi
 DOWNGRADE = r"""
 DROP TABLE IF EXISTS jobs;
 DROP TABLE IF EXISTS chunks;
-ALTER TABLE IF EXISTS documents DROP CONSTRAINT IF EXISTS fk_documents_current_version_id_institution_id_document_versions;
+ALTER TABLE IF EXISTS documents DROP CONSTRAINT IF EXISTS fk_documents_current_version;
 DROP TABLE IF EXISTS document_versions;
 DROP TABLE IF EXISTS documents;
 DROP TABLE IF EXISTS sources;

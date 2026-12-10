@@ -53,7 +53,8 @@ async def test_a_tenant_reads_and_changes_only_its_own_content(app_db, two) -> N
         ("source on a foreign bot",
          "INSERT INTO sources (id, public_id, institution_id, bot_id, kind, tier, title) VALUES (:id, :pid, :a, :b_bot, 'note', 1, 't')"),
         ("document on a foreign source",
-         "INSERT INTO documents (id, public_id, institution_id, source_id, title, content_type) VALUES (:id, :pid, :a, :b_source, 't', 'pdf')"),
+         "INSERT INTO documents (id, public_id, institution_id, source_id, bot_id, title, content_type)"
+         " VALUES (:id, :pid, :a, :b_source, :a_bot, 't', 'pdf')"),
         ("chunk on a foreign version",
          "INSERT INTO chunks (id, institution_id, bot_id, document_version_id, ordinal, text, text_folded, token_count, content_sha, tier)"
          " VALUES (:id, :a, :a_bot, :b_version, 99, 't', 't', 1, :sha, 2)"),
@@ -69,6 +70,46 @@ async def test_a_row_cannot_point_at_another_tenants_parent(app_db, two, label, 
     with pytest.raises(IntegrityError, match="foreign key"):
         async with tenant_session(app_db, a) as s:
             await s.execute(text(statement), params)
+
+
+@pytest.mark.parametrize(
+    ("label", "statement"),
+    [
+        ("chunk of another bot's version",
+         "INSERT INTO chunks (id, institution_id, bot_id, document_version_id, ordinal, text, text_folded, token_count, content_sha, tier)"
+         " VALUES (:id, :a, :bot, :other_version, 99, 't', 't', 1, :sha, 2)"),
+        ("job of another bot's version",
+         "INSERT INTO jobs (id, public_id, institution_id, bot_id, document_version_id, kind) VALUES (:id, :pid, :a, :bot, :other_version, 'ingest')"),
+        ("document under another bot's source",
+         "INSERT INTO documents (id, public_id, institution_id, source_id, bot_id, title, content_type)"
+         " VALUES (:id, :pid, :a, :other_source, :bot, 't', 'pdf')"),
+        ("current version of another document",
+         "UPDATE documents SET current_version_id = :other_version WHERE id = :document"),
+    ],
+)
+async def test_content_stays_with_its_own_bot_and_document(app_db, superuser_conn, two, label, statement) -> None:
+    # Same institution, so tenant keys alone would let these through.
+    a, ca, *_ = two
+    other = await seed_content(superuser_conn, a, f"O{uuid7().hex[-8:]}")
+    params = {"id": uuid7(), "pid": public("x"), "a": a, "bot": ca.bot, "document": ca.document,
+              "other_version": other.version, "other_source": other.source, "sha": sha(label)}
+    with pytest.raises(IntegrityError, match="foreign key"):
+        async with tenant_session(app_db, a) as s:
+            await s.execute(text(statement), params)
+
+
+async def test_platform_collections_are_deduplicated_by_external_id(superuser_conn, two) -> None:
+    a, ca, *_ = two
+    insert = "INSERT INTO sources (id, public_id, institution_id, bot_id, kind, tier, title, external_id) VALUES ($1, $2, $3, $4, 'push', $5, 't', $6)"
+    await superuser_conn.execute(insert, uuid7(), public("src"), PLATFORM_INSTITUTION_ID, None, 4, "kvkk-1")
+    with pytest.raises(asyncpg.UniqueViolationError):
+        await superuser_conn.execute(insert, uuid7(), public("src"), PLATFORM_INSTITUTION_ID, None, 4, "kvkk-1")
+    other = await seed_content(superuser_conn, a, f"E{uuid7().hex[-8:]}")
+    # The same external id is fine under another bot, never twice under one.
+    await superuser_conn.execute(insert, uuid7(), public("src"), a, other.bot, 3, "news-1")
+    await superuser_conn.execute(insert, uuid7(), public("src"), a, ca.bot, 3, "news-1")
+    with pytest.raises(asyncpg.UniqueViolationError):
+        await superuser_conn.execute(insert, uuid7(), public("src"), a, ca.bot, 3, "news-1")
 
 
 async def test_current_version_cannot_point_at_another_tenants_version(app_db, two) -> None:
