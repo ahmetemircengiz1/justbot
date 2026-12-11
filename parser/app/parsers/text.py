@@ -9,23 +9,42 @@ from __future__ import annotations
 import re
 from typing import Any
 
-from app.blocks import MAX_TEXT_CHARS, block
+from app.blocks import MAX_BLOCKS, MAX_TEXT_CHARS, block
 from app.errors import ParseError
 
 _BLANK_LINES = re.compile(r"\n[ \t]*\n+")
 
 
-def parse_plain_text(data: bytes) -> dict[str, Any]:
+def parse_plain_text(data: bytes | bytearray) -> dict[str, Any]:
     try:
-        text = data.decode("utf-8").removeprefix("\ufeff")
+        text = bytes(data).decode("utf-8").removeprefix("\ufeff")
     except UnicodeDecodeError:
         raise ParseError("unsupported_type") from None
     text = text.replace("\r\n", "\n").replace("\r", "\n")
-    blocks = []
+    pieces: list[str] = []
     for paragraph in _BLANK_LINES.split(text):
         paragraph = paragraph.strip()
-        for start in range(0, len(paragraph), MAX_TEXT_CHARS):
-            blocks.append(block("paragraph", paragraph[start : start + MAX_TEXT_CHARS]))
-    if not blocks:
+        pieces.extend(paragraph[start : start + MAX_TEXT_CHARS] for start in range(0, len(paragraph), MAX_TEXT_CHARS))
+    if not pieces:
         raise ParseError("empty_document")
-    return {"blocks": blocks, "meta": {"pages": None}}
+    if len(pieces) > MAX_BLOCKS:
+        pieces = _pack(pieces)
+    return {"blocks": [block("paragraph", piece) for piece in pieces], "meta": {"pages": None}}
+
+
+def _pack(pieces: list[str]) -> list[str]:
+    """Join neighbouring paragraphs (blank line between) into blocks of at most MAX_TEXT_CHARS,
+    for a text with more paragraphs than a document may have blocks (a word list, a log)."""
+    packed: list[str] = []
+    current = ""
+    for piece in pieces:
+        if current and len(current) + 2 + len(piece) <= MAX_TEXT_CHARS:
+            current += "\n\n" + piece
+        else:
+            if current:
+                packed.append(current)
+            current = piece
+    packed.append(current)
+    if len(packed) > MAX_BLOCKS:
+        raise ParseError("too_large")
+    return packed

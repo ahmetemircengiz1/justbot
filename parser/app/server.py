@@ -74,6 +74,7 @@ class Server:
     def _handle(self, connection: socket.socket) -> None:
         limits = self._settings.limits
         reader = _Reader(connection, time.monotonic() + self._settings.read_timeout_seconds)
+        _send(connection, {"ready": True})  # the worker's time limit for this job starts now
         line = reader.line()
         if line is None:
             return
@@ -105,15 +106,20 @@ class Server:
                     logger.warning("parser_strays_killed count=%d", strays)
         elapsed_ms = int((time.monotonic() - started) * 1000)
         logger.info("parser_job kind=%s bytes=%d code=%s ms=%d", kind, size, outcome.code or "ok", elapsed_ms)
-        if outcome.document is None:
-            _send(connection, {"ok": False, "code": outcome.code})
+        body = None if outcome.document is None else _encode_document(outcome.document)
+        if body is None:
+            _send(connection, {"ok": False, "code": outcome.code or "internal"})
         else:
-            body = _encode_document(outcome.document)
             _send(connection, {"ok": True, "size": len(body)}, body)
 
 
-def _encode_document(document: dict[str, Any]) -> bytes:
-    return json.dumps(document, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+def _encode_document(document: dict[str, Any]) -> bytes | None:
+    """UTF-8 JSON of a checked document; None if it cannot be encoded (answered `internal`)."""
+    try:
+        return json.dumps(document, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    except (UnicodeEncodeError, ValueError, RecursionError):
+        logger.warning("parser_unencodable_result")
+        return None
 
 
 class _Reader:
@@ -163,13 +169,15 @@ class _Reader:
         except _Closed:
             pass
 
-    def exact(self, size: int) -> bytes:
+    def exact(self, size: int) -> bytearray:
+        """The body, handed over without a copy: the reader keeps nothing of it."""
         while len(self._buffer) < size:
             if not self._fill(min(1024 * 1024, size - len(self._buffer))):
                 raise _Closed()
         if len(self._buffer) > size:
             raise _Closed()  # more than announced
-        return bytes(self._buffer)
+        body, self._buffer = self._buffer, bytearray()
+        return body
 
 
 def _send(connection: socket.socket, fields: dict[str, Any], body: bytes = b"") -> None:

@@ -244,3 +244,11 @@ def test_descendant_holding_stdout_does_not_stall_the_job(work, tmp_path):
     assert run_child("txt", b"x", limits, work, command).code == "encrypted_pdf"
     assert time.monotonic() - started < 5
     _assert_gone(int(marker.read_text()))
+
+
+def test_lone_surrogate_in_child_output_is_internal(work):
+    command = script(
+        "import sys\n"
+        "sys.stdout.write('{\"ok\": true, \"blocks\": [{\"type\": \"paragraph\", \"level\": null, \"text\": \"' + chr(92) + 'ud800\", \"page\": null, \"attrs\": {}}], \"meta\": {}}')"
+    )
+    assert run_child("txt", b"x", FAST, work, command).code == "internal"

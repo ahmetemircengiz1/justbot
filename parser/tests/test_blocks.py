@@ -93,3 +93,15 @@ def test_attr_boundaries():
     check_block(block("heading", "x", level=9, page=100_000))
     with pytest.raises(ValueError):
         check_block(block("paragraph", "x", page=100_001))
+
+
+@pytest.mark.parametrize("value", [chr(0xD800), "ok" + chr(0xDFFF), chr(0xDBFF) + chr(0xDC00)])
+def test_lone_surrogates_are_refused(value):
+    with pytest.raises(ValueError):
+        check_block(block("paragraph", value))
+    with pytest.raises(ValueError):
+        check_block(block("paragraph", "x", attrs={"k": value}))
+
+
+def test_astral_characters_are_fine():
+    check_block(block("paragraph", chr(0x1F600), attrs={"k": chr(0x10FFFF)}))

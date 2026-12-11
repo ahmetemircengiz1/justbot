@@ -22,6 +22,9 @@ DOCUMENT = {
 }
 
 
+READY = b'{"v":1,"ready":true}' + bytes([10])
+
+
 def answer(fields: dict) -> bytes:
     return json.dumps({"v": 1, **fields}).encode() + b"\n"
 
@@ -38,10 +41,15 @@ class FakeSandbox:
         self.port = 0
         self.active = 0
         self.max_active = 0
+        self.ready: bytes = READY
+        self.ready_delay = 0.0
 
     def replying(self, payload: bytes, *, delay: float = 0) -> None:
         async def handler(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
-            header = json.loads(await reader.readline())
+            line = await reader.readline()
+            if not line:
+                return  # the client gave up before sending
+            header = json.loads(line)
             body = await reader.readexactly(header.get("size", 0))
             self.requests.append((header, body))
             await asyncio.sleep(delay)
@@ -54,6 +62,9 @@ class FakeSandbox:
         self.active += 1
         self.max_active = max(self.max_active, self.active)
         try:
+            await asyncio.sleep(self.ready_delay)  # another job is running in the sandbox
+            writer.write(self.ready)
+            await writer.drain()
             assert self.handler is not None
             await self.handler(reader, writer)
         finally:
@@ -193,3 +204,60 @@ async def test_an_unavailable_sandbox_retries_the_job(app_db, superuser_conn, sa
     assert await JobRunner(app_db, Recorder().handlers(parsing=parsing), POLICY).run(iid, job) == "queued"
     row = await job_row(superuser_conn, job)
     assert (row["state"], row["error_code"], row["attempts"]) == ("queued", None, 1)
+
+
+async def test_waiting_for_the_sandbox_does_not_count_against_the_job(sandbox, monkeypatch):
+    import app.services.content.parser_client as module
+
+    monkeypatch.setattr(module, "TRANSFER_MARGIN_SECONDS", 0)
+    sandbox.ready_delay = 1.5  # longer than the job's whole limit below
+    sandbox.replying(document_answer())
+    parsed = await client(sandbox.port, timeout_seconds=1).parse("txt", b"x")
+    assert parsed.blocks == DOCUMENT["blocks"]
+
+
+async def test_a_sandbox_that_never_frees_up_is_retryable(sandbox, monkeypatch):
+    import app.services.content.parser_client as module
+
+    monkeypatch.setattr(module, "QUEUE_WAIT_SECONDS", 0.2)
+    sandbox.ready_delay = 2
+    sandbox.replying(document_answer())
+    with pytest.raises(ParserUnavailable):
+        await client(sandbox.port).parse("txt", b"x")
+
+
+@pytest.mark.parametrize(
+    "ready",
+    [
+        b'{"v":1,"ready":false}' + bytes([10]),
+        b'{"v":1,"ready":true,"x":1}' + bytes([10]),
+        b'{"v":true,"ready":true}' + bytes([10]),
+        b'{"v":1.0,"ready":true}' + bytes([10]),
+        b"junk" + bytes([10]),
+        b'{"v":1,"ok":true,"size":2}' + bytes([10]),
+    ],
+)
+async def test_a_bad_ready_line_is_internal(sandbox, ready):
+    sandbox.ready = ready
+    sandbox.replying(document_answer())
+    with pytest.raises(JobFailure) as failure:
+        await client(sandbox.port).parse("txt", b"x")
+    assert failure.value.code == "internal"
+    assert sandbox.requests == []  # nothing was sent to a sandbox that did not say ready
+
+
+@pytest.mark.parametrize("version", ["true", "1.0"])
+async def test_answer_version_must_be_the_integer_one(sandbox, version):
+    sandbox.replying(('{"v":' + version + ',"ok":false,"code":"internal"}').encode() + bytes([10]))
+    with pytest.raises(JobFailure) as failure:
+        await client(sandbox.port).parse("txt", b"x")
+    assert failure.value.code == "internal"
+
+
+async def test_lone_surrogates_in_the_answer_are_internal(sandbox):
+    escaped = chr(92) + "ud800"
+    body = ('{"blocks":[{"type":"paragraph","level":null,"text":"' + escaped + '","page":null,"attrs":{}}],"meta":{}}').encode()
+    sandbox.replying(answer({"ok": True, "size": len(body)}) + body)
+    with pytest.raises(JobFailure) as failure:
+        await client(sandbox.port).parse("txt", b"x")
+    assert failure.value.code == "internal"

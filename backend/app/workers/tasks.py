@@ -42,7 +42,7 @@ def parser_client(settings: Settings) -> ParserClient:
         settings.parser_host,
         settings.parser_port,
         timeout_seconds=settings.parser_timeout_seconds,
-        max_input_bytes=settings.upload_max_file_bytes,
+        max_input_bytes=settings.parser_max_input_bytes,
         max_output_bytes=settings.parser_max_output_bytes,
     )
 

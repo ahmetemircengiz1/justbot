@@ -79,7 +79,7 @@ def child_environment(workdir: str) -> dict[str, str]:
 
 
 def run_child(
-    kind: str, data: bytes, limits: Limits, work_root: str, command: tuple[str, ...] = CHILD_COMMAND
+    kind: str, data: bytes | bytearray, limits: Limits, work_root: str, command: tuple[str, ...] = CHILD_COMMAND
 ) -> Outcome:
     workdir = tempfile.mkdtemp(prefix="job-", dir=work_root)
     os.chmod(workdir, 0o700)
@@ -105,7 +105,7 @@ def run_child(
         shutil.rmtree(workdir, ignore_errors=True)
 
 
-def _collect(process: subprocess.Popen[bytes], data: bytes, limits: Limits) -> Outcome:
+def _collect(process: subprocess.Popen[bytes], data: bytes | bytearray, limits: Limits) -> Outcome:
     assert process.stdin is not None and process.stdout is not None
     deadline = time.monotonic() + limits.timeout_seconds
     output = bytearray()

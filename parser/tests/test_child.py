@@ -93,3 +93,29 @@ def test_text_parser_keeps_every_non_space_character(text):
     kept = "".join(b["text"] for b in document["blocks"])
     source = text.removeprefix("\ufeff")
     assert sorted(c for c in kept if not c.isspace()) == sorted(c for c in source if not c.isspace())
+
+
+def test_more_paragraphs_than_blocks_are_packed(monkeypatch):
+    import app.parsers.text as text_parser
+
+    monkeypatch.setattr(text_parser, "MAX_BLOCKS", 3)
+    monkeypatch.setattr(text_parser, "MAX_TEXT_CHARS", 10)
+    document = parse_plain_text(b"aa\n\nbb\n\ncc\n\ndd\n\nee")
+    assert [b["text"] for b in document["blocks"]] == ["aa\n\nbb\n\ncc", "dd\n\nee"]
+
+
+def test_packing_that_cannot_fit_is_too_large(monkeypatch):
+    import app.parsers.text as text_parser
+
+    monkeypatch.setattr(text_parser, "MAX_BLOCKS", 1)
+    monkeypatch.setattr(text_parser, "MAX_TEXT_CHARS", 4)
+    with pytest.raises(ParseError) as error:
+        parse_plain_text(b"aaaa\n\nbbbb")
+    assert error.value.code == "too_large"
+
+
+def test_a_real_word_list_parses():
+    words = "\n\n".join(f"kelime{i}" for i in range(150_000)).encode()
+    document = parse_plain_text(words)
+    check_document(document)
+    assert len(document["blocks"]) < 100 and "kelime149999" in document["blocks"][-1]["text"]

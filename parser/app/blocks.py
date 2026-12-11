@@ -9,8 +9,11 @@ same rules again on its side (it does not trust the sandbox).
 
 from __future__ import annotations
 
+import re
 from typing import Any
 
+# A lone surrogate is a valid Python str but not encodable UTF-8: it must never reach the wire.
+SURROGATE = re.compile("[\ud800-\udfff]")
 BLOCK_TYPES = ("heading", "paragraph", "list", "table", "article")
 BLOCK_KEYS = frozenset({"type", "level", "text", "page", "attrs"})
 META_KEYS = frozenset({"pages", "ocr_pages", "tables", "warnings"})
@@ -42,7 +45,7 @@ def _attr_ok(key: Any, value: Any) -> bool:
         return -(2**53) <= value <= 2**53
     if isinstance(value, float):
         return value == value and abs(value) != float("inf")
-    return isinstance(value, str) and len(value) <= MAX_ATTR_TEXT
+    return isinstance(value, str) and len(value) <= MAX_ATTR_TEXT and not SURROGATE.search(value)
 
 
 def check_block(item: Any) -> int:
@@ -52,7 +55,7 @@ def check_block(item: Any) -> int:
     if item["type"] not in BLOCK_TYPES:
         raise ValueError("block type")
     text = item["text"]
-    if not isinstance(text, str) or len(text) > MAX_TEXT_CHARS:
+    if not isinstance(text, str) or len(text) > MAX_TEXT_CHARS or SURROGATE.search(text):
         raise ValueError("block text")
     if item["level"] is not None and not _small_int(item["level"], 0, MAX_LEVEL):
         raise ValueError("block level")

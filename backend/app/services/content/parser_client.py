@@ -4,6 +4,7 @@ One request per connection over the internal `sandbox` network (protocol in
 `parser/app/protocol.py`, whose constants are repeated here and locked by
 `tests/test_parser_contract.py`):
 
+    ready     {"v":1,"ready":true}\\n   (sent by the sandbox when it takes the connection)
     request   {"v":1,"op":"parse","kind":K,"size":N}\\n + N bytes
     response  {"v":1,"ok":true,"size":M}\\n + M bytes of JSON  |  {"v":1,"ok":false,"code":C}\\n
 
@@ -16,9 +17,11 @@ Outcomes for the job (the stage handler lets them propagate):
   an ordinary error the job runner retries with backoff (and fails as
   `internal` once the attempts run out).
 
-The sandbox parses one document at a time; a lock keeps this worker process
-to one connection at a time too, so a job waiting its turn holds no
-connection and its time limit starts only when it is sent.
+The sandbox parses one document at a time and takes the next connection only
+when it is free; it says so with the ready line. The job's time limit starts
+there, so waiting behind another worker's job never counts against it (a wait
+longer than QUEUE_WAIT_SECONDS is `ParserUnavailable`, retried). A lock keeps
+this worker process to one connection at a time as well.
 """
 
 from __future__ import annotations
@@ -49,6 +52,7 @@ ERROR_CODES = (
 )
 TRANSFER_MARGIN_SECONDS = 30
 CONNECT_TIMEOUT_SECONDS = 10
+QUEUE_WAIT_SECONDS = 600
 
 
 class ParserUnavailable(Exception):
@@ -78,19 +82,46 @@ class ParserClient:
         if len(data) > self._max_input:
             raise JobFailure("too_large")
         async with self._lock:
+            reader, writer = await self._connect()
             try:
                 async with asyncio.timeout(self._deadline_seconds):
-                    return await self._exchange(kind, data)
+                    body = await self._exchange(reader, writer, kind, data)
             except TimeoutError:
                 logger.warning("parser_no_answer kind=%s bytes=%d", kind, len(data))
                 raise JobFailure("parse_timeout") from None
+            finally:
+                await _close(writer)
+        try:
+            return check_document(json.loads(body))
+        except (ValueError, UnicodeDecodeError, RecursionError):
+            logger.warning("parser_bad_answer kind=%s", kind)
+            raise JobFailure("internal") from None
 
-    async def _exchange(self, kind: str, data: bytes) -> ParsedDocument:
+    async def _connect(self) -> tuple[asyncio.StreamReader, asyncio.StreamWriter]:
+        """A connection the sandbox has taken (its ready line read); waiting in its queue is not
+        part of the job's time."""
         try:
             async with asyncio.timeout(CONNECT_TIMEOUT_SECONDS):
                 reader, writer = await asyncio.open_connection(self._host, self._port, limit=MAX_HEADER_BYTES + 1)
         except (OSError, TimeoutError):
             raise ParserUnavailable() from None
+        try:
+            async with asyncio.timeout(QUEUE_WAIT_SECONDS):
+                line = await reader.readuntil(b"\n")
+            answer = _decode(line)
+            if set(answer) != {"v", "ready"} or answer["ready"] is not True:
+                logger.warning("parser_bad_answer stage=ready")
+                raise JobFailure("internal")
+        except BaseException as error:
+            await _close(writer)
+            if isinstance(error, (TimeoutError, OSError, asyncio.IncompleteReadError, asyncio.LimitOverrunError)):
+                raise ParserUnavailable() from None
+            raise
+        return reader, writer
+
+    async def _exchange(
+        self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter, kind: str, data: bytes
+    ) -> bytes:
         try:
             header = json.dumps(
                 {"v": PROTOCOL_VERSION, "op": "parse", "kind": kind, "size": len(data)}, separators=(",", ":")
@@ -122,17 +153,15 @@ class ParserClient:
             raise JobFailure("internal") from None  # a header line longer than the protocol allows
         except (asyncio.IncompleteReadError, OSError):  # includes ConnectionError
             raise ParserUnavailable() from None
-        finally:
-            writer.close()
-            try:
-                await writer.wait_closed()
-            except (OSError, ConnectionError):
-                pass
-        try:
-            return check_document(json.loads(body))
-        except (ValueError, UnicodeDecodeError, RecursionError):
-            logger.warning("parser_bad_answer kind=%s", kind)
-            raise JobFailure("internal") from None
+        return body
+
+
+async def _close(writer: asyncio.StreamWriter) -> None:
+    writer.close()
+    try:
+        await writer.wait_closed()
+    except OSError:  # includes ConnectionError
+        pass
 
 
 def _size_ok(value: Any, cap: int) -> bool:
@@ -144,6 +173,6 @@ def _decode(line: bytes) -> dict[str, Any]:
         answer = json.loads(line)
     except (ValueError, UnicodeDecodeError):
         raise JobFailure("internal") from None
-    if not isinstance(answer, dict) or answer.get("v") != PROTOCOL_VERSION:
+    if not isinstance(answer, dict) or type(answer.get("v")) is not int or answer["v"] != PROTOCOL_VERSION:
         raise JobFailure("internal")
     return answer

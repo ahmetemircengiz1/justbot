@@ -49,9 +49,11 @@ def exchange(port: int, payload: bytes, *, shutdown: bool = True) -> tuple[dict,
         data = bytearray()
         while chunk := connection.recv(65536):
             data += chunk
-    if not data:
+    ready, _, rest = bytes(data).partition(b"\n")
+    assert json.loads(ready) == {"v": 1, "ready": True}  # always first, before the request is read
+    if not rest:
         return {}, b""
-    line, _, body = bytes(data).partition(b"\n")
+    line, _, body = rest.partition(b"\n")
     return json.loads(line), body
 
 
@@ -109,7 +111,10 @@ def test_slow_client_is_dropped_and_the_next_one_served(served):
     started = time.monotonic()
     assert exchange(port, b'{"v":1,"op":"ping"}\n')[0]["pong"] is True
     assert time.monotonic() - started < 5  # the read deadline (2 s) freed the supervisor
-    assert slow.recv(10) == b""
+    received = bytearray()
+    while chunk := slow.recv(100):
+        received += chunk
+    assert bytes(received) == b'{"v":1,"ready":true}\n'  # dropped without an answer
     slow.close()
 
 
@@ -138,3 +143,49 @@ def test_a_failing_job_does_not_stop_the_service(served, monkeypatch):
     assert exchange(port, request("txt", b"x")) == ({}, b"")
     monkeypatch.undo()
     assert exchange(port, request("txt", b"x"))[0]["ok"] is True
+
+
+def test_ready_comes_first_and_only_when_the_supervisor_is_free(served, monkeypatch):
+    port, _ = served
+    started = threading.Event()
+    release = threading.Event()
+    real = server_module.run_child
+
+    def slow(*args, **kwargs):
+        started.set()
+        release.wait(10)
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(server_module, "run_child", slow)
+    first = threading.Thread(target=exchange, args=(port, request("txt", b"x")))
+    first.start()
+    assert started.wait(10)
+    queued = socket.create_connection(("127.0.0.1", port), timeout=10)
+    queued.settimeout(0.5)
+    with pytest.raises(TimeoutError):
+        queued.recv(100)  # no ready while the first job runs: queue time is not job time
+    release.set()
+    first.join(10)
+    queued.settimeout(10)
+    assert json.loads(queued.recv(100).split(b"\n")[0]) == {"v": 1, "ready": True}
+    queued.close()
+
+
+def test_an_unencodable_result_is_answered_internal(served, monkeypatch):
+    from app.runner import Outcome
+
+    port, _ = served
+    lone = chr(0xD800)
+    document = {"blocks": [{"type": "paragraph", "level": None, "text": lone, "page": None, "attrs": {}}], "meta": {}}
+    monkeypatch.setattr(server_module, "run_child", lambda *a, **k: Outcome(document, None))
+    assert exchange(port, request("txt", b"x"))[0] == {"v": 1, "ok": False, "code": "internal"}
+
+
+def test_reader_hands_the_body_over_without_keeping_a_copy():
+    left, right = socket.socketpair()
+    with left, right:
+        right.sendall(b'{"v":1}\nbody')
+        reader = server_module._Reader(left, time.monotonic() + 5)
+        assert reader.line() == b'{"v":1}\n'
+        body = reader.exact(4)
+        assert body == b"body" and reader._buffer == b""

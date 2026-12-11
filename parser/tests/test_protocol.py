@@ -85,3 +85,9 @@ def test_any_header_object_parses_or_raises_protocol_error(fields):
     except ProtocolError:
         return
     assert op in {"ping", "parse", "too_large"}
+
+
+@pytest.mark.parametrize("version", [True, 1.0, "1"])
+def test_version_must_be_the_integer_one(version):
+    with pytest.raises(ProtocolError):
+        decode_header(json.dumps({"v": version, "op": "ping"}).encode() + b"\n")

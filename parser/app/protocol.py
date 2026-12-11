@@ -1,5 +1,9 @@
 """Wire protocol between the worker and the sandbox (one request per connection).
 
+On accepting a connection (only when it is free: one job at a time) the
+sandbox first sends `{"v": 1, "ready": true}\\n`. The worker's time limit for
+the job starts there, so waiting in the sandbox's queue never counts against it.
+
 Request:  a JSON header line, then the body.
     {"v": 1, "op": "parse", "kind": "<kind>", "size": <bytes>}\\n  + <size> bytes
     {"v": 1, "op": "ping"}\\n
@@ -53,7 +57,7 @@ def decode_header(line: bytes) -> dict[str, Any]:
         header = json.loads(line)
     except (ValueError, UnicodeDecodeError):
         raise ProtocolError("header is not JSON") from None
-    if not isinstance(header, dict) or header.get("v") != VERSION:
+    if not isinstance(header, dict) or type(header.get("v")) is not int or header["v"] != VERSION:
         raise ProtocolError("unknown protocol version")
     return header
 

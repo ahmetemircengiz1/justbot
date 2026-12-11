@@ -106,7 +106,7 @@ def test_worker_parses_through_the_sandbox():
         async def main():
             # the compose defaults, without the platform secrets get_settings() would need
             settings = SimpleNamespace(parser_host="parser", parser_port=8700, parser_timeout_seconds=120,
-                                       upload_max_file_bytes=26214400, parser_max_output_bytes=67108864)
+                                       parser_max_input_bytes=26214400, parser_max_output_bytes=67108864)
             client = parser_client(settings)
             parsed = await client.parse("txt", "Birinci\\n\\nİkinci".encode())
             try:
