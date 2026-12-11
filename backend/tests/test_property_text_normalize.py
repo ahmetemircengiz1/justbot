@@ -6,7 +6,7 @@ from __future__ import annotations
 
 import unicodedata
 
-from hypothesis import example, given
+from hypothesis import assume, example, given
 from hypothesis import strategies as st
 
 from app.services.text.normalize import REMOVED_CODE_POINTS, fold, lower_tr, normalize_text, upper_tr
@@ -17,7 +17,7 @@ TURKISH_SPECIALS = set("çğıöşüâîûÇĞIİÖŞÜÂÎÛ") - {"I"}
 
 # Any code point, surrogates included, with hidden characters and combining marks drawn often.
 HIDDEN = st.sampled_from(sorted(REMOVED_CODE_POINTS)).map(chr)
-COMBINING = st.sampled_from([0x300, 0x301, 0x302, 0x306, 0x307, 0x308, 0x327]).map(chr)
+COMBINING = st.sampled_from([0x300, 0x301, 0x302, 0x306, 0x307, 0x308, 0x323, 0x327]).map(chr)
 ANY_CHAR = st.one_of(st.characters(codec=None, exclude_categories=()), HIDDEN, COMBINING, st.sampled_from(TURKISH_LETTERS))
 ANY_TEXT = st.lists(ANY_CHAR, max_size=60).map("".join)
 TURKISH_TEXT = st.text(alphabet=TURKISH_LETTERS + DIGITS_AND_PUNCTUATION, max_size=80)
@@ -27,6 +27,8 @@ TURKISH_TEXT = st.text(alphabet=TURKISH_LETTERS + DIGITS_AND_PUNCTUATION, max_si
 @example("a" + chr(0x200B) + chr(0x301))
 @example("I" + chr(0x307))
 @example("\r\n\r")
+@example("i" + chr(0x307) * 2 + chr(0x308))
+@example("i" + chr(0x323) + chr(0x307))
 def test_normalize_is_idempotent_and_leaves_nothing_hidden(text: str) -> None:
     once = normalize_text(text)
     assert normalize_text(once) == once
@@ -36,10 +38,15 @@ def test_normalize_is_idempotent_and_leaves_nothing_hidden(text: str) -> None:
     once.encode("utf-8")  # no lone surrogate survives
 
 
+CHANGED_BY_NORMALIZE = REMOVED_CODE_POINTS | {0x0B, 0x0C, 0x0D, 0x85, 0x2028, 0x2029}
+
+
 @given(ANY_TEXT)
+@example("a" + chr(0x2028) + "b" + chr(0x2029))
 def test_clean_visible_text_survives_unchanged(text: str) -> None:
-    visible = "".join(c for c in text if ord(c) not in REMOVED_CODE_POINTS and c not in "\r\x0b\x0c\x85")
-    visible = unicodedata.normalize("NFC", visible)
+    visible = "".join(c for c in text if ord(c) not in CHANGED_BY_NORMALIZE)
+    visible = unicodedata.normalize("NFC", visible.replace("i" + chr(0x307), "i"))
+    assume("i" + chr(0x307) not in visible)
     assert normalize_text(visible) == visible
 
 

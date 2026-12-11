@@ -9,6 +9,7 @@ import unicodedata
 import pytest
 
 from app.services.text.normalize import (
+    DEFAULT_IGNORABLE_RANGES,
     REMOVED_CODE_POINTS,
     SCANNED_PLANES,
     SPEC_INVISIBLE_RANGES,
@@ -45,6 +46,11 @@ def test_every_invisible_character_named_by_the_spec_is_removed() -> None:
         0xE0041,  # tag latin capital A (ASCII smuggling)
         0xE007F,  # cancel tag
         0xE0100,  # variation selector 17
+        0x2065,  # unassigned, default-ignorable
+        0xFFF0,  # unassigned, default-ignorable
+        0xE0000,  # unassigned tag block
+        0xE0002,  # unassigned tag block
+        0xE0FFF,  # end of the reserved ignorable block
         0x0000,  # NUL, which Postgres text cannot hold
         0x001B,  # escape
         0x007F,  # delete
@@ -145,3 +151,27 @@ def test_fold_of_the_turkish_alphabet_is_ascii() -> None:
 def test_fold_never_changes_length() -> None:
     for code in ALL_CODE_POINTS:
         assert len(fold(chr(code))) == 1, hex(code)
+
+
+def test_every_default_ignorable_code_point_is_removed_whatever_its_category() -> None:
+    for lo, hi in DEFAULT_IGNORABLE_RANGES:
+        assert all(code in REMOVED_CODE_POINTS for code in range(lo, hi + 1))
+
+
+@pytest.mark.parametrize(
+    ("text", "normalized"),
+    [
+        ("i" + chr(0x307) + "stanbul", "istanbul"),
+        ("I" + chr(0x307) + "STANBUL", "İSTANBUL"),
+        ("i" + chr(0x307) * 2, "i"),
+        ("i" + chr(0x307) + chr(0x301), "í"),
+        ("i" + chr(0x200B) + chr(0x307), "i"),
+    ],
+)
+def test_small_i_with_combining_dot_becomes_plain_i(text: str, normalized: str) -> None:
+    assert normalize_text(text) == normalized
+    assert fold(normalize_text(text)) == fold(normalized)
+
+
+def test_lowercased_dotted_capital_i_folds_like_istanbul() -> None:
+    assert fold(normalize_text("İSTANBUL".lower())) == "istanbul"
