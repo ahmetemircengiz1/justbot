@@ -372,7 +372,7 @@ async def test_a_note_is_a_tier_one_markdown_source(panel_app, http, clock, supe
         "[tıkla](data:text/html,x)",
         "[a][r]\n\n[r]: javascript:alert(1)",
         "[göreli](/admin)",
-        "Gizli​karakter",
+        "Gizli\u200bkarakter",
         "   ",
     ],
 )

@@ -159,6 +159,17 @@ class Settings(BaseSettings):
     upload_timeout_seconds: int = Field(default=300, ge=10, le=3600)
     upload_rate_per_minute: int = Field(default=30, ge=1, le=1000)
 
+    # parser-sandbox (ARC-010, ING-012; decision record 2026-12-11-parser-sandbox). The worker
+    # sends one document at a time over the internal `sandbox` network. The timeout is the
+    # sandbox's own per-job limit (compose passes the same value to both); the worker allows a
+    # transfer margin on top before it gives up on the sandbox.
+    parser_host: str = "parser"
+    parser_port: int = Field(default=8700, ge=1, le=65535)
+    parser_timeout_seconds: int = Field(default=120, ge=1, le=3600)
+    parser_max_output_bytes: int = Field(default=64 * 1024 * 1024, ge=1024, le=1024**3)
+    # The sandbox refuses bigger input; an upload cap above it would accept files no job can parse.
+    parser_max_input_bytes: int = Field(default=25 * 1024 * 1024, ge=1024, le=1024**3)
+
     @field_validator("platform_allowed_cidrs")
     @classmethod
     def _cidrs_valid(cls, value: list[str]) -> list[str]:
@@ -203,6 +214,12 @@ class Settings(BaseSettings):
     argon2_memory_kib: int = Field(default=65_536, ge=19_456, le=1_048_576)
     argon2_parallelism: int = Field(default=1, ge=1, le=8)
     argon2_max_concurrency: int = Field(default=2, ge=1, le=64)
+
+    @model_validator(mode="after")
+    def _uploads_fit_the_parser(self) -> Settings:
+        if self.upload_max_file_bytes > self.parser_max_input_bytes:
+            raise ValueError("UPLOAD_MAX_FILE_BYTES must not exceed PARSER_MAX_INPUT_BYTES")
+        return self
 
     @model_validator(mode="after")
     def _argon2_memory_budget(self) -> Settings:

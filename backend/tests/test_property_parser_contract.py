@@ -1,0 +1,104 @@
+# covers: ARC-010, ING-012
+"""The worker's copy of the sandbox protocol and result schema stays in step with parser/app."""
+
+from __future__ import annotations
+
+import importlib.util
+import json
+from pathlib import Path
+from types import ModuleType
+
+import pytest
+from hypothesis import given
+from hypothesis import strategies as st
+
+from app.services.content import parsed, parser_client
+from app.services.content.job_states import FAILURE_CODES
+
+PARSER_APP = Path(__file__).resolve().parents[2] / "parser" / "app"
+
+
+def _load(name: str) -> ModuleType:
+    """A parser module by file: both packages are called `app`, so no import by name."""
+    spec = importlib.util.spec_from_file_location(f"sandbox_{name}", PARSER_APP / f"{name}.py")
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+sandbox_protocol = _load("protocol")
+sandbox_blocks = _load("blocks")
+
+
+def test_protocol_constants_match():
+    assert parser_client.PROTOCOL_VERSION == sandbox_protocol.VERSION
+    assert parser_client.MAX_HEADER_BYTES == sandbox_protocol.MAX_HEADER_BYTES
+    assert parser_client.KINDS == sandbox_protocol.KINDS
+    assert parser_client.ERROR_CODES == sandbox_protocol.ERROR_CODES
+
+
+def test_every_sandbox_code_is_a_job_failure_code():
+    assert set(sandbox_protocol.ERROR_CODES) <= FAILURE_CODES
+
+
+@pytest.mark.parametrize(
+    "name",
+    ["BLOCK_TYPES", "BLOCK_KEYS", "META_KEYS", "MAX_BLOCKS", "MAX_TEXT_CHARS", "MAX_TOTAL_CHARS", "MAX_LEVEL",
+     "MAX_PAGE", "MAX_ATTRS", "MAX_ATTR_KEY", "MAX_ATTR_TEXT", "MAX_WARNINGS"],
+)
+def test_schema_constants_match(name):
+    assert getattr(parsed, name) == getattr(sandbox_blocks, name)
+
+
+_names = st.one_of(st.sampled_from(["article", "ocr", "row_count", "x" * 32, "x" * 33, "", "bad key", "ş", "a_b"]), st.text(max_size=4))
+_scalars = st.one_of(
+    st.none(), st.booleans(), st.integers(min_value=-(2**54), max_value=2**54), st.floats(allow_nan=True),
+    st.text(max_size=3), st.just("x" * 200), st.just("x" * 201), st.lists(st.integers(), max_size=1),
+)
+_blocks = st.fixed_dictionaries(
+    {
+        "type": st.sampled_from(["heading", "paragraph", "list", "table", "article", "image"]),
+        "level": st.one_of(st.none(), st.integers(min_value=-1, max_value=10), st.booleans()),
+        "text": st.one_of(st.text(max_size=20), st.integers()),
+        "page": st.one_of(st.none(), st.integers(min_value=-1, max_value=100_001), st.just("1")),
+        "attrs": st.one_of(st.dictionaries(_names, _scalars, max_size=3), st.lists(st.integers(), max_size=1)),
+    },
+    optional={"extra": st.integers()},
+)
+_meta = st.fixed_dictionaries(
+    {},
+    optional={
+        "pages": st.one_of(st.none(), st.integers(min_value=-1, max_value=10**8), st.booleans()),
+        "ocr_pages": st.integers(min_value=-1, max_value=5),
+        "tables": st.integers(min_value=0, max_value=5),
+        "warnings": st.one_of(st.lists(_names, max_size=3), st.text(max_size=3)),
+        "unknown": st.integers(),
+    },
+)
+_documents = st.one_of(
+    st.fixed_dictionaries({"blocks": st.lists(_blocks, max_size=3), "meta": _meta}),
+    st.fixed_dictionaries({"blocks": st.lists(_blocks, max_size=1)}),
+    st.none(),
+    st.lists(st.integers(), max_size=1),
+)
+
+
+def _verdict(check, document) -> bool:
+    try:
+        check(document)
+    except ValueError:
+        return False
+    return True
+
+
+@given(_documents)
+def test_both_sides_accept_and_refuse_the_same_documents(document):
+    assert _verdict(parsed.check_document, document) == _verdict(sandbox_blocks.check_document, document)
+
+
+@given(_documents)
+def test_accepted_documents_survive_json(document):
+    if _verdict(parsed.check_document, document):
+        again = json.loads(json.dumps(document))
+        assert _verdict(parsed.check_document, again)

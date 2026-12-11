@@ -109,3 +109,12 @@ def test_fake_providers_refused_outside_local() -> None:
 def test_model_aliases_refused(alias: str) -> None:
     with pytest.raises(ValidationError):
         Settings(justbot_env=Environment.PROD, **{**HTTPS, "llm_model_id": alias}, **make_strong_secrets())
+
+
+def test_upload_cap_may_not_exceed_what_the_parser_sandbox_accepts() -> None:
+    """ARC-010/ING-012: a file the sandbox would refuse must not be accepted as an upload."""
+    mib = 1024 * 1024
+    assert Settings(justbot_env=Environment.LOCAL).upload_max_file_bytes <= Settings(justbot_env=Environment.LOCAL).parser_max_input_bytes
+    Settings(justbot_env=Environment.LOCAL, upload_max_file_bytes=30 * mib, parser_max_input_bytes=30 * mib)
+    with pytest.raises(ValidationError, match="PARSER_MAX_INPUT_BYTES"):
+        Settings(justbot_env=Environment.LOCAL, upload_max_file_bytes=30 * mib, parser_max_input_bytes=25 * mib)

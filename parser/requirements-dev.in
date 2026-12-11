@@ -1,0 +1,4 @@
+# Compile: uv pip compile requirements-dev.in -o requirements-dev.txt --python-version 3.12 --universal --generate-hashes
+-c requirements.txt
+pytest==9.2.0
+hypothesis==6.170.32  # same as backend: one local venv runs both suites

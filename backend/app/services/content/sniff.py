@@ -167,7 +167,7 @@ class Sniffer:
             return ""
         if not self._started and text:
             self._started = True
-            text = text.removeprefix("﻿")
+            text = text.removeprefix("\ufeff")
         if _FORBIDDEN_CONTROL.search(text):
             self._text = False
             return ""
@@ -195,7 +195,7 @@ class Sniffer:
             raise _unsupported() from None
         if not self._has_content:
             raise SniffRejected("empty_document")
-        return _text_kind(head.decode("utf-8", errors="ignore").removeprefix("﻿"), extension_of(filename))
+        return _text_kind(head.decode("utf-8", errors="ignore").removeprefix("\ufeff"), extension_of(filename))
 
 
 def _text_kind(start: str, extension: str) -> str:

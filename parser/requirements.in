@@ -1,0 +1,3 @@
+# Compile: uv pip compile requirements.in -o requirements.txt --python-version 3.12 --universal --generate-hashes
+# Runtime dependencies of the parsers (PDF, OCR, DOCX, HTML) arrive with #39-#41; the sandbox
+# itself uses the standard library only.
