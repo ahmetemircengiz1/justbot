@@ -2,7 +2,7 @@
 
 One request per connection over the internal `sandbox` network (protocol in
 `parser/app/protocol.py`, whose constants are repeated here and locked by
-`tests/test_parser_contract.py`):
+`tests/test_property_parser_contract.py`):
 
     ready     {"v":1,"ready":true}\\n   (sent by the sandbox when it takes the connection)
     request   {"v":1,"op":"parse","kind":K,"size":N}\\n + N bytes

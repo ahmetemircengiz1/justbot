@@ -2,15 +2,12 @@
 from __future__ import annotations
 
 import pytest
-from hypothesis import given
-from hypothesis import strategies as st
 
 from app.blocks import MAX_TEXT_CHARS, block, check_document
 from app.child import run
 from app.errors import ParseError
 from app.parsers import PARSERS
 from app.parsers.text import parse_plain_text
-from app.protocol import ERROR_CODES
 
 
 def test_plain_text_paragraphs():
@@ -72,27 +69,6 @@ def _raises(exc):
 )
 def test_run_maps_failures(parser, code):
     assert run("txt", b"x", {"txt": parser}) == {"ok": False, "code": code}
-
-
-@given(st.binary(max_size=2000))
-def test_text_parser_never_raises_anything_but_parse_error(data):
-    try:
-        document = parse_plain_text(data)
-    except ParseError as error:
-        assert error.code in ERROR_CODES
-        return
-    check_document(document)
-
-
-@given(st.text(max_size=2000))
-def test_text_parser_keeps_every_non_space_character(text):
-    try:
-        document = parse_plain_text(text.encode("utf-8", "surrogatepass"))
-    except (ParseError, UnicodeEncodeError):
-        return
-    kept = "".join(b["text"] for b in document["blocks"])
-    source = text.removeprefix("\ufeff")
-    assert sorted(c for c in kept if not c.isspace()) == sorted(c for c in source if not c.isspace())
 
 
 def test_more_paragraphs_than_blocks_are_packed(monkeypatch):

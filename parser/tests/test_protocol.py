@@ -4,8 +4,6 @@ from __future__ import annotations
 import json
 
 import pytest
-from hypothesis import given
-from hypothesis import strategies as st
 
 from app.protocol import MAX_HEADER_BYTES, ProtocolError, decode_header, encode_header, parse_request
 
@@ -63,28 +61,6 @@ def test_bad_requests(header):
 def test_oversized_header_is_refused_on_encode():
     with pytest.raises(ProtocolError):
         encode_header({"pad": "x" * MAX_HEADER_BYTES})
-
-
-@given(st.binary(max_size=MAX_HEADER_BYTES + 10))
-def test_any_line_decodes_or_raises_protocol_error(line):
-    try:
-        header = decode_header(line)
-    except ProtocolError:
-        return
-    try:
-        parse_request(header, 1000)
-    except ProtocolError:
-        pass
-
-
-@given(st.dictionaries(st.text(max_size=8), st.one_of(st.none(), st.integers(), st.text(max_size=8), st.booleans()), max_size=5))
-def test_any_header_object_parses_or_raises_protocol_error(fields):
-    line = json.dumps({**fields, "v": 1}).encode() + b"\n"
-    try:
-        op, kind, size = parse_request(decode_header(line), 1000)
-    except ProtocolError:
-        return
-    assert op in {"ping", "parse", "too_large"}
 
 
 @pytest.mark.parametrize("version", [True, 1.0, "1"])

@@ -3,7 +3,7 @@
 The worker does not trust the sandbox: a parser that a hostile document took
 over controls what it sends back. Every result is checked here again before
 anything downstream (chunking, embedding) sees it. These are the same rules
-as `parser/app/blocks.py`; `tests/test_parser_contract.py` keeps the two in
+as `parser/app/blocks.py`; `tests/test_property_parser_contract.py` keeps the two in
 step.
 
 A document is `{"blocks": [...], "meta": {...}}`; a block is
