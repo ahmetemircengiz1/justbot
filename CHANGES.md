@@ -4,6 +4,7 @@ Kullanıcıya dönük her değişiklik `## Yayımlanmamış` altına tek satır 
 
 ## Yayımlanmamış
 
+- Metin normalizasyonu ve Türkçe katlama: belge metni ve sorular aynı işlemden geçiyor; görünmez ve yön değiştiren karakterler (gizli talimat kaçırmada kullanılan etiket karakterleri dahil) temizleniyor, `İ/I` Türkçe kurallarla küçültülüyor ve "ogrenci belgesi" gibi Türkçe karakter kullanmadan yazılan aramalar için katlanmış sürüm üretiliyor.
 - Güvenli belge ayrıştırma kutusu: yüklenen belgeler internete ve veritabanına erişimi olmayan ayrı bir konteynerde, her biri kendi sürecinde ve belge başına 120 sn / 1 GB sınırıyla işleniyor; sınırı aşan belge anlaşılır bir hata koduyla (ör. zaman aşımı, belge çok büyük) başarısız oluyor, sistemin geri kalanı etkilenmiyor.
 - Dosya yükleme ve kurum notları: Owner ve Editor bir bota PDF, DOCX, TXT, Markdown ya da HTML yükleyebiliyor (dosya başına 25 MB, kurum başına depolama kotası) ve Markdown not ekleyebiliyor; tür dosya adından değil içerikten belirleniyor, sahte uzantılı dosyalar ve arşiv bombaları reddediliyor; içerikte T.C. kimlik no ya da IBAN görünürse uyarı veriliyor; orijinal belge yalnız indirme olarak açılıyor.
 - Belge işleme işleri: panelde işlerin durumu (sıradaki, işleniyor, bitti, başarısız) ve başarısızlık nedeni Türkçe/İngilizce görünüyor; çöken ya da takılan işler otomatik olarak yeniden deneniyor, aynı iş iki kez işlenmiyor.
