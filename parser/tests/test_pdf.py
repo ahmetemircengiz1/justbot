@@ -69,7 +69,7 @@ def test_hyphenated_word_at_line_end_is_joined() -> None:
 
 def test_hyphen_before_a_capital_letter_stays() -> None:
     document = parse_pdf(make_pdf([lines([f"{LONG} Ar-", f"Ge merkezi {LONG}", "son."])]))
-    assert "Ar-Ge" in joined(document) or "Ar- Ge" in joined(document)
+    assert "Ar-Ge merkezi" in joined(document)
 
 
 def test_running_header_and_page_number_footer_are_removed() -> None:
@@ -253,8 +253,9 @@ def test_grade_table_rows_survive_as_markdown() -> None:
     ("lines_in", "paragraph"),
     [
         (["öğrenci ka-", "yıt işlemleri"], "öğrenci kayıt işlemleri"),  # a plain hyphen PDFium did not mark
-        (["Ar-", "Ge merkezi"], "Ar- Ge merkezi"),
-        (["2020-", "2021 yılı"], "2020- 2021 yılı"),
+        (["Ar-", "Ge merkezi"], "Ar-Ge merkezi"),
+        (["2020-", "2021 yılı"], "2020-2021 yılı"),
+        (["bir liste -", "devam"], "bir liste - devam"),
         (["tek satır"], "tek satır"),
     ],
 )
@@ -262,3 +263,66 @@ def test_plain_hyphen_at_line_end_joins_only_a_split_word(lines_in: list[str], p
     from app.parsers.pdf import _join_lines
 
     assert _join_lines(lines_in) == paragraph
+
+
+def test_content_lines_that_differ_only_in_numbers_are_kept() -> None:
+    # Review finding: masking every digit made "Kontenjan: 5" / "Kontenjan: 15" a running footer.
+    document = parse_pdf(make_pdf(pages_with_footer(5, body=lambda n: [f"Program {tag(n)} bilgileri", f"Kontenjan: {n * 5}"])))
+    for number in range(1, 6):
+        assert f"Kontenjan: {number * 5}" in joined(document)
+    assert "Sayfa" not in joined(document)
+
+
+@pytest.mark.parametrize(
+    "footer", ["Sayfa {n} / 5", "Page {n} of 5", "- {n} -", "{n}", "Doküman No: YÖ-098; Rev. 05 Sayfa: {n}/5"]
+)
+def test_page_counter_footers_are_removed(footer: str) -> None:
+    pages = [[*lines([f"Gövde {tag(n)} {LONG}"]), Text(280, 40, footer.format(n=n))] for n in range(1, 6)]
+    text = joined(parse_pdf(make_pdf(pages)))
+    assert footer.format(n=3) not in text
+    assert "Gövde n " in text
+
+
+def test_text_over_the_document_cap_is_too_large(monkeypatch) -> None:
+    # Review finding: the 50M-character cap surfaced as `internal` from the schema check.
+    import app.parsers.pdf as pdf_module
+
+    monkeypatch.setattr(pdf_module, "MAX_TOTAL_CHARS", 150)
+    with pytest.raises(ParseError) as caught:
+        parse_pdf(make_pdf([lines([LONG]), lines([LONG])]))
+    assert caught.value.code == "too_large"
+
+
+def test_tables_found_before_pdfplumber_runs_out_of_pages_are_kept(monkeypatch) -> None:
+    # Review finding: a page-count mismatch threw away every table already found.
+    import app.parsers.pdf as pdf_module
+
+    data = make_pdf([table_page(), table_page()])
+    warnings: set[str] = set()
+    found = pdf_module._find_tables(data, [0, 1, 2], warnings)
+    assert set(found) == {0, 1}
+    assert warnings == {pdf_module.WARNING_TABLES_FAILED}
+
+
+def test_pdfplumber_pages_are_closed_after_use(monkeypatch) -> None:
+    # Review finding: unclosed pages kept every parsed layout alive across 300 pages. Each page
+    # must be closed before the next one is read, not only when the whole file is closed.
+    import pdfplumber.page
+
+    import app.parsers.pdf as pdf_module
+
+    events: list[tuple[str, int]] = []
+    original_close, original_find = pdfplumber.page.Page.close, pdfplumber.page.Page.find_tables
+
+    def close(page) -> None:
+        events.append(("close", page.page_number))
+        original_close(page)
+
+    def find_tables(page, *args, **kwargs):
+        events.append(("find", page.page_number))
+        return original_find(page, *args, **kwargs)
+
+    monkeypatch.setattr(pdfplumber.page.Page, "close", close)
+    monkeypatch.setattr(pdfplumber.page.Page, "find_tables", find_tables)
+    pdf_module._find_tables(make_pdf([table_page(), table_page()]), [0, 1], set())
+    assert events[:4] == [("find", 1), ("close", 1), ("find", 2), ("close", 2)]

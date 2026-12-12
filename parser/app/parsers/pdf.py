@@ -31,7 +31,7 @@ import pdfplumber
 import pypdfium2 as pdfium
 import pypdfium2.raw as pdfium_raw
 
-from app.blocks import MAX_BLOCKS, MAX_TEXT_CHARS, block
+from app.blocks import MAX_BLOCKS, MAX_TEXT_CHARS, MAX_TOTAL_CHARS, block
 from app.errors import ParseError
 
 MAX_PAGES = 300
@@ -51,6 +51,10 @@ HYPHEN_MARK = chr(0xFFFE)
 _LINE_BREAK = re.compile("\r\n|\r|\n")
 _SPACES = re.compile(r"\s+")
 _DIGITS = re.compile(r"\d+")
+# A page counter inside a running header or footer ("Sayfa: 4/31", "Page 2 of 9", "s. 12")
+# and a line that is nothing but a page number ("4", "- 4 -", "4 / 31").
+_PAGE_COUNTER = re.compile(r"\b(sayfa|page|sf\.|s\.)\s*:?\s*\d+(\s*(/|of|-)\s*\d+)?", re.IGNORECASE)
+_BARE_PAGE_NUMBER = re.compile(r"^[\s()\[\]\-\u2013\u2014]*\d{1,4}(\s*(/|of)\s*\d{1,4})?[\s()\[\]\-\u2013\u2014]*$")
 _BULLET = re.compile("^[" + re.escape("".join(map(chr, (0x2022, 0x25AA, 0x25CF, 0x25E6, 0x2023, 0x2043, 0x00B7, 0x2013, 0x2D, 0x2A)))) + r"]\s+")
 _ARTICLE = re.compile(r"^(madde|article)\s+\d+", re.IGNORECASE)
 _NUMBERED = re.compile(r"^(\(\d{1,3}\)|\d{1,3}[.)]\s|[a-zçğıöşü]\)\s)")
@@ -104,7 +108,9 @@ def parse_pdf(data: bytes | bytearray) -> dict[str, Any]:
     typical = _typical_line_length(pages)
     blocks: list[dict[str, Any]] = []
     table_count = 0
+    total_chars = 0
     for page in pages:
+        first = len(blocks)
         for kind, content in page.segments:
             if kind == "table":
                 rows = len(content.rows)
@@ -113,7 +119,8 @@ def parse_pdf(data: bytes | bytearray) -> dict[str, Any]:
                 table_count += 1
             else:
                 blocks.extend(_text_blocks(content, page.number, typical))
-        if len(blocks) > MAX_BLOCKS:
+        total_chars += sum(len(item["text"]) for item in blocks[first:])
+        if len(blocks) > MAX_BLOCKS or total_chars > MAX_TOTAL_CHARS:
             raise ParseError("too_large")
     if not blocks:
         raise ParseError("empty_document")
@@ -145,21 +152,25 @@ def _find_tables(data: bytes, indexes: list[int], warnings: set[str]) -> dict[in
     found: dict[int, list[_Table]] = {}
     try:
         with pdfplumber.open(io.BytesIO(data), pages=[index + 1 for index in indexes]) as pdf:
-            for index, page in zip(indexes, pdf.pages, strict=True):
+            # pdfminer may see a damaged page tree differently from PDFium: pages are matched by
+            # number, and what was found before a failure is kept.
+            for page in pdf.pages:
                 try:
                     tables = [_table(page.height, table.bbox, table.extract()) for table in page.find_tables()]
+                    found[page.page_number - 1] = [table for table in tables if table is not None]
                 except MemoryError:
                     raise
                 except Exception:  # noqa: BLE001 - the text layer still stands without tables
                     warnings.add(WARNING_TABLES_FAILED)
-                    continue
-                found[index] = [table for table in tables if table is not None]
+                finally:
+                    page.close()  # drop the page's parsed layout; 300 pages of it would not fit
+            if len(found) < len(indexes):
+                warnings.add(WARNING_TABLES_FAILED)
     except MemoryError:
         raise
     except Exception:  # noqa: BLE001 - pdfplumber could not read a file PDFium could
         warnings.add(WARNING_TABLES_FAILED)
-        return {}
-    return found
+    return {index: tables for index, tables in found.items() if index in set(indexes)}
 
 
 def _table(height: float, bbox: tuple[float, float, float, float], rows: list[list[str | None]]) -> _Table | None:
@@ -259,13 +270,13 @@ def _join_marks(text: str) -> str:
 
 
 def _line_key(line: str) -> str:
-    """Comparison key for running headers and footers: digits are masked, so "Sayfa 3/31" and
-    "Sayfa 4/31" match. Article and numbered-paragraph lines keep their digits: "MADDE 5" and
-    "MADDE 6" at the top of two pages are content, not a running header."""
+    """Comparison key for running headers and footers. Only page counters lose their digits, so
+    "Sayfa 3/31" and "Sayfa 4/31" match while "Kontenjan: 5" and "Kontenjan: 15", or "MADDE 5"
+    and "MADDE 6", stay different lines: content is never dropped for differing in a number."""
     folded = _SPACES.sub(" ", line).strip().casefold()
-    if _ARTICLE.match(folded) or _NUMBERED.match(folded):
-        return folded
-    return _DIGITS.sub("#", folded)
+    if _BARE_PAGE_NUMBER.match(folded):
+        return "#"
+    return _PAGE_COUNTER.sub(lambda match: _DIGITS.sub("#", match.group()), folded)
 
 
 def _remove_repeated_lines(pages: list[_Page]) -> None:
@@ -310,8 +321,10 @@ def _is_heading(line: str) -> bool:
 def _join_lines(lines: list[str]) -> str:
     text = lines[0]
     for line in lines[1:]:
-        if len(text) > 1 and text.endswith("-") and text[-2].isalpha() and line[:1].islower():
-            text = text[:-1] + line
+        if len(text) > 1 and text.endswith("-") and text[-2].isalnum():
+            # A word split at the line end loses its hyphen ("regis-" + "tration"); a compound keeps it
+            # and gets no space ("Ar-" + "Ge", "2020-" + "2021").
+            text = (text[:-1] if text[-2].isalpha() and line[:1].islower() else text) + line
         else:
             text = text + " " + line
     return text
