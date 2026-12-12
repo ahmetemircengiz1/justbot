@@ -160,9 +160,9 @@ async def test_a_flagged_chunk_cannot_be_active_until_approved(app_db, two) -> N
     a, ca, *_ = two
     with pytest.raises(IntegrityError, match="review_before_active"):
         async with tenant_session(app_db, a) as s:
-            await s.execute(update(Chunk).where(Chunk.id == ca.chunk).values(review_status="pending", flags=["injection"]))
+            await s.execute(update(Chunk).where(Chunk.id == ca.chunk).values(review_status="pending", flags=["instruction"]))
     async with tenant_session(app_db, a) as s:
-        await s.execute(update(Chunk).where(Chunk.id == ca.chunk).values(is_active=False, review_status="pending", flags=["injection"]))
+        await s.execute(update(Chunk).where(Chunk.id == ca.chunk).values(is_active=False, review_status="pending", flags=["instruction"]))
     async with tenant_session(app_db, a) as s:
         await s.execute(update(Chunk).where(Chunk.id == ca.chunk).values(review_status="approved", is_active=True))
 
