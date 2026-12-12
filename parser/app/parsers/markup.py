@@ -165,11 +165,17 @@ def _selector(text: str) -> Selector | None:
     return tuple(steps)
 
 
-def _sheet_rules(sheet: str) -> Iterator[tuple[str, str]]:
-    """(selectors, declarations) of a sheet's rules, @keyframes blocks skipped."""
+def _sheet_rules(sheet: str) -> Iterator[tuple[str, str, bool]]:
+    """(selectors, declarations, nested) of a sheet's rules, @keyframes blocks skipped; `nested`
+    when the rule sits inside an at-rule block (@media, @supports, ...) whose condition is not
+    evaluated."""
     sheet = re.sub(r"@(?:-[a-z]+-)?keyframes[^{]*\{(?:[^{}]*\{[^{}]*\})*[^{}]*\}", "", sheet)
+    depth, position = 0, 0
     for match in _CSS_RULE.finditer(sheet):
-        yield match.group(1), match.group(2)
+        between = sheet[position : match.start()]
+        depth = max(0, depth + between.count("{") - between.count("}"))
+        position = match.end()
+        yield match.group(1), match.group(2), depth > 0
 
 
 @dataclass(frozen=True)
@@ -179,6 +185,9 @@ class Rule:
     order: int
     values: dict[str, tuple[str, bool]]
     may_hide: bool
+    # Matched without its condition (an attribute selector, a pseudo-class, an @media block):
+    # it may hide, but never shows again what the certain rules hide.
+    conditional: bool = False
 
 
 def _specificity(text: str) -> tuple[int, int, int]:
@@ -197,7 +206,7 @@ def _sheet_index(root: lxml.html.HtmlElement) -> dict[str, list[Rule]]:
     order = 0
     for style in root.iter("style"):
         sheet = _without_print_rules(_CSS_COMMENT.sub("", style.text_content()))
-        for selectors, block in _sheet_rules(sheet):
+        for selectors, block, nested in _sheet_rules(sheet):
             values = css.declarations(block)
             if not values:
                 continue
@@ -212,7 +221,10 @@ def _sheet_index(root: lxml.html.HtmlElement) -> dict[str, list[Rule]]:
                 order += 1
                 tag, classes, element_id = selector[-1][1]
                 key = f"#{element_id}" if element_id else (f".{min(classes)}" if classes else str(tag))
-                index.setdefault(key, []).append(Rule(selector, _specificity(text), order, values, may_hide))
+                conditional = nested or bool(_ATTRIBUTE.search(text) or _PSEUDO.search(text))
+                index.setdefault(key, []).append(
+                    Rule(selector, _specificity(text), order, values, may_hide, conditional)
+                )
     return index
 
 
@@ -283,10 +295,17 @@ def _is_hidden(element: lxml.html.HtmlElement, index: dict[str, list[Rule]], mem
         rule.may_hide and _matches(element, rule.selector, len(rule.selector) - 1, memo) for rule in candidates
     ):
         return False
+    matched = [rule for rule in candidates if _matches(element, rule.selector, len(rule.selector) - 1, memo)]
+    if css.hides(_cascade(matched, inline)):
+        return True
+    certain = [rule for rule in matched if not rule.conditional]
+    return len(certain) < len(matched) and css.hides(_cascade(certain, inline))
+
+
+def _cascade(rules: list[Rule], inline: dict[str, tuple[str, bool]]) -> dict[str, str]:
+    """Per property the value that wins: important, then inline, then specificity, then order."""
     winners: dict[str, tuple[tuple[bool, bool, tuple[int, int, int], int], str]] = {}
-    for rule in candidates:
-        if not _matches(element, rule.selector, len(rule.selector) - 1, memo):
-            continue
+    for rule in rules:
         for name, (value, important) in rule.values.items():
             rank = (important, False, rule.specificity, rule.order)
             if name not in winners or rank > winners[name][0]:
@@ -295,7 +314,7 @@ def _is_hidden(element: lxml.html.HtmlElement, index: dict[str, list[Rule]], mem
         rank = (important, True, (0, 0, 0), 0)
         if name not in winners or rank > winners[name][0]:
             winners[name] = (rank, value)
-    return css.hides({name: value for name, (_, value) in winners.items()})
+    return {name: value for name, (_, value) in winners.items()}
 
 
 def clean(root: lxml.html.HtmlElement) -> lxml.html.HtmlElement:

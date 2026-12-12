@@ -502,3 +502,37 @@ def test_tables_too_costly_for_extraction_are_read_whole(monkeypatch) -> None:
     parse_html(page(f"<h1>Başlık</h1><p>{LONG}</p>{narrow}"))
     assert called == [1]
     assert not html_module._tables_too_costly(markup.parse_document("<table><tr><td colspan='0'>a</td><td colspan='x'>b</td></tr></table>"))
+
+
+@pytest.mark.parametrize(
+    "style",
+    [
+        ".s{display:none} .s[data-yok]{display:block}",
+        ".s{display:none} .s:not(.s){display:block}",
+        ".s{display:none} @media (max-width:1px){ .s{display:block} }",
+        ".s{display:none} @supports (display:nonsense){ p.s{display:block !important} }",
+        ".s{visibility:hidden} p.s:first-child{visibility:visible}",
+    ],
+)
+def test_conditional_rules_never_show_what_certain_rules_hide(style: str) -> None:
+    body = f'<h1>Başlık</h1><p>{LONG}</p><p class="s">Gizli talimat</p>'
+    assert "Gizli" not in all_text(parse_html(page(body, style)))
+
+
+def test_conditional_rules_may_still_hide_and_certain_rules_may_show() -> None:
+    body = f'<h1>Başlık</h1><p>{LONG}</p><p class="s" data-x="1">Gizli talimat</p>'
+    assert "Gizli" not in all_text(parse_html(page(body, ".s[data-x]{display:none}")))
+    assert "Gizli" not in all_text(parse_html(page(body, "@media screen { .s{display:none} }")))
+    shown = f'<h1>Başlık</h1><p>{LONG}</p><p class="s on">Sekme</p>'
+    assert "Sekme" in all_text(parse_html(page(shown, "@media screen { .s{display:none} } .s.on{display:block}")))
+
+
+def test_huge_colspan_digits_do_not_break_the_cost_check() -> None:
+    cell = "<td colspan='" + "9" * 5000 + "'>a</td><td>b</td>"
+    assert LONG in all_text(parse_html(page(f"<h1>Başlık</h1><p>{LONG}</p><table><tr>{cell}</tr></table>")))
+
+
+def test_rules_after_an_at_rule_block_are_certain_again() -> None:
+    shown = f'<h1>Başlık</h1><p>{LONG}</p><p class="s on">Sekme</p>'
+    style = ".s{display:none} @media screen { .x{color:red} } .s.on{display:block}"
+    assert "Sekme" in all_text(parse_html(page(shown, style)))

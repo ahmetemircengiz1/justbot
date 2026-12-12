@@ -61,7 +61,9 @@ def _tables_too_costly(root: Any) -> bool:
         for cell in row:
             if isinstance(cell.tag, str) and cell.tag.lower() in ("td", "th"):
                 value = cell.get("colspan", "1")
-                width += min(int(value), TRAFILATURA_MAX_SPAN) if value.isdecimal() and int(value) > 0 else 1
+                digits = value.strip()
+                number = int(digits) if digits.isdecimal() and len(digits) <= 6 else 1
+                width += min(max(number, 1), TRAFILATURA_MAX_SPAN)
         cost += width * width
         if cost > MAX_EXTRACTION_TABLE_COST:
             return True

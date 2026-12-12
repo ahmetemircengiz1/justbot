@@ -387,3 +387,20 @@ def test_table_rows_inside_content_controls_and_custom_xml_are_read() -> None:
     assert parsed(f"<w:tbl>{header}{repeated}{custom}</w:tbl>") == [
         ("table", None, "| Ad | Değer |\n| --- | --- |\n| bir | 1 |\n| iki | 2 |\n| üç | 3 |"),
     ]
+
+
+def test_the_last_default_style_counts_as_in_word() -> None:
+    styles = (
+        '<w:style w:type="paragraph" w:default="1" w:styleId="A"><w:name w:val="A"/></w:style>'
+        '<w:style w:type="paragraph" w:default="1" w:styleId="B"><w:name w:val="B"/><w:rPr><w:vanish/></w:rPr></w:style>'
+        '<w:style w:type="character" w:default="1" w:styleId="C"><w:name w:val="C"/></w:style>'
+        '<w:style w:type="character" w:default="1" w:styleId="D"><w:name w:val="D"/><w:rPr><w:vanish/></w:rPr></w:style>'
+    )
+    texts = " ".join(text for _, _, text in parsed(p(run("görünür", vanish=False)) + p("SECRET gizli"), styles=styles))
+    assert texts == "görünür"
+    character_only = styles.replace("<w:rPr><w:vanish/></w:rPr></w:style><w:style w:type=\"character\"", "</w:style><w:style w:type=\"character\"", 1)
+    paragraph_only = styles.replace('<w:name w:val="D"/><w:rPr><w:vanish/></w:rPr>', '<w:name w:val="D"/>')
+    assert paragraph_only.count("<w:vanish/>") == 1  # only the last paragraph default hides now
+    assert "SECRET" not in " ".join(text for _, _, text in parsed(p(run("görünür", vanish=False)) + p("SECRET gizli"), styles=paragraph_only))
+    assert character_only.count("<w:vanish/>") == 1  # only the last character default hides now
+    assert "SECRET" not in " ".join(text for _, _, text in parsed(p(run("görünür", vanish=False)) + p("SECRET gizli"), styles=character_only))

@@ -89,3 +89,10 @@ def test_span_padding_stops_at_the_row_cap_but_keeps_the_text() -> None:
     small: list[str] = ["a"]
     structure.pad_span(small, 3)
     assert small == ["a", "", ""]
+
+
+def test_a_very_wide_row_beside_many_rows_builds_no_matrix() -> None:
+    rows = [["x"] * 200_000] + [["y"] for _ in range(200_000)]
+    found = markdown_table(rows)
+    assert found is not None and found[1] == 200_001 and found[2] == structure.MAX_TABLE_COLUMNS
+    assert found[0].count("x") == 200_000

@@ -49,21 +49,25 @@ def markdown_table(rows: Sequence[Sequence[str]]) -> tuple[str, int, int] | None
     cleaned = [row for row in cleaned if any(row)]
     if not cleaned:
         return None
-    width = max(len(row) for row in cleaned)
-    padded = [row + [""] * (width - len(row)) for row in cleaned]
-    used = [column for column in range(width) if any(row[column] for row in padded)]
+    # Used columns in one pass over the cells: no rows x widest-row matrix is ever built.
+    used = sorted({column for row in cleaned for column, cell in enumerate(row) if cell})
     if len(used) < 2:
         return None
+    kept, rest = used, []
     if len(used) > MAX_TABLE_COLUMNS:
         kept, rest = used[: MAX_TABLE_COLUMNS - 1], used[MAX_TABLE_COLUMNS - 1 :]
-        narrowed = [[row[column] for column in kept] + [" ".join(row[c] for c in rest if row[c])] for row in padded]
-        used = kept + rest[:1]
-    else:
-        narrowed = [[row[column] for column in used] for row in padded]
-    table = [[cell.replace("\\", "\\\\").replace("|", "\\|") for cell in row] for row in narrowed]
-    lines = ["| " + " | ".join(table[0]) + " |", "|" + " --- |" * len(used)]
+
+    def narrow(row: list[str]) -> list[str]:
+        out = [row[column] if column < len(row) else "" for column in kept]
+        if rest:
+            out.append(" ".join(cell for cell in row[rest[0] :] if cell))
+        return out
+
+    table = [[cell.replace("\\", "\\\\").replace("|", "\\|") for cell in narrow(row)] for row in cleaned]
+    width = len(table[0])
+    lines = ["| " + " | ".join(table[0]) + " |", "|" + " --- |" * width]
     lines.extend("| " + " | ".join(row) + " |" for row in table[1:])
-    return "\n".join(lines), len(table), len(used)
+    return "\n".join(lines), len(table), width
 
 
 class Builder:

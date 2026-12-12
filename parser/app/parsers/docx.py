@@ -286,9 +286,9 @@ def _styles(root: Any) -> _Styles:
             continue
         if _on_value(_attr(element, "default")):
             kind = _attr(element, "type")
-            if kind == "paragraph" and styles.default_paragraph is None:
+            if kind == "paragraph":  # several defaults: the last one counts (ECMA-376 17.7.4.17)
                 styles.default_paragraph = _attr(element, "styleId")
-            elif kind == "character" and styles.default_character is None:
+            elif kind == "character":
                 styles.default_character = _attr(element, "styleId")
         style = _Style(name=(_attr(_child(element, "name"), "val") or "").strip().lower())
         style.based_on = _attr(_child(element, "basedOn"), "val")

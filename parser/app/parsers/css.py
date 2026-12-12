@@ -11,11 +11,13 @@ decoded, a later declaration winning unless an earlier one is `!important`.
   `rgba(...,0)`, `#0000`, `hsl(... / 0)`);
 - a scale (`transform: scale|scaleX|scaleY|scale3d(...)`, the `scale`
   property) has a factor below 0.05;
-- the text is pushed off screen: an offset or text indent of about 1000px
-  (63em, 100vw/vh, 100%) or more either way;
-- it is clipped away (`clip: rect(...)` of at most 1px, `clip-path: inset(50%)`
+- the text is pushed off the page: a left offset or text indent of about
+  1000px (63em, 100vw/vh, 100%) or more either way, or that far up or left
+  through top, right, bottom and the left/top margins;
+- it is clipped away (`clip: rect(...)` of at most 1px, `auto` never, `clip-path: inset(50%)`
   or more, a zero circle);
-- its box is under 2px wide or high and its overflow is hidden.
+- its box is under 2px wide or high (in absolute units; a % of an unknown
+  parent never counts) and its overflow is hidden.
 Thresholds lean towards removing: a hidden instruction is worse than a lost
 1px word.
 """
@@ -31,7 +33,10 @@ RELEVANT = frozenset(
         "clip", "clip-path", "width", "height", "max-width", "max-height", "overflow", "overflow-x", "overflow-y",
     }
 )
-OFFSETS = ("text-indent", "left", "top", "right", "bottom", "margin-left", "margin-top", "margin-right")
+# Offsets that push text off the page, and in which direction: -1 up or left, +1 right or
+# (for right/bottom) up or left too; 0 either way. A positive top or margin only moves text
+# down, where a reader scrolls to it, and margin-right moves nothing.
+OFFSETS = {"text-indent": 0, "left": 0, "top": -1, "right": 1, "bottom": 1, "margin-left": -1, "margin-top": -1}
 BOXES = ("width", "height", "max-width", "max-height")
 OVERFLOWS = ("overflow", "overflow-x", "overflow-y")
 
@@ -80,7 +85,7 @@ def declarations(block: str) -> dict[str, tuple[str, bool]]:
     return found
 
 
-def _px(value: str, percent: float = _PX["%"]) -> float | None:
+def _px(value: str, percent: float | None = _PX["%"]) -> float | None:
     """A length in px, or None for a keyword, a function or an unknown unit; `percent` is the
     px of 1% (of the font for font sizes, of a 1000px box for offsets)."""
     match = _NUMBER.fullmatch(value.strip())
@@ -89,7 +94,9 @@ def _px(value: str, percent: float = _PX["%"]) -> float | None:
     number, unit = float(match.group(1)), match.group(2)
     if not unit and number != 0:
         return None  # a unitless length other than 0 is invalid CSS
-    return number * (percent if unit == "%" else _PX[unit])
+    if unit == "%":
+        return None if percent is None else number * percent
+    return number * _PX[unit]
 
 
 def _numbers(text: str) -> list[float]:
@@ -101,6 +108,8 @@ def _faint_colour(value: str) -> bool:
         return True
     if value.startswith("#"):
         digits = value[1:]
+        if not re.fullmatch(r"[0-9a-f]+", digits):
+            return False
         if len(digits) == 4:
             return int(digits[3], 16) / 15 < FAINT
         if len(digits) == 8:
@@ -143,20 +152,21 @@ def hides(values: dict[str, str]) -> bool:
         return True
     if get("scale") and any(abs(n) < FAINT for n in _numbers(get("scale", ""))):
         return True
-    for name in OFFSETS:
+    for name, direction in OFFSETS.items():
         offset = _px(get(name, ""), percent=10.0) if get(name) else None
-        if offset is not None and abs(offset) >= OFFSCREEN_PX:
+        if offset is not None and abs(offset) >= OFFSCREEN_PX and (direction == 0 or offset * direction > 0):
             return True
     clip = get("clip", "")
-    if clip.startswith("rect(") and all(abs(n) <= 1 for n in _numbers(clip)):
+    clip_numbers = _numbers(clip)
+    if clip.startswith("rect(") and "auto" not in clip and clip_numbers and all(abs(n) <= 1 for n in clip_numbers):
         return True
     clip_path = get("clip-path", "")
-    inset = re.match(r"inset\(\s*([\d.]+)%", clip_path)
+    inset = re.match(r"inset\(\s*(\d+(?:\.\d+)?|\.\d+)%", clip_path)
     if (inset and float(inset.group(1)) >= 50) or re.match(r"circle\(\s*0", clip_path):
         return True
     if any(get(name) in ("hidden", "clip") for name in OVERFLOWS):
         for name in BOXES:
-            size = _px(get(name, "")) if get(name) else None
+            size = _px(get(name, ""), percent=None) if get(name) else None  # % of an unknown parent
             if size is not None and size < TINY_BOX_PX:
                 return True
     return False
@@ -175,5 +185,5 @@ def may_hide(values: dict[str, str]) -> bool:
     if any(values.get(name) in ("hidden", "clip") for name in OVERFLOWS):
         return True
     return any(
-        (size := _px(values[name])) is not None and size < TINY_BOX_PX for name in BOXES if values.get(name)
+        (size := _px(values[name], percent=None)) is not None and size < TINY_BOX_PX for name in BOXES if values.get(name)
     )

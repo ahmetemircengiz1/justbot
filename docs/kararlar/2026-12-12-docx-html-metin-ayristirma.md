@@ -28,15 +28,17 @@ trafilatura'nın bağımlılıkları da izinli lisanslı: courlan, htmldate, dat
   - 1px'ten küçük punto (pt, em, % dahil; `small`, `inherit` gibi anahtar sözcükler gizli sayılmaz);
   - 0,05'ten düşük opaklık ya da metin rengi alfası (`transparent`, `#0000`, `rgba(...,0.01)`, `hsl(... / 0)`);
   - 0,05'ten küçük ölçek (`scale`, `scaleX`, `scale3d`, `scale` özelliği);
-  - yaklaşık 1000px ya da daha fazla ekran dışına itme (`left`, `text-indent`, `margin`; em, vw, % dahil);
+  - yaklaşık 1000px ya da daha fazla sayfa dışına itme: `left` ve `text-indent` iki yönde; `top`, `margin-top`, `margin-left` yalnız yukarı/sola, `right` ve `bottom` yalnız pozitif değerle (em, vw, % dahil). Aşağı itilen metin kaydırınca görünür, silinmez;
   - kırpma (`clip: rect` ≤ 1px, `clip-path: inset(≥50%)`, sıfır daire);
-  - gizli taşmalı, 2px'ten dar ya da alçak kutu.
+  - gizli taşmalı, 2px'ten dar ya da alçak kutu (yalnız mutlak birimde; yüzde, bilinmeyen bir üst öğeye göredir, sayılmaz).
+  - Bozuk değerler (`#zzzz`, `inset(1.2.3%)`) hata vermez, gizlemez sayılır.
   - Değerler tarayıcı gibi okunur: CSS yorumları atılır, kaçışlar (`\6e one`) çözülür, aynı bloktaki sonraki bildirim kazanır (öncekisi `!important` değilse).
   - Eşikler silme yönüne eğilimli: gizli bir talimat, kaybolan 1px'lik bir kelimeden kötüdür.
 - **Kademeli birleştirme (cascade):** her özellik için kazanan bildirim `!important`, satır içi, özgüllük (id, sınıf, etiket) ve sıra ile seçilir; karar bu değerlerle verilir. Böylece `.tab{display:none} .tab.active{display:block}` aktif sekmeyi korur; gizli taşma ve küçük kutu farklı kurallardan gelse de birleşir.
   - Seçici; etiket, sınıf ve id ile alt öğe, çocuk ve kardeş zinciri boyunca eşlenir.
   - Yalnız yazdırmaya, hover'a ya da odağa özgü kurallar ve keyframes yok sayılır.
   - Ekran boyutu sorguları her zaman geçerli sayılır, yani fazla silinir.
+  - **Koşulu değerlendirilmeyen kurallar** (öznitelik seçicisi, pseudo-class, bir `@media`/`@supports` bloğu) gizleyebilir ama kesin kuralların gizlediğini yeniden gösteremez: öğe, tüm kurallarla ya da yalnız kesin kurallarla gizli çıkarsa silinir. Aksi halde `.s[data-yok]{display:block}` gibi tarayıcıda hiç uygulanmayan bir kural gizli talimatı açığa çıkarırdı.
   - Gizlenen öğe içindekilerle birlikte gider; içindeki bir çocuğun kendini `visibility:visible` ile yeniden göstermesi dikkate alınmaz (fazla silinir).
 - **Bilinen gizleme sınıfları:** `d-none`, `sr-only`, `visually-hidden` vb.
 
@@ -68,14 +70,14 @@ trafilatura'nın bağımlılıkları da izinli lisanslı: courlan, htmldate, dat
 - Blok sınırından (100.000) fazla paragraflı düz metin ya da Markdown (ör. kelime listesi) reddedilmez; komşu paragraflar bloklara paketlenir, yapı kaybolur.
 
 ### Tablolar (ortak)
-- Boş satır ve sütunlar atılır; 64'ten fazla dolu sütun varsa 64. sütundan sonrakilerin metni son sütunda birleştirilir, kaybolmaz.
+- Boş satır ve sütunlar atılır; 64'ten fazla dolu sütun varsa 64. sütundan sonrakilerin metni son sütunda birleştirilir, kaybolmaz. Kullanılan sütunlar hücreler üzerinden tek geçişte bulunur; satır × en geniş satır boyutunda matris kurulmaz.
 - XML bildirimiyle başlayan XHTML sayfalar okunur (bildirim ayrıştırmadan önce atılır).
 
 ### DOCX
 - **Arşiv:** zipfile ile, worker'daki sınırların aynısı sandbox'ta da uygulanır (savunma derinliği): ≤ 2.000 girdi, ≤ 100 MB açılmış boyut, ≤ 100:1 sıkıştırma oranı, şifreli girdi ve makro bölümü yok.
 - **Okuma:** her bölüm zipfile'ın bildirilen boyutla sınırlı, CRC denetimli okumasıyla alınır. Bozuk sıkıştırma (`zlib.error`) → `corrupt_document`.
 - **XML:** DTD, entity ve ağ yok; DOCTYPE görülürse reddedilir.
-- **Stil kalıtımı:** run özelliği (gizli, kalın) doğrudan biçimden, karakter stilinden, paragraf stilinden, son olarak belge varsayılanlarından (`w:docDefaults`) gelir. Stil belirtmeyen paragraf ve run, varsayılan paragraf/karakter stilini (`w:default="1"`) alır.
+- **Stil kalıtımı:** run özelliği (gizli, kalın) doğrudan biçimden, karakter stilinden, paragraf stilinden, son olarak belge varsayılanlarından (`w:docDefaults`) gelir. Stil belirtmeyen paragraf ve run, varsayılan paragraf/karakter stilini (`w:default="1"`) alır; birden çok varsayılan varsa Word gibi sonuncusu (ECMA-376 §17.7.4.17).
 - **Başlıklar:**
   - stil adı (basedOn zinciri) "heading n" ya da "Title", veya bir anahat seviyesi varsa başlıktır;
   - YTÜ yönergelerinde başlıklar çoğunlukla stilsiz, kalın, kısa satırlar. Bu yüzden tamamı kalın, en fazla 100 karakter, noktalamayla bitmeyen, madde/bent olmayan paragraf da başlıktır: tamamı büyük harfse seviye 1, değilse seviye 2. Word'ün rakamla numaraladığı böyle satırlar ("3.1.") da buna dahildir.
