@@ -38,6 +38,7 @@ from app.protocol import ERROR_CODES
 APP_DIR = Path(__file__).resolve().parents[1]
 CHILD_COMMAND = (sys.executable, "-E", "-s", "-B", "-m", "app.child")
 PIPE_CHUNK = 64 * 1024
+OCR_BUDGET_SHARE = 0.8
 EXIT_POLL_SECONDS = 0.1
 _TIMEOUT_SIGNALS = frozenset({signal.SIGXCPU})
 
@@ -67,7 +68,8 @@ def apply_limits(limits: Limits) -> None:
     resource.setrlimit(resource.RLIMIT_NPROC, (limits.max_processes, limits.max_processes))
 
 
-def child_environment(workdir: str) -> dict[str, str]:
+def child_environment(workdir: str, limits: Limits | None = None) -> dict[str, str]:
+    limits = limits or Limits()
     return {
         "PATH": "/usr/local/bin:/usr/bin:/bin",
         "LANG": "C.UTF-8",
@@ -75,6 +77,9 @@ def child_environment(workdir: str) -> dict[str, str]:
         "HOME": workdir,
         "TMPDIR": workdir,
         "OMP_THREAD_LIMIT": "1",
+        # OCR stops here and the document comes back with what was read (`ocr_incomplete`),
+        # leaving the rest of the deadline for layout and output.
+        "PARSER_OCR_BUDGET_SECONDS": str(max(1, int(limits.timeout_seconds * OCR_BUDGET_SHARE))),
     }
 
 
@@ -91,7 +96,7 @@ def run_child(
             stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL,
             cwd=str(APP_DIR),
-            env=child_environment(workdir),
+            env=child_environment(workdir, limits),
             close_fds=True,
             start_new_session=True,
             preexec_fn=partial(apply_limits, limits),  # noqa: PLW1509 - the supervisor is single-threaded

@@ -144,7 +144,7 @@ def test_child_environment_is_empty_of_secrets(work, monkeypatch):
     outcome = run_child("txt", b"x", FAST, work, command)
     names = outcome.document["blocks"][0]["text"]
     assert "REDIS_PASSWORD" not in names
-    assert set(child_environment("/w")) == {"PATH", "LANG", "LC_ALL", "HOME", "TMPDIR", "OMP_THREAD_LIMIT"}
+    assert set(child_environment("/w")) == {"PATH", "LANG", "LC_ALL", "HOME", "TMPDIR", "OMP_THREAD_LIMIT", "PARSER_OCR_BUDGET_SECONDS"}
 
 
 def test_file_size_cap(work):
@@ -261,3 +261,8 @@ def test_lone_surrogate_in_child_output_is_internal(work):
         "sys.stdout.write('{\"ok\": true, \"blocks\": [{\"type\": \"paragraph\", \"level\": null, \"text\": \"' + chr(92) + 'ud800\", \"page\": null, \"attrs\": {}}], \"meta\": {}}')"
     )
     assert run_child("txt", b"x", FAST, work, command).code == "internal"
+
+
+@pytest.mark.parametrize(("timeout", "budget"), [(120, "96"), (1, "1"), (3600, "2880")])
+def test_ocr_budget_leaves_a_fifth_of_the_deadline(timeout, budget):
+    assert child_environment("/w", Limits(timeout_seconds=timeout))["PARSER_OCR_BUDGET_SECONDS"] == budget

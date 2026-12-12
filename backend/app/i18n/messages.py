@@ -119,6 +119,10 @@ QUALITY_WARNINGS: dict[str, dict[Lang, str]] = {
         "tr": "Taranmış bazı sayfalar düşük güvenle okundu; metinde okuma hataları olabilir.",
         "en": "Some scanned pages were read with low confidence; the text may contain reading errors.",
     },
+    "ocr_incomplete": {
+        "tr": "Taranmış sayfaların bir kısmı süre sınırı nedeniyle okunamadı; belgeyi bölüp parçaları ayrı yükleyin.",
+        "en": "Some scanned pages could not be read within the time limit; split the document and upload the parts.",
+    },
     "poorly_structured": {
         "tr": "Bu belge iyi yapılandırılmamış, cevaplar zayıf olabilir. Mümkünse başlıkları ve maddeleri belirgin, "
         "metin tabanlı (taranmamış) bir sürüm yükleyin.",

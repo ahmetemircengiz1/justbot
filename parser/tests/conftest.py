@@ -45,7 +45,7 @@ def _no_tesseract_reads_nothing(request: pytest.FixtureRequest, monkeypatch: pyt
         return
     from app import ocr
 
-    monkeypatch.setattr(ocr, "ocr_image", lambda path, dpi: ocr.OcrPage(lines=[], confidence=None))
+    monkeypatch.setattr(ocr, "ocr_image", lambda path, dpi, timeout=None: ocr.OcrPage(lines=[], confidence=None))
 
 
 @pytest.fixture

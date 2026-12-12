@@ -27,6 +27,7 @@ import math
 import os
 import re
 import tempfile
+import time
 from collections import Counter
 from dataclasses import dataclass
 from typing import Any
@@ -55,6 +56,7 @@ OCR_LOW_CONFIDENCE = 60.0
 OCR_MIN_GAIN = WEAK_PAGE_CHARS // 2
 
 WARNING_NO_TEXT = quality.NO_TEXT
+OCR_BUDGET_ENV = "PARSER_OCR_BUDGET_SECONDS"  # set by the runner; unset means no budget
 WARNING_TABLES_FAILED = quality.TABLES_FAILED
 
 # PDFium marks a word hyphenated at a line end with U+FFFE in place of "-" and the line break.
@@ -96,9 +98,11 @@ class _Page:
     ocr_confidence: float | None = None  # set when the page was read with OCR
     ocr: bool = False  # the page's text comes from OCR
     ocr_tried: bool = False  # OCR ran on the page (its text layer may have been kept)
+    ink: bool = True  # the page draws something; a page with no objects is blank, not unreadable
 
 
 def parse_pdf(data: bytes | bytearray) -> dict[str, Any]:
+    deadline = _ocr_deadline()
     document = _open(bytes(data))
     warnings: set[str] = set()
     try:
@@ -112,16 +116,21 @@ def parse_pdf(data: bytes | bytearray) -> dict[str, Any]:
             tables = _find_tables(bytes(data), candidates, warnings)
             pages = [_read_page(document, index, tables.get(index, [])) for index in range(count)]
             for page in pages:
-                if page.letters < WEAK_PAGE_CHARS:
-                    _read_with_ocr(document, page)
+                if page.letters >= WEAK_PAGE_CHARS or any(kind == "table" for kind, _ in page.segments):
+                    continue  # a table found on the page means a real text layer; OCR would flatten it
+                remaining = None if deadline is None else deadline - time.monotonic()
+                if remaining is not None and remaining <= 0:
+                    warnings.add(quality.OCR_INCOMPLETE)
+                    continue
+                read = _read_with_ocr(document, page, remaining)
+                if not read and deadline is not None and time.monotonic() >= deadline:
+                    warnings.add(quality.OCR_INCOMPLETE)  # out of time; an engine error only loses the page
         except pdfium.PdfiumError:
             raise ParseError("corrupt_document") from None  # a page or its text layer will not load
     finally:
         document.close()
 
     _remove_repeated_lines(pages)
-    if any(page.letters < WEAK_PAGE_CHARS for page in pages):
-        warnings.add(WARNING_NO_TEXT)
     typical = _typical_line_length(pages)
     blocks: list[dict[str, Any]] = []
     table_count = 0
@@ -144,18 +153,28 @@ def parse_pdf(data: bytes | bytearray) -> dict[str, Any]:
         # Scanned pages that OCR could not read: say so rather than "no text".
         raise ParseError("ocr_failed" if any(page.ocr_tried for page in pages) else "empty_document")
     low = sum(1 for page in ocr_pages if page.ocr_confidence is not None and page.ocr_confidence < OCR_LOW_CONFIDENCE)
+    unreadable = sum(1 for page in pages if page.ink and page.letters == 0)
     meta = quality.summarize(
-        blocks, warnings, pages=count, ocr_pages=len(ocr_pages), low_confidence_pages=low, tables=table_count
+        blocks, warnings, pages=count, ocr_pages=len(ocr_pages), low_confidence_pages=low,
+        unreadable_pages=unreadable, tables=table_count,
     )
     return {"blocks": blocks, "meta": meta}
 
 
-def _read_with_ocr(document: pdfium.PdfDocument, page: _Page) -> None:
+def _ocr_deadline() -> float | None:
+    raw = os.environ.get(OCR_BUDGET_ENV, "")
+    return time.monotonic() + float(raw) if raw.isdigit() else None
+
+
+def _read_with_ocr(document: pdfium.PdfDocument, page: _Page, timeout: float | None) -> bool:
     """Read a page whose text layer is missing or weak from its image; keep the OCR text if it
-    clearly beats the text layer."""
-    page.ocr_tried = True
+    clearly beats the text layer. False when the engine failed on the page or ran out of time."""
     pdf_page = document[page.number - 1]
     try:
+        if pdfium_raw.FPDFPage_CountObjects(pdf_page.raw) == 0:
+            page.ink = False  # blank: nothing to read
+            return True
+        page.ocr_tried = True
         width, height = pdf_page.get_size()
         scale = OCR_DPI / 72
         if width * height * scale * scale > OCR_MAX_PIXELS:
@@ -172,16 +191,19 @@ def _read_with_ocr(document: pdfium.PdfDocument, page: _Page) -> None:
     try:
         image.save(path, format="PNG")
         image.close()
-        result = ocr.ocr_image(path, dpi=max(1, round(scale * 72)))
+        result = ocr.ocr_image(path, dpi=max(1, round(scale * 72)), timeout=timeout)
     finally:
         os.unlink(path)
+    if result is None:
+        return False
     letters = sum(char.isalnum() for line in result.lines for char in line)
     if letters < page.letters + OCR_MIN_GAIN:
-        return
+        return True
     page.segments = [("text", [line.strip() for line in result.lines])]
     page.letters = letters
     page.ocr = True
     page.ocr_confidence = result.confidence
+    return True
 
 
 def _ocr_attrs(page: _Page) -> dict[str, Any] | None:

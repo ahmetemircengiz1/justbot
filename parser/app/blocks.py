@@ -19,7 +19,9 @@ BLOCK_KEYS = frozenset({"type", "level", "text", "page", "attrs"})
 META_KEYS = frozenset({"pages", "ocr_pages", "ocr_low_confidence_pages", "tables", "articles", "warnings"})
 META_COUNTS = ("pages", "ocr_pages", "ocr_low_confidence_pages", "tables", "articles")
 # Quality warnings (ING-025); the panel shows each with its own TR/EN text.
-WARNINGS = ("pages_without_text", "table_detection_failed", "ocr_low_confidence", "poorly_structured")
+WARNINGS = (
+    "pages_without_text", "table_detection_failed", "ocr_low_confidence", "ocr_incomplete", "poorly_structured"
+)
 MAX_BLOCKS = 100_000
 MAX_TEXT_CHARS = 200_000
 MAX_TOTAL_CHARS = 50_000_000

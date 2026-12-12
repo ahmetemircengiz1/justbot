@@ -64,6 +64,10 @@ def _grid(item: Grid) -> bytes:
     return ops
 
 
+# A page that draws something but has no text: what a scan looks like to the text layer.
+INK: list[Item] = [b"0.5 w 72 72 m 300 300 l S"]
+
+
 def lines(texts: Sequence[str], *, top: float = 750, step: float = 14, x: float = 72, size: float = 11) -> list[Item]:
     return [Text(x, top - n * step, text, size) for n, text in enumerate(texts)]
 
