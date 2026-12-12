@@ -444,3 +444,23 @@ async def test_headings_emails_and_dates_are_searched_as_postgres_stored_them(ap
     # A date is never "corrected" into another date.
     result = await searcher.search(iid, bot, prepare_query("15.09.2025 kayıt"))
     assert "15.09.2025" not in result.corrections
+
+
+async def test_question_embeddings_have_their_own_budget_and_never_wait(app_db, corpus_bot) -> None:
+    """Over the per-process budget the question is answered from the text arms at once; the
+    provider quota stays for ingestion (ING-051)."""
+    iid, bot, ids = corpus_bot
+    searcher = HybridSearcher(app_db, EMBEDDING, SearchSettings(query_embeddings_per_minute=1))
+    first = await searcher.search(iid, bot, prepare_query("zorunlu staj kaç gün"))
+    assert first.flags == [] and "vector" in first.candidates[0].ranks
+    second = await searcher.search(iid, bot, prepare_query("zorunlu staj kaç gün"))
+    assert second.flags == ["embedding_rate_limited"] and second.candidates[0].chunk_id == ids["staj"]
+    assert "vector" not in second.candidates[0].ranks
+
+
+def test_search_settings_come_from_the_config() -> None:
+    from app.config import Settings
+    from app.services.rag.retrieval import search_settings
+
+    settings = Settings(_env_file=None, search_query_embeddings_per_minute=7, search_arm_limit=11)
+    assert search_settings(settings).query_embeddings_per_minute == 7 and search_settings(settings).arm_limit == 11

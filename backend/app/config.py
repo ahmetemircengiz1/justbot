@@ -277,6 +277,7 @@ class Settings(BaseSettings):
     search_rrf_k: int = Field(default=60, ge=1, le=1000)
     search_ef_search: int = Field(default=80, ge=10, le=1000)
     search_typo_similarity: float = Field(default=0.45, ge=0.1, le=0.95)
+    search_query_embeddings_per_minute: int = Field(default=120, ge=1, le=100_000)
 
     @model_validator(mode="after")
     def _providers_match_environment(self) -> Settings:

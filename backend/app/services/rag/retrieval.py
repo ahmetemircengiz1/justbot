@@ -49,7 +49,7 @@ from app.db import Database, tenant_session
 from app.models import Chunk, Document, DocumentVersion
 from app.providers.base import ProviderError
 from app.providers.embedding import EmbeddingProvider, EmbeddingTask
-from app.services.content.embedding import embedding_label
+from app.services.content.embedding import TokenBucket, embedding_label
 from app.errors import ProblemError
 from app.services.rag.query import STOPWORDS, WORD, PreparedQuery, is_number
 from app.services.text.normalize import fold
@@ -70,6 +70,7 @@ class SearchSettings:
     rrf_k: int = 60
     ef_search: int = 80
     typo_similarity: float = 0.45
+    query_embeddings_per_minute: int = 120
 
 
 def search_settings(settings) -> SearchSettings:
@@ -79,6 +80,7 @@ def search_settings(settings) -> SearchSettings:
         rrf_k=settings.search_rrf_k,
         ef_search=settings.search_ef_search,
         typo_similarity=settings.search_typo_similarity,
+        query_embeddings_per_minute=settings.search_query_embeddings_per_minute,
     )
 
 
@@ -153,10 +155,15 @@ def content_words(words: Sequence[str]) -> list[str]:
 
 
 class HybridSearcher:
+    """One searcher per process (the orchestrator keeps it in app state): its bucket is the
+    process's budget of question embeddings, apart from the ingestion worker's (ING-051)."""
+
     def __init__(self, db: Database, embedding: EmbeddingProvider | None, config: SearchSettings | None = None) -> None:
         self._db = db
         self._embedding = embedding
         self._config = config or SearchSettings()
+        per_minute = self._config.query_embeddings_per_minute
+        self._budget = TokenBucket(per_minute / 60, per_minute)
 
     async def search(
         self,
@@ -259,6 +266,10 @@ class HybridSearcher:
     async def _query_vector(self, query: PreparedQuery, result: SearchResult) -> list[float] | None:
         if self._embedding is None:
             result.flags.append("embedding_unavailable")
+            return None
+        if not self._budget.try_take(1):  # over budget: answer from the text arms, do not queue
+            logger.warning("query_embedding_rate_limited")
+            result.flags.append("embedding_rate_limited")
             return None
         try:
             [vector] = await self._embedding.embed([query.text], EmbeddingTask.QUERY)

@@ -113,6 +113,14 @@ class TokenBucket:
         self._level = min(self._capacity, self._level + (now - self._stamp) * self._rate)
         self._stamp = now
 
+    def try_take(self, amount: float) -> bool:
+        """Take `amount` now if the bucket holds it; never waits (a question cannot queue)."""
+        self._refill()
+        if self._level < amount:
+            return False
+        self._level -= amount
+        return True
+
     async def take(self, amount: float) -> None:
         amount = min(amount, self._capacity)
         async with self._lock:

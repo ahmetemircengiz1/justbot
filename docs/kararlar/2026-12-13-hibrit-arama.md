@@ -46,6 +46,7 @@ Sahte embedding kelime ve harf üçlüsü (trigram) özetinden üretiliyor, yani
 - **Ayarlar `config.py`'de:** `SEARCH_ARM_LIMIT=40`, `SEARCH_FUSED_LIMIT=20`, `SEARCH_RRF_K=60`, `SEARCH_EF_SEARCH=80`, `SEARCH_TYPO_SIMILARITY=0.45`. Değişiklik karar kaydıyla yapılıyor.
 - **Soru sınırı 1–1000 karakter:** boş soruya 422 `question_empty`, uzun soruya 422 `question_too_long` dönüyor; metinler TR ve EN.
 
+- **Soru embedding'inin kendi bütçesi var:** `SEARCH_QUERY_EMBEDDINGS_PER_MINUTE` (varsayılan 120), API süreci başına. İndeksleme worker'ının kovasından (ING-051) ayrı. Bütçe dolunca soru beklemiyor; vektör kolu atlanıyor, bayrak `embedding_rate_limited`, tam metin kolları cevaplıyor. Süreçler arası ortak (Redis) sağlayıcı kotası OPEN: orkestratörle (#68) ve M12 yük testiyle ele alınacak.
 - **Bağlantı sayısı:** bir arama aynı anda en çok 2 bağlantı kullanıyor: vektör kolu bir bağlantıda, iki tam metin kolu (ve yazım düzeltme) art arda ikinci bağlantıda, her biri kendi savepoint'inde. Ardından son okuma için 1 bağlantı. Havuz boyutunun eşzamanlı sohbet yüküne yetip yetmediği M12 yük testinde ölçülecek (OPEN).
 - **Platform koleksiyonları (ING-111) henüz aranmıyor.** Spec 03 §4 arama kümesine botun açtığı platform koleksiyonlarını da katıyor. Fakat botu koleksiyona bağlayan tablo ve koleksiyon yönetimi M10'da geliyor; şu an hiçbir bot koleksiyon açamıyor. Birleşim (UNION) o issue'da `_searchable` filtresine eklenecek ve aynı testlerle kilitlenecek.
 
