@@ -293,3 +293,27 @@ async def test_an_approval_waits_for_a_concurrent_change_and_sees_it(panel_app, 
     response = await decision
     assert response.status_code == 200 and response.json()["searchable"] is False
     assert await superuser_conn.fetchval("SELECT is_active FROM chunks WHERE id = $1", content.chunk) is False
+
+
+async def test_a_decision_waiting_for_the_document_holds_no_chunk_lock(panel_app, http, clock, superuser_conn, pg) -> None:
+    """Indexing locks the document and then the chunks; a decision waiting on the document must not
+    already hold its chunk, or the two deadlock."""
+    iid, pid = await new_institution(superuser_conn)
+    editor = await join(panel_app, http, clock, superuser_conn, iid, "editor")
+    content = await seed_content(superuser_conn, iid, "R14")
+    await _flag(superuser_conn, content.chunk, embedded=True)
+    other = await asyncpg.connect(database=pg.name, **pg.superuser)
+    transaction = superuser_conn.transaction()
+    await transaction.start()
+    try:
+        await superuser_conn.execute("SELECT id FROM documents WHERE id = $1 FOR UPDATE", content.document)
+        decision = asyncio.create_task(req(http, "POST", _path(pid, content), editor, {"decision": "approve"}))
+        await asyncio.sleep(0.5)
+        assert not decision.done()
+        async with other.transaction():
+            # NOWAIT: an error here would mean the waiting decision already holds the chunk.
+            assert await other.fetchval("SELECT id FROM chunks WHERE id = $1 FOR UPDATE NOWAIT", content.chunk) == content.chunk
+    finally:
+        await transaction.commit()
+        await other.close()
+    assert (await decision).status_code == 200

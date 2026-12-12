@@ -4,8 +4,9 @@ Kullanıcıya dönük her değişiklik `## Yayımlanmamış` altına tek satır 
 
 ## Yayımlanmamış
 
-- Belge parçaları için embedding hattı: toplu çağrı, sağlayıcı hız sınırına uyum, geçici hatalarda yeniden deneme ve değişmemiş içeriğin yeniden embed edilmemesi. Belge işleme hattına bağlanması sıradaki işte.
-- Panelde inceleme kuyruğu: içerik enjeksiyon taramasının işaretlediği belge parçaları silinmeden kuyruğa düşüyor, Editor ya da Owner onaylayana kadar aranmıyor; kararlar geri alınabiliyor ve denetim kaydına yazılıyor. Tarama, belge işleme hattı tamamlanınca (sıradaki iş) her yüklemede çalışacak.
+- Yüklenen belgeler artık işleniyor: ayrıştırma, parçalama, içerik enjeksiyon taraması, embedding ve indeksleme tek işte; kalite raporu ve PDF/DOCX için kişisel veri uyarısı sürüme yazılıyor; yeni sürüm, eskisini aramada boşluk bırakmadan değiştiriyor.
+- Belge parçaları için embedding hattı: toplu çağrı, sağlayıcı hız sınırına uyum, geçici hatalarda yeniden deneme ve değişmemiş içeriğin yeniden embed edilmemesi.
+- Panelde inceleme kuyruğu: içerik enjeksiyon taramasının işaretlediği belge parçaları silinmeden kuyruğa düşüyor, Editor ya da Owner onaylayana kadar aranmıyor; kararlar geri alınabiliyor ve denetim kaydına yazılıyor. Tarama her yüklemede çalışıyor.
 - Belgeler madde bazlı parçalanıyor: her madde ayrı parça ve madde numarası taşıyor; mevzuat dışı metin başlıklara göre, tablolar ve SSS çiftleri bütün olarak bölünüyor; her parçanın başında belge › bölüm › madde bağlam başlığı var.
 - Word (DOCX), HTML, Markdown ve düz metin belgeleri artık yapısıyla okunuyor: başlıklar (kalın başlık satırları dahil), numaralı listeler ve tablolar korunuyor; HTML'de menü ve alt bilgi gibi kalıp kısımlar atılıyor. Sayfada ya da belgede gizlenmiş metin (gizli öğeler, sıfır punto, Word'de gizli yazı, silinmiş revizyonlar) hiçbir zaman okunmuyor.
 - Taranmış PDF'ler için OCR ve belge kalite raporu: metin katmanı olmayan sayfalar Türkçe+İngilizce OCR ile okunuyor ve OCR'lı olarak işaretleniyor; her belge için sayfa, OCR'lı sayfa, tablo ve madde sayısı ile uyarılar (okunamayan sayfa, düşük OCR güveni) çıkarılıyor; iyi yapılandırılmamış belgeler için daha iyi bir sürüm yükleme önerisi hazırlanıyor.
