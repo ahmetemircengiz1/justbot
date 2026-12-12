@@ -132,11 +132,16 @@ async def test_a_new_version_waits_then_takes_over(panel_app, http, clock, super
     detail = (await req(http, "GET", f"/{pid}/bots/{bot}/documents/{document}", owner)).json()
     assert detail["current_version"]["version_no"] == 1 and detail["latest_version"]["version_no"] == 2
     assert detail["searchable_chunks"] == 3  # the old version stays searchable meanwhile
+    assert detail["filename"] == "yonetmelik.pdf"  # the name follows the current version
     newer = ScriptedParser([block("MADDE 1 – Yeni metin.", "article")])
     assert await _run_latest(panel_app, superuser_conn, iid, document, newer) == "done"
     detail = (await req(http, "GET", f"/{pid}/bots/{bot}/documents/{document}", owner)).json()
     assert detail["current_version"]["version_no"] == 2 and detail["searchable_chunks"] == 1
     assert [(v["version_no"], v["current"]) for v in detail["versions"]] == [(2, True), (1, False)]
+    assert detail["filename"] == "yonetmelik-2026.pdf"
+    original = await req(http, "GET", f"/{pid}/bots/{bot}/documents/{document}/original", owner)
+    assert original.status_code == 200 and original.content == PDF_V2
+    assert 'filename="yonetmelik-2026.pdf"' in original.headers["content-disposition"]
     actions = await superuser_conn.fetch(
         "SELECT action, target FROM audit_log WHERE institution_id = $1 AND action = 'document.version_added'", iid
     )

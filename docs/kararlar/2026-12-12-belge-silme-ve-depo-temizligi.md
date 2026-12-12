@@ -22,6 +22,7 @@
   - Tür belgeninkiyle aynı olmalı; notlar dosyayla güncellenemiyor (409 `version_type_mismatch`).
   - Aynı baytlar bu botta zaten varsa 409 `duplicate_document`.
   - Sürüm, işi indekslenince geçerli oluyor (`2026-12-12-ingest-hatti.md`).
+  - Her sürüm yüklendiği dosya adını saklıyor (migration 012). Belgenin gösterilen ve indirmede kullanılan adı, sürüm geçerli olunca onunkine geçiyor; böylece ad her zaman sunulan baytlara ait.
 - **Liste ve ayrıntı:** her üye görebiliyor. Gösterilenler: kaynak durumu, geçerli ve en son sürüm, aranabilir ve incelemede bekleyen parça sayısı. Ayrıntıda ayrıca sürümler (en çok 50) ve her sürümün kalite raporu var: sayılar, OCR oranı, uyarılar çağıranın dilinde, yeniden yapılandırma önerisi, kişisel veri uyarısı, hata kodu.
 
 ## Alternatifler

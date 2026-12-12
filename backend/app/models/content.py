@@ -215,6 +215,8 @@ class DocumentVersion(Base):
     bot_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))
     version_no: Mapped[int] = mapped_column(Integer)
     storage_key: Mapped[str | None] = mapped_column(String(255))
+    # The name this version was uploaded under; becomes the document's when the version is current.
+    original_filename: Mapped[str | None] = mapped_column(String(255))
     sha256: Mapped[str] = mapped_column(String(64))
     byte_size: Mapped[int] = mapped_column(BigInteger)
     status: Mapped[str] = mapped_column(String(16), server_default=sql("'pending'"))

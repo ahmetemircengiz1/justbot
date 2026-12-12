@@ -233,13 +233,21 @@ class LocalObjectStore(ObjectStore):
                 if not _is_institution_folder(folder.name) or not folder.is_dir(follow_symlinks=False):
                     continue
                 institution = uuid.UUID(folder.name)
-                with os.scandir(folder.path) as entries:
-                    for entry in entries:
-                        key = f"{folder.name}/{entry.name}"
-                        if not KEY.fullmatch(key) or not entry.is_file(follow_symlinks=False):
-                            continue  # partial writes and anything else are not objects
-                        if entry.stat(follow_symlinks=False).st_mtime < cutoff:
-                            found.append((institution, key))
+                # A delete may remove a file (or an emptied folder) between listing and stat: skip it.
+                try:
+                    with os.scandir(folder.path) as entries:
+                        for entry in entries:
+                            key = f"{folder.name}/{entry.name}"
+                            if not KEY.fullmatch(key) or not entry.is_file(follow_symlinks=False):
+                                continue  # partial writes and anything else are not objects
+                            try:
+                                written = entry.stat(follow_symlinks=False).st_mtime
+                            except FileNotFoundError:
+                                continue
+                            if written < cutoff:
+                                found.append((institution, key))
+                except FileNotFoundError:
+                    continue
         return found
 
     # --- housekeeping ---------------------------------------------------------------------------
