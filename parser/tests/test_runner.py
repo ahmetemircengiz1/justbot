@@ -50,7 +50,16 @@ def test_real_child_parses_text(work):
 
 def test_real_child_reports_parse_errors(work):
     assert run_child("txt", b"  ", FAST, work).code == "empty_document"
-    assert run_child("pdf", b"%PDF-1.7", FAST, work).code == "internal"  # no PDF parser yet (#39)
+    assert run_child("pdf", b"%PDF-1.7", FAST, work).code == "corrupt_document"
+
+
+def test_real_child_parses_a_pdf_under_the_production_limits(work):
+    """PDFium and pdfplumber both load and work inside the default address-space limit."""
+    data = (Path(__file__).parent / "fixtures" / "ytu" / "gecis-cift-anadal-yan-dal-yonergesi-2026.pdf").read_bytes()
+    outcome = run_child("pdf", data, Limits(), work)
+    assert outcome.ok, outcome.code
+    assert outcome.document["meta"]["pages"] == 31
+    assert outcome.document["meta"]["tables"] > 0
 
 
 def test_large_input_streams_through_the_pipes(work):

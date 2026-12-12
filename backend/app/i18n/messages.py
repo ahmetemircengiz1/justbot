@@ -89,6 +89,10 @@ JOB_MESSAGES: dict[str, dict[Lang, str]] = {
         "en": "The text on the scanned pages could not be read.",
     },
     "empty_document": {"tr": "Belgede okunabilir metin bulunamadı.", "en": "No readable text was found in the document."},
+    "corrupt_document": {
+        "tr": "Dosya bozuk ya da okunamıyor; belgeyi yeniden kaydedip tekrar yükleyin.",
+        "en": "The file is damaged or unreadable; save the document again and upload it once more.",
+    },
     "injection_flagged": {
         "tr": "Belgede talimat gibi görünen ifadeler bulundu; ilgili bölümler incelemenizi bekliyor.",
         "en": "Parts of the document look like instructions; those passages are waiting for your review.",

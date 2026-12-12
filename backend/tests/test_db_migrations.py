@@ -50,3 +50,48 @@ def test_platform_id_matches_seed_migration() -> None:
 
     seed = (Path(__file__).resolve().parents[1] / "alembic/versions/002_seed_platform_institution.py").read_text(encoding="utf-8")
     assert str(PLATFORM_INSTITUTION_ID) in seed
+
+
+def test_downgrading_010_turns_corrupt_document_jobs_into_internal(pg) -> None:
+    # covers: ING-020 (migration 010 is reversible with existing rows)
+    import asyncio
+    import uuid
+
+    import asyncpg
+
+    from tests.content_seed import public, seed_content
+
+    name = f"justbot_mig_{secrets.token_hex(4)}"
+    job = uuid.uuid4()
+
+    async def sql(work):
+        conn = await asyncpg.connect(database=name, **pg.superuser)
+        try:
+            return await work(conn)
+        finally:
+            await conn.close()
+
+    async def seed(conn):
+        seeded = await seed_content(conn, PLATFORM_INSTITUTION_ID, "Mig")
+        await conn.execute(
+            "INSERT INTO jobs (id, public_id, institution_id, bot_id, document_version_id, kind, state, error_code, finished_at)"
+            " VALUES ($1, $2, $3, $4, $5, 'ingest', 'failed', 'corrupt_document', now())",
+            job, public("job"), PLATFORM_INSTITUTION_ID, seeded.bot, seeded.version,
+        )
+
+    async def set_corrupt(conn):
+        await conn.execute("UPDATE jobs SET error_code = 'corrupt_document' WHERE id = $1", job)
+
+    pg.create_database(name)
+    try:
+        cfg = pg.alembic_config(name)
+        command.upgrade(cfg, "head")
+        asyncio.run(sql(seed))
+        command.downgrade(cfg, "009")
+        assert asyncio.run(sql(lambda conn: conn.fetchval("SELECT error_code FROM jobs WHERE id = $1", job))) == "internal"
+        with pytest.raises(asyncpg.CheckViolationError):
+            asyncio.run(sql(set_corrupt))
+        command.upgrade(cfg, "head")
+        asyncio.run(sql(set_corrupt))
+    finally:
+        pg.drop_database(name)

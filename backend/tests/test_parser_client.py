@@ -94,7 +94,7 @@ async def test_parse_round_trip(sandbox):
     assert sandbox.requests == [({"v": 1, "op": "parse", "kind": "txt", "size": 7}, b"Merhaba")]
 
 
-@pytest.mark.parametrize("code", ["parse_timeout", "too_large", "encrypted_pdf", "archive_bomb", "empty_document", "internal"])
+@pytest.mark.parametrize("code", ["parse_timeout", "too_large", "encrypted_pdf", "archive_bomb", "empty_document", "corrupt_document", "internal"])
 async def test_sandbox_codes_fail_the_job_with_that_code(sandbox, code):
     sandbox.replying(answer({"ok": False, "code": code}))
     with pytest.raises(JobFailure) as failure:

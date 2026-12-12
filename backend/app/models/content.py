@@ -54,6 +54,7 @@ JOB_ERROR_CODES = (
     "parse_timeout",
     "ocr_failed",
     "empty_document",
+    "corrupt_document",
     "injection_flagged",
     "embedding_quota",
     "internal",

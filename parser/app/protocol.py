@@ -35,6 +35,7 @@ ERROR_CODES = (
     "parse_timeout",
     "ocr_failed",
     "empty_document",
+    "corrupt_document",
     "internal",
 )
 

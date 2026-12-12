@@ -7,6 +7,7 @@ compose file. Starts the `parser` service; never removes volumes.
 
 from __future__ import annotations
 
+import base64
 import json
 import os
 import subprocess
@@ -14,6 +15,8 @@ import textwrap
 from pathlib import Path
 
 import pytest
+
+from app.parsers.pdf import parse_pdf
 
 pytestmark = pytest.mark.container
 
@@ -122,6 +125,32 @@ def test_worker_parses_through_the_sandbox():
     result = compose("run", "--rm", "--no-deps", "-T", "worker", "python", "-", stdin=code)
     assert result.returncode == 0, result.stderr[-2000:]
     assert json.loads(result.stdout.strip().splitlines()[-1]) == {"texts": ["Birinci", "İkinci"], "empty": "empty_document"}
+
+
+def test_worker_parses_a_real_pdf_through_the_sandbox():
+    """A real YTU regulation: PDFium and pdfplumber run under the sandbox's limits, and the worker
+    accepts the result; the same document as a local parse."""
+    data = (Path(__file__).parent / "fixtures" / "ytu" / "gecis-cift-anadal-yan-dal-yonergesi-2026.pdf").read_bytes()
+    code = textwrap.dedent(
+        """
+        import asyncio, base64, json, sys
+        from types import SimpleNamespace
+        from app.workers.tasks import parser_client
+
+        async def main():
+            settings = SimpleNamespace(parser_host="parser", parser_port=8700, parser_timeout_seconds=120,
+                                       parser_max_input_bytes=26214400, parser_max_output_bytes=67108864)
+            parsed = await parser_client(settings).parse("pdf", base64.b64decode(sys.stdin.readline()))
+            print(json.dumps({"blocks": len(parsed.blocks), "pages": parsed.meta["pages"], "tables": parsed.meta["tables"]}))
+
+        asyncio.run(main())
+        """
+    )
+    result = compose("run", "--rm", "--no-deps", "-T", "worker", "python", "-c", code, stdin=base64.b64encode(data).decode() + "\n")
+    assert result.returncode == 0, result.stderr[-2000:]
+    local = parse_pdf(data)
+    expected = {"blocks": len(local["blocks"]), "pages": 31, "tables": local["meta"]["tables"]}
+    assert json.loads(result.stdout.strip().splitlines()[-1]) == expected
 
 
 def test_a_job_that_escapes_its_process_group_is_reaped():
