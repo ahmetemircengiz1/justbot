@@ -1,8 +1,8 @@
 # Embedding hattı: toplu çağrı, hız, yeniden deneme ve tekrar kullanım
 
 - **Tarih:** 2026-12-12
-- **Durum:** kabul
-- **Gereksinimler:** ING-050, ING-051, ING-052, ING-053; SEC-080
+- **Durum:** kabul edildi
+- **İlgili:** Spec 02 §6, ING-050…053, SEC-080; issue #44
 
 ## Bağlam
 
