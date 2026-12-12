@@ -266,6 +266,11 @@ class Settings(BaseSettings):
     provider_mode: Literal["fake", "real"] = "fake"
     llm_model_id: str = ""
     embedding_model_id: str = "gemini-embedding-001"
+    gemini_api_key: SecretStr = SecretStr("")
+    # ING-051: each worker's share of the provider limits (token buckets are per process).
+    embedding_requests_per_minute: int = Field(default=60, ge=1, le=100_000)
+    embedding_tokens_per_minute: int = Field(default=30_000, ge=1, le=100_000_000)
+    embedding_batch_tokens: int = Field(default=20_000, ge=1, le=1_000_000)
 
     @model_validator(mode="after")
     def _providers_match_environment(self) -> Settings:
@@ -276,6 +281,8 @@ class Settings(BaseSettings):
 
             check_model_id(self.llm_model_id)
             check_model_id(self.embedding_model_id)
+            if not self.gemini_api_key.get_secret_value():
+                raise ValueError("PROVIDER_MODE=real needs GEMINI_API_KEY")
         return self
 
     def database_url(self) -> URL:
