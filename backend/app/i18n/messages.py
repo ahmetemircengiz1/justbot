@@ -105,6 +105,33 @@ JOB_MESSAGES: dict[str, dict[Lang, str]] = {
 }
 
 
+# Document quality warnings (ING-025), shown with the quality report of a processed document.
+QUALITY_WARNINGS: dict[str, dict[Lang, str]] = {
+    "pages_without_text": {
+        "tr": "Bazı sayfalardan metin okunamadı; bu sayfalardaki bilgiler cevaplarda kullanılamaz.",
+        "en": "No text could be read from some pages; their content cannot be used in answers.",
+    },
+    "table_detection_failed": {
+        "tr": "Bazı tablolar ayrıştırılamadı; tablo içerikleri düz metin olarak alındı.",
+        "en": "Some tables could not be parsed; their content was taken as plain text.",
+    },
+    "ocr_low_confidence": {
+        "tr": "Taranmış bazı sayfalar düşük güvenle okundu; metinde okuma hataları olabilir.",
+        "en": "Some scanned pages were read with low confidence; the text may contain reading errors.",
+    },
+    "ocr_incomplete": {
+        "tr": "Taranmış sayfaların bir kısmı süre sınırı nedeniyle okunamadı; belgeyi bölüp parçaları ayrı yükleyin.",
+        "en": "Some scanned pages could not be read within the time limit; split the document and upload the parts.",
+    },
+    "poorly_structured": {
+        "tr": "Bu belge iyi yapılandırılmamış, cevaplar zayıf olabilir. Mümkünse başlıkları ve maddeleri belirgin, "
+        "metin tabanlı (taranmamış) bir sürüm yükleyin.",
+        "en": "This document is not well structured, so answers may be weak. If you can, upload a text-based "
+        "(not scanned) version with clear headings and articles.",
+    },
+}
+
+
 # Warnings on an added source (ING-054): it was stored, but the institution should look at it.
 SOURCE_WARNINGS: dict[str, dict[Lang, str]] = {
     "personal_data": {

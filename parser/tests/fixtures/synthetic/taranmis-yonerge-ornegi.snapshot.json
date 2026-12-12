@@ -1,0 +1,64 @@
+{
+ "blocks": [
+  {
+   "type": "heading",
+   "level": 1,
+   "text": "YILDIZ TEKNİK ÜNİVERSİTESİ",
+   "page": 1,
+   "attrs": {
+    "ocr": true,
+    "ocr_confidence": 95
+   }
+  },
+  {
+   "type": "heading",
+   "level": 1,
+   "text": "ÖĞRENCİ İŞLERİ DAİRE BAŞKANLIĞI",
+   "page": 1,
+   "attrs": {
+    "ocr": true,
+    "ocr_confidence": 95
+   }
+  },
+  {
+   "type": "paragraph",
+   "level": null,
+   "text": "MADDE 1 - (1) Kayıt yenileme işlemleri her yarıyıl başında yapılır.",
+   "page": 1,
+   "attrs": {
+    "ocr": true,
+    "ocr_confidence": 95
+   }
+  },
+  {
+   "type": "paragraph",
+   "level": null,
+   "text": "(2) Öğrenciler ders kaydını öğrenci bilgi sistemi üzerinden yapar.",
+   "page": 1,
+   "attrs": {
+    "ocr": true,
+    "ocr_confidence": 95
+   }
+  },
+  {
+   "type": "paragraph",
+   "level": null,
+   "text": "MADDE 2 - (1) Çift anadal başvuruları Şişli ve Davutpaşa kampüslerindeki bölüm sekreterliklerine yapılır.",
+   "page": 1,
+   "attrs": {
+    "ocr": true,
+    "ocr_confidence": 95
+   }
+  }
+ ],
+ "meta": {
+  "pages": 1,
+  "ocr_pages": 1,
+  "ocr_low_confidence_pages": 0,
+  "tables": 0,
+  "articles": 2,
+  "warnings": [
+   "poorly_structured"
+  ]
+ }
+}

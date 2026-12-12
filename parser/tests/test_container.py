@@ -127,10 +127,8 @@ def test_worker_parses_through_the_sandbox():
     assert json.loads(result.stdout.strip().splitlines()[-1]) == {"texts": ["Birinci", "İkinci"], "empty": "empty_document"}
 
 
-def test_worker_parses_a_real_pdf_through_the_sandbox():
-    """A real YTU regulation: PDFium and pdfplumber run under the sandbox's limits, and the worker
-    accepts the result; the same document as a local parse."""
-    data = (Path(__file__).parent / "fixtures" / "ytu" / "gecis-cift-anadal-yan-dal-yonergesi-2026.pdf").read_bytes()
+def parse_in_worker(kind: str, data: bytes) -> dict:
+    """Parse through the real sandbox with the worker's real client; a summary of the result."""
     code = textwrap.dedent(
         """
         import asyncio, base64, json, sys
@@ -140,17 +138,36 @@ def test_worker_parses_a_real_pdf_through_the_sandbox():
         async def main():
             settings = SimpleNamespace(parser_host="parser", parser_port=8700, parser_timeout_seconds=120,
                                        parser_max_input_bytes=26214400, parser_max_output_bytes=67108864)
-            parsed = await parser_client(settings).parse("pdf", base64.b64decode(sys.stdin.readline()))
-            print(json.dumps({"blocks": len(parsed.blocks), "pages": parsed.meta["pages"], "tables": parsed.meta["tables"]}))
+            parsed = await parser_client(settings).parse(sys.argv[1], base64.b64decode(sys.stdin.readline()))
+            print(json.dumps({"blocks": [[b["text"], b["attrs"]] for b in parsed.blocks], "meta": parsed.meta}))
 
         asyncio.run(main())
         """
     )
-    result = compose("run", "--rm", "--no-deps", "-T", "worker", "python", "-c", code, stdin=base64.b64encode(data).decode() + "\n")
+    result = compose(
+        "run", "--rm", "--no-deps", "-T", "worker", "python", "-c", code, kind, stdin=base64.b64encode(data).decode() + "\n"
+    )
     assert result.returncode == 0, result.stderr[-2000:]
+    return json.loads(result.stdout.strip().splitlines()[-1])
+
+
+def test_worker_parses_a_real_pdf_through_the_sandbox():
+    """A real YTU regulation: PDFium and pdfplumber run under the sandbox's limits, and the worker
+    accepts the result; the same document as a local parse."""
+    data = (Path(__file__).parent / "fixtures" / "ytu" / "gecis-cift-anadal-yan-dal-yonergesi-2026.pdf").read_bytes()
+    remote = parse_in_worker("pdf", data)
     local = parse_pdf(data)
-    expected = {"blocks": len(local["blocks"]), "pages": 31, "tables": local["meta"]["tables"]}
-    assert json.loads(result.stdout.strip().splitlines()[-1]) == expected
+    assert remote["blocks"] == [[item["text"], item["attrs"]] for item in local["blocks"]]
+    assert remote["meta"] == local["meta"]
+
+
+def test_scanned_pdf_is_ocred_inside_the_sandbox():
+    """Tesseract ships in the sandbox image and works on its read-only root and small /tmp."""
+    data = (Path(__file__).parent / "fixtures" / "synthetic" / "taranmis-yonerge-ornegi.pdf").read_bytes()
+    remote = parse_in_worker("pdf", data)
+    assert remote["meta"]["ocr_pages"] == 1
+    assert all(attrs["ocr"] is True and attrs["ocr_confidence"] >= 80 for _, attrs in remote["blocks"])
+    assert any("Davutpa" in text for text, _ in remote["blocks"])
 
 
 def test_a_job_that_escapes_its_process_group_is_reaped():

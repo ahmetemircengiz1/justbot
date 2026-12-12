@@ -14,7 +14,7 @@ from app.child import run
 from app.errors import ParseError
 from app.parsers import PARSERS
 from app.parsers.pdf import MAX_PAGES, WARNING_NO_TEXT, parse_pdf
-from tests.pdf_fixtures import Grid, Text, lines, make_pdf
+from tests.pdf_fixtures import INK, Grid, Text, lines, make_pdf
 
 FIXTURES = Path(__file__).parent / "fixtures" / "ytu"
 LONG = "Bu satır paragrafın ortasında yer alan ve tipik satır uzunluğunu belirleyen uzun bir satırdır"
@@ -52,7 +52,9 @@ def test_turkish_text_is_read_with_page_numbers() -> None:
         (1, FIRST),
         (2, SECOND),
     ]
-    assert document["meta"] == {"pages": 2, "tables": 0, "warnings": []}
+    assert document["meta"] == {
+        "pages": 2, "ocr_pages": 0, "ocr_low_confidence_pages": 0, "tables": 0, "articles": 0, "warnings": []
+    }
     check_document(document)
 
 
@@ -203,9 +205,26 @@ def test_page_limit_itself_is_allowed() -> None:
     assert document["meta"]["pages"] == MAX_PAGES
 
 
-def test_pages_without_text_are_reported_and_an_all_blank_pdf_is_empty() -> None:
-    document = parse_pdf(make_pdf([lines([LONG]), []]))
-    assert document["meta"]["warnings"] == [WARNING_NO_TEXT]
+def test_pages_ocr_cannot_read_are_reported_and_an_unreadable_pdf_fails_as_ocr() -> None:
+    document = parse_pdf(make_pdf([lines([LONG]), INK, lines([LONG + " iki"])]))
+    assert document["meta"]["warnings"] == [WARNING_NO_TEXT]  # one page in three: not "poorly structured"
+    assert document["meta"]["ocr_pages"] == 0  # OCR ran on the drawn page but read nothing
+    document = parse_pdf(make_pdf([lines([LONG]), INK, INK]))
+    assert document["meta"]["warnings"] == [WARNING_NO_TEXT, "poorly_structured"]
+    with pytest.raises(ParseError) as caught:
+        parse_pdf(make_pdf([INK, INK]))
+    assert caught.value.code == "ocr_failed"
+
+
+def test_blank_pages_are_neither_ocred_nor_reported(monkeypatch) -> None:
+    from app import ocr
+
+    def engine(path: str, dpi: int, timeout: float | None = None) -> ocr.OcrPage:
+        raise AssertionError("a blank page went to OCR")
+
+    monkeypatch.setattr(ocr, "ocr_image", engine)
+    document = parse_pdf(make_pdf([lines([LONG]), [], lines([LONG + " iki"])]))
+    assert document["meta"]["warnings"] == []
     with pytest.raises(ParseError) as caught:
         parse_pdf(make_pdf([[], []]))
     assert caught.value.code == "empty_document"

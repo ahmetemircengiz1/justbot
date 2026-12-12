@@ -3842,7 +3842,10 @@
  ],
  "meta": {
   "pages": 31,
+  "ocr_pages": 0,
+  "ocr_low_confidence_pages": 0,
   "tables": 8,
+  "articles": 61,
   "warnings": []
  }
 }

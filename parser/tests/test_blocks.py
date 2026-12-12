@@ -19,7 +19,9 @@ def test_valid_document_passes():
             pages=3,
             ocr_pages=0,
             tables=1,
-            warnings=["low_text"],
+            ocr_low_confidence_pages=0,
+            articles=1,
+            warnings=["ocr_low_confidence", "poorly_structured"],
         )
     )
 
@@ -70,6 +72,10 @@ def test_invalid_blocks_are_refused(item):
         _doc(warnings="low_text"),
         _doc(warnings=["not ok!"]),
         _doc(warnings=["w"] * 33),
+        _doc(warnings=["low_text"]),  # not a known quality warning
+        _doc(warnings=["poorly_structured", "poorly_structured"]),
+        _doc(articles=-1),
+        _doc(ocr_low_confidence_pages=1.5),
         {"blocks": [], "meta": []},
     ],
 )

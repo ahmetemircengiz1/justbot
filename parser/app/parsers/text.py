@@ -1,7 +1,7 @@
 """Plain UTF-8 text: paragraphs separated by blank lines.
 
 The structure-aware TXT/Markdown parser (headings, lists) replaces this for
-`txt`, `md` and `note` in #41; normalization (NFC, invisible characters) is #38.
+`txt`, `md` and `note` in #41; the worker normalizes the text (NFC, invisible characters, #38).
 """
 
 from __future__ import annotations
@@ -9,6 +9,7 @@ from __future__ import annotations
 import re
 from typing import Any
 
+from app import quality
 from app.blocks import MAX_BLOCKS, MAX_TEXT_CHARS, block
 from app.errors import ParseError
 
@@ -29,7 +30,8 @@ def parse_plain_text(data: bytes | bytearray) -> dict[str, Any]:
         raise ParseError("empty_document")
     if len(pieces) > MAX_BLOCKS:
         pieces = _pack(pieces)
-    return {"blocks": [block("paragraph", piece) for piece in pieces], "meta": {"pages": None}}
+    blocks = [block("paragraph", piece) for piece in pieces]
+    return {"blocks": blocks, "meta": quality.summarize(blocks, set(), pages=None)}
 
 
 def _pack(pieces: list[str]) -> list[str]:

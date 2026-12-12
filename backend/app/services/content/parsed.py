@@ -21,7 +21,12 @@ from typing import Any
 SURROGATE = re.compile("[\ud800-\udfff]")
 BLOCK_TYPES = ("heading", "paragraph", "list", "table", "article")
 BLOCK_KEYS = frozenset({"type", "level", "text", "page", "attrs"})
-META_KEYS = frozenset({"pages", "ocr_pages", "tables", "warnings"})
+META_KEYS = frozenset({"pages", "ocr_pages", "ocr_low_confidence_pages", "tables", "articles", "warnings"})
+META_COUNTS = ("pages", "ocr_pages", "ocr_low_confidence_pages", "tables", "articles")
+# Quality warnings (ING-025); each has a TR/EN text in app.i18n.messages.QUALITY_WARNINGS.
+WARNINGS = (
+    "pages_without_text", "table_detection_failed", "ocr_low_confidence", "ocr_incomplete", "poorly_structured"
+)
 MAX_BLOCKS = 100_000
 MAX_TEXT_CHARS = 200_000
 MAX_TOTAL_CHARS = 50_000_000
@@ -81,12 +86,14 @@ def check_block(item: Any) -> int:
 def check_meta(meta: Any) -> None:
     if not isinstance(meta, dict) or not set(meta) <= META_KEYS:
         raise ValueError("meta keys")
-    for key in ("pages", "ocr_pages", "tables"):
-        if key in meta and meta[key] is not None and not _small_int(meta[key], 0, MAX_PAGE * 100):
+    for key in META_COUNTS:
+        if key in meta and meta[key] is not None and not _small_int(meta[key], 0, MAX_BLOCKS):
             raise ValueError("meta count")
     warnings = meta.get("warnings", [])
-    if not isinstance(warnings, list) or len(warnings) > MAX_WARNINGS or not all(_name_ok(w) for w in warnings):
+    if not isinstance(warnings, list) or len(warnings) > MAX_WARNINGS:
         raise ValueError("meta warnings")
+    if not all(isinstance(warning, str) and warning in WARNINGS for warning in warnings) or len(set(warnings)) != len(warnings):
+        raise ValueError("meta warning")
 
 
 def check_document(document: Any) -> ParsedDocument:

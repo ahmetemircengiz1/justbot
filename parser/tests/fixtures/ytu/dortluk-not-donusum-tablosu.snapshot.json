@@ -87,7 +87,10 @@
  ],
  "meta": {
   "pages": 2,
+  "ocr_pages": 0,
+  "ocr_low_confidence_pages": 0,
   "tables": 7,
+  "articles": 0,
   "warnings": []
  }
 }

@@ -181,7 +181,9 @@ services:
   # peer is the worker. One job at a time, each in a fresh child process under rlimits.
   parser:
     <<: *hardening
-    build: ./parser
+    build:
+      context: ./parser
+      target: runtime
     image: justbot-parser:dev
     environment:
       PARSER_PORT: ${PARSER_PORT:-8700}
