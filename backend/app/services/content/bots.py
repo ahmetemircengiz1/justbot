@@ -354,9 +354,15 @@ class BotService:
 
     @staticmethod
     async def _lock(s: AsyncSession, ctx: TenantPrincipal, allowed: frozenset[str]) -> None:
-        """Serialize bot writes of the institution; re-check it is active and the caller's role."""
+        """Serialize bot writes of the institution; re-check it is active and the caller's role.
+
+        FOR NO KEY UPDATE: it excludes other writers and a status change (FOR UPDATE), but not the
+        key-share locks that foreign key checks take, so an ingest inserting chunks of the same
+        institution never waits on (or deadlocks with) an editor holding this lock."""
         status = (
-            await s.execute(select(Institution.status).where(Institution.id == ctx.institution_id).with_for_update())
+            await s.execute(
+                select(Institution.status).where(Institution.id == ctx.institution_id).with_for_update(key_share=True)
+            )
         ).scalar_one_or_none()
         if status is None:
             raise _not_found()

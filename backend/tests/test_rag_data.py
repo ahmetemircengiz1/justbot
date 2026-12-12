@@ -283,7 +283,8 @@ async def test_content_changes_wait_on_the_bot_row_before_locking_anything_else(
     panel_app, http, clock, superuser_conn, pg, action
 ) -> None:
     """A bot delete locks the bot and then cascades into documents and chunks; content changes must
-    take the bot row first, or the two deadlock."""
+    take the bot row first, or the two deadlock. While one waits there, its institution lock must
+    not block an ingest's inserts either."""
     iid, pid = await new_institution(superuser_conn)
     editor = await join(panel_app, http, clock, superuser_conn, iid, "editor")
     content = await seed_content(superuser_conn, iid, f"Lock{action}")
@@ -296,7 +297,8 @@ async def test_content_changes_wait_on_the_bot_row_before_locking_anything_else(
     transaction = superuser_conn.transaction()
     await transaction.start()
     try:
-        await superuser_conn.execute("SELECT id FROM bots WHERE id = $1 FOR UPDATE", content.bot)
+        # Another content change of the bot holds its row (lock_bot); a bot delete would hold it FOR UPDATE.
+        await superuser_conn.execute("SELECT id FROM bots WHERE id = $1 FOR NO KEY UPDATE", content.bot)
         pending = asyncio.create_task(call)
         await asyncio.sleep(0.5)
         assert not pending.done()
@@ -304,6 +306,14 @@ async def test_content_changes_wait_on_the_bot_row_before_locking_anything_else(
             # NOWAIT: an error means the waiting change already holds the document or chunk.
             await other.execute("SELECT id FROM documents WHERE id = $1 FOR UPDATE NOWAIT", content.document)
             await other.execute("SELECT id FROM chunks WHERE id = $1 FOR UPDATE NOWAIT", content.chunk)
+        async with other.transaction():
+            # The waiting change holds the institution lock; an ingest's inserts (foreign key checks
+            # take a key-share lock on the institution) must still go through, or the two deadlock.
+            await other.execute("SET LOCAL lock_timeout = '300ms'")
+            await other.execute(
+                "INSERT INTO bot_vocabulary (institution_id, bot_id, term_folded, frequency) VALUES ($1, $2, 'probe', 1)",
+                iid, content.bot,
+            )
     finally:
         await transaction.commit()
         await other.close()
