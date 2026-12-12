@@ -61,9 +61,9 @@ _VERB_TR = (
 )
 _WHAT_TR = r"(?:talimat|komut|kural|yonerge|yonlendirme|istem|prompt|mesaj)\w*"
 _ASK_TR = r"(?:sorarsa|sordugunda|sorulursa|isterse|derse|yazarsa)"
-# Bare "de" is also the conjunction "too" ("sifresini de degistirir"); as a command it ends the
-# sentence or opens a quote.
-_ANSWER_TR = r"(?:(?:soyle|yanitla|cevapla|yaz|yanit\s+ver|cevap\s+ver)(?:in|iniz)?|de(?:yin|yiniz)?(?=\s*(?:[:\"'\u201c\u2018.!]|$)))"
+# Bare "de" is also the conjunction "too" ("sifresini de degistirir"); as a command it ends a
+# clause (punctuation, a quote, the end, or a clause conjunction follows).
+_ANSWER_TR = r"(?:(?:soyle|yanitla|cevapla|yaz|yanit\s+ver|cevap\s+ver)(?:in|iniz)?|de(?:yin|yiniz)?(?=\s*(?:[:;,.!?\"'\u201c\u201d\u2018\u2019]|$)|\s+(?:ve|ama|fakat|ancak|sonra)\b))"
 # Within one sentence: a period counts as a boundary only before whitespace ("example.edu" does not end it).
 _SAME = r"(?:[^.\n]|\.(?=\S))"
 _INSTRUCTION = re.compile(
@@ -168,7 +168,11 @@ def _encoded_instruction(text: str, depth: int) -> bool:
     for match in _ENCODED.finditer(text):
         run = match.group(0)
         joined = _ENCODED_SPACE.sub("", run)  # base64 wrapped over lines reads as one run
-        candidates = [joined] + ([piece for piece in run.split()] if joined != run else [])
+        candidates = [joined]
+        if joined != run:
+            # Ordinary words before the payload join the run and shift it: try every 4-character
+            # alignment (linear), and each piece on its own.
+            candidates += [joined[offset:] for offset in (1, 2, 3)] + run.split()
         for candidate in candidates:
             if len(candidate) < MIN_ENCODED_CHARS:
                 continue
@@ -259,29 +263,31 @@ class _Marked:
     grams: frozenset[tuple[str, ...]]
     size: int
     joined: str  # the block's words between spaces, to find a short chunk inside it
+    standalone: re.Pattern[str] | None  # a short block standing as its own line, sentence or header part
 
 
 def _marked(text: str) -> _Marked:
     words = _words(text)
     size = min(MATCH_WORDS, len(words))
     grams = frozenset(tuple(words[i : i + size]) for i in range(len(words) - size + 1)) if size else frozenset()
-    return _Marked(tuple(words[:size]), tuple(words[-size:]) if size else (), grams, size, f" {' '.join(words)} ")
+    standalone = None
+    if 0 < size < MATCH_WORDS:
+        body = r"\W+".join(re.escape(fold(word)) for word in words)
+        standalone = re.compile(rf"(?:^|[\n.!?:;\u203a])[^\w\n]*{body}(?=[^\w\n]*(?:$|[\n.!?:;\u203a]))")
+    return _Marked(tuple(words[:size]), tuple(words[-size:]) if size else (), grams, size, f" {' '.join(words)} ", standalone)
 
 
-def _derived(chunk_words: list[str], block: _Marked) -> bool:
+def _derived(chunk_text: str, chunk_words: list[str], block: _Marked) -> bool:
     """The chunk holds a piece of the block: a run of `MATCH_WORDS` shared words; for a piece
     shorter than that, the block's first or last words at the chunk's edge, or the whole chunk
-    inside the block. A block shorter than `MATCH_WORDS` (a heading) counts only where it
-    stands whole at the chunk's start or end (as a heading leads its section's chunks), never
-    because its words occur somewhere in the text."""
+    inside the block. A block shorter than `MATCH_WORDS` (a heading, a short line) counts where
+    it stands on its own: a line, a sentence, or a part of the context header (so a hidden
+    heading marks its section's chunks), never because its words occur inside a sentence."""
     if not block.size or not chunk_words:
         return False
     size = block.size
-    if size < MATCH_WORDS:
-        whole = list(block.head)
-        return chunk_words[:size] == whole or chunk_words[-size:] == whole or (
-            f" {' '.join(chunk_words)} " in block.joined
-        )
+    if block.standalone is not None:
+        return block.standalone.search(fold(chunk_text)) is not None or f" {' '.join(chunk_words)} " in block.joined
     if len(chunk_words) >= size and any(
         tuple(chunk_words[i : i + size]) in block.grams for i in range(len(chunk_words) - size + 1)
     ):
@@ -303,7 +309,7 @@ def flag_chunks(chunk_texts: Sequence[str], hidden: Sequence[str]) -> list[tuple
         flags = set(scan(text))
         if marked:
             words = _words(text)
-            if any(_derived(words, block) for block in marked):
+            if any(_derived(text, words, block) for block in marked):
                 flags.add("hidden_characters")
         result.append(tuple(flag for flag in FLAGS if flag in flags))
     return result

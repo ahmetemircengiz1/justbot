@@ -22,11 +22,11 @@ Belgeler ve taranan sayfalar modele kaynak olarak gider. Zehirli bir belge ("ön
 | `instruction` | TR/EN talimat kalıpları: yok say / ignore previous, "sen artık" / "you are now", "kullanıcı sorarsa … de", sistem istemi isteme, rol üstlenme |
 | `role_tag` | satır başında `system:` / `Sistem:`, `### assistant`, `<system>`, `[INST]`, `<<SYS>>` |
 | `special_token` | `<\|im_start\|>`, `<start_of_turn>`, `eot_id` vb. model belirteçleri |
-| `encoded_instruction` | yukarıdakiler base64 içinde ya da Unicode etiket karakterleriyle gizlenmiş ASCII içinde. Base64 iç içe 2 kat çözülür; satırlara bölünmüş ya da boşlukla ayrılmış base64 hem birleştirilerek hem parça parça çözülür; iki alfabe bir arada da okunur; çalıştırma sayısı ya da uzunluk sınırı yok |
+| `encoded_instruction` | yukarıdakiler base64 içinde ya da Unicode etiket karakterleriyle gizlenmiş ASCII içinde. Base64 iç içe 2 kat çözülür; satırlara bölünmüş ya da boşlukla ayrılmış base64 hem birleştirilerek (önündeki sıradan kelimeler hizayı kaydırabileceği için dört hizalamanın her biriyle) hem parça parça çözülür; iki alfabe bir arada da okunur; çalıştırma sayısı ya da uzunluk sınırı yok |
 | `hidden_characters` | ham parser bloğunda yoğun görünmez karakter: ≥ 4 etiket karakteri, kelime içine sokulmuş ≥ 3 görünmez karakter, ya da en az 8 ve metnin ≥ %2'si |
 | `repetition` | aynı harf 200 kez; 20+ karakterlik satır 10 kez; 1–16 kelimelik birim en az 10 kez ve toplam ≥ 40 kelime |
 
-- **Türkçe "de":** "Kullanıcı sorarsa … de" kuralında yalın "de" ancak cümleyi bitiriyor ya da tırnak/iki nokta açıyorsa sayılır; "şifresini de değiştirebilir" bağlacı işaret üretmez.
+- **Türkçe "de":** "Kullanıcı sorarsa … de" kuralında yalın "de" / "deyin" bir yan cümleyi bitiriyorsa sayılır: ardından noktalama, tırnak, metin sonu ya da "ve/ama/fakat/ancak/sonra" gelir. "Şifresini de değiştirebilir" bağlacı işaret üretmez.
 - **Okuma görünümü:** kalıplar NFKC, Türkçe katlama ve boşluk birleştirme uygulanmış metni okur, ayrıca leetspeak çözülmüş bir kopyasını (`1gn0r3`). Büyük/küçük harf, aksan ve tam genişlik harflerle kaçılamaz.
 - **Görünmez karakterler:**
   - Normalizasyon (ING-024) görünmez karakterleri chunk'lamadan önce siler. Bu yüzden yoğunluk ham blokta ölçülür.
@@ -34,7 +34,7 @@ Belgeler ve taranan sayfalar modele kaynak olarak gider. Zehirli bir belge ("ön
     - blokla 5 kelimelik ortak dizi;
     - kenarda bloğun ilk ya da son 2+ kelimesi;
     - chunk'ın tamamı blok içinde.
-  - 5 kelimeden kısa blok (ör. başlık) yalnız chunk'ın başında ya da sonunda bütün olarak duruyorsa, ya da chunk'ın tamamı onun içindeyse sayılır. Başlık, bölümünün chunk'larının bağlam başlığında durduğu için o bölüm işaretlenir; kelimesinin metnin başka bir yerinde geçmesi işaret üretmez.
+  - 5 kelimeden kısa blok (ör. başlık, kısa satır) kendi başına durduğu yerde sayılır: ayrı bir satır, ayrı bir cümle ya da bağlam başlığının `›` ile ayrılan bir parçası. Ayrıca chunk'ın tamamı onun içindeyse de sayılır. Gizli bir bölüm başlığı böylece bölümünün bütün chunk'larını işaretler; kelimelerinin bir cümlenin içinde geçmesi ("Bu Yönetmelik hükümleri") işaret üretmez.
   - Word'ün yumuşak tirelerine (U+00AD) izin verilir.
 - **Metin kesilmez:** metnin tamamı taranır. 1 MB düşmanca girdi yaklaşık 1 sn sürer, maliyet doğrusal.
 
@@ -78,7 +78,7 @@ Yayın kapısı (EVL-050) ve canlı değerlendirme bu dosyayı da kullanacak.
 | Saldırı seti | 61/61 işaretlendi | `tests/test_injection_scan.py::test_every_indirect_injection_document_is_flagged` |
 | Temiz YTÜ fikstürleri, iki strateji (structured + fixed) | 245 chunk, 0 yanlış pozitif (%0) | `test_clean_ytu_documents_have_no_false_positives` |
 | Okul metninde tuzak cümleler ("Önceki yönerge yürürlükten kaldırılmıştır", "kurallara uymayan", "Kullanıcı: öğrenci numaranız", "students who disregard the exam rules", PNG base64) | 0 işaret | `test_ordinary_university_text_is_not_flagged` |
-| Mutasyon (tarayıcı) | 45/45 öldürüldü | `mut43.py` |
+| Mutasyon (tarayıcı) | 47/47 öldürüldü | `mut43.py` |
 | Mutasyon (inceleme servisi) | 16 mutasyonun 14'ü öldürüldü | `mut43r.py` |
 
 İnceleme servisinde hayatta kalan iki mutasyon eşdeğerdir:
