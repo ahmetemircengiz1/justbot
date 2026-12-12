@@ -1,0 +1,243 @@
+# covers: RAG-010, RAG-011, RAG-030, RAG-031, RAG-032, RAG-033, RAG-120
+"""Hybrid search on Turkish questions (Spec 03 §4). Acceptance: on 50 questions with suffixes,
+missing Turkish letters and one-letter typos, the expected chunk is in the first 20 with the fake
+embedding: recall@20 >= 95 %."""
+
+from __future__ import annotations
+
+import uuid
+from collections import Counter
+
+import pytest
+
+from app.errors import ProblemError
+from app.providers.base import ProviderError, ProviderErrorKind
+from app.providers.fakes import FakeEmbedding
+from app.services.content.vocabulary import rebuild_vocabulary
+from app.services.rag.query import MAX_QUESTION_CHARS, prepare_query
+from app.services.rag.retrieval import HybridSearcher, SearchSettings, rrf, websearch_text
+from app.services.text.normalize import fold
+from tests.content_seed import public, sha
+from tests.retrieval_set import CORPUS, QUESTIONS
+
+pytestmark = [pytest.mark.db]
+
+EMBEDDING = FakeEmbedding()
+
+
+async def _institution(conn) -> uuid.UUID:
+    iid = uuid.uuid4()
+    await conn.execute(
+        "INSERT INTO institutions (id, public_id, name, slug, status) VALUES ($1, $2, 'Search university', $3, 'active')",
+        iid, public("inst"), f"search-{iid.hex[:12]}",
+    )
+    return iid
+
+
+async def seed_bot(conn, iid: uuid.UUID, corpus: dict[str, tuple[str, str]], *, title: str = "Lisans Yönetmeliği"):
+    """A bot with one document whose chunks are the corpus passages; returns (bot id, key -> chunk id)."""
+    bot, source, document, version = (uuid.uuid4() for _ in range(4))
+    await conn.execute(
+        "INSERT INTO bots (id, public_id, institution_id, name, slug) VALUES ($1, $2, $3, $4, $5)",
+        bot, public("bot"), iid, "Öğrenci İşleri", f"ogrenci-{bot.hex[:8]}",
+    )
+    await conn.execute(
+        "INSERT INTO sources (id, public_id, institution_id, bot_id, kind, tier, title, status)"
+        " VALUES ($1, $2, $3, $4, 'file', 2, $5, 'active')",
+        source, public("src"), iid, bot, title,
+    )
+    await conn.execute(
+        "INSERT INTO documents (id, public_id, institution_id, source_id, bot_id, title, content_type)"
+        " VALUES ($1, $2, $3, $4, $5, $6, 'pdf')",
+        document, public("doc"), iid, source, bot, title,
+    )
+    await conn.execute(
+        "INSERT INTO document_versions (id, institution_id, document_id, bot_id, version_no, sha256, byte_size, status)"
+        " VALUES ($1, $2, $3, $4, 1, $5, 10, 'ready')",
+        version, iid, document, bot, sha(str(version)),
+    )
+    await conn.execute("UPDATE documents SET current_version_id = $1 WHERE id = $2", version, document)
+    ids = {}
+    for ordinal, (key, (heading, body)) in enumerate(corpus.items()):
+        header = f"{title} > {heading}"
+        searchable = f"{header}\n{body}"
+        vector = "[" + ",".join(f"{v:.6f}" for v in EMBEDDING.vector(searchable)) + "]"
+        chunk = uuid.uuid4()
+        await conn.execute(
+            "INSERT INTO chunks (id, institution_id, bot_id, document_version_id, ordinal, heading_path, context_header,"
+            " text, text_folded, token_count, content_sha, tier, is_active, embedding, embedding_model)"
+            " VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 50, $10, 2, true, $11::vector, 'fake-embedding-1@768')",
+            chunk, iid, bot, version, ordinal, [title, heading], header, body, fold(body), sha(searchable + str(bot)),
+            vector,
+        )
+        ids[key] = chunk
+    await conn.execute("UPDATE bots SET content_version = content_version + 1 WHERE id = $1", bot)
+    return bot, ids
+
+
+@pytest.fixture
+async def corpus_bot(app_db, superuser_conn):
+    iid = await _institution(superuser_conn)
+    bot, ids = await seed_bot(superuser_conn, iid, CORPUS)
+    assert await rebuild_vocabulary(app_db, iid, bot)
+    return iid, bot, ids
+
+
+# --- acceptance ------------------------------------------------------------------------------------
+
+
+async def test_recall_at_20_on_the_turkish_set_is_at_least_95_percent(app_db, corpus_bot) -> None:
+    iid, bot, ids = corpus_bot
+    searcher = HybridSearcher(app_db, EMBEDDING)
+    found: Counter[str] = Counter()
+    total: Counter[str] = Counter()
+    misses = []
+    for question, key, kind in QUESTIONS:
+        result = await searcher.search(iid, bot, prepare_query(question))
+        assert len(result.candidates) <= 20
+        total[kind] += 1
+        if ids[key] in [c.chunk_id for c in result.candidates]:
+            found[kind] += 1
+        else:
+            misses.append((question, key))
+    recall = sum(found.values()) / len(QUESTIONS)
+    assert recall >= 0.95, (recall, misses)
+    # Each kind on its own, so one kind cannot hide behind the others.
+    for kind in total:
+        assert found[kind] / total[kind] >= 0.9, (kind, found[kind], total[kind], misses)
+
+
+async def test_the_text_arms_alone_still_find_the_passage(app_db, corpus_bot) -> None:
+    """The embedding provider may be down (Spec 03 §13): the two text arms on their own keep
+    recall@20 >= 90 % (measured 46/50; ANDed words gave 16/50, decision record 2026-12-13-hibrit-arama)."""
+    iid, bot, ids = corpus_bot
+    searcher = HybridSearcher(app_db, None)
+    found = 0
+    for question, key, _ in QUESTIONS:
+        found += ids[key] in [c.chunk_id for c in (await searcher.search(iid, bot, prepare_query(question))).candidates]
+    assert found / len(QUESTIONS) >= 0.9, found
+
+
+async def test_each_text_arm_alone_handles_its_own_kind(app_db, corpus_bot) -> None:
+    """Without the vector arm: the stemmed arm finds suffixed words, the folded arm finds words
+    typed without Turkish letters, and the vocabulary repairs a one-letter typo."""
+    iid, bot, ids = corpus_bot
+    searcher = HybridSearcher(app_db, None)
+    cases = [
+        ("Yurtlarımızdaki yerleştirmeler", "yurt", "text"),
+        ("ogrenci kimlik karti", "kimlik", "folded"),
+        ("bütünlme sınavı", "butunleme", "folded"),
+    ]
+    for question, key, arm in cases:
+        result = await searcher.search(iid, bot, prepare_query(question))
+        assert "embedding_unavailable" in result.flags
+        top = result.candidates[0]
+        assert top.chunk_id == ids[key] and arm in top.ranks, (question, top.ranks)
+    typo = await searcher.search(iid, bot, prepare_query("bütünlme sınavı"))
+    assert "butunleme" in typo.corrections["butunlme"]
+    assert "sinavi" not in typo.corrections  # a word the vocabulary knows is not "corrected"
+
+
+async def test_the_best_chunk_comes_with_what_citations_need(app_db, corpus_bot) -> None:
+    iid, bot, ids = corpus_bot
+    result = await HybridSearcher(app_db, EMBEDDING).search(iid, bot, prepare_query("Staj defteri ne zaman teslim edilir?"))
+    top = result.candidates[0]
+    assert top.chunk_id == ids["staj"]
+    assert top.document_title == "Lisans Yönetmeliği" and top.context_header.endswith("Zorunlu staj")
+    assert top.similarity is not None and 0 < top.similarity <= 1
+    # The passage's own text is the nearest possible vector: similarity 1, above every other.
+    heading, body = CORPUS["staj"]
+    exact = await HybridSearcher(app_db, EMBEDDING).search(iid, bot, prepare_query(f"Lisans Yönetmeliği > {heading}\n{body}"))
+    assert exact.candidates[0].chunk_id == ids["staj"] and exact.candidates[0].similarity == pytest.approx(1, abs=1e-3)
+    assert all(c.similarity < 0.999 for c in exact.candidates[1:] if c.similarity is not None)
+    assert set(top.ranks) == {"vector", "text", "folded"} and top.score > 0
+    assert set(result.timings_ms) == {"query_embedding", "search", "hydrate"}
+
+
+# --- what may never be found ----------------------------------------------------------------------
+
+
+async def test_search_stays_inside_the_bot_and_its_searchable_chunks(app_db, superuser_conn, corpus_bot) -> None:
+    iid, bot, ids = corpus_bot
+    other_bot, other_ids = await seed_bot(superuser_conn, iid, {"yurt": CORPUS["yurt"]}, title="Başka bot")
+    foreign_iid = await _institution(superuser_conn)
+    _, foreign_ids = await seed_bot(superuser_conn, foreign_iid, {"yurt": CORPUS["yurt"]}, title="Yabancı")
+    await superuser_conn.execute("UPDATE chunks SET is_active = false WHERE id = $1", ids["burs"])
+    await superuser_conn.execute(
+        "UPDATE chunks SET expires_at = now() - interval '1 day' WHERE id = $1", ids["erasmus"]
+    )
+    await superuser_conn.execute(
+        "UPDATE chunks SET expires_at = now() - interval '1 day', pinned = true WHERE id = $1", ids["izin"]
+    )
+    searcher = HybridSearcher(app_db, EMBEDDING)
+    seen = set()
+    for question in ("yurt başvuruları", "başarı bursu", "erasmus başvurusu", "kayıt dondurma"):
+        result = await searcher.search(iid, bot, prepare_query(question))
+        seen |= {c.chunk_id for c in result.candidates}
+    assert other_ids["yurt"] not in seen and foreign_ids["yurt"] not in seen
+    assert ids["burs"] not in seen and ids["erasmus"] not in seen  # inactive; expired announcement
+    assert ids["izin"] in seen  # expired but pinned stays (ING-071)
+    # The bot of another institution is not reachable by naming it either.
+    assert (await searcher.search(iid, other_bot, prepare_query("yurt"))).candidates[0].chunk_id == other_ids["yurt"]
+    assert (await searcher.search(foreign_iid, bot, prepare_query("yurt"))).candidates == []
+
+
+async def test_a_failing_embedding_provider_leaves_the_text_arms(app_db, corpus_bot) -> None:
+    iid, bot, ids = corpus_bot
+    broken = FakeEmbedding()
+    broken.injection.fail_with = ProviderError(ProviderErrorKind.UNAVAILABLE, "fake", "down")
+    result = await HybridSearcher(app_db, broken).search(iid, bot, prepare_query("zorunlu staj kaç gün"))
+    assert result.flags == ["embedding_unavailable"]
+    assert result.candidates[0].chunk_id == ids["staj"] and "vector" not in result.candidates[0].ranks
+
+
+async def test_search_settings_bound_each_arm_and_the_fused_list(app_db, corpus_bot) -> None:
+    iid, bot, _ = corpus_bot
+    narrow = HybridSearcher(app_db, EMBEDDING, SearchSettings(arm_limit=5, fused_limit=3))
+    result = await narrow.search(iid, bot, prepare_query("öğrenci"))
+    assert len(result.candidates) == 3
+    assert all(rank <= 5 for c in result.candidates for rank in c.ranks.values())
+
+
+# --- question preparation and fusion ---------------------------------------------------------------
+
+
+def test_questions_are_cleaned_measured_and_their_language_guessed() -> None:
+    prepared = prepare_query("  Kayıt​ yenileme ne zaman?  ")
+    assert prepared.text == "Kayıt yenileme ne zaman?" and prepared.terms == ("kayit", "yenileme", "ne", "zaman")
+    assert prepared.language == "tr"
+    assert prepare_query("When is the course registration?").language == "en"
+    assert prepare_query("kayit ne zaman").language == "tr"  # common words without Turkish letters
+    assert prepare_query("Erasmus", default_language="en").language == "en"  # nothing to go on
+    # Operator words and punctuation never reach text search.
+    assert prepare_query('"yurt" -burs OR staj or not').terms == ("yurt", "burs", "staj")
+    for bad, code in (("   ​ ", "question_empty"), ("a" * (MAX_QUESTION_CHARS + 1), "question_too_long")):
+        with pytest.raises(ProblemError) as raised:
+            prepare_query(bad)
+        assert raised.value.code == code
+    assert len(prepare_query("a" * MAX_QUESTION_CHARS).text) == MAX_QUESTION_CHARS
+
+
+def test_rrf_counts_a_chunk_once_and_breaks_ties_deterministically() -> None:
+    a, b, c = uuid.UUID(int=1), uuid.UUID(int=2), uuid.UUID(int=3)
+    fused = rrf({"vector": [a, b, a], "text": [b], "folded": [c]})
+    assert [item[0] for item in fused] == [b, a, c]
+    assert fused[0][2] == {"vector": 2, "text": 1} and fused[1][2] == {"vector": 1}
+    assert fused[0][1] == pytest.approx(1 / 62 + 1 / 61)
+    assert websearch_text(["yurt", "basvru"], {"basvru": ["basvuru", "basvurusu"]}) == "yurt or basvru or basvuru or basvurusu"
+
+
+async def test_a_chunk_that_stops_being_searchable_during_a_search_is_dropped(app_db, superuser_conn, corpus_bot) -> None:
+    """The arms and the final read are separate statements; a chunk deactivated in between (a
+    review rejection, a delete) must not reach the answer."""
+    iid, bot, ids = corpus_bot
+    searcher = HybridSearcher(app_db, EMBEDDING)
+    real_details = searcher._details
+
+    async def deactivate_then_read(institution_id, bot_id, chunk_ids):
+        await superuser_conn.execute("UPDATE chunks SET is_active = false WHERE id = $1", ids["staj"])
+        return await real_details(institution_id, bot_id, chunk_ids)
+
+    searcher._details = deactivate_then_read
+    result = await searcher.search(iid, bot, prepare_query("zorunlu staj defteri"))
+    assert ids["staj"] not in [c.chunk_id for c in result.candidates] and result.candidates

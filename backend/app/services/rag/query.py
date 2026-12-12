@@ -1,0 +1,66 @@
+"""Question preparation: length, normalization, language and search terms (RAG-010, RAG-011).
+
+The question is cleaned with the same function as documents (ING-024), so a
+hidden character or a decomposed letter cannot split a word on one side only.
+Search terms are the folded words only: punctuation, quotes and operator words
+are dropped, so a question can never act as text search syntax.
+"""
+
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass
+from typing import Literal
+
+from app.errors import ProblemError
+from app.services.text.normalize import fold, normalize_text
+
+Language = Literal["tr", "en"]
+
+MAX_QUESTION_CHARS = 1000
+MAX_TERMS = 32
+_WORD = re.compile(r"[^\W_]+")
+_TURKISH_LETTERS = frozenset("çğıöşüÇĞİÖŞÜ")
+# Folded, so they match with or without Turkish letters.
+_TR_WORDS = frozenset(
+    "ne nasil nedir neden niye mi mu mudur midir ve ile icin bu bir hangi nerede nereye kac zaman"
+    " kim var yok olur olarak gibi daha en ya da de da ben benim".split()
+)
+_EN_WORDS = frozenset(
+    "the what how when where why which who is are was do does can could should i my me to of for"
+    " and or in on a an at by with about".split()
+)
+# Words websearch_to_tsquery reads as operators.
+_OPERATOR_WORDS = frozenset({"or", "and", "not"})
+
+
+@dataclass(frozen=True)
+class PreparedQuery:
+    text: str  # normalized question, as the user wrote it
+    folded: str
+    terms: tuple[str, ...]  # folded words, in order, without duplicates or operator words
+    language: Language
+
+
+def prepare_query(question: str, *, default_language: Language = "tr") -> PreparedQuery:
+    text = normalize_text(question).strip()
+    if not text:
+        raise ProblemError(422, "question_empty")
+    if len(text) > MAX_QUESTION_CHARS:
+        raise ProblemError(422, "question_too_long")
+    folded = fold(text)
+    terms = tuple(dict.fromkeys(w for w in _WORD.findall(folded) if w not in _OPERATOR_WORDS))[:MAX_TERMS]
+    return PreparedQuery(text, folded, terms, detect_language(text, terms, default_language))
+
+
+def detect_language(text: str, terms: tuple[str, ...], default: Language) -> Language:
+    """Turkish letters decide; otherwise common words of each language; a tie keeps the default."""
+    if any(ch in _TURKISH_LETTERS for ch in text):
+        return "tr"
+    tr = sum(1 for t in terms if t in _TR_WORDS)
+    en = sum(1 for t in terms if t in _EN_WORDS)
+    if tr > en:
+        return "tr"
+    if en > tr:
+        return "en"
+    return default

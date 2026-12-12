@@ -271,6 +271,12 @@ class Settings(BaseSettings):
     embedding_requests_per_minute: int = Field(default=60, ge=1, le=100_000)
     embedding_tokens_per_minute: int = Field(default=30_000, ge=1, le=100_000_000)
     embedding_batch_tokens: int = Field(default=20_000, ge=1, le=1_000_000)
+    # RAG-030...RAG-034: starting values, calibrated by evaluation (Spec 06) and changed by decision record.
+    search_arm_limit: int = Field(default=40, ge=5, le=200)
+    search_fused_limit: int = Field(default=20, ge=1, le=100)
+    search_rrf_k: int = Field(default=60, ge=1, le=1000)
+    search_ef_search: int = Field(default=80, ge=10, le=1000)
+    search_typo_similarity: float = Field(default=0.45, ge=0.1, le=0.95)
 
     @model_validator(mode="after")
     def _providers_match_environment(self) -> Settings:

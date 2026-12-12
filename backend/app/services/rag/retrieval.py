@@ -1,0 +1,334 @@
+"""Hybrid search over a bot's searchable chunks (RAG-030...RAG-034).
+
+Three arms run in parallel, each in its own tenant session, and every query
+names the institution and the bot explicitly on top of RLS (RAG-033):
+
+1. vector: the question's `RETRIEVAL_QUERY` embedding against the HNSW index;
+2. Turkish full text: `websearch_to_tsquery('turkish')` over `tsv` (stemmed);
+3. folded full text over `tsv_folded`, where each question word missing from the
+   bot's vocabulary gets its two nearest vocabulary terms by trigram similarity
+   as alternatives (typo tolerance, RAG-031); the original word stays.
+
+The text arms OR the question's words and rank by `ts_rank_cd` (see
+`websearch_text`).
+
+Reciprocal Rank Fusion (k = 60) merges the arms; a chunk counts once. The
+question embedding is fetched before any database session opens, so no
+connection waits on the provider. If the provider is down, search goes on with
+the two text arms and says so (`embedding_unavailable`, Spec 03 §13).
+
+The query text reaches the database only as bound parameters, and the text
+arms are built from the folded words alone (see `query.py`), so a question
+cannot use text search syntax.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import time
+import uuid
+from collections.abc import Sequence
+from dataclasses import dataclass, field
+from datetime import datetime
+
+from sqlalchemy import and_, func, literal_column, or_, select, text
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.db import Database, tenant_session
+from app.models import Chunk, Document, DocumentVersion
+from app.providers.base import ProviderError
+from app.providers.embedding import EmbeddingProvider, EmbeddingTask
+from app.services.rag.query import PreparedQuery
+
+logger = logging.getLogger(__name__)
+
+TYPO_ALTERNATIVES = 2
+MIN_TYPO_TERM = 3
+MAX_TYPO_TERMS = 8
+
+
+@dataclass(frozen=True)
+class SearchSettings:
+    """Starting values of Spec 03 §4; `search_settings(settings)` reads them from the config."""
+
+    arm_limit: int = 40
+    fused_limit: int = 20
+    rrf_k: int = 60
+    ef_search: int = 80
+    typo_similarity: float = 0.45
+
+
+def search_settings(settings) -> SearchSettings:
+    return SearchSettings(
+        arm_limit=settings.search_arm_limit,
+        fused_limit=settings.search_fused_limit,
+        rrf_k=settings.search_rrf_k,
+        ef_search=settings.search_ef_search,
+        typo_similarity=settings.search_typo_similarity,
+    )
+
+
+@dataclass(frozen=True)
+class Candidate:
+    chunk_id: uuid.UUID
+    score: float  # RRF score
+    ranks: dict[str, int]  # arm -> 1-based rank
+    similarity: float | None  # cosine similarity of the vector arm, when it found the chunk
+    text: str
+    context_header: str
+    heading_path: tuple[str, ...]
+    article_no: str | None
+    page_from: int | None
+    page_to: int | None
+    tier: int
+    published_at: datetime | None
+    document_public_id: str
+    document_title: str
+    external_url: str | None
+    is_announcement: bool
+
+
+@dataclass
+class SearchResult:
+    candidates: list[Candidate]
+    flags: list[str] = field(default_factory=list)
+    corrections: dict[str, list[str]] = field(default_factory=dict)
+    timings_ms: dict[str, int] = field(default_factory=dict)
+
+
+def _searchable(institution_id: uuid.UUID, bot_id: uuid.UUID):
+    """Searchable now: active, not an expired unpinned announcement, of this bot (RAG-033)."""
+    return and_(
+        Chunk.institution_id == institution_id,
+        Chunk.bot_id == bot_id,
+        Chunk.is_active.is_(True),
+        or_(Chunk.pinned.is_(True), Chunk.expires_at.is_(None), Chunk.expires_at > func.now()),
+    )
+
+
+def rrf(arms: dict[str, Sequence[uuid.UUID]], *, k: int = 60) -> list[tuple[uuid.UUID, float, dict[str, int]]]:
+    """Reciprocal Rank Fusion; ties go to the better best rank, then the id (deterministic)."""
+    scores: dict[uuid.UUID, float] = {}
+    ranks: dict[uuid.UUID, dict[str, int]] = {}
+    for arm, ids in arms.items():
+        for rank, chunk_id in enumerate(dict.fromkeys(ids), 1):
+            scores[chunk_id] = scores.get(chunk_id, 0.0) + 1.0 / (k + rank)
+            ranks.setdefault(chunk_id, {})[arm] = rank
+    return sorted(
+        ((chunk_id, scores[chunk_id], ranks[chunk_id]) for chunk_id in scores),
+        key=lambda item: (-item[1], min(item[2].values()), str(item[0])),
+    )
+
+
+def websearch_text(terms: Sequence[str], alternatives: dict[str, list[str]] | None = None) -> str:
+    """Words for websearch_to_tsquery, all ORed (with each term's typo alternatives): a chunk
+    matching any word is a candidate and `ts_rank_cd` puts the ones matching more first. AND
+    would drop a passage for one question word it lacks ("ne zaman"); measured in the decision
+    record 2026-12-13-hibrit-arama."""
+    alternatives = alternatives or {}
+    return " or ".join(" or ".join([term, *alternatives.get(term, [])]) for term in terms)
+
+
+class HybridSearcher:
+    def __init__(self, db: Database, embedding: EmbeddingProvider | None, config: SearchSettings | None = None) -> None:
+        self._db = db
+        self._embedding = embedding
+        self._config = config or SearchSettings()
+
+    async def search(
+        self,
+        institution_id: uuid.UUID,
+        bot_id: uuid.UUID,
+        query: PreparedQuery,
+    ) -> SearchResult:
+        config = self._config
+        result = SearchResult(candidates=[])
+        started = time.perf_counter()
+        vector = await self._query_vector(query, result)
+        result.timings_ms["query_embedding"] = _ms(started)
+
+        started = time.perf_counter()
+        arms: dict[str, list[uuid.UUID]] = {}
+        similarities: dict[uuid.UUID, float] = {}
+
+        async def vector_arm() -> None:
+            rows = await self._vector(institution_id, bot_id, vector)
+            arms["vector"] = [row[0] for row in rows]
+            similarities.update({row[0]: 1.0 - float(row[1]) for row in rows})
+
+        async def text_arm() -> None:
+            arms["text"] = await self._text(institution_id, bot_id, query)
+
+        async def folded_arm() -> None:
+            ids, corrections = await self._folded(institution_id, bot_id, query)
+            arms["folded"] = ids
+            result.corrections = corrections
+
+        tasks = [text_arm(), folded_arm()]
+        if vector is not None:
+            tasks.append(vector_arm())
+        await asyncio.gather(*tasks)
+        result.timings_ms["search"] = _ms(started)
+
+        fused = rrf(arms, k=config.rrf_k)[: config.fused_limit]
+        started = time.perf_counter()
+        details = await self._details(institution_id, bot_id, [chunk_id for chunk_id, _, _ in fused])
+        result.timings_ms["hydrate"] = _ms(started)
+        for chunk_id, score, ranks in fused:
+            row = details.get(chunk_id)
+            if row is None:  # removed between the arms and now
+                continue
+            result.candidates.append(
+                Candidate(
+                    chunk_id=chunk_id,
+                    score=score,
+                    ranks=ranks,
+                    similarity=similarities.get(chunk_id),
+                    text=row.text,
+                    context_header=row.context_header,
+                    heading_path=tuple(row.heading_path or ()),
+                    article_no=row.article_no,
+                    page_from=row.page_from,
+                    page_to=row.page_to,
+                    tier=row.tier,
+                    published_at=row.published_at,
+                    document_public_id=row.document_public_id,
+                    document_title=row.title,
+                    external_url=row.external_url,
+                    is_announcement=row.is_announcement,
+                )
+            )
+        return result
+
+    # --- arms -----------------------------------------------------------------------------------
+
+    async def _query_vector(self, query: PreparedQuery, result: SearchResult) -> list[float] | None:
+        if self._embedding is None:
+            result.flags.append("embedding_unavailable")
+            return None
+        try:
+            [vector] = await self._embedding.embed([query.text], EmbeddingTask.QUERY)
+        except ProviderError as error:
+            logger.warning("query_embedding_failed kind=%s", error.kind)
+            result.flags.append("embedding_unavailable")
+            return None
+        return list(vector)
+
+    async def _vector(self, institution_id: uuid.UUID, bot_id: uuid.UUID, vector: list[float]):
+        distance = Chunk.embedding.cosine_distance(vector)
+        nearest = (
+            select(Chunk.id, distance.label("distance"))
+            .where(_searchable(institution_id, bot_id), Chunk.embedding.is_not(None))
+            .order_by(distance)
+            .limit(self._config.arm_limit)
+            .subquery()
+        )
+        async with tenant_session(self._db, institution_id) as s:
+            # A filtered HNSW scan may stop short of the limit; the iterative scan keeps going, and
+            # the outer ORDER BY restores the exact order its relaxed mode may bend.
+            await s.execute(
+                text("SELECT set_config('hnsw.ef_search', :value, true)"), {"value": str(int(self._config.ef_search))}
+            )
+            await s.execute(text("SET LOCAL hnsw.iterative_scan = relaxed_order"))
+            return (await s.execute(select(nearest.c.id, nearest.c.distance).order_by(nearest.c.distance))).all()
+
+    async def _text(self, institution_id: uuid.UUID, bot_id: uuid.UUID, query: PreparedQuery) -> list[uuid.UUID]:
+        if not query.terms:
+            return []
+        tsquery = func.websearch_to_tsquery(literal_column("'turkish'::regconfig"), websearch_text(query.terms))
+        return await self._ranked(institution_id, bot_id, Chunk.tsv, tsquery)
+
+    async def _folded(
+        self, institution_id: uuid.UUID, bot_id: uuid.UUID, query: PreparedQuery
+    ) -> tuple[list[uuid.UUID], dict[str, list[str]]]:
+        if not query.terms:
+            return [], {}
+        async with tenant_session(self._db, institution_id) as s:
+            corrections = await _corrections(s, institution_id, bot_id, query.terms, self._config.typo_similarity)
+        tsquery = func.websearch_to_tsquery(
+            literal_column("'simple'::regconfig"), websearch_text(query.terms, corrections)
+        )
+        return await self._ranked(institution_id, bot_id, Chunk.tsv_folded, tsquery), corrections
+
+    async def _ranked(self, institution_id: uuid.UUID, bot_id: uuid.UUID, column, tsquery) -> list[uuid.UUID]:
+        rank = func.ts_rank_cd(column, tsquery)
+        statement = (
+            select(Chunk.id)
+            .where(_searchable(institution_id, bot_id), column.op("@@")(tsquery))
+            .order_by(rank.desc(), Chunk.id)
+            .limit(self._config.arm_limit)
+        )
+        async with tenant_session(self._db, institution_id) as s:
+            return list((await s.execute(statement)).scalars())
+
+    async def _details(self, institution_id: uuid.UUID, bot_id: uuid.UUID, ids: list[uuid.UUID]):
+        if not ids:
+            return {}
+        statement = (
+            select(
+                Chunk.id,
+                Chunk.text,
+                Chunk.context_header,
+                Chunk.heading_path,
+                Chunk.article_no,
+                Chunk.page_from,
+                Chunk.page_to,
+                Chunk.tier,
+                Chunk.published_at,
+                Document.public_id.label("document_public_id"),
+                Document.title,
+                Document.external_url,
+                Document.is_announcement,
+            )
+            .join(DocumentVersion, DocumentVersion.id == Chunk.document_version_id)
+            .join(Document, Document.id == DocumentVersion.document_id)
+            .where(_searchable(institution_id, bot_id), Chunk.id.in_(ids))
+        )
+        async with tenant_session(self._db, institution_id) as s:
+            return {row.id: row for row in (await s.execute(statement)).all()}
+
+
+async def _corrections(
+    s: AsyncSession, institution_id: uuid.UUID, bot_id: uuid.UUID, terms: Sequence[str], similarity: float
+) -> dict[str, list[str]]:
+    """For each question word the bot's vocabulary lacks, its nearest terms (RAG-031)."""
+    candidates = [t for t in terms if len(t) >= MIN_TYPO_TERM and not t.isdigit()]
+    if not candidates:
+        return {}
+    known = set(
+        (
+            await s.execute(
+                text(
+                    "SELECT term_folded FROM bot_vocabulary"
+                    " WHERE institution_id = :institution AND bot_id = :bot AND term_folded = ANY(:terms)"
+                ),
+                {"institution": institution_id, "bot": bot_id, "terms": candidates},
+            )
+        ).scalars()
+    )
+    unknown = [t for t in candidates if t not in known][:MAX_TYPO_TERMS]
+    if not unknown:
+        return {}
+    # The % operator uses the trigram index with this threshold.
+    await s.execute(text("SELECT set_config('pg_trgm.similarity_threshold', :value, true)"), {"value": str(float(similarity))})
+    corrections: dict[str, list[str]] = {}
+    for term in unknown:
+        near = (
+            await s.execute(
+                text(
+                    "SELECT term_folded FROM bot_vocabulary"
+                    " WHERE institution_id = :institution AND bot_id = :bot AND term_folded % :term"
+                    " ORDER BY similarity(term_folded, :term) DESC, frequency DESC, term_folded LIMIT :n"
+                ),
+                {"institution": institution_id, "bot": bot_id, "term": term, "n": TYPO_ALTERNATIVES},
+            )
+        ).scalars()
+        found = list(near)
+        if found:
+            corrections[term] = found
+    return corrections
+
+
+def _ms(started: float) -> int:
+    return int((time.perf_counter() - started) * 1000)

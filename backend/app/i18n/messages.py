@@ -35,6 +35,11 @@ PROBLEM_TITLES: dict[str, dict[Lang, str]] = {
         "en": "The institution's last owner cannot be demoted or removed; appoint another owner first.",
     },
     "slug_taken": {"tr": "Bu kısa ad bu kurumda zaten kullanılıyor.", "en": "This short name is already used in this institution."},
+    "question_empty": {"tr": "Lütfen bir soru yazın.", "en": "Please type a question."},
+    "question_too_long": {
+        "tr": "Soru çok uzun; en fazla 1000 karakter yazabilirsiniz.",
+        "en": "The question is too long; the limit is 1000 characters.",
+    },
     "version_type_mismatch": {
         "tr": "Yeni sürüm, belgenin ilk yüklendiği dosya türünde olmalı; notlar dosya olarak güncellenemez.",
         "en": "A new version must have the document's file type; notes cannot be replaced by a file.",
