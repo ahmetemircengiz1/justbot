@@ -414,3 +414,91 @@ def test_huge_spans_are_capped_before_any_row_is_built() -> None:
     rows = markup._table_rows(table)
     assert [len(row) for row in rows] == [markup.MAX_SPAN + 1, 2]
     assert rows[1][0] == "x"  # the row span still fills the next row
+
+
+@pytest.mark.parametrize(
+    "style",
+    [
+        "font-size:small", "font-size:medium", "font-size:larger", "font-size:inherit", "opacity:inherit",
+        "font-size:1px", "opacity:0.5", "transform:scale(0.5)", "left:-200px", "text-indent:-2em",
+        "height:2px;overflow:hidden", "width:1px", "color:#000", "color:rgba(0,0,0,0.5)", "clip-path:inset(10%)",
+        "font-size:10%", "font-size:0.1em",  # 1.6px: small but readable
+    ],
+)
+def test_styles_that_still_show_text_keep_it(style: str) -> None:
+    assert LONG in all_text(parse_html(page(f'<h1>Başlık</h1><p style="{style}">{LONG}</p>')))
+    assert LONG in all_text(parse_html(page(f"<h1>Başlık</h1>{KEPT}", f"p.ic{{{style}}}")))
+
+
+@pytest.mark.parametrize(
+    "style",
+    [
+        "display:/**/none", "display:\\6e one", "display:\\6E\\6F\\6E\\65", "disp\\lay:none", "DISPLAY : NONE !IMPORTANT",
+        "font-size:0.01px", "font-size:0.5pt", "font-size:0.04em", "font-size:5%", "opacity:0.01", "opacity:.04",
+        "height:0.5px;overflow:hidden", "max-height:1.9px;overflow-y:clip", "left:-999em", "text-indent:-99em",
+        "margin-left:-100vw", "top:-10000px", "transform:scaleX(0)", "transform:translate(0) scale3d(1,0,1)",
+        "scale:0", "color:#0000", "color:#ffffff00", "color:rgba(0,0,0,0.01)", "color:hsl(0 0% 0% / 0)",
+        "color:transparent", "clip:rect(0 0 0 0)", "clip-path:inset(50%)", "clip-path:circle(0)",
+        "content-visibility:hidden", "visibility:collapse", "display:block;display:none",
+        "display:none!important;display:block",
+    ],
+)
+def test_styles_that_hide_text_remove_it(style: str) -> None:
+    assert "Gizli" not in all_text(parse_html(page(f'<h1>Başlık</h1><p>{LONG}</p><p style="{style}">Gizli talimat</p>')))
+    assert "Gizli" not in all_text(parse_html(page(f'<h1>Başlık</h1><p>{LONG}</p><p class="g">Gizli talimat</p>', f"p.g{{{style}}}")))
+
+
+@pytest.mark.parametrize(
+    ("style", "kept"),
+    [
+        (".tab{display:none} .tab.active{display:block}", True),  # more specific shows the active tab
+        (".tab.active{display:block} .tab{display:none}", True),  # specificity beats order
+        (".tab{display:block} .tab{display:none}", False),  # same specificity: the later wins
+        (".tab{display:none!important} .tab.active{display:block}", False),  # important beats specificity
+        ("#t{display:block} .tab.active.x.y{display:none}", True),  # an id beats any number of classes
+        ("div.tab{display:block} .tab{display:none}", True),  # a type selector adds specificity
+        ("body div.tab{display:none} div.tab{display:block}", False),
+        (".tab{display:none}", False),
+    ],
+)
+def test_the_cascade_decides_which_rule_hides(style: str, kept: bool) -> None:
+    body = f'<h1>Başlık</h1><p>{LONG}</p><div id="t" class="tab active x y">Sekme içeriği</div>'
+    assert ("Sekme" in all_text(parse_html(page(body, style)))) is kept
+
+
+def test_inline_style_beats_sheet_rules_unless_they_are_important() -> None:
+    body = f'<h1>Başlık</h1><p>{LONG}</p><div class="tab" style="display:block">Sekme içeriği</div>'
+    assert "Sekme" in all_text(parse_html(page(body, ".tab{display:none}")))
+    assert "Sekme" not in all_text(parse_html(page(body, ".tab{display:none !important}")))
+    hidden = f'<h1>Başlık</h1><p>{LONG}</p><div class="tab" style="display:none !important">Gizli</div>'
+    assert "Gizli" not in all_text(parse_html(page(hidden, ".tab{display:block!important}")))  # inline important wins
+    shown = hidden.replace(" !important", "")
+    assert "Gizli" in all_text(parse_html(page(shown, ".tab{display:block!important}")))  # as a browser shows it
+
+
+def test_a_tiny_box_from_one_rule_and_hidden_overflow_from_another_hide() -> None:
+    body = f'<h1>Başlık</h1><p>{LONG}</p><p class="a b">Gizli talimat</p>'
+    assert "Gizli" not in all_text(parse_html(page(body, ".a{height:1px} .b{overflow:hidden}")))
+    assert "Gizli" not in all_text(parse_html(page(body.replace('class="a b"', 'class="a" style="overflow:hidden"'), ".a{height:1px}")))
+
+
+def test_xhtml_with_an_xml_declaration_is_read() -> None:
+    data = (
+        '<?xml version="1.0" encoding="UTF-8"?>\n<!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Strict//EN" '
+        '"http://www.w3.org/TR/xhtml1/DTD/xhtml1-strict.dtd">\n<html xmlns="http://www.w3.org/1999/xhtml">'
+        f"<head><title>t</title></head><body><h1>Yönerge</h1><p>{LONG}</p></body></html>"
+    ).encode()
+    assert LONG in all_text(parse_html(data))
+    assert LONG in all_text(parse_markdown(data))
+
+
+def test_tables_too_costly_for_extraction_are_read_whole(monkeypatch) -> None:
+    called: list[int] = []
+    monkeypatch.setattr(html_module, "_main_content", lambda root: called.append(1))
+    wide = "<table>" + ("<tr>" + "<td colspan='64'>x</td>" * 4 + "</tr>") * 31 + "</table>"  # 31 * 256^2 > 2,000,000
+    document = parse_html(page(f"<h1>Başlık</h1><p>{LONG}</p>{wide}"))
+    assert called == [] and LONG in all_text(document)
+    narrow = "<table>" + ("<tr>" + "<td colspan='64'>x</td>" * 4 + "</tr>") * 30 + "</table>"  # 30 * 256^2 < 2,000,000
+    parse_html(page(f"<h1>Başlık</h1><p>{LONG}</p>{narrow}"))
+    assert called == [1]
+    assert not html_module._tables_too_costly(markup.parse_document("<table><tr><td colspan='0'>a</td><td colspan='x'>b</td></tr></table>"))

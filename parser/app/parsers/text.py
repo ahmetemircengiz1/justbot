@@ -11,6 +11,9 @@ Plain text keeps its words. HTML elements in it, if any, are read the same way
 blank lines, with headings (a short all-caps line on its own), bulleted lists
 and article starts (`MADDE n`) recognised. Plain text cannot mark headings
 reliably, so it is not judged for structure in the quality report.
+
+A text or Markdown file with more paragraphs than a document may have blocks (a
+word list) has neighbouring paragraphs packed into blocks instead of failing.
 """
 
 from __future__ import annotations
@@ -37,9 +40,15 @@ def parse_markdown(data: bytes | bytearray) -> dict[str, Any]:
     if not html.strip():
         raise ParseError("empty_document")
     root = markup.clean(markup.parse_document(html))
-    builder = Builder()
+    builder = Builder(limit_blocks=False)
     markup.blocks_from_tree(root, builder)
-    return builder.finish()
+    if len(builder.blocks) <= MAX_BLOCKS:
+        return builder.finish()
+    # More blocks than a document may have (a word list): packed like plain text, structure lost.
+    packed = Builder()
+    for piece in _pack([item["text"] for item in builder.blocks]):
+        packed.add("paragraph", piece)
+    return packed.finish(judge_structure=False)
 
 
 def parse_plain_text(data: bytes | bytearray) -> dict[str, Any]:

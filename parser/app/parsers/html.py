@@ -8,6 +8,10 @@ HTML tags and read with the same walker as Markdown. When trafilatura finds no
 main content, or keeps less than a fifth of the visible text (an index page
 made of link lists, which it takes for navigation), the whole cleaned page is
 read: for an uploaded document, losing content is worse than keeping a menu.
+
+trafilatura's table handling costs about the square of a row's width (with
+column spans padded) for every row: a page whose tables would cost more than a
+budget skips it and is read whole, in linear time.
 """
 
 from __future__ import annotations
@@ -27,6 +31,10 @@ with warnings.catch_warnings():
     import trafilatura
 
 MIN_KEPT_SHARE = 0.2
+# Sum over table rows of (cells, column spans counted) squared. 50 rows of 256 cells cost
+# trafilatura 2.3 s; ordinary regulation tables are far below (1,000 rows x 10 columns: 100,000).
+MAX_EXTRACTION_TABLE_COST = 2_000_000
+TRAFILATURA_MAX_SPAN = 100  # trafilatura's own cap on colspan
 
 # trafilatura XML element -> the HTML tag the walker understands
 _TRAFILATURA_TAGS = {
@@ -39,11 +47,25 @@ _TRAFILATURA_TAGS = {
 def parse_html(data: bytes | bytearray) -> dict[str, Any]:
     root = markup.clean(markup.parse_document(decode(data)))
     builder = Builder()
-    main = _main_content(root)
+    main = None if _tables_too_costly(root) else _main_content(root)
     if main is not None and _visible_chars(main) < MIN_KEPT_SHARE * _visible_chars(root):
         main = None
     markup.blocks_from_tree(main if main is not None else root, builder)
     return builder.finish()
+
+
+def _tables_too_costly(root: Any) -> bool:
+    cost = 0
+    for row in root.iter("tr"):
+        width = 0
+        for cell in row:
+            if isinstance(cell.tag, str) and cell.tag.lower() in ("td", "th"):
+                value = cell.get("colspan", "1")
+                width += min(int(value), TRAFILATURA_MAX_SPAN) if value.isdecimal() and int(value) > 0 else 1
+        cost += width * width
+        if cost > MAX_EXTRACTION_TABLE_COST:
+            return True
+    return False
 
 
 def _visible_chars(root: Any) -> int:

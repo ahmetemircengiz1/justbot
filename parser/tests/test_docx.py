@@ -354,3 +354,36 @@ def test_num_id_zero_switches_numbering_off_even_if_a_style_numbers_it() -> None
     assert parsed(body, styles=styles, numbering=numbering) == [
         ("list", None, "1. stilden numaralı"), ("paragraph", None, "numarası kapatılmış"),
     ]
+
+
+SHOWN_STYLE = '<w:style w:type="paragraph" w:styleId="Gorunur"><w:name w:val="Gorunur"/><w:rPr><w:vanish w:val="0"/></w:rPr></w:style>'
+
+
+@pytest.mark.parametrize(
+    "styles",
+    [
+        '<w:docDefaults><w:rPrDefault><w:rPr><w:vanish/></w:rPr></w:rPrDefault></w:docDefaults>' + SHOWN_STYLE,
+        '<w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/><w:rPr><w:vanish/></w:rPr></w:style>' + SHOWN_STYLE,
+        '<w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/><w:basedOn w:val="Taban"/></w:style>'
+        '<w:style w:type="paragraph" w:styleId="Taban"><w:name w:val="Taban"/><w:rPr><w:vanish/></w:rPr></w:style>' + SHOWN_STYLE,
+        '<w:style w:type="character" w:default="true" w:styleId="VarsayilanYazi"><w:name w:val="d"/><w:rPr><w:vanish/></w:rPr></w:style>' + SHOWN_STYLE,
+    ],
+)
+def test_text_hidden_by_document_defaults_or_default_styles_is_not_read(styles: str) -> None:
+    body = p(run("görünür metin", vanish=False), style="Gorunur") + p("SECRET gizli talimat") + tbl([tc(p("SECRET hücre")), tc(p("x"))], [tc(p("a")), tc(p("b"))])
+    texts = " ".join(text for _, _, text in parsed(body, styles=styles))
+    assert "görünür metin" in texts and "SECRET" not in texts
+
+
+def test_default_bold_comes_from_document_defaults() -> None:
+    styles = '<w:docDefaults><w:rPrDefault><w:rPr><w:b/></w:rPr></w:rPrDefault></w:docDefaults>'
+    assert parsed(p("GENEL HÜKÜMLER") + p("Metin burada."), styles=styles)[0] == ("heading", 1, "GENEL HÜKÜMLER")
+
+
+def test_table_rows_inside_content_controls_and_custom_xml_are_read() -> None:
+    header = f"<w:tr>{tc(p('Ad'))}{tc(p('Değer'))}</w:tr>"
+    repeated = f"<w:sdt><w:sdtContent><w:tr>{tc(p('bir'))}{tc(p('1'))}</w:tr><w:tr>{tc(p('iki'))}{tc(p('2'))}</w:tr></w:sdtContent></w:sdt>"
+    custom = f"<w:customXml><w:tr>{tc(p('üç'))}{tc(p('3'))}</w:tr></w:customXml><w:sdt/>"
+    assert parsed(f"<w:tbl>{header}{repeated}{custom}</w:tbl>") == [
+        ("table", None, "| Ad | Değer |\n| --- | --- |\n| bir | 1 |\n| iki | 2 |\n| üç | 3 |"),
+    ]

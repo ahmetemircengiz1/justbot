@@ -5,16 +5,19 @@ uploads it, so everything a browser would not show is removed before any text
 is taken: scripts, styles, templates, embedded objects, forms' inputs, comments,
 and every element hidden by
 - the `hidden` attribute, `aria-hidden="true"` or `<input type="hidden">`;
-- an inline style: `display:none`, `visibility:hidden|collapse`, zero font size,
-  zero opacity, transparent text, a zero or 1px box with hidden overflow, a
-  clipped "screen reader only" box, a far negative offset or text indent, a
-  zero scale;
-- a rule of the page's own `<style>` sheets with such a declaration, its
-  selector matched by tag, class and id along the descendant, child and sibling
+- CSS that leaves no visible text (`css.hides`: display, visibility, a tiny
+  font, faint opacity or colour, a zero scale, off-screen offsets, clipping, a
+  tiny box with hidden overflow), from the element's inline style and the page's
+  own `<style>` sheets. The sheets go through a small cascade: per property the
+  declaration that wins (`!important`, inline, specificity, order) decides, so
+  `.tab{display:none} .tab.active{display:block}` keeps the active tab.
+  Selectors match by tag, class and id along the descendant, child and sibling
   chain (attribute selectors and pseudo-classes are treated as matching; rules
   for print only, keyframes, and rules that apply on hover or focus are ignored;
   other conditions such as screen-size queries are treated as always on, so more
-  is removed rather than less);
+  is removed rather than less). A hidden element goes with everything inside it,
+  even a child that shows itself again (`visibility:visible`): more is removed
+  rather than less;
 - a common "hidden" utility class (`d-none`, `sr-only`, `visually-hidden`, ...).
 External style sheets are not available to the parser; text they hide stays.
 Matching style rules has a work budget: a page whose rules would take longer to
@@ -29,13 +32,15 @@ from __future__ import annotations
 
 import re
 from collections.abc import Iterator
+from dataclasses import dataclass
 from typing import Any
 
 import lxml.html
 from lxml import etree
 
 from app.errors import ParseError
-from app.parsers.structure import Builder, squeeze
+from app.parsers import css
+from app.parsers.structure import Builder, pad_span, squeeze
 
 MAX_DEPTH = 200  # deeper trees are read as plain text; libxml2 stops at 256 anyway
 MAX_SPAN = 64  # colspan/rowspan beyond this is an attack, not a table
@@ -66,23 +71,6 @@ BLOCK_TAGS = frozenset(
     }
 )
 
-_COMPACT = re.compile(r"\s+")
-_ZERO = r"-?0*(?:\.0+)?(?:[a-z%]+)?(?:!important)?(?:;|$)"
-_HIDING = [
-    re.compile(r"(?:^|;)display:none"),
-    re.compile(r"(?:^|;)visibility:(?:hidden|collapse)"),
-    re.compile(r"(?:^|;)content-visibility:hidden"),
-    re.compile(r"(?:^|;)font-size:" + _ZERO),
-    re.compile(r"(?:^|;)opacity:" + _ZERO),
-    re.compile(r"(?:^|;)color:(?:transparent|rgba\([^)]*,0(?:\.0+)?\))"),
-    re.compile(r"(?:^|;)transform:scale\(0"),
-    re.compile(r"(?:^|;)text-indent:-\d{3,}"),
-    re.compile(r"(?:^|;)(?:left|top|right|bottom|margin-left|margin-top):-\d{4,}"),
-    re.compile(r"(?:^|;)clip:rect\(0"),
-    re.compile(r"(?:^|;)clip-path:inset\((?:50|100)%"),
-]
-_TINY_BOX = re.compile(r"(?:^|;)(?:max-)?(?:width|height):(?:0|1px)" + r"(?:[a-z%]+)?(?:!important)?(?:;|$)")
-_OVERFLOW_HIDDEN = re.compile(r"(?:^|;)overflow(?:-[xy])?:(?:hidden|clip)")
 _CSS_COMMENT = re.compile(r"/\*.*?\*/", re.DOTALL)
 _CSS_RULE = re.compile(r"([^{}]*)\{([^{}]*)\}")
 _DYNAMIC_PSEUDO = re.compile(r":(?:hover|focus|focus-within|focus-visible|active|visited|target|checked)\b|::?(?:before|after|placeholder|marker|selection)\b")
@@ -101,24 +89,21 @@ def has_markup(text: str) -> bool:
     return _TAG_LIKE.search(text) is not None
 
 
+_XML_DECLARATION = re.compile(r"^\s*<\?xml[^>]*\?>", re.IGNORECASE)
+
+
 def parse_document(text: str) -> lxml.html.HtmlElement:
     """A whole HTML document (or a fragment) as a tree, comments and processing instructions
-    dropped, no network, no huge-tree mode."""
+    dropped, no network, no huge-tree mode. An XHTML page's XML declaration is dropped first
+    (lxml refuses a str that declares an encoding)."""
     parser = lxml.html.HTMLParser(remove_comments=True, remove_pis=True, no_network=True, huge_tree=False)
     try:
-        root = lxml.html.document_fromstring(text, parser=parser)
+        root = lxml.html.document_fromstring(_XML_DECLARATION.sub("", text, count=1), parser=parser)
     except (etree.ParserError, ValueError):
         raise ParseError("empty_document") from None
     if root is None:
         raise ParseError("empty_document")
     return root
-
-
-def declares_hiding(style: str) -> bool:
-    compact = _COMPACT.sub("", style.lower())
-    if any(pattern.search(compact) for pattern in _HIDING):
-        return True
-    return _TINY_BOX.search(compact) is not None and _OVERFLOW_HIDDEN.search(compact) is not None
 
 
 def _without_print_rules(sheet: str) -> str:
@@ -187,15 +172,36 @@ def _sheet_rules(sheet: str) -> Iterator[tuple[str, str]]:
         yield match.group(1), match.group(2)
 
 
-def _hidden_selectors(root: lxml.html.HtmlElement) -> dict[str, list[Selector]]:
-    """Selectors the page's own style sheets hide, indexed by the id ("#x"), class (".x") or tag
-    their last compound requires."""
-    index: dict[str, list[Selector]] = {}
+@dataclass(frozen=True)
+class Rule:
+    selector: Selector
+    specificity: tuple[int, int, int]
+    order: int
+    values: dict[str, tuple[str, bool]]
+    may_hide: bool
+
+
+def _specificity(text: str) -> tuple[int, int, int]:
+    """(ids, classes + attributes + pseudo-classes, types) of a selector, as CSS counts them."""
+    without_pseudo_elements = re.sub(r"::[\w-]+", "", text)
+    ids = without_pseudo_elements.count("#")
+    classes = without_pseudo_elements.count(".") + without_pseudo_elements.count("[") + len(re.findall(r"(?<!:):[\w-]", without_pseudo_elements))
+    types = len(re.findall(r"(?:^|[\s>+~])([a-z][a-z0-9-]*)", _ATTRIBUTE.sub("", without_pseudo_elements)))
+    return ids, classes, types
+
+
+def _sheet_index(root: lxml.html.HtmlElement) -> dict[str, list[Rule]]:
+    """The rules of the page's own style sheets that set a property able to hide text, indexed
+    by the id ("#x"), class (".x") or tag their last compound requires."""
+    index: dict[str, list[Rule]] = {}
+    order = 0
     for style in root.iter("style"):
         sheet = _without_print_rules(_CSS_COMMENT.sub("", style.text_content()))
-        for selectors, declarations in _sheet_rules(sheet):
-            if not declares_hiding(declarations):
+        for selectors, block in _sheet_rules(sheet):
+            values = css.declarations(block)
+            if not values:
                 continue
+            may_hide = css.may_hide({name: value for name, (value, _) in values.items()})
             for text in selectors.split(","):
                 text = text.strip().lower()
                 if not text or text.startswith("@") or _DYNAMIC_PSEUDO.search(text):
@@ -203,9 +209,10 @@ def _hidden_selectors(root: lxml.html.HtmlElement) -> dict[str, list[Selector]]:
                 selector = _selector(text)
                 if selector is None:
                     continue
+                order += 1
                 tag, classes, element_id = selector[-1][1]
                 key = f"#{element_id}" if element_id else (f".{min(classes)}" if classes else str(tag))
-                index.setdefault(key, []).append(selector)
+                index.setdefault(key, []).append(Rule(selector, _specificity(text), order, values, may_hide))
     return index
 
 
@@ -257,36 +264,50 @@ def _match(element: Any, selector: Selector, position: int, memo: Memo) -> bool:
     return any(_matches(ancestor, selector, position - 1, memo) for ancestor in element.iterancestors())
 
 
-def _is_hidden(element: lxml.html.HtmlElement, selectors: dict[str, list[Selector]], memo: Memo) -> bool:
+def _is_hidden(element: lxml.html.HtmlElement, index: dict[str, list[Rule]], memo: Memo) -> bool:
     attrib = element.attrib
     if "hidden" in attrib or attrib.get("aria-hidden", "").strip().lower() == "true":
-        return True
-    if declares_hiding(attrib.get("style", "")):
         return True
     classes = attrib.get("class", "").lower().split()
     if HIDDEN_CLASSES.intersection(classes):
         return True
-    if not selectors:
-        return False
+    inline = css.declarations(attrib.get("style", "")) if "style" in attrib else {}
+    inline_may_hide = bool(inline) and css.may_hide({name: value for name, (value, _) in inline.items()})
     keys = [element.tag.lower(), *(f".{name}" for name in classes)]
     element_id = attrib.get("id", "").strip().lower()
     if element_id:
         keys.append(f"#{element_id}")
-    return any(
-        _matches(element, selector, len(selector) - 1, memo) for key in keys for selector in selectors.get(key, ())
-    )
+    candidates = [rule for key in keys for rule in index.get(key, ())]
+    # Fast path: nothing here could hide the element.
+    if not inline_may_hide and not any(
+        rule.may_hide and _matches(element, rule.selector, len(rule.selector) - 1, memo) for rule in candidates
+    ):
+        return False
+    winners: dict[str, tuple[tuple[bool, bool, tuple[int, int, int], int], str]] = {}
+    for rule in candidates:
+        if not _matches(element, rule.selector, len(rule.selector) - 1, memo):
+            continue
+        for name, (value, important) in rule.values.items():
+            rank = (important, False, rule.specificity, rule.order)
+            if name not in winners or rank > winners[name][0]:
+                winners[name] = (rank, value)
+    for name, (value, important) in inline.items():
+        rank = (important, True, (0, 0, 0), 0)
+        if name not in winners or rank > winners[name][0]:
+            winners[name] = (rank, value)
+    return css.hides({name: value for name, (_, value) in winners.items()})
 
 
 def clean(root: lxml.html.HtmlElement) -> lxml.html.HtmlElement:
     """Remove in place everything a browser would not show; the text after a removed element
     (its tail) stays."""
-    selectors = _hidden_selectors(root)
+    index = _sheet_index(root)
     memo = Memo()
     doomed = []
     for element in root.iter():
         if not isinstance(element.tag, str):
             doomed.append(element)  # comments and processing instructions the parser kept
-        elif element.tag.lower() in DROP_TAGS or _is_hidden(element, selectors, memo):
+        elif element.tag.lower() in DROP_TAGS or _is_hidden(element, index, memo):
             doomed.append(element)
     for element in doomed:
         if element is root:
@@ -473,7 +494,7 @@ def _table_rows(table: Any) -> list[list[str]]:
             text = inline_text(cell)
             column = len(out)
             out.append(text)
-            out.extend([""] * (_span(cell, "colspan") - 1))
+            pad_span(out, _span(cell, "colspan"))
             if _span(cell, "rowspan") > 1:
                 pending[column] = (text, _span(cell, "rowspan") - 1)
         fill()

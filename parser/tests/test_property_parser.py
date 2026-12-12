@@ -214,3 +214,20 @@ def test_damaged_docx_answers_a_document_or_a_code(flips, cut):
 @given(st.binary(max_size=2000))
 def test_docx_parser_on_any_bytes_answers_a_document_or_a_code(data):
     assert_document_or_code(b"PK\x03\x04" + data, parse_docx)
+
+
+_CSS_PIECES = st.sampled_from(
+    ["display", "visibility", "font-size", "opacity", "color", "transform", "scale", "left", "text-indent", "clip",
+     "clip-path", "height", "overflow", ":", ";", "!important", "none", "0", "-1e9", "0.01px", "%", "em", "rgba(",
+     "hsl(", "/", ",", ")", "scale3d(", "inset(", "#0000", "\\6e ", "/*", "*/", " ", "\\", "\U0001f600"]
+)
+
+
+@given(st.one_of(st.text(max_size=200), st.lists(_CSS_PIECES, max_size=40).map("".join)))
+def test_any_style_text_is_judged_without_error(block: str) -> None:
+    from app.parsers import css
+
+    values = css.declarations(block)
+    assert all(name in css.RELEVANT for name in values)
+    assert isinstance(css.declares_hiding(block), bool)
+    assert css.declares_hiding(block) == css.hides({name: value for name, (value, _) in values.items()})

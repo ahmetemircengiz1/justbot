@@ -18,6 +18,7 @@ from app.errors import ParseError
 
 _SPACES = re.compile(r"\s+")
 MAX_TABLE_COLUMNS = 64  # a wider "table" is a layout grid or an attack, not a regulation table
+MAX_ROW_PADDING = 256  # empty cells a row gets for spans; past it spans stop padding (text is kept)
 
 
 def decode(data: bytes | bytearray) -> str:
@@ -33,11 +34,18 @@ def squeeze(text: str) -> str:
     return _SPACES.sub(" ", text).strip()
 
 
+def pad_span(row: list[str], span: int) -> None:
+    """The empty cells after a cell spanning `span` columns, while the row is narrow enough:
+    a page of colspan=64 cells must not grow into millions of empty strings."""
+    row.extend([""] * min(span - 1, max(0, MAX_ROW_PADDING - len(row))))
+
+
 def markdown_table(rows: Sequence[Sequence[str]]) -> tuple[str, int, int] | None:
     """(markdown, rows, columns) of a table, or None when it has no two used columns: a one-column
-    box is running text, not a table. Empty rows and empty columns are dropped; `|` in a cell is
+    box is running text, not a table. Empty rows and empty columns are dropped; the text of used
+    columns past MAX_TABLE_COLUMNS is joined into the last one, never lost. `|` in a cell is
     escaped so it cannot open a new cell."""
-    cleaned = [[squeeze(cell) for cell in row[:MAX_TABLE_COLUMNS]] for row in rows]
+    cleaned = [[squeeze(cell) for cell in row] for row in rows]
     cleaned = [row for row in cleaned if any(row)]
     if not cleaned:
         return None
@@ -46,14 +54,23 @@ def markdown_table(rows: Sequence[Sequence[str]]) -> tuple[str, int, int] | None
     used = [column for column in range(width) if any(row[column] for row in padded)]
     if len(used) < 2:
         return None
-    table = [[row[column].replace("\\", "\\\\").replace("|", "\\|") for column in used] for row in padded]
+    if len(used) > MAX_TABLE_COLUMNS:
+        kept, rest = used[: MAX_TABLE_COLUMNS - 1], used[MAX_TABLE_COLUMNS - 1 :]
+        narrowed = [[row[column] for column in kept] + [" ".join(row[c] for c in rest if row[c])] for row in padded]
+        used = kept + rest[:1]
+    else:
+        narrowed = [[row[column] for column in used] for row in padded]
+    table = [[cell.replace("\\", "\\\\").replace("|", "\\|") for cell in row] for row in narrowed]
     lines = ["| " + " | ".join(table[0]) + " |", "|" + " --- |" * len(used)]
     lines.extend("| " + " | ".join(row) + " |" for row in table[1:])
     return "\n".join(lines), len(table), len(used)
 
 
 class Builder:
-    def __init__(self) -> None:
+    def __init__(self, *, limit_blocks: bool = True) -> None:
+        """`limit_blocks=False` lets a caller collect more than MAX_BLOCKS blocks and pack them
+        itself; the character cap still holds."""
+        self.limit_blocks = limit_blocks
         self.blocks: list[dict[str, Any]] = []
         self.tables = 0
         self.warnings: set[str] = set()
@@ -68,7 +85,7 @@ class Builder:
         for start in range(0, len(text), MAX_TEXT_CHARS):
             self.blocks.append(block(kind, text[start : start + MAX_TEXT_CHARS], level=level, attrs=attrs))
         self._chars += len(text)
-        if len(self.blocks) > MAX_BLOCKS or self._chars > MAX_TOTAL_CHARS:
+        if (self.limit_blocks and len(self.blocks) > MAX_BLOCKS) or self._chars > MAX_TOTAL_CHARS:
             raise ParseError("too_large")
 
     def table(self, rows: Sequence[Sequence[str]]) -> bool:

@@ -30,13 +30,14 @@ import io
 import re
 import zipfile
 import zlib
+from collections.abc import Iterator
 from dataclasses import dataclass, field
 from typing import Any
 
 from lxml import etree
 
 from app.errors import ParseError
-from app.parsers.structure import Builder, squeeze
+from app.parsers.structure import Builder, pad_span, squeeze
 from app.quality import ARTICLE
 
 MAX_ENTRIES = 2000
@@ -86,6 +87,11 @@ def _child(element: Any, name: str) -> Any:
 def _on(element: Any) -> bool:
     """A toggle property (w:vanish, ...) that is present and not switched off."""
     return element is not None and (_attr(element, "val") or "true").lower() not in _FALSE
+
+
+def _on_value(value: str | None) -> bool:
+    """An on/off attribute (w:default="1") that is present and on."""
+    return value is not None and value.lower() not in _FALSE
 
 
 # --- archive ---------------------------------------------------------------------------------
@@ -256,13 +262,34 @@ def _int(value: str | None, default: int | None = None) -> int | None:
         return default
 
 
-def _styles(root: Any) -> dict[str, _Style]:
-    styles: dict[str, _Style] = {}
+class _Styles(dict[str, _Style]):
+    """Styles by id, plus what applies without one: the document defaults (`w:docDefaults`)
+    and the default paragraph and character styles (`w:default="1"`)."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.defaults = _Style(name="")
+        self.default_paragraph: str | None = None
+        self.default_character: str | None = None
+
+
+def _styles(root: Any) -> _Styles:
+    styles = _Styles()
     if root is None:
         return styles
+    defaults = _child(_child(_child(root, "docDefaults"), "rPrDefault"), "rPr")
+    vanish, bold = _child(defaults, "vanish"), _child(defaults, "b")
+    styles.defaults.vanish = _on(vanish) if vanish is not None else None
+    styles.defaults.bold = _on(bold) if bold is not None else None
     for element in root:
         if _local(element) != "style":
             continue
+        if _on_value(_attr(element, "default")):
+            kind = _attr(element, "type")
+            if kind == "paragraph" and styles.default_paragraph is None:
+                styles.default_paragraph = _attr(element, "styleId")
+            elif kind == "character" and styles.default_character is None:
+                styles.default_character = _attr(element, "styleId")
         style = _Style(name=(_attr(_child(element, "name"), "val") or "").strip().lower())
         style.based_on = _attr(_child(element, "basedOn"), "val")
         paragraph = _child(element, "pPr")
@@ -311,7 +338,7 @@ def _numbering(root: Any) -> _Numbering:
 
 
 class _Reader:
-    def __init__(self, styles: dict[str, _Style], numbering: _Numbering, builder: Builder) -> None:
+    def __init__(self, styles: _Styles, numbering: _Numbering, builder: Builder) -> None:
         self.styles = styles
         self.numbering = numbering
         self.builder = builder
@@ -325,6 +352,20 @@ class _Reader:
             chain.append(self.styles[style_id])
             style_id = self.styles[style_id].based_on
         return chain
+
+    def _paragraph_chain(self, properties: Any) -> list[_Style]:
+        """The paragraph's style chain; the default paragraph style when it names none."""
+        return self._style_chain(_attr(_child(properties, "pStyle"), "val") or self.styles.default_paragraph)
+
+    def _inherited(self, chain: list[_Style], name: str) -> bool:
+        """A run property set by the paragraph's styles, else by the document defaults."""
+        found = next((getattr(style, name) for style in chain if getattr(style, name) is not None), None)
+        if found is None:
+            found = getattr(self.styles.defaults, name)
+        return bool(found)
+
+    def _character_chain(self, properties: Any) -> list[_Style]:
+        return self._style_chain(_attr(_child(properties, "rStyle"), "val") or self.styles.default_character)
 
     def flush_list(self) -> None:
         if self.list_lines:
@@ -354,10 +395,9 @@ class _Reader:
 
     def paragraph(self, element: Any, depth: int) -> None:
         properties = _child(element, "pPr")
-        style_id = _attr(_child(properties, "pStyle"), "val")
-        chain = self._style_chain(style_id)
-        paragraph_hidden = next((style.vanish for style in chain if style.vanish is not None), False)
-        paragraph_bold = next((style.bold for style in chain if style.bold is not None), False)
+        chain = self._paragraph_chain(properties)
+        paragraph_hidden = self._inherited(chain, "vanish")
+        paragraph_bold = self._inherited(chain, "bold")
         boxes: list[Any] = []
         weight = {"bold": 0, "plain": 0}
         text = squeeze(self._text(element, paragraph_hidden, boxes, 0, (paragraph_bold, weight)))
@@ -404,7 +444,7 @@ class _Reader:
         bold = _child(properties, "b")
         if bold is not None:
             return _on(bold)
-        for style in self._style_chain(_attr(_child(properties, "rStyle"), "val")):
+        for style in self._character_chain(properties):
             if style.bold is not None:
                 return style.bold
         return paragraph_bold
@@ -414,7 +454,7 @@ class _Reader:
         vanish = _child(properties, "vanish")
         if vanish is not None:
             return _on(vanish)
-        for style in self._style_chain(_attr(_child(properties, "rStyle"), "val")):
+        for style in self._character_chain(properties):
             if style.vanish is not None:
                 return style.vanish
         return paragraph_hidden
@@ -459,9 +499,7 @@ class _Reader:
         rows: list[list[str]] = []
         cells: list[Any] = []
         above: dict[int, str] = {}
-        for row in element:
-            if _local(row) != "tr":
-                continue
+        for row in _rows(element, depth):
             out: list[str] = []
             for cell in row:
                 if _local(cell) == "sdt":
@@ -480,7 +518,7 @@ class _Reader:
                     cells.append(cell)
                 above[column] = text
                 out.append(text)
-                out.extend([""] * (span - 1))
+                pad_span(out, span)
             rows.append(out)
         if not self.builder.table(rows):
             for cell in cells:  # a layout box: its content is running text
@@ -493,11 +531,10 @@ class _Reader:
         for element in cell:
             name = _local(element)
             if name == "p":
-                chain = self._style_chain(_attr(_child(_child(element, "pPr"), "pStyle"), "val"))
-                hidden = next((style.vanish for style in chain if style.vanish is not None), False)
+                hidden = self._inherited(self._paragraph_chain(_child(element, "pPr")), "vanish")
                 texts.append(self._text(element, hidden, [], depth + 1))
             elif name == "tbl" and depth < MAX_NESTING:
-                for row in element:
+                for row in _rows(element, depth):
                     for inner in row:
                         if _local(inner) == "tc":
                             texts.extend(self._cell_text(inner, depth + 1))
@@ -506,6 +543,19 @@ class _Reader:
                 if content is not None:
                     texts.extend(self._cell_text(content, depth + 1))
         return texts
+
+
+def _rows(container: Any, depth: int) -> Iterator[Any]:
+    """A table's rows, including those inside content controls and custom XML (a repeating
+    section of a form)."""
+    for element in container:
+        name = _local(element)
+        if name == "tr":
+            yield element
+        elif name in ("sdt", "customXml", "sdtContent") and depth < MAX_NESTING:
+            inner = _child(element, "sdtContent") if name == "sdt" else element
+            if inner is not None:
+                yield from _rows(inner, depth + 1)
 
 
 def _looks_like_bold_heading(text: str, weight: dict[str, int]) -> bool:
