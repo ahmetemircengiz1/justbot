@@ -39,17 +39,17 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Protocol
 
-from sqlalchemy import delete, insert, select, update
+from sqlalchemy import delete, func, insert, select, update
 
 from app.clock import Clock
 from app.db import Database, tenant_session
 from app.ids import uuid7
-from app.models import Bot, Chunk, Document, DocumentVersion, Source
+from app.models import Bot, Chunk, Document, DocumentVersion, Job, Source
 from app.providers.object_store import ObjectStore, ObjectStoreError
 from app.services.content.chunking import STRATEGIES, chunk_document
 from app.services.content.embedding import EmbeddingPipeline, EmbedItem, stored_embeddings
 from app.services.content.injection import flag_chunks, hidden_blocks, review_fields
-from app.services.content.job_states import FAILURE_CODES, JobFailure
+from app.services.content.job_states import FAILURE_CODES, JobFailure, LeaseLost
 from app.services.content.jobs import StageContext, StageHandler
 from app.services.content.parsed import ParsedDocument
 from app.services.content.personal_data import PersonalDataScanner
@@ -242,6 +242,33 @@ class IngestPipeline:
             ).one_or_none()
             if document is None or source is None:
                 raise JobFailure("internal")  # removed while the job ran
+            # Under the same transaction as the writes: this run must still hold the job (a run
+            # whose lease ran out and was replaced writes nothing), and a version another run
+            # already indexed is left with its chunks and their review decisions.
+            held = (
+                await s.execute(
+                    select(Job.id)
+                    .where(
+                        Job.id == ctx.job_id,
+                        Job.institution_id == ctx.institution_id,
+                        Job.attempts == ctx.attempt,
+                        Job.locked_until > func.now(),
+                    )
+                    .with_for_update()
+                )
+            ).one_or_none()
+            if held is None:
+                raise LeaseLost()
+            status = (
+                await s.execute(
+                    select(DocumentVersion.status)
+                    .where(DocumentVersion.id == target.version_id, DocumentVersion.institution_id == ctx.institution_id)
+                    .with_for_update()
+                )
+            ).scalar_one_or_none()
+            if status == "ready":
+                logger.info("ingest_already_indexed")
+                return
             current = await self._becomes_current(s, document.current_version_id, target, ctx.institution_id)
             source_status = "active" if source.status == "pending" else source.status
             if source_status != source.status:

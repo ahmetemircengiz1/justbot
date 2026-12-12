@@ -174,8 +174,16 @@ class ReviewService:
             # The document and source rows first, then the chunk: the order indexing takes them in,
             # so a version promoted or a source disabled at the same moment waits for this
             # decision (or this one for it) and the two never deadlock.
-            await s.execute(select(Document.id).where(Document.id == owner.id).with_for_update())
-            await s.execute(select(Source.id).where(Source.id == owner.source_id).with_for_update())
+            await s.execute(
+                select(Document.id)
+                .where(Document.id == owner.id, Document.institution_id == ctx.institution_id)
+                .with_for_update()
+            )
+            await s.execute(
+                select(Source.id)
+                .where(Source.id == owner.source_id, Source.institution_id == ctx.institution_id)
+                .with_for_update()
+            )
             row = (
                 await s.execute(
                     select(
