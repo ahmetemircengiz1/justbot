@@ -67,6 +67,7 @@ class Handler(BaseHTTPRequestHandler):
         self._send(200, {"status": "ok"})
 
     def do_POST(self) -> None:  # noqa: N802
+        received = time.monotonic()
         if self.path != "/rerank":
             self._send(404, {"error": "not_found"})
             return
@@ -101,19 +102,29 @@ class Handler(BaseHTTPRequestHandler):
         except BadRequest as refused:
             self._send(400, {"error": refused.code})
             return
+        deadline = received + request.budget_ms / 1000 if request.budget_ms is not None else None
         if not self.server.model_lock.acquire(timeout=settings.busy_wait_ms / 1000):
             logger.warning("rerank_busy")
             self._send(503, {"error": "busy"})
             return
         started = time.perf_counter()
+        scores: list[float] = []
         try:
-            scores = self.server.scorer.score(request.query, request.passages)
+            for start in range(0, len(request.passages), settings.batch_size):
+                if deadline is not None and time.monotonic() >= deadline:
+                    break  # the caller has stopped waiting: free the model for the next one
+                batch = request.passages[start : start + settings.batch_size]
+                scores.extend(self.server.scorer.score(request.query, batch))
         except Exception as error:  # the model failed: a code, never the message
             logger.error("rerank_failed error=%s", type(error).__name__)
             self._send(500, {"error": "internal"})
             return
         finally:
             self.server.model_lock.release()
+        if len(scores) < len(request.passages):
+            logger.warning("rerank_deadline passages=%d scored=%d", len(request.passages), len(scores))
+            self._send(504, {"error": "deadline"})
+            return
         logger.info("rerank_done passages=%d ms=%d", len(request.passages), int((time.perf_counter() - started) * 1000))
         self._send(200, {"scores": [float(s) for s in scores]})
 

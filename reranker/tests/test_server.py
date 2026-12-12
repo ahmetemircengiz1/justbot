@@ -6,6 +6,7 @@ import http.client
 import json
 import socket
 import threading
+import time
 from collections.abc import Iterator
 
 import pytest
@@ -23,9 +24,13 @@ class Overlap:
     def __init__(self) -> None:
         self.fail = False
         self.calls = 0
+        self.batches: list[int] = []
+        self.delay_s = 0.0
 
     def score(self, query, passages):
         self.calls += 1
+        self.batches.append(len(passages))
+        time.sleep(self.delay_s)
         if self.fail:
             raise RuntimeError("secret passage text")
         words = set(query.lower().split())
@@ -125,6 +130,28 @@ def test_a_second_request_is_told_busy_instead_of_queueing(service) -> None:
         server.model_lock.release()
     assert status == 503 and answer == {"error": "busy"} and scorer.calls == 0
     assert call(server, "POST", "/rerank", {"query": "q", "passages": ["q"]}, AUTH)[0] == 200
+
+
+def test_passages_are_scored_in_batches_and_the_order_holds(service) -> None:
+    server, scorer = service
+    passages = [f"staj {i}" if i % 3 == 0 else f"yurt {i}" for i in range(10)]
+    status, answer = call(server, "POST", "/rerank", {"query": "staj", "passages": passages, "budget_ms": 5000}, AUTH)
+    assert status == 200 and scorer.batches == [4, 4, 2]
+    assert answer == {"scores": [1.0 if i % 3 == 0 else 0.0 for i in range(10)]}
+
+
+def test_past_the_budget_the_model_is_freed_and_the_answer_is_deadline(service) -> None:
+    """The caller gave up: no more batches are scored, so the next question does not meet `busy`."""
+    server, scorer = service
+    scorer.delay_s = 0.15
+    started = time.monotonic()
+    status, answer = call(server, "POST", "/rerank", {"query": "q", "passages": ["p"] * 32, "budget_ms": 200}, AUTH)
+    assert (status, answer) == (504, {"error": "deadline"})
+    assert scorer.calls == 2 and time.monotonic() - started < 1  # 8 batches would take 1.2 s
+    scorer.delay_s = 0
+    assert server.model_lock.acquire(blocking=False)
+    server.model_lock.release()
+    assert call(server, "POST", "/rerank", {"query": "q", "passages": ["q"], "budget_ms": 200}, AUTH)[0] == 200
 
 
 def test_the_server_names_no_version(service) -> None:

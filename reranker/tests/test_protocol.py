@@ -17,7 +17,8 @@ def body(value) -> bytes:
 
 def test_a_valid_request_is_read_in_order() -> None:
     request = parse_request(body({"query": "staj", "passages": ["a", "b"]}), SETTINGS)
-    assert request.query == "staj" and request.passages == ("a", "b")
+    assert request.query == "staj" and request.passages == ("a", "b") and request.budget_ms is None
+    assert parse_request(body({"query": "q", "passages": ["a"], "budget_ms": 400}), SETTINGS).budget_ms == 400
 
 
 @pytest.mark.parametrize(
@@ -35,6 +36,11 @@ def test_a_valid_request_is_read_in_order() -> None:
         (body({"query": "q", "passages": ["a"] * 4}), "invalid_passages"),
         (body({"query": "q", "passages": ["a", 1]}), "invalid_passages"),
         (body({"query": "q", "passages": ["p" * 21]}), "invalid_passages"),
+        (body({"query": "q", "passages": ["a"], "budget_ms": 0}), "invalid_budget"),
+        (body({"query": "q", "passages": ["a"], "budget_ms": 10_001}), "invalid_budget"),
+        (body({"query": "q", "passages": ["a"], "budget_ms": True}), "invalid_budget"),
+        (body({"query": "q", "passages": ["a"], "budget_ms": 4.5}), "invalid_budget"),
+        (body({"query": "q", "passages": ["a"], "budget_ms": "400"}), "invalid_budget"),
         (b"x" * 501, "too_large"),
         (b"[" * 200_000, "too_large"),
     ],

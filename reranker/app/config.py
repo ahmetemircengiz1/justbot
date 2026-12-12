@@ -30,6 +30,10 @@ class Settings:
     max_body_bytes: int = 512 * 1024
     max_tokens: int = 512  # per (question, passage) pair, longest-first truncation
     busy_wait_ms: int = 50  # a second request waits this long for the model, then is told "busy"
+    # Passages are scored this many at a time; between batches the caller's budget is checked, so
+    # the model is never held for more than one batch after the caller has given up.
+    batch_size: int = 4
+    max_budget_ms: int = 10_000
     read_timeout_seconds: int = 5
 
 

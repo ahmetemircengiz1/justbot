@@ -20,6 +20,7 @@ MODEL_NAME = "bge-reranker-v2-m3@int8"
 _STATUS_KINDS = {
     401: ProviderErrorKind.AUTH,
     400: ProviderErrorKind.BAD_REQUEST,
+    504: ProviderErrorKind.TIMEOUT,  # the service stopped scoring at our budget
     413: ProviderErrorKind.BAD_REQUEST,
     503: ProviderErrorKind.RATE_LIMITED,  # busy: one request at a time, never queued
 }
@@ -41,14 +42,17 @@ def build_http_reranker(settings, transport: httpx.AsyncBaseTransport | None = N
     client = build_internal_client(
         settings.reranker_url, settings.rerank_timeout_ms / 1000, MAX_RESPONSE_BYTES, transport=transport
     )
-    return HttpReranker(client, settings.reranker_secret.get_secret_value())
+    return HttpReranker(client, settings.reranker_secret.get_secret_value(), budget_ms=settings.rerank_timeout_ms)
 
 
 class HttpReranker(Reranker):
     name = MODEL_NAME
 
-    def __init__(self, client: httpx.AsyncClient, secret: str) -> None:
+    def __init__(self, client: httpx.AsyncClient, secret: str, *, budget_ms: int | None = None) -> None:
         self._client = client
+        # Sent with every call: the service stops scoring once we have stopped waiting, so a late
+        # question does not keep the model from the next one (it serves one at a time).
+        self._budget_ms = budget_ms
         self._headers = {"Authorization": f"Bearer {secret}"}
 
     async def aclose(self) -> None:
@@ -58,9 +62,10 @@ class HttpReranker(Reranker):
         if not candidates:
             return []
         try:
-            response = await self._client.post(
-                "/rerank", json={"query": query, "passages": [c.text for c in candidates]}, headers=self._headers
-            )
+            body: dict = {"query": query, "passages": [c.text for c in candidates]}
+            if self._budget_ms is not None:
+                body["budget_ms"] = self._budget_ms
+            response = await self._client.post("/rerank", json=body, headers=self._headers)
         except httpx.TimeoutException as error:
             raise ProviderError(ProviderErrorKind.TIMEOUT, self.name, type(error).__name__) from error
         except httpx.HTTPError as error:

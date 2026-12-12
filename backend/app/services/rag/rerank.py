@@ -4,6 +4,9 @@ The fused candidates (at most 20) are scored by the `Reranker` port on (question
 + chunk text) pairs; the first `top_k` go on (bot setting 4..10, default 6). The reranker has
 400 ms: past it, or when the service is down, busy or answers nonsense, the fusion order is kept
 and the result says `rerank_skipped`. The user never sees an error from this step.
+
+Precondition (SEC-030): the question is already masked; it leaves the process here, to the
+reranker service. At most 20 candidates are sent (RAG-040), whatever the fusion limit is.
 """
 
 from __future__ import annotations
@@ -23,6 +26,7 @@ from app.services.rag.retrieval import Candidate
 
 logger = logging.getLogger(__name__)
 
+MAX_CANDIDATES = 20  # RAG-040; the service refuses more than 32
 MIN_TOP_K = 4
 MAX_TOP_K = 10
 
@@ -69,6 +73,7 @@ async def rerank(
     timeout_ms: int,
 ) -> RerankResult:
     started = time.perf_counter()
+    candidates = list(candidates[:MAX_CANDIDATES])
     if not candidates:
         return RerankResult(candidates=[])
     fallback = RerankResult(candidates=list(candidates[:top_k]), skipped=True, flags=["rerank_skipped"])

@@ -61,6 +61,16 @@ def build_embedding(settings: Settings, providers: Providers | None) -> Embeddin
     return providers.embedding if providers is not None else None
 
 
+def build_reranker(settings: Settings, providers: Providers | None) -> Reranker | None:
+    """The reranker service adapter in real mode when RERANKER_URL is set, else none (the fusion
+    order is used, RAG-041); the fake in fake mode. The caller closes the adapter's client."""
+    if settings.provider_mode == "real":
+        from app.providers.http_reranker import build_http_reranker
+
+        return build_http_reranker(settings)
+    return providers.reranker if providers is not None else None
+
+
 def require_providers(request: Request) -> Providers:
     """Route dependency for anything that calls an external model or service."""
     providers: Providers | None = getattr(request.app.state, "providers", None)

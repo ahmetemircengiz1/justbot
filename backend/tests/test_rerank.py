@@ -91,6 +91,21 @@ async def test_no_service_a_failure_or_a_partial_answer_keeps_the_fusion_order(r
     assert [c.chunk_id for c in result.candidates] == [c.chunk_id for c in FUSED[:4]]
 
 
+async def test_at_most_twenty_candidates_reach_the_reranker() -> None:
+    seen = []
+
+    class Counting(Reranker):
+        name = "counting"
+
+        async def rerank(self, query, candidates):
+            seen.append(len(candidates))
+            return [RerankScore(c.id, 0.5) for c in candidates]
+
+    many = FUSED + [candidate(20 + i, f"Ek {i}.") for i in range(30)]
+    result = await rerank(Counting(), QUESTION, many, top_k=6, timeout_ms=400)
+    assert seen == [20] and not result.skipped and len(result.scores) == 20
+
+
 async def test_nothing_to_rerank_calls_nothing() -> None:
     fake = FakeReranker()
     result = await rerank(fake, QUESTION, [], top_k=6, timeout_ms=400)
@@ -138,6 +153,7 @@ async def test_the_adapter_sends_the_secret_and_sorts_the_answer() -> None:
         (401, {"error": "unauthorized"}, ProviderErrorKind.AUTH),
         (503, {"error": "busy"}, ProviderErrorKind.RATE_LIMITED),
         (500, {"error": "internal"}, ProviderErrorKind.UNAVAILABLE),
+        (504, {"error": "deadline"}, ProviderErrorKind.TIMEOUT),
         (200, {"scores": [0.5]}, ProviderErrorKind.UNAVAILABLE),  # one score for two passages
         (200, {"scores": [0.5, 1.5]}, ProviderErrorKind.UNAVAILABLE),
         (200, {"scores": [0.5, True]}, ProviderErrorKind.UNAVAILABLE),
@@ -189,14 +205,26 @@ async def test_the_factory_builds_nothing_without_a_url_and_a_bounded_client_wit
 
     def handler(request: httpx.Request) -> httpx.Response:
         seen["url"], seen["auth"] = str(request.url), request.headers["authorization"]
+        seen["budget"] = json.loads(request.content)["budget_ms"]
         return httpx.Response(200, json={"scores": [0.5]})
 
     settings = Settings(_env_file=None, reranker_url="http://reranker:8800", reranker_secret="r" * 40, rerank_timeout_ms=300)
     built = build_http_reranker(settings, transport=httpx.MockTransport(handler))
     assert built._client.timeout.read == 0.3 and not built._client.follow_redirects
     await built.rerank("q", [RerankCandidate("a", "A")])
-    assert seen == {"url": "http://reranker:8800/rerank", "auth": "Bearer " + "r" * 40}
+    assert seen == {"url": "http://reranker:8800/rerank", "auth": "Bearer " + "r" * 40, "budget": 300}
     await built.aclose()
+
+
+def test_the_app_builds_the_reranker_for_its_mode() -> None:
+    from app.providers import build_reranker, fake_providers
+
+    fakes = fake_providers()
+    assert build_reranker(Settings(_env_file=None, provider_mode="fake"), fakes) is fakes.reranker
+    assert build_reranker(Settings(_env_file=None, provider_mode="fake"), None) is None
+    real = Settings(**HTTPS, justbot_env=Environment.LOCAL, reranker_url="http://reranker:8800", reranker_secret="r" * 40)
+    assert isinstance(build_reranker(real, None), HttpReranker)
+    assert build_reranker(Settings(**HTTPS, justbot_env=Environment.LOCAL), None) is None
 
 
 # --- config -------------------------------------------------------------------------------------

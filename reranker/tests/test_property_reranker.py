@@ -12,7 +12,7 @@ from app.config import Settings
 from app.protocol import BadRequest, parse_request
 
 SETTINGS = Settings(secret="s" * 32)
-CODES = {"too_large", "invalid_json", "invalid_shape", "invalid_query", "invalid_passages"}
+CODES = {"too_large", "invalid_json", "invalid_shape", "invalid_query", "invalid_passages", "invalid_budget"}
 
 json_values = st.recursive(
     st.none() | st.booleans() | st.integers() | st.floats(allow_nan=False) | st.text(max_size=50),
