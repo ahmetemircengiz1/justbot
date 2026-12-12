@@ -79,9 +79,9 @@ async def seed_content(conn, iid: uuid.UUID, tag: str) -> SeededContent:
         conversation, public("cnv"), iid, bot, sha(f"{tag} subject"),
     )
     await conn.execute(
-        "INSERT INTO messages (id, public_id, conversation_id, institution_id, role, text_masked)"
-        " VALUES ($1, $2, $3, $4, 'user', $5)",
-        message, public("msg"), conversation, iid, f"{tag} canary question",
+        "INSERT INTO messages (id, public_id, conversation_id, institution_id, bot_id, role, text_masked)"
+        " VALUES ($1, $2, $3, $4, $5, 'user', $6)",
+        message, public("msg"), conversation, iid, bot, f"{tag} canary question",
     )
     await conn.execute(
         "INSERT INTO query_traces (id, message_id, institution_id, bot_id, pipeline_j) VALUES ($1, $2, $3, $4, 'j2')",

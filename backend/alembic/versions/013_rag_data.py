@@ -12,7 +12,10 @@ composite `(parent, institution)` foreign keys like the content model (008).
   scores and stage timings, never raw user text. Insert-only.
 - `bot_vocabulary`: folded terms of a bot's searchable chunks with the number
   of chunks that hold them, for the typo tolerance (RAG-031); a trigram index
-  finds near terms. Rebuilt with the bot's content version.
+  finds near terms. `bots.vocabulary_version` trails `content_version`; a worker
+  loop rebuilds stale vocabularies outside the content transactions.
+- A message carries its conversation's bot and a trace its message's bot, both
+  enforced by composite keys, so per-bot reports cannot mix bots.
 """
 
 from __future__ import annotations
@@ -61,6 +64,7 @@ CREATE TABLE IF NOT EXISTS messages (
     public_id varchar(40) NOT NULL,
     conversation_id uuid NOT NULL,
     institution_id uuid NOT NULL,
+    bot_id uuid NOT NULL,
     role varchar(10) NOT NULL,
     text_masked text NOT NULL,
     citations jsonb NOT NULL DEFAULT '[]'::jsonb,
@@ -69,10 +73,13 @@ CREATE TABLE IF NOT EXISTS messages (
     CONSTRAINT pk_messages PRIMARY KEY (id),
     CONSTRAINT uq_messages_public_id UNIQUE (public_id),
     CONSTRAINT uq_messages_id_institution_id UNIQUE (id, institution_id),
+    CONSTRAINT uq_messages_id_institution_id_bot_id UNIQUE (id, institution_id, bot_id),
     CONSTRAINT fk_messages_institution_id_institutions FOREIGN KEY (institution_id)
         REFERENCES institutions (id) ON DELETE CASCADE,
     CONSTRAINT fk_messages_conversation_id_institution_id_conversations FOREIGN KEY (conversation_id, institution_id)
         REFERENCES conversations (id, institution_id) ON DELETE CASCADE,
+    CONSTRAINT fk_messages_conversation_bot FOREIGN KEY (conversation_id, institution_id, bot_id)
+        REFERENCES conversations (id, institution_id, bot_id) ON DELETE CASCADE,
     CONSTRAINT ck_messages_role CHECK (role IN ('user', 'assistant')),
     CONSTRAINT ck_messages_text CHECK (char_length(text_masked) <= 8000),
     CONSTRAINT ck_messages_citations CHECK (jsonb_typeof(citations) = 'array'),
@@ -112,6 +119,8 @@ CREATE TABLE IF NOT EXISTS query_traces (
         REFERENCES institutions (id) ON DELETE CASCADE,
     CONSTRAINT fk_query_traces_message_id_institution_id_messages FOREIGN KEY (message_id, institution_id)
         REFERENCES messages (id, institution_id) ON DELETE CASCADE,
+    CONSTRAINT fk_query_traces_message_bot FOREIGN KEY (message_id, institution_id, bot_id)
+        REFERENCES messages (id, institution_id, bot_id) ON DELETE CASCADE,
     CONSTRAINT fk_query_traces_bot_id_institution_id_bots FOREIGN KEY (bot_id, institution_id)
         REFERENCES bots (id, institution_id) ON DELETE CASCADE,
     CONSTRAINT ck_query_traces_pipeline CHECK (pipeline_j IN ('j0', 'j1', 'j2', 'j3', 'j5')),
@@ -140,6 +149,31 @@ CREATE TABLE IF NOT EXISTS bot_vocabulary (
 );
 CREATE INDEX IF NOT EXISTS ix_bot_vocabulary_trgm ON bot_vocabulary USING gin (term_folded gin_trgm_ops);
 
+ALTER TABLE bots ADD COLUMN IF NOT EXISTS vocabulary_version integer NOT NULL DEFAULT 0;
+GRANT UPDATE (vocabulary_version) ON bots TO justbot_app;
+
+-- bots is under FORCE RLS, which binds the owner role too: the definer below sees only bots
+-- whose vocabulary is behind, and only reads them.
+DROP POLICY IF EXISTS bots_owner_stale_vocabulary ON bots;
+CREATE POLICY bots_owner_stale_vocabulary ON bots FOR SELECT TO justbot_owner
+    USING (vocabulary_version <> content_version);
+
+-- Workers rebuild a bot's vocabulary in its tenant session; this narrow function only names
+-- the bots whose vocabulary is behind their content (ids, nothing else).
+CREATE OR REPLACE FUNCTION stale_vocabularies(p_limit integer)
+RETURNS TABLE (institution_id uuid, bot_id uuid)
+LANGUAGE sql STABLE SECURITY DEFINER
+SET search_path = pg_catalog, public, pg_temp
+AS $$
+    SELECT b.institution_id, b.id
+      FROM public.bots b
+     WHERE b.vocabulary_version <> b.content_version
+     ORDER BY b.updated_at, b.id
+     LIMIT least(greatest(p_limit, 0), 1000)
+$$;
+REVOKE ALL ON FUNCTION stale_vocabularies(integer) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION stale_vocabularies(integer) TO justbot_app;
+
 DO $$
 DECLARE t text;
 BEGIN
@@ -155,14 +189,20 @@ BEGIN
 END
 $$;
 
--- Least privilege: messages and traces are written once; a conversation only moves its activity time.
+-- Least privilege: messages and traces are written once and never deleted by the app (expiry is
+-- a maintenance job; a deleted bot takes its rows by cascade). A conversation only moves its
+-- activity time; the vocabulary is rebuilt whole.
 REVOKE ALL ON conversations, messages, query_traces, bot_vocabulary FROM PUBLIC;
-GRANT SELECT, INSERT, DELETE ON conversations, messages, query_traces, bot_vocabulary TO justbot_app;
+GRANT SELECT, INSERT ON conversations, messages, query_traces TO justbot_app;
+GRANT SELECT, INSERT, DELETE ON bot_vocabulary TO justbot_app;
 GRANT UPDATE (last_activity_at) ON conversations TO justbot_app;
 GRANT SELECT, INSERT, UPDATE, DELETE ON conversations, messages, query_traces, bot_vocabulary TO justbot_maint;
 """
 
 DOWNGRADE = r"""
+DROP FUNCTION IF EXISTS stale_vocabularies(integer);
+DROP POLICY IF EXISTS bots_owner_stale_vocabulary ON bots;
+ALTER TABLE bots DROP COLUMN IF EXISTS vocabulary_version;
 DROP TABLE IF EXISTS bot_vocabulary;
 DROP TABLE IF EXISTS query_traces;
 DROP TABLE IF EXISTS messages;

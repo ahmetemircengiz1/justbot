@@ -88,10 +88,17 @@ class Message(Base):
     __tablename__ = "messages"
     __table_args__ = (
         UniqueConstraint("id", "institution_id"),
+        UniqueConstraint("id", "institution_id", "bot_id"),
         ForeignKeyConstraint(
             ["conversation_id", "institution_id"],
             ["conversations.id", "conversations.institution_id"],
             ondelete="CASCADE",
+        ),
+        ForeignKeyConstraint(
+            ["conversation_id", "institution_id", "bot_id"],
+            ["conversations.id", "conversations.institution_id", "conversations.bot_id"],
+            ondelete="CASCADE",
+            name="fk_messages_conversation_bot",
         ),
         CheckConstraint(_in("role", ROLES), name="role"),
         CheckConstraint(f"char_length(text_masked) <= {MAX_MESSAGE_CHARS}", name="text"),
@@ -108,6 +115,7 @@ class Message(Base):
     public_id: Mapped[str] = mapped_column(String(40), unique=True)
     conversation_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True))
     institution_id: Mapped[uuid.UUID] = _institution_fk()
+    bot_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True))
     role: Mapped[str] = mapped_column(String(10))
     text_masked: Mapped[str] = mapped_column(Text)
     citations: Mapped[list[Any]] = mapped_column(JSONB, server_default=sql("'[]'::jsonb"))
@@ -120,6 +128,12 @@ class QueryTrace(Base):
     __table_args__ = (
         ForeignKeyConstraint(
             ["message_id", "institution_id"], ["messages.id", "messages.institution_id"], ondelete="CASCADE"
+        ),
+        ForeignKeyConstraint(
+            ["message_id", "institution_id", "bot_id"],
+            ["messages.id", "messages.institution_id", "messages.bot_id"],
+            ondelete="CASCADE",
+            name="fk_query_traces_message_bot",
         ),
         ForeignKeyConstraint(["bot_id", "institution_id"], ["bots.id", "bots.institution_id"], ondelete="CASCADE"),
         CheckConstraint(_in("pipeline_j", PIPELINES), name="pipeline"),

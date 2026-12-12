@@ -93,6 +93,8 @@ class Bot(Base):
     languages: Mapped[list[str]] = mapped_column(ARRAY(Text), server_default=sql("'{tr}'"))
     status: Mapped[str] = mapped_column(String(16), server_default=sql("'draft'"))
     content_version: Mapped[int] = mapped_column(Integer, server_default=sql("0"))
+    # Trails content_version until a worker rebuilds the bot's vocabulary (migration 013).
+    vocabulary_version: Mapped[int] = mapped_column(Integer, server_default=sql("0"))
     published_version: Mapped[int | None] = mapped_column(Integer)
     settings: Mapped[dict[str, Any]] = mapped_column(JSONB, server_default=sql("'{}'::jsonb"))
     profile_embedding: Mapped[list[float] | None] = mapped_column(Vector(EMBEDDING_DIMENSIONS))

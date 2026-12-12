@@ -266,6 +266,7 @@ async def test_public_functions_pin_search_path_and_definers_are_known(app_db: D
         "support_staff_lookup",
         "support_staff_email",
         "jobs_due",
+        "stale_vocabularies",
     }
 
 

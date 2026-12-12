@@ -47,7 +47,7 @@ from app.ids import uuid7
 from app.models import Bot, Chunk, Document, DocumentVersion, Job, Source
 from app.providers.object_store import ObjectStore, ObjectStoreError
 from app.services.content.chunking import STRATEGIES, chunk_document
-from app.services.content.vocabulary import content_changed
+from app.services.content.vocabulary import content_changed, lock_bot
 from app.services.content.embedding import EmbeddingPipeline, EmbedItem, stored_embeddings
 from app.services.content.injection import flag_chunks, hidden_blocks, review_fields
 from app.services.content.job_states import FAILURE_CODES, JobFailure, LeaseLost
@@ -227,6 +227,7 @@ class IngestPipeline:
         vectors = ctx.data["vectors"]
         now = self._clock()
         async with tenant_session(self._db, ctx.institution_id) as s:
+            await lock_bot(s, ctx.institution_id, target.bot_id)  # the bot row first (see vocabulary.py)
             document = (
                 await s.execute(
                     select(Document.current_version_id)

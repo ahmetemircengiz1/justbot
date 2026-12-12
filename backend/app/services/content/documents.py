@@ -28,7 +28,7 @@ from app.providers.object_store import ObjectStore
 from app.security.cursor import CursorCodec, Position
 from app.services.content.bots import EDITOR_UP, BotService
 from app.services.content.storage import remove_objects
-from app.services.content.vocabulary import content_changed
+from app.services.content.vocabulary import content_changed, lock_bot
 from app.services.identity.members import Page, TenantPrincipal, _paged
 
 SINGLE_DOCUMENT_SOURCES = ("file", "note")
@@ -145,6 +145,7 @@ class DocumentService:
         async with tenant_session(self._db, ctx.institution_id, user_id=ctx.user_id) as s:
             await BotService._lock(s, ctx, EDITOR_UP)
             bot_id = await _bot_id(s, ctx.institution_id, bot_public_id)
+            await lock_bot(s, ctx.institution_id, bot_id)  # the bot row first (see vocabulary.py)
             row = (
                 await s.execute(
                     select(Document.id, Document.source_id, Source.kind)
