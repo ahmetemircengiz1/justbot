@@ -317,6 +317,18 @@ async def test_a_failing_text_arm_leaves_the_others_and_all_failing_raises(app_d
     result = await searcher.search(iid, bot, prepare_query("zorunlu staj kaç gün"))
     assert result.flags == ["text_unavailable"] and "folded" in result.candidates[0].ranks  # ran after the failure
 
+    searcher._folded = text_in_the_folded_slot
+    searcher._text = real_text
+
+    async def lost(*_args):
+        raise TimeoutError("pool")
+
+    searcher._details = lost  # every arm answered, the final read fails
+    with pytest.raises(ProblemError) as raised:
+        await searcher.search(iid, bot, prepare_query("zorunlu staj kaç gün"))
+    assert raised.value.status == 503 and raised.value.code == "search_unavailable"
+
+    searcher._text = broken
     searcher._folded = broken
     searcher._vector = broken
     with pytest.raises(ProblemError) as raised:  # an outage, not "nothing found": 503 (Spec 03 section 13)

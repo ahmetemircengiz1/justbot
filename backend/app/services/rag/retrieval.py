@@ -222,7 +222,11 @@ class HybridSearcher:
 
         fused = rrf(arms, k=config.rrf_k)[: config.fused_limit]
         started = time.perf_counter()
-        details = await self._details(institution_id, bot_id, [chunk_id for chunk_id, _, _ in fused])
+        try:
+            details = await self._details(institution_id, bot_id, [chunk_id for chunk_id, _, _ in fused])
+        except Exception as error:  # the final read is not optional: an outage
+            logger.warning("search_hydrate_failed error=%s", type(error).__name__)
+            raise ProblemError(503, "search_unavailable") from error
         result.timings_ms["hydrate"] = _ms(started)
         for chunk_id, score, ranks in fused:
             row = details.get(chunk_id)
