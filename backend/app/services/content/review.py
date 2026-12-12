@@ -31,6 +31,7 @@ from app.models import Bot, Chunk, Document, DocumentVersion, Source
 from app.security.cursor import CursorCodec, Position
 from app.services.audit.chain import record as audit_record
 from app.services.content.bots import EDITOR_UP, BotService
+from app.services.content.ingest import searchable
 from app.services.identity.members import Page, TenantPrincipal, _paged
 
 QUEUE_STATUSES = ("pending", "approved", "rejected")
@@ -193,12 +194,13 @@ class ReviewService:
                 raise ProblemError(409, "not_in_review")  # only flagged chunks are reviewed
             # Searchable again only where indexing would have put it: embedded, the document's
             # current version, an active source, and not an expired announcement (ING-071).
-            active = (
-                status == "approved"
-                and row.source_status == "active"
-                and row.embedding_model is not None
-                and row.version_id == row.current_version_id
-                and (row.pinned or row.expires_at is None or row.expires_at > now)
+            active = row.embedding_model is not None and searchable(
+                review_status=status,
+                source_status=row.source_status,
+                current=row.version_id == row.current_version_id,
+                pinned=row.pinned,
+                expires_at=row.expires_at,
+                now=now,
             )
             if row.review_status != status:
                 await s.execute(update(Chunk).where(Chunk.id == row.id).values(review_status=status, is_active=active))

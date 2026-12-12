@@ -116,6 +116,9 @@ class StageContext:
     kind: str
     attempt: int
     _runner: JobRunner = field(repr=False)
+    # What one stage hands to the next within this run. A retry starts the path over, so
+    # nothing here has to survive the run.
+    data: dict[str, Any] = field(default_factory=dict, repr=False)
 
     async def report(self, **counts: int) -> None:
         """Merge integer counters (pages, chunks...) into the job's progress."""
@@ -134,6 +137,8 @@ class StageContext:
 
 
 StageHandler = Callable[[StageContext], Awaitable[None]]
+# Called once a job has failed for good: (institution, kind, document version, code).
+FailureHook = Callable[[uuid.UUID, str, uuid.UUID | None, str], Awaitable[None]]
 
 
 @dataclass(frozen=True)
@@ -151,13 +156,21 @@ def _db_now():
 
 
 class JobRunner:
-    def __init__(self, db: Database, handlers: Mapping[tuple[str, str], StageHandler], policy: RunPolicy) -> None:
+    def __init__(
+        self,
+        db: Database,
+        handlers: Mapping[tuple[str, str], StageHandler],
+        policy: RunPolicy,
+        *,
+        on_failed: FailureHook | None = None,
+    ) -> None:
         unknown = [key for key in handlers if key[0] not in PATHS or key[1] not in stages(key[0])]
         if unknown:
             raise ValueError("handler registered for a state that is not a stage of its kind")
         self._db = db
         self._handlers = dict(handlers)
         self._policy = policy
+        self._on_failed = on_failed
 
     async def run(self, institution_id: uuid.UUID, job_id: uuid.UUID) -> str | None:
         """Run one job to `done` or `failed`, or to a scheduled retry (`queued`). None when the job
@@ -191,13 +204,27 @@ class JobRunner:
                 logger.warning("job_lease_lost kind=%s attempt=%d", claim.kind, claim.attempt)
                 return None
             logger.warning("job_failed kind=%s stage=%s code=%s", claim.kind, state, failure.code)
+            await self._failed(institution_id, claim.kind, claim.document_version_id, failure.code)
             return "failed"
         except Exception as error:  # noqa: BLE001 - any other error is retried, never shown
             logger.warning(
                 "job_stage_error kind=%s stage=%s attempt=%d error=%s",
                 claim.kind, state, claim.attempt, type(error).__name__,
             )
-            return await self._retry_or_fail(ctx, state)
+            outcome = await self._retry_or_fail(ctx, state)
+            if outcome == "failed":
+                await self._failed(institution_id, claim.kind, claim.document_version_id, "internal")
+            return outcome
+
+    async def _failed(self, institution_id: uuid.UUID, kind: str, version_id: uuid.UUID | None, code: str) -> None:
+        """The failure hook, best effort: the job row already says `failed`, the hook only mirrors
+        it (a version marked failed); an error here must not turn into a retry."""
+        if self._on_failed is None:
+            return
+        try:
+            await self._on_failed(institution_id, kind, version_id, code)
+        except Exception as error:  # noqa: BLE001 - logged, the job outcome stands
+            logger.warning("job_failure_hook_error kind=%s error=%s", kind, type(error).__name__)
 
     # --- claim and fenced writes ------------------------------------------------------------
 
@@ -219,7 +246,8 @@ class JobRunner:
             ).one_or_none()
             if row is None or row.state in FINAL or row.leased:
                 return None
-            if row.attempts >= self._policy.max_attempts:
+            exhausted = row.attempts >= self._policy.max_attempts
+            if exhausted:
                 # Every claim so far ended without finishing (crash, lost lease, retried errors).
                 await s.execute(
                     update(Job)
@@ -230,22 +258,25 @@ class JobRunner:
                     )
                 )
                 logger.warning("job_failed kind=%s stage=%s code=internal reason=attempts", row.kind, row.state)
-                return None
-            attempt = row.attempts + 1
-            # A job claimed again after a crash starts its path over (stages are idempotent), so
-            # what the earlier attempt recorded is cleared with it.
-            await s.execute(
-                update(Job)
-                .where(Job.id == job_id)
-                .values(
-                    state="queued",
-                    error_code=None,
-                    progress=literal({}, JSONB),
-                    attempts=attempt,
-                    locked_until=_db_now() + self._policy.lease,
-                    updated_at=_db_now(),
+            else:
+                attempt = row.attempts + 1
+                # A job claimed again after a crash starts its path over (stages are idempotent), so
+                # what the earlier attempt recorded is cleared with it.
+                await s.execute(
+                    update(Job)
+                    .where(Job.id == job_id)
+                    .values(
+                        state="queued",
+                        error_code=None,
+                        progress=literal({}, JSONB),
+                        attempts=attempt,
+                        locked_until=_db_now() + self._policy.lease,
+                        updated_at=_db_now(),
+                    )
                 )
-            )
+        if exhausted:
+            await self._failed(institution_id, row.kind, row.document_version_id, "internal")
+            return None
         return _Claim(row.kind, attempt, row.bot_id, row.document_version_id)
 
     async def _fenced(self, ctx: StageContext, *, expect_state: str | None = None, **values: Any) -> None:

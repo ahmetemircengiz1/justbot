@@ -16,16 +16,21 @@ from datetime import timedelta
 
 from taskiq import TaskiqEvents, TaskiqState
 
+from app.clock import system_clock
 from app.config import Settings, get_settings
-from app.db import create_database
-from app.services.content.jobs import JobRunner, RunPolicy, StageHandler, recovery_loop
+from app.db import Database, create_database
+from app.providers import build_embedding, build_object_store, build_providers
+from app.services import http
+from app.services.content.embedding import EmbeddingPipeline, policy_from
+from app.services.content.ingest import IngestPipeline
+from app.services.content.jobs import FailureHook, JobRunner, RunPolicy, StageHandler, recovery_loop
 from app.services.content.parser_client import ParserClient
 from app.workers.broker import broker
 
 logger = logging.getLogger(__name__)
 
-# Stage handlers by (job kind, stage). The ingestion stages land here issue by issue
-# (#36-#45); until a kind has all of its stages a job of that kind fails with `internal`.
+# Stage handlers by (job kind, stage), built at worker start (`stage_handlers`). A kind
+# without all of its stages fails with `internal`.
 STAGE_HANDLERS: dict[tuple[str, str], StageHandler] = {}
 
 
@@ -45,6 +50,26 @@ def parser_client(settings: Settings) -> ParserClient:
         max_input_bytes=settings.parser_max_input_bytes,
         max_output_bytes=settings.parser_max_output_bytes,
     )
+
+
+def stage_handlers(settings: Settings, db: Database) -> tuple[dict[tuple[str, str], StageHandler], FailureHook | None]:
+    """The ingest stages over this worker's object store, parser-sandbox and embedding
+    provider. Without a store or an embedding provider (not configured) ingest jobs fail
+    with `internal` instead of the worker refusing to start."""
+    store = build_object_store(settings)
+    embedding = build_embedding(settings, build_providers(settings))
+    if store is None or embedding is None:
+        logger.warning("ingest_unavailable store=%s embedding=%s", store is not None, embedding is not None)
+        return dict(STAGE_HANDLERS), None
+    pipeline = IngestPipeline(
+        db,
+        store,
+        parser_client(settings),
+        EmbeddingPipeline(embedding, policy_from(settings)),
+        system_clock,
+        max_input_bytes=settings.parser_max_input_bytes,
+    )
+    return {**STAGE_HANDLERS, **pipeline.handlers()}, pipeline.mark_failed
 
 
 def run_policy(settings: Settings) -> RunPolicy:
@@ -87,9 +112,12 @@ async def _start_jobs(state: TaskiqState) -> None:
         application_name="justbot-worker",
     )
     state.job_db = db
-    # Used by the parsing stage once the pipeline is assembled (#45).
-    state.parser_client = parser_client(settings)
-    state.job_runner = JobRunner(db, STAGE_HANDLERS, run_policy(settings))
+    # Provider calls (embedding) go through the one outbound client (SEC-080).
+    await http.start_client(
+        settings.outbound_allowed_hosts, settings.outbound_timeout_seconds, settings.outbound_max_response_bytes
+    )
+    handlers, on_failed = stage_handlers(settings, db)
+    state.job_runner = JobRunner(db, handlers, run_policy(settings), on_failed=on_failed)
     state.job_recovery = asyncio.create_task(
         recovery_loop(
             db,
@@ -110,3 +138,4 @@ async def _stop_jobs(state: TaskiqState) -> None:
     db = getattr(state, "job_db", None)
     if db is not None:
         await db.dispose()
+    await http.close_client()

@@ -546,3 +546,73 @@ def _headers(who) -> dict[str, str]:
     from tests.test_panel_sessions import CSRF, cookies
 
     return {**CSRF, **cookies(access=who.access)}
+
+
+@pytest.mark.db
+async def test_the_failure_hook_hears_every_final_failure_once(app_db, superuser_conn) -> None:
+    heard: list[tuple[uuid.UUID, str, uuid.UUID | None, str]] = []
+
+    async def hook(institution_id, kind, version_id, code) -> None:
+        heard.append((institution_id, kind, version_id, code))
+
+    async def refuse(ctx: StageContext) -> None:
+        raise JobFailure("encrypted_pdf")
+
+    async def explode(ctx: StageContext) -> None:
+        raise RuntimeError("boom")
+
+    # A stage that gives up for good.
+    iid, job = await new_job(app_db, superuser_conn)
+    version = await superuser_conn.fetchval("SELECT document_version_id FROM jobs WHERE id = $1", job)
+    assert await JobRunner(app_db, Recorder().handlers(parsing=refuse), POLICY, on_failed=hook).run(iid, job) == "failed"
+    assert heard == [(iid, "ingest", version, "encrypted_pdf")]
+    # Retries used up; a retry that is still scheduled is not a failure.
+    heard.clear()
+    iid, job = await new_job(app_db, superuser_conn)
+    runner = JobRunner(app_db, Recorder().handlers(parsing=explode), POLICY, on_failed=hook)
+    for expected in ("queued", "queued", "failed"):
+        assert await runner.run(iid, job) == expected
+        await expire(superuser_conn, job)
+    assert [code for *_, code in heard] == ["internal"]
+    # Claims used up by crashed workers (no stage ran to an end).
+    heard.clear()
+    iid, job = await new_job(app_db, superuser_conn)
+    await superuser_conn.execute("UPDATE jobs SET attempts = 3 WHERE id = $1", job)
+    assert await JobRunner(app_db, Recorder().handlers(), POLICY, on_failed=hook).run(iid, job) is None
+    assert [code for *_, code in heard] == ["internal"]
+    assert (await job_row(superuser_conn, job))["state"] == "failed"
+
+
+@pytest.mark.db
+async def test_a_failing_hook_does_not_change_the_outcome(app_db, superuser_conn) -> None:
+    async def hook(*_args) -> None:
+        raise RuntimeError("hook broke")
+
+    async def refuse(ctx: StageContext) -> None:
+        raise JobFailure("encrypted_pdf")
+
+    iid, job = await new_job(app_db, superuser_conn)
+    assert await JobRunner(app_db, Recorder().handlers(parsing=refuse), POLICY, on_failed=hook).run(iid, job) == "failed"
+    row = await job_row(superuser_conn, job)
+    assert (row["state"], row["error_code"]) == ("failed", "encrypted_pdf")
+
+
+@pytest.mark.db
+async def test_stages_hand_data_to_the_next_within_one_run(app_db, superuser_conn) -> None:
+    seen: list[object] = []
+
+    async def sniffing(ctx: StageContext) -> None:
+        assert ctx.data == {}  # every run starts empty
+        ctx.data["bytes"] = ctx.attempt
+
+    async def parsing(ctx: StageContext) -> None:
+        seen.append(ctx.data["bytes"])
+        if ctx.attempt == 1:
+            raise RuntimeError("retry")
+
+    iid, job = await new_job(app_db, superuser_conn)
+    runner = JobRunner(app_db, Recorder().handlers(sniffing=sniffing, parsing=parsing), POLICY)
+    assert await runner.run(iid, job) == "queued"
+    await expire(superuser_conn, job)
+    assert await runner.run(iid, job) == "done"
+    assert seen == [1, 2]
