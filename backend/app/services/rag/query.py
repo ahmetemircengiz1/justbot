@@ -39,6 +39,14 @@ _EN_WORDS = frozenset(
     " and or in with about there please need have has will this that you your get apply open".split()
 )
 STOPWORDS = _TR_WORDS | _EN_WORDS
+# English words that are Turkish once folded ("is" = work with its letter, "on" = ten): no vote for English, and
+# dropped from search only when the question is English.
+_EN_AMBIGUOUS = frozenset("a an on at is can i".split())
+
+
+def stopwords_for(language: str) -> frozenset[str]:
+    """Question words dropped from text search for a question in `language`."""
+    return STOPWORDS | _EN_AMBIGUOUS if language == "en" else STOPWORDS
 
 
 @dataclass(frozen=True)

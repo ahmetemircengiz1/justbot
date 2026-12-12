@@ -5,6 +5,8 @@ embedding: recall@20 >= 95 %."""
 
 from __future__ import annotations
 
+import asyncio
+import time
 import uuid
 from collections import Counter
 
@@ -461,8 +463,11 @@ def test_search_settings_come_from_the_config() -> None:
     from app.config import Settings
     from app.services.rag.retrieval import search_settings
 
-    settings = Settings(_env_file=None, search_query_embeddings_per_minute=7, search_arm_limit=11)
-    assert search_settings(settings).query_embeddings_per_minute == 7 and search_settings(settings).arm_limit == 11
+    settings = Settings(
+        _env_file=None, search_query_embeddings_per_minute=7, search_arm_limit=11, search_embedding_timeout_ms=333
+    )
+    mapped = search_settings(settings)
+    assert (mapped.query_embeddings_per_minute, mapped.arm_limit, mapped.embedding_timeout_ms) == (7, 11, 333)
 
 
 async def test_what_postgres_keeps_whole_is_found_whole_and_nothing_is_an_operator(app_db, superuser_conn) -> None:
@@ -487,3 +492,39 @@ async def test_what_postgres_keeps_whole_is_found_whole_and_nothing_is_an_operat
     result = await searcher.search(iid, bot, prepare_query('"notu" -harf OR !takvim & yurt:* <-> not'))
     found = {c.chunk_id for c in result.candidates}
     assert {ids["grade"], ids["year"]} <= found  # "-harf" and "!takvim" match their words
+
+
+async def test_a_slow_embedding_provider_does_not_hold_the_question(app_db, corpus_bot) -> None:
+    """Past the cap the text arms answer alone, and they do not wait for the provider."""
+    iid, bot, ids = corpus_bot
+
+    class Slow(FakeEmbedding):
+        async def embed(self, texts, task):
+            await asyncio.sleep(5)
+            return await super().embed(texts, task)
+
+    searcher = HybridSearcher(app_db, Slow(), SearchSettings(embedding_timeout_ms=200))
+    started = time.perf_counter()
+    result = await searcher.search(iid, bot, prepare_query("zorunlu staj kaç gün"))
+    assert time.perf_counter() - started < 2
+    assert result.flags == ["embedding_unavailable"] and result.candidates[0].chunk_id == ids["staj"]
+
+
+async def test_english_question_words_that_are_turkish_once_folded_stay_for_turkish(app_db, superuser_conn) -> None:
+    """Folded "is" is the Turkish word for work: dropped from an English question, kept in a Turkish one."""
+    iid = await _institution(superuser_conn)
+    corpus = {
+        "job": ("İş yeri", "İş yeri eğitimi son sınıfta yapılır."),
+        "deadline": ("Son gün", "Deadline for the application is in May."),
+        "noise": ("FAQ", "It is what it is, is it not?"),
+    }
+    bot, ids = await seed_bot(superuser_conn, iid, corpus)
+    assert await rebuild_vocabulary(app_db, iid, bot)
+    searcher = HybridSearcher(app_db, None)
+    english = await searcher.search(iid, bot, prepare_query("What is the deadline?"))
+    assert [c.chunk_id for c in english.candidates] == [ids["deadline"]]
+    turkish = await searcher.search(iid, bot, prepare_query("is yeri"))
+    job = next(c for c in turkish.candidates if c.chunk_id == ids["job"])
+    assert job.ranks["folded"] == 1  # "is" and "yeri" both kept: the job passage matches most
+    assert content_words(["is", "can", "deadline"], "en") == ["deadline"]
+    assert content_words(["is", "yeri"], "tr") == ["is", "yeri"]

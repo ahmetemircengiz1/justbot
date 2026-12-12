@@ -53,7 +53,7 @@ from app.providers.base import ProviderError
 from app.providers.embedding import EmbeddingProvider, EmbeddingTask
 from app.services.content.embedding import TokenBucket, embedding_label
 from app.errors import ProblemError
-from app.services.rag.query import STOPWORDS, PreparedQuery, is_number
+from app.services.rag.query import PreparedQuery, is_number, stopwords_for
 from app.services.text.normalize import fold
 
 logger = logging.getLogger(__name__)
@@ -74,6 +74,7 @@ class SearchSettings:
     ef_search: int = 80
     typo_similarity: float = 0.45
     query_embeddings_per_minute: int = 120
+    embedding_timeout_ms: int = 1000
 
 
 def search_settings(settings) -> SearchSettings:
@@ -84,6 +85,7 @@ def search_settings(settings) -> SearchSettings:
         ef_search=settings.search_ef_search,
         typo_similarity=settings.search_typo_similarity,
         query_embeddings_per_minute=settings.search_query_embeddings_per_minute,
+        embedding_timeout_ms=settings.search_embedding_timeout_ms,
     )
 
 
@@ -149,10 +151,11 @@ def tsquery_text(lexemes: Sequence[str], alternatives: dict[str, list[str]] | No
     return " | ".join("'" + x.replace("\\", "\\\\").replace("'", "''") + "'" for x in items)
 
 
-def content_words(words: Sequence[str]) -> list[str]:
+def content_words(words: Sequence[str], language: str = "tr") -> list[str]:
     """The words without question words ("ne", "nasil", "the"), which match most chunks and
     would crowd the arm's 40 places; all of them when nothing else is left."""
-    kept = [w for w in words if fold(w) not in STOPWORDS]
+    stop = stopwords_for(language)
+    kept = [w for w in words if fold(w) not in stop]
     return kept or list(words)
 
 
@@ -191,10 +194,6 @@ class HybridSearcher:
         config = self._config
         result = SearchResult(candidates=[])
         started = time.perf_counter()
-        vector = await self._query_vector(query, result)
-        result.timings_ms["query_embedding"] = _ms(started)
-
-        started = time.perf_counter()
         arms: dict[str, list[uuid.UUID]] = {}
         similarities: dict[uuid.UUID, float] = {}
 
@@ -207,6 +206,11 @@ class HybridSearcher:
             failures.append(error)
 
         async def vector_arm() -> None:
+            # The embedding call runs beside the text arms and holds no connection while it waits.
+            vector = await self._query_vector(query, result)
+            result.timings_ms["query_embedding"] = _ms(started)
+            if vector is None:
+                return
             try:
                 rows = await self._vector(institution_id, bot_id, vector)
             except Exception as error:
@@ -236,10 +240,7 @@ class HybridSearcher:
                         arms.pop(arm, None)
                         failed(arm, error)
 
-        tasks = [text_arms()]
-        if vector is not None:
-            tasks.append(vector_arm())
-        await asyncio.gather(*tasks)
+        await asyncio.gather(text_arms(), vector_arm())
         if not arms:  # nothing answered: an outage, not an empty result (Spec 03 section 13)
             raise ProblemError(503, "search_unavailable") from failures[0]
         result.timings_ms["search"] = _ms(started)
@@ -289,7 +290,10 @@ class HybridSearcher:
             result.flags.append("embedding_rate_limited")
             return None
         try:
-            [vector] = await self._embedding.embed([query.text], EmbeddingTask.QUERY)
+            # A slow provider must not hold the question: past the cap the text arms answer alone.
+            [vector] = await asyncio.wait_for(
+                self._embedding.embed([query.text], EmbeddingTask.QUERY), self._config.embedding_timeout_ms / 1000
+            )
         except ProviderError as error:
             logger.warning("query_embedding_failed kind=%s", error.kind)
             result.flags.append("embedding_unavailable")
@@ -328,7 +332,7 @@ class HybridSearcher:
     ) -> list[uuid.UUID]:
         # The text as typed: Postgres lowercases and stems it exactly as it did `tsv`, Turkish
         # letters included (a folded stem never matches the stems of `tsv`).
-        found = content_words(await lexemes(s, "turkish", query.text))
+        found = content_words(await lexemes(s, "turkish", query.text), query.language)
         if not found:
             return []
         return await self._ranked(s, institution_id, bot_id, Chunk.tsv, cast(tsquery_text(found), TSQUERY))
@@ -336,10 +340,12 @@ class HybridSearcher:
     async def _folded(
         self, s: AsyncSession, institution_id: uuid.UUID, bot_id: uuid.UUID, query: PreparedQuery
     ) -> tuple[list[uuid.UUID], dict[str, list[str]]]:
-        found = content_words(await lexemes(s, "simple", query.folded))
+        found = content_words(await lexemes(s, "simple", query.folded), query.language)
         if not found:
             return [], {}
-        corrections = await _corrections(s, institution_id, bot_id, found, self._config.typo_similarity)
+        corrections = await _corrections(
+            s, institution_id, bot_id, found, self._config.typo_similarity, stopwords_for(query.language)
+        )
         tsquery = cast(tsquery_text(found, corrections), TSQUERY)
         return await self._ranked(s, institution_id, bot_id, Chunk.tsv_folded, tsquery), corrections
 
@@ -383,11 +389,16 @@ class HybridSearcher:
 
 
 async def _corrections(
-    s: AsyncSession, institution_id: uuid.UUID, bot_id: uuid.UUID, terms: Sequence[str], similarity: float
+    s: AsyncSession,
+    institution_id: uuid.UUID,
+    bot_id: uuid.UUID,
+    terms: Sequence[str],
+    similarity: float,
+    stopwords: frozenset[str],
 ) -> dict[str, list[str]]:
     """For each question word the bot's vocabulary lacks, its nearest terms (RAG-031)."""
     # Question words ("nedir", "hangi") are rarely in a vocabulary and are no typos.
-    candidates = [t for t in terms if len(t) >= MIN_TYPO_TERM and not is_number(t) and t not in STOPWORDS]
+    candidates = [t for t in terms if len(t) >= MIN_TYPO_TERM and not is_number(t) and t not in stopwords]
     if not candidates:
         return {}
     known = set(
