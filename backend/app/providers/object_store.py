@@ -14,6 +14,7 @@ from __future__ import annotations
 import hashlib
 import re
 import uuid
+from datetime import timedelta
 from abc import ABC, abstractmethod
 from collections.abc import AsyncIterable, AsyncIterator
 from dataclasses import dataclass
@@ -108,3 +109,8 @@ class ObjectStore(ABC):
 
     @abstractmethod
     async def exists(self, key: str, institution_id: uuid.UUID) -> bool: ...
+
+    @abstractmethod
+    async def stale_keys(self, older_than: timedelta) -> list[tuple[uuid.UUID, str]]:
+        """(institution, key) of every stored object last written more than `older_than` ago:
+        the candidates of the orphan sweep, which keeps those a document version still names."""

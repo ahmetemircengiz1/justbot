@@ -403,3 +403,64 @@ def test_the_sweep_removes_only_old_partial_writes(tmp_path) -> None:
     assert store.sweep_partials(timedelta(hours=1)) == 1
     assert not old_part.exists()
     assert new_part.exists() and kept_object.exists() and (stranger / ".part-old").exists()
+
+
+# --- stale keys (the orphan sweep) ------------------------------------------------------------------------
+
+
+async def test_stale_keys_lists_old_objects_of_every_institution_only(store, tmp_path) -> None:
+    old_a, old_b, fresh = new_key(A), new_key(B), new_key(A)
+    for key, owner in ((old_a, A), (old_b, B), (fresh, A)):
+        await store.put(key, owner, stream(b"x"), max_bytes=MB)
+    hours_ago = time.time() - 7 * 3600
+    if isinstance(store, LocalObjectStore):
+        for key in (old_a, old_b):
+            os.utime(tmp_path / key, (hours_ago, hours_ago))
+        (tmp_path / str(A) / ".part-old").write_bytes(b"p")
+        os.utime(tmp_path / str(A) / ".part-old", (hours_ago, hours_ago))
+        (tmp_path / "not-an-institution").mkdir()
+    else:
+        for key in (old_a, old_b):
+            store.written_at[key] = hours_ago
+    assert sorted(await store.stale_keys(timedelta(hours=6))) == sorted([(A, old_a), (B, old_b)])
+
+
+async def test_stale_keys_skips_files_and_folders_removed_while_listing(tmp_path, monkeypatch) -> None:
+    store = LocalObjectStore(tmp_path)
+    gone, kept, emptied = new_key(A), new_key(A), new_key(B)
+    for key, owner in ((gone, A), (kept, A), (emptied, B)):
+        await store.put(key, owner, stream(b"x"), max_bytes=MB)
+        os.utime(tmp_path / key, (time.time() - 7 * 3600,) * 2)
+    real_scandir = os.scandir
+
+    class Vanished:
+        """A listed entry whose file is deleted before its stat (POSIX DirEntry stats lazily)."""
+
+        def __init__(self, entry):
+            self.name, self.path, self._entry = entry.name, entry.path, entry
+
+        def is_file(self, *, follow_symlinks=True):
+            return self._entry.is_file(follow_symlinks=follow_symlinks)
+
+        def stat(self, *, follow_symlinks=True):
+            raise FileNotFoundError(self.path)
+
+    def racing(path):
+        # A concurrent delete: `gone` vanishes after it was listed; B's folder vanishes before it is opened.
+        if Path(path) == tmp_path / str(B):
+            raise FileNotFoundError(path)
+        listing = list(real_scandir(path))
+        if Path(path) == tmp_path / str(A):
+            listing = [Vanished(entry) if entry.name == Path(gone).name else entry for entry in listing]
+
+        class Listing:
+            def __enter__(self):
+                return iter(listing)
+
+            def __exit__(self, *_exc):
+                return False
+
+        return Listing()
+
+    monkeypatch.setattr("app.providers.local_object_store.os.scandir", racing)
+    assert await store.stale_keys(timedelta(hours=6)) == [(A, kept)]

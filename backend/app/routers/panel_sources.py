@@ -65,6 +65,16 @@ def _declared_length(request: Request) -> int | None:
     return int(raw)
 
 
+def _filename(x_filename: str) -> str:
+    # The contract is percent-encoding: raw non-ASCII would arrive decoded as Latin-1, garbled.
+    if not all(" " <= ch <= "~" for ch in x_filename):
+        raise ProblemError(400, "invalid_request")
+    try:
+        return unquote(x_filename, errors="strict")
+    except UnicodeDecodeError:
+        raise ProblemError(400, "invalid_request") from None
+
+
 async def _body(request: Request) -> AsyncIterator[bytes]:
     try:
         async for chunk in request.stream():
@@ -78,17 +88,10 @@ async def _body(request: Request) -> AsyncIterator[bytes]:
     "/{institution_id}/bots/{bot_id}/sources/files", status_code=201, responses=ERRORS, openapi_extra=UPLOAD_BODY
 )
 async def upload_file(request: Request, bot_id: BotId, ctx: Editor, x_filename: FilenameHeader) -> SourceCreatedOut:
-    # The contract is percent-encoding: raw non-ASCII would arrive decoded as Latin-1, garbled.
-    if not all(" " <= ch <= "~" for ch in x_filename):
-        raise ProblemError(400, "invalid_request")
-    try:
-        filename = unquote(x_filename, errors="strict")
-    except UnicodeDecodeError:
-        raise ProblemError(400, "invalid_request") from None
     created = await request.app.state.sources.upload_file(
         ctx,
         bot_id,
-        filename=filename,
+        filename=_filename(x_filename),
         body=_body(request),
         declared_length=_declared_length(request),
         ip_hash=_ip_hash(request),

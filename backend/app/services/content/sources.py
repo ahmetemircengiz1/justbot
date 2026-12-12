@@ -107,6 +107,28 @@ class SourceCreated:
 
 
 @dataclass(frozen=True)
+class VersionCreated:
+    document_public_id: str
+    version_no: int
+    content_type: str
+    filename: str
+    byte_size: int
+    job_public_id: str
+    personal_data: list[str]
+    created_at: datetime
+
+
+@dataclass(frozen=True)
+class _Upload:
+    filename: str
+    key: str
+    size: int
+    sha256: str
+    content_type: str
+    personal: list[str]
+
+
+@dataclass(frozen=True)
 class OriginalFile:
     """An original, ready to send as an attachment; `chunks` streams it from the store."""
 
@@ -207,6 +229,59 @@ class SourceService:
         ip_hash: str | None,
     ) -> SourceCreated:
         store = self._require_store()
+        upload = await self._store_upload(ctx, bot_public_id, filename, body, declared_length)
+        created, job_id = await self._record_or_discard(
+            store,
+            ctx,
+            bot_public_id,
+            kind="file",
+            tier=FILE_TIER,
+            title=title_from(upload.filename),
+            filename=upload.filename,
+            content_type=upload.content_type,
+            pinned=False,
+            key=upload.key,
+            size=upload.size,
+            sha256=upload.sha256,
+            personal=upload.personal,
+            ip_hash=ip_hash,
+        )
+        await self._enqueue(ctx.institution_id, job_id)
+        return created
+
+    async def upload_version(
+        self,
+        ctx: TenantPrincipal,
+        bot_public_id: str,
+        document_public_id: str,
+        *,
+        filename: str,
+        body: AsyncIterable[bytes],
+        declared_length: int | None,
+        ip_hash: str | None,
+    ) -> VersionCreated:
+        """A new version of an uploaded file (same type). It becomes the document's current
+        version when its ingest job indexes it; until then search keeps the old one."""
+        store = self._require_store()
+        if not is_public_id(document_public_id, "doc"):
+            raise _not_found()
+        upload = await self._store_upload(ctx, bot_public_id, filename, body, declared_length)
+        write = asyncio.ensure_future(self._record_version(ctx, bot_public_id, document_public_id, upload, ip_hash))
+        created, job_id = await self._guarded(store, ctx, upload.key, write)
+        await self._enqueue(ctx.institution_id, job_id)
+        return created
+
+    async def _store_upload(
+        self,
+        ctx: TenantPrincipal,
+        bot_public_id: str,
+        filename: str,
+        body: AsyncIterable[bytes],
+        declared_length: int | None,
+    ) -> _Upload:
+        """Stream the body to the store after the role, bot, quota and rate checks; sniff its type
+        and scan text formats for personal data on the way."""
+        store = self._require_store()
         display = clean_filename(filename)
         if declared_length is not None and declared_length > self._limits.max_file_bytes:
             raise ProblemError(413, "payload_too_large")
@@ -243,24 +318,7 @@ class SourceService:
             await self._discard(store, key, ctx.institution_id)
             raise ProblemError(SNIFF_STATUS[rejected.code], rejected.code) from None
         personal = scanner.found if FAMILY[content_type] == "text" else []
-        created, job_id = await self._record_or_discard(
-            store,
-            ctx,
-            bot_public_id,
-            kind="file",
-            tier=FILE_TIER,
-            title=title_from(display),
-            filename=display,
-            content_type=content_type,
-            pinned=False,
-            key=key,
-            size=stored.size,
-            sha256=stored.sha256,
-            personal=personal,
-            ip_hash=ip_hash,
-        )
-        await self._enqueue(ctx.institution_id, job_id)
-        return created
+        return _Upload(display, key, stored.size, stored.sha256, content_type, personal)
 
     # --- notes ------------------------------------------------------------------------------
 
@@ -383,8 +441,11 @@ class SourceService:
         The write runs as its own task: a cancelled request (client gone) waits for it rather
         than cutting a commit in half, so rows never point at deleted bytes. If even that wait
         is cut short, the bytes stay (an orphan the sweep removes, #45) rather than risk it."""
-        key = values["key"]
         write = asyncio.ensure_future(self._record(ctx, bot_public_id, **values))
+        return await self._guarded(store, ctx, values["key"], write)
+
+    async def _guarded(self, store: ObjectStore, ctx: TenantPrincipal, key: str, write: asyncio.Future) -> Any:
+        """Await the row write; delete the stored bytes only when it certainly did not commit."""
         try:
             return await asyncio.shield(write)
         except asyncio.CancelledError:
@@ -465,6 +526,7 @@ class SourceService:
                     bot_id=bot_id,
                     version_no=1,
                     storage_key=key,
+                    original_filename=filename,
                     sha256=sha256,
                     byte_size=size,
                     status="pending",
@@ -490,6 +552,79 @@ class SourceService:
         created = SourceCreated(
             source_public, kind, tier, title, "pending", document_public, content_type, filename, size, pinned,
             job_public, personal, now,
+        )
+        return created, job_id
+
+    async def _record_version(
+        self, ctx: TenantPrincipal, bot_public_id: str, document_public_id: str, upload: _Upload, ip_hash: str | None
+    ) -> tuple[VersionCreated, uuid.UUID]:
+        now = self._clock()
+        version_id = uuid7()
+        quality: dict[str, Any] = {"personal_data": upload.personal} if upload.personal else {}
+        async with tenant_session(self._db, ctx.institution_id, user_id=ctx.user_id) as s:
+            await BotService._lock(s, ctx, EDITOR_UP)
+            bot_id = await _bot_id(s, ctx.institution_id, bot_public_id)
+            document = (
+                await s.execute(
+                    select(Document.id, Document.content_type, Source.kind)
+                    .join(Source, Source.id == Document.source_id)
+                    .where(
+                        Document.institution_id == ctx.institution_id,
+                        Document.bot_id == bot_id,
+                        Document.public_id == document_public_id,
+                    )
+                    .with_for_update(of=Document)
+                )
+            ).one_or_none()
+            if document is None:
+                raise _not_found()
+            if document.kind != "file" or document.content_type != upload.content_type:
+                raise ProblemError(409, "version_type_mismatch")
+            if await _used_bytes(s, ctx.institution_id) + upload.size > self._limits.quota_bytes:
+                raise ProblemError(409, "storage_quota_exceeded")
+            if await _duplicate(s, bot_id, upload.sha256):
+                raise ProblemError(409, "duplicate_document")
+            latest = (
+                await s.execute(
+                    select(func.max(DocumentVersion.version_no)).where(
+                        DocumentVersion.document_id == document.id, DocumentVersion.institution_id == ctx.institution_id
+                    )
+                )
+            ).scalar_one()
+            version_no = (latest or 0) + 1
+            s.add(
+                DocumentVersion(
+                    id=version_id,
+                    institution_id=ctx.institution_id,
+                    document_id=document.id,
+                    bot_id=bot_id,
+                    version_no=version_no,
+                    storage_key=upload.key,
+                    original_filename=upload.filename,
+                    sha256=upload.sha256,
+                    byte_size=upload.size,
+                    status="pending",
+                    quality=quality,
+                    created_at=now,
+                )
+            )
+            await s.flush()
+            job_id, job_public = await create_job(
+                s,
+                institution_id=ctx.institution_id,
+                bot_id=bot_id,
+                kind="ingest",
+                document_version_id=version_id,
+                created_by=ctx.user_id,
+                now=now,
+            )
+            metadata: dict[str, Any] = {"version": version_no, "byte_size": upload.size}
+            if upload.personal:
+                metadata["personal_data"] = True
+            await BotService._audit(s, ctx, "document.version_added", document_public_id, metadata, ip_hash)
+        created = VersionCreated(
+            document_public_id, version_no, upload.content_type, upload.filename, upload.size, job_public,
+            upload.personal, now,
         )
         return created, job_id
 

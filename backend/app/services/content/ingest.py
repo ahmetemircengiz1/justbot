@@ -259,14 +259,14 @@ class IngestPipeline:
             ).one_or_none()
             if held is None:
                 raise LeaseLost()
-            status = (
+            version = (
                 await s.execute(
-                    select(DocumentVersion.status)
+                    select(DocumentVersion.status, DocumentVersion.original_filename)
                     .where(DocumentVersion.id == target.version_id, DocumentVersion.institution_id == ctx.institution_id)
                     .with_for_update()
                 )
-            ).scalar_one_or_none()
-            if status == "ready":
+            ).one_or_none()
+            if version is None or version.status == "ready":
                 logger.info("ingest_already_indexed")
                 return
             current = await self._becomes_current(s, document.current_version_id, target, ctx.institution_id)
@@ -321,10 +321,13 @@ class IngestPipeline:
             for start in range(0, len(rows), 500):
                 await s.execute(insert(Chunk), rows[start : start + 500])
             if current:
+                switch: dict[str, Any] = {"current_version_id": target.version_id, "updated_at": now}
+                if version.original_filename is not None:
+                    switch["original_filename"] = version.original_filename  # the name follows the served bytes
                 await s.execute(
                     update(Document)
                     .where(Document.id == target.document_id, Document.institution_id == ctx.institution_id)
-                    .values(current_version_id=target.version_id, updated_at=now)
+                    .values(**switch)
                 )
                 await s.execute(
                     update(Chunk)
