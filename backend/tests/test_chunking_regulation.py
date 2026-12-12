@@ -65,7 +65,7 @@ def test_section_markers_become_the_heading_path() -> None:
     assert [(chunk.article_no, chunk.context_header) for chunk in chunks] == [
         ("1", "Yönetmelik › BİRİNCİ BÖLÜM – Amaç, Kapsam ve Tanımlar › MADDE 1 – Amaç"),
         ("2", "Yönetmelik › BİRİNCİ BÖLÜM – Amaç, Kapsam ve Tanımlar › MADDE 2 – Kapsam"),
-        ("3", "Yönetmelik › İKİNCİ BÖLÜM › MADDE 3 – Sınavlar"),
+        ("3", "Yönetmelik › İKİNCİ BÖLÜM – Sınavlar › MADDE 3"),  # the line after a marker names the chapter
     ]
     assert chunks[0].heading_path == ("BİRİNCİ BÖLÜM – Amaç, Kapsam ve Tanımlar",)
 
@@ -86,8 +86,8 @@ def test_article_patterns(text: str, number: str) -> None:
 @pytest.mark.parametrize("text", ["Madde 5 uyarınca işlem yapılır.", "maddeler aşağıdadır", "MADDE12345 – x", "Bu madde 3 kez"])
 def test_text_that_only_mentions_an_article_is_not_one(text: str) -> None:
     chunks = chunk_document([_block("MADDE 1 – Bir."), _block(text), _block("MADDE 2 – İki.")], title="")
-    assert [chunk.article_no for chunk in chunks] == ["1", "2"]
-    assert text in chunks[0].text
+    assert [chunk.article_no for chunk in chunks] == ["1", "2"]  # no third article
+    assert any(text in chunk.text for chunk in chunks)  # kept (a short line may title the next article)
 
 
 def test_short_articles_are_never_merged() -> None:
@@ -112,3 +112,107 @@ def test_a_single_article_document_is_ordinary_text() -> None:
 
 def _block(text: str, kind: str = "paragraph", page: int | None = None, level: int | None = None) -> dict:
     return {"type": kind, "level": level if level is not None else (1 if kind == "heading" else None), "text": text, "page": page, "attrs": {}}
+
+
+def test_an_article_between_500_and_700_tokens_stays_whole() -> None:
+    text = "MADDE 3 – (1) " + " ".join(["Öğrenci kayıt yenileme işlemlerini süresi içinde yapar."] * 40)
+    chunks = chunk_document([_block(text), _block("MADDE 4 – Son.")], title="")
+    assert MAX_TOKENS < chunks[0].token_count <= MAX_ARTICLE_TOKENS
+    assert [chunk.article_no for chunk in chunks] == ["3", "4"]
+
+
+@pytest.mark.parametrize(
+    "before",
+    ["(Değişik: 09.01.2024 Senato)", "Önceki maddenin son cümlesi.", "liste devam ediyor,", "a) bent metni"],
+)
+def test_lines_that_are_not_titles_stay_with_the_previous_article(before: str) -> None:
+    chunks = chunk_document([_block("MADDE 1 – Bir."), _block(before), _block("MADDE 2 – (1) İki.")], title="")
+    assert [chunk.context_header for chunk in chunks] == ["MADDE 1", "MADDE 2"]
+    assert chunks[0].text.endswith(before) and chunks[1].text.startswith("MADDE 2")
+
+
+@pytest.mark.parametrize(
+    ("text", "header"),
+    [("MADDE 1 – Bir.", "MADDE 1"), ("Madde 2: Kapsam", "MADDE 2 – Kapsam"), ("MADDE 3 – " + "çok " * 11 + "kelime", "MADDE 3")],
+)
+def test_inline_titles_are_short_and_unpunctuated(text: str, header: str) -> None:
+    assert chunk_document([_block(text), _block("MADDE 9 – Son.")], title="")[0].context_header == header
+
+
+def _headers(blocks: list[dict]) -> list[tuple[str | None, str]]:
+    return [(chunk.article_no, chunk.context_header) for chunk in chunk_document(blocks, title="Y")]
+
+
+def test_ordinary_lines_starting_with_bolum_are_titles_not_section_markers() -> None:
+    blocks = [_block("MADDE 1 – Bir."), _block("Bölüm başkanı"), _block("MADDE 2 – (1) Başkan seçilir."),
+              _block("Yürürlük"), _block("MADDE 3 – (1) Yürürlüğe girer.")]
+    assert _headers(blocks) == [("1", "Y › MADDE 1"), ("2", "Y › MADDE 2 – Bölüm başkanı"), ("3", "Y › MADDE 3 – Yürürlük")]
+
+
+def test_an_article_reference_inside_an_article_is_not_an_annex() -> None:
+    blocks = [_block("MADDE 1 – Bir."), _block("MADDE 2 – (1) Başvuru yapılır."), _block("Ek-1'deki form doldurulur."),
+              _block("(2) Başvuru değerlendirilir.")]
+    chunks = chunk_document(blocks, title="Y")
+    assert [chunk.article_no for chunk in chunks] == ["1", "2"] and "(2) Başvuru" in chunks[1].text
+
+
+def test_a_section_name_right_before_an_article_is_not_its_title() -> None:
+    blocks = [_block("MADDE 1 – Bir."), _block("İKİNCİ BÖLÜM"), _block("Genel Hükümler"), _block("MADDE 5 – (1) Metin.")]
+    assert _headers(blocks)[1] == ("5", "Y › İKİNCİ BÖLÜM – Genel Hükümler › MADDE 5")
+
+
+def test_a_body_line_with_numbers_is_not_pulled_as_the_next_title() -> None:
+    blocks = [_block("MADDE 3 – (1) Metin."), _block("Senato Kararı 2020/5"), _block("MADDE 4 – (1) Metin.")]
+    chunks = chunk_document(blocks, title="Y")
+    assert chunks[0].text.endswith("Senato Kararı 2020/5") and chunks[1].context_header == "Y › MADDE 4"
+
+
+def test_table_of_contents_lines_are_not_articles() -> None:
+    toc = [_block("İÇİNDEKİLER", "heading"), _block("MADDE 1 – Amaç"), _block("MADDE 2 – Kapsam"), _block("MADDE 3 – Tanımlar ........ 4")]
+    body = [_block("Amaç"), _block("MADDE 1 – (1) Amaç metni."), _block("Kapsam"), _block("MADDE 2 – (1) Kapsam metni."),
+            _block("Tanımlar"), _block("MADDE 3 – (1) Tanım metni.")]
+    chunks = chunk_document(toc + body, title="Y")
+    assert [chunk.article_no for chunk in chunks if chunk.article_no] == ["1", "2", "3"]
+    assert chunks[0].article_no is None and "MADDE 2 – Kapsam" in chunks[0].text
+
+
+def test_kisim_and_bolum_nest_in_the_heading_path() -> None:
+    blocks = [
+        _block("BİRİNCİ KISIM"), _block("Genel"), _block("BİRİNCİ BÖLÜM"), _block("Amaç ve Kapsam"), _block("Amaç"),
+        _block("MADDE 1 – (1) Metin."), _block("İKİNCİ BÖLÜM"), _block("Tanımlar"), _block("MADDE 2 – (1) Metin."),
+        _block("İKİNCİ KISIM"), _block("Özel"), _block("Kayıt"), _block("MADDE 3 – (1) Metin."),
+    ]
+    assert _headers(blocks) == [
+        ("1", "Y › BİRİNCİ KISIM – Genel › BİRİNCİ BÖLÜM – Amaç ve Kapsam › MADDE 1 – Amaç"),
+        ("2", "Y › BİRİNCİ KISIM – Genel › İKİNCİ BÖLÜM – Tanımlar › MADDE 2"),
+        ("3", "Y › İKİNCİ KISIM – Özel › MADDE 3 – Kayıt"),
+    ]
+
+
+def test_the_closing_short_articles_in_a_row_are_articles() -> None:
+    blocks = [_block("Yürürlük"), _block("MADDE 9 – (1) Bu Yönerge yayımı tarihinde yürürlüğe girer."),
+              _block("Yürütme"), _block("MADDE 10 – (1) Bu Yönergeyi Rektör yürütür.")]
+    assert [chunk.article_no for chunk in chunk_document(blocks, title="")] == ["9", "10"]
+    assert [chunk.article_no for chunk in chunk_document(blocks[1::2], title="")] == ["9", "10"]
+
+
+def test_a_single_contents_line_with_dot_leaders_is_not_an_article() -> None:
+    blocks = [_block("MADDE 1 – Amaç ............ 3"), _block("Amaç"), _block("MADDE 1 – (1) Metin."), _block("MADDE 2 – (1) Metin.")]
+    chunks = chunk_document(blocks, title="")
+    assert [chunk.article_no for chunk in chunks] == [None, "1", "2"]
+
+
+@pytest.mark.parametrize(
+    "before",
+    ["Birinci Bölüm", "bu satır başlık olmak için fazla uzun ve on bir kelimeden oluşuyor bence de"],
+)
+def test_title_rules_for_plain_lines(before: str) -> None:
+    chunks = chunk_document([_block("MADDE 1 – Bir."), _block(before), _block("MADDE 2 – (1) İki.")], title="")
+    title_case = before == "Birinci Bölüm"
+    assert chunks[1].context_header == ("MADDE 2 – Birinci Bölüm" if title_case else "MADDE 2")  # not a marker either way
+    assert chunks[1].heading_path == ()
+
+
+def test_an_annex_line_ending_in_a_period_is_body_text() -> None:
+    blocks = [_block("MADDE 1 – Bir."), _block("MADDE 2 – (1) Başvuru."), _block("EK-1 Form doldurulur."), _block("(2) Son.")]
+    assert [chunk.article_no for chunk in chunk_document(blocks, title="")] == ["1", "2"]

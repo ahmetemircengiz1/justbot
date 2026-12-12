@@ -63,6 +63,7 @@ MAX_ARTICLE_TOKENS = 700
 FIXED_TOKENS = 512
 MAX_OVERLAP_TOKENS = 100  # a longer last sentence is not repeated
 MAX_TITLE_CHARS = 120
+MAX_TITLE_WORDS = 10
 MAX_HEADER_PART_CHARS = 120
 MAX_QUESTION_CHARS = 300
 MIN_FAQ_QUESTIONS = 3
@@ -77,8 +78,14 @@ _ARTICLE = re.compile(
     r"(?=[ \t]*(?:[-–—.:)]|\(|$|\n)|[ \t]+[" + _LETTERS_UPPER + r"])"
 )
 _INLINE_TITLE = re.compile(r"^[ \t]*[-–—.:)]?[ \t]*(?P<title>[^\W_][^()\n]{0,%d})$" % (MAX_TITLE_CHARS - 1))
-_SECTION_MARKER = re.compile(r"^\S+[ \t]+(?:BÖLÜM|KISIM)$|^(?:BÖLÜM|KISIM)[ \t]+\S+$")
-_ANNEX = re.compile(r"^(?:EK|Ek)[ \t]*[-.:]?[ \t]*\d{1,3}\b(?![ \t]*[-–—]?[ \t]*(?:MADDE|Madde))")
+# "BIRINCI BOLUM", "ON IKINCI KISIM", "BOLUM II": uppercase in the source, an ordinal or a number.
+_ORDINAL = "(?:[" + _LETTERS_UPPER + "]+[ \t]+)?[" + _LETTERS_UPPER + "]*NC[\u0130I\u00dcU]"
+_SECTION_MARKER = re.compile(
+    rf"^(?:{_ORDINAL}[ \t]+(?P<after>B\u00d6L\u00dcM|KISIM)|(?P<before>B\u00d6L\u00dcM|KISIM)[ \t]+(?:[IVXLC]+|\d{{1,3}}))$"
+)
+# "EK-1", "EK- 1 Sinav Tutanagi", "Ek 2: Form"; not "Ek-1'deki form doldurulur." nor "EK MADDE 1".
+_ANNEX = re.compile(r"^(?:EK|Ek)[ \t]*[-.:]?[ \t]*\d{1,3}(?:[.:)\-\u2013\u2014]?(?:[ \t]+[^\W\d_][^\n]*)?)$")
+_LEADERS = re.compile(r"\.{4,}|\u2026{2,}")
 _ITEM_MARK = re.compile(r"^[a-zçğıöşü]{1,2}\)")
 # Split points; each consumes the whitespace it splits at, so joining with a space restores the text.
 _AT_PARAGRAPH_MARK = re.compile(r"\s+(?=\(\d{1,3}\)\s)")
@@ -156,8 +163,8 @@ def chunk_document(blocks: Iterable[dict[str, Any]], *, title: str, strategy: st
     document_title = _header_part(normalize_text(title))
     if strategy == "fixed":
         drafts = list(_fixed(items))
-    elif sum(1 for item in items if _is_article_start(item)) >= 2:
-        drafts = list(_regulation(items))
+    elif len(starts := _article_starts(items)) >= 2:
+        drafts = list(_regulation(items, starts))
     else:
         drafts = list(_ordinary(items, ()))
     return [_finish(index, draft, document_title) for index, draft in enumerate(drafts)]
@@ -302,12 +309,44 @@ def _title_like(item: _Block) -> bool:
     return item.kind == "heading" or not text.endswith((".", ",", ";", ":"))
 
 
-def _is_section_marker(item: _Block) -> bool:
-    return item.kind != "table" and len(item.text) <= MAX_TITLE_CHARS and _SECTION_MARKER.match(upper_tr(item.text)) is not None
+def _title_candidate(item: _Block) -> bool:
+    """Short enough and plain enough to be an article's title: a heading, or a few words without
+    digits (a body line like "Senato Karari 2020/5" stays with its article)."""
+    if not _title_like(item) or _section_level(item) is not None:
+        return False
+    return item.kind == "heading" or (len(item.text.split()) <= MAX_TITLE_WORDS and not any(char.isdigit() for char in item.text))
+
+
+def _section_level(item: _Block) -> int | None:
+    """0 for a KISIM marker, 1 for a BOLUM marker, None otherwise."""
+    if item.kind == "table" or len(item.text) > MAX_TITLE_CHARS:
+        return None
+    match = _SECTION_MARKER.match(item.text.strip())
+    if match is None:
+        return None
+    return 0 if (match.group("after") or match.group("before")) == "KISIM" else 1
 
 
 def _is_annex(item: _Block) -> bool:
-    return (item.kind == "heading" or len(item.text) <= MAX_TITLE_CHARS) and _ANNEX.match(item.text) is not None
+    return item.kind != "table" and not item.text.endswith(".") and _ANNEX.match(item.text) is not None
+
+
+def _article_starts(items: list[_Block]) -> list[int]:
+    """Indexes of the real article starts: a table of contents (dot leaders, or two or more lines
+    like "MADDE 2 - Kapsam" with nothing between them) lists articles without being them. Short
+    real articles in a row ("MADDE 9 - (1) Yururluge girer.") have a body, not a title."""
+    candidates = [index for index, item in enumerate(items) if _is_article_start(item)]
+    listed: set[int] = {index for index in candidates if _LEADERS.search(items[index].text)}
+    run: list[int] = []
+    for index in [*candidates, -2]:
+        short = index >= 0 and _article_label(items[index])[2] is not None
+        if short and run and index == run[-1] + 1:
+            run.append(index)
+            continue
+        if len(run) >= 2:
+            listed.update(run)
+        run = [index] if short else []
+    return [index for index in candidates if index not in listed]
 
 
 def _article_label(item: _Block) -> tuple[str, str, str | None]:
@@ -321,40 +360,51 @@ def _article_label(item: _Block) -> tuple[str, str, str | None]:
     label = f"{prefix} {word} {number}" if prefix else f"{word} {number}"
     inline = _INLINE_TITLE.match(item.text[match.end() :])
     title = inline.group("title").strip() if inline and len(item.text) <= MAX_TITLE_CHARS else None
+    if title and (title.endswith((".", ",", ";", ":", "!", "?")) or len(title.split()) > MAX_TITLE_WORDS):
+        title = None  # "MADDE 1 - Bir." is a short article, not a title
     return article_no, label, title or None
 
 
-def _regulation(items: list[_Block]) -> Iterator[_Draft]:
-    starts = [index for index, item in enumerate(items) if _is_article_start(item)]
-    path: tuple[str, ...] = ()
+def _regulation(items: list[_Block], starts: list[int]) -> Iterator[_Draft]:
+    part: str | None = None  # KISIM
+    chapter: str | None = None  # BOLUM
     # Where each article begins once its title and section lines are pulled in.
     begins: list[int] = []
     titles: list[str | None] = []
     paths: list[tuple[str, ...]] = []
     previous_end = 0
     for start in starts:
-        begin, title = start, None
+        index, title = start - 1, None
         has_inline_title = _article_label(items[start])[2] is not None
         if (
             not has_inline_title
-            and start - 1 >= previous_end
-            and _title_like(items[start - 1])
-            and not _is_section_marker(items[start - 1])
+            and index >= previous_end
+            and _title_candidate(items[index])
+            and not (index - 1 >= previous_end and _section_level(items[index - 1]) is not None)
         ):
-            begin, title = start - 1, items[start - 1].text
-        if begin - 1 >= previous_end and _is_section_marker(items[begin - 1]):
-            begin -= 1
-            path = (items[begin].text,)
-        elif (
-            begin - 2 >= previous_end
-            and _is_section_marker(items[begin - 2])
-            and _title_like(items[begin - 1])
-        ):
-            begin -= 2
-            path = (f"{items[begin].text} – {items[begin + 1].text}",)
-        begins.append(begin)
+            title = items[index].text
+            index -= 1
+        sections: list[tuple[int, str]] = []  # read backwards
+        while index >= previous_end:
+            level = _section_level(items[index])
+            if level is not None:
+                sections.append((level, items[index].text))
+                index -= 1
+                continue
+            before = _section_level(items[index - 1]) if index - 1 >= previous_end else None
+            if before is not None and _title_like(items[index]):
+                sections.append((before, f"{items[index - 1].text} \u2013 {items[index].text}"))
+                index -= 2
+                continue
+            break
+        for level, name in reversed(sections):
+            if level == 0:
+                part, chapter = name, None
+            else:
+                chapter = name
+        begins.append(index + 1)
         titles.append(title)
-        paths.append(path)
+        paths.append(tuple(name for name in (part, chapter) if name))
         previous_end = start + 1
     yield from _ordinary(items[: begins[0]], ())
     for position, start in enumerate(starts):
@@ -425,7 +475,8 @@ def _ordinary(items: list[_Block], base: tuple[str, ...]) -> Iterator[_Draft]:
     """Heading sections, each packed with overlap; tables apart; FAQ pairs whole."""
     questions = [index for index, item in enumerate(items) if _is_question(item)]
     answered = sum(1 for index in questions if index + 1 < len(items) and not _is_question(items[index + 1]))
-    faq = len(questions) >= MIN_FAQ_QUESTIONS and answered * 2 >= len(questions)
+    body = sum(1 for item in items if item.kind not in ("heading", "table"))
+    faq = len(questions) >= MIN_FAQ_QUESTIONS and answered * 2 >= len(questions) and len(questions) * 5 >= body
     stack: list[tuple[int, str]] = []
     section: list[_Block] = []
     has_body = False
@@ -460,14 +511,16 @@ def _section(items: list[_Block], path: tuple[str, ...], faq: bool) -> Iterator[
     def text_run() -> Iterator[_Draft]:
         if run:
             # A question and its answer stay together up to the hard limit.
-            pair = faq and _is_question(run[0])
+            pair = faq and any(_is_question(block) for block in run)
             yield from _overlapping(run, path, MAX_TOKENS if pair else TARGET_TOKENS, "faq" if pair else "text")
         run.clear()
 
     for item in items:
         if item.kind == "table":
             # Headings right above a table are its caption, read with its first piece.
-            caption = "\n\n".join(block.text for block in run) if run and all(block.kind == "heading" for block in run) else ""
+            # In a FAQ, a question answered by the table leads it the same way.
+            leads = run and all(block.kind == "heading" or (faq and _is_question(block)) for block in run)
+            caption = "\n\n".join(block.text for block in run) if leads and sum(map(_is_question, run)) <= 1 else ""
             if caption and count_tokens(caption) > MAX_TOKENS // 4:
                 caption = ""
             if caption:
@@ -478,7 +531,8 @@ def _section(items: list[_Block], path: tuple[str, ...], faq: bool) -> Iterator[
                 text = f"{caption}\n\n{piece}" if caption and index == 0 else piece
                 yield _Draft("table", text, path, pages=[item.page] if item.page else [], overlap_chars=repeated)
         elif faq and _is_question(item):
-            yield from text_run()  # a question starts a pair of its own
+            if not all(block.kind == "heading" for block in run):
+                yield from text_run()  # a question starts a pair of its own; headings above join it
             run.append(item)
         else:
             run.append(item)

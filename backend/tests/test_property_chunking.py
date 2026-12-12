@@ -46,7 +46,8 @@ def _check(blocks: list[dict], strategy: str) -> None:
     for chunk in chunks:
         limit = {"article": MAX_ARTICLE_TOKENS, "window": FIXED_TOKENS}.get(chunk.kind, MAX_TOKENS)
         assert chunk.token_count == count_tokens(chunk.text) <= limit
-        assert chunk.text.strip() and chunk.text[: chunk.overlap_chars] == chunk.text[: chunk.overlap_chars]
+        assert chunk.text.strip()
+        assert not chunk.text[chunk.overlap_chars :][:1].isspace()  # the overlap covers its separator too
         assert (chunk.article_no is not None) == (chunk.kind == "article")
         assert chunk.page_from is None or chunk.page_from <= chunk.page_to
     assert [chunk.ordinal for chunk in chunks] == list(range(len(chunks)))

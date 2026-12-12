@@ -129,3 +129,34 @@ def test_one_huge_word_is_cut() -> None:
     chunks = chunk_document([block("ş" * 50_000)], title="")
     assert all(chunk.token_count <= MAX_TOKENS for chunk in chunks)
     assert "".join(chunk.text[chunk.overlap_chars :] for chunk in chunks) == "ş" * 50_000
+
+
+def test_a_long_last_sentence_is_not_repeated() -> None:
+    long_sentence = "Uzun " + " ".join(["kelimelerden"] * 120) + " oluşan cümle."
+    chunks = chunk_document([block(" ".join([SENTENCE] * 4) + " " + long_sentence) for _ in range(6)], title="")
+    assert len(chunks) > 1 and all(chunk.overlap_chars == 0 for chunk in chunks)
+
+
+def _faq(*blocks: dict) -> list:
+    return chunk_document(list(blocks), title="")
+
+
+def test_a_heading_above_the_first_question_joins_it() -> None:
+    chunks = _faq(block("SSS", "heading"), block("Kayıt ne zaman?"), block("Eylülde."), block("Harç ne kadar?"),
+                  block("Bin lira."), block("Burs var mı?"), block("Evet."))
+    assert [chunk.text for chunk in chunks] == ["SSS\n\nKayıt ne zaman?\n\nEylülde.", "Harç ne kadar?\n\nBin lira.", "Burs var mı?\n\nEvet."]
+    assert [chunk.kind for chunk in chunks] == ["faq"] * 3
+
+
+def test_a_question_answered_by_a_table_is_one_chunk() -> None:
+    table = "| a | b |\n| --- | --- |\n| 1 | 2 |"
+    chunks = _faq(block("S1 nedir?"), block(table, "table"), block("S2 nedir?"), block("c."), block("S3 nedir?"), block("d."))
+    assert chunks[0].text == f"S1 nedir?\n\n{table}"
+
+
+def test_a_few_rhetorical_questions_do_not_make_a_faq() -> None:
+    blocks = []
+    for name in ("Kayıt", "Burs", "Yurt"):
+        blocks += [block(name, "heading"), block(f"{name} neden önemli?")] + [block(SENTENCE) for _ in range(6)]
+    chunks = chunk_document(blocks, title="")
+    assert {chunk.kind for chunk in chunks} == {"text"} and len(chunks) == 3
