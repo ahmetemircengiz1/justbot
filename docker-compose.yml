@@ -32,6 +32,12 @@ x-app-env: &app-env
   PROVIDER_MODE: ${PROVIDER_MODE:-fake}
   LLM_MODEL_ID: ${LLM_MODEL_ID:-}
   EMBEDDING_MODEL_ID: ${EMBEDDING_MODEL_ID:-gemini-embedding-001}
+  # Both api and worker call Gemini: the worker embeds documents, the api embeds queries and
+  # generates answers in the chat request (Spec 01 section 7), so the key is shared on purpose.
+  GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+  EMBEDDING_REQUESTS_PER_MINUTE: ${EMBEDDING_REQUESTS_PER_MINUTE:-60}
+  EMBEDDING_TOKENS_PER_MINUTE: ${EMBEDDING_TOKENS_PER_MINUTE:-30000}
+  EMBEDDING_BATCH_TOKENS: ${EMBEDDING_BATCH_TOKENS:-20000}
   LOGIN_IP_LIMIT_PER_MINUTE: ${LOGIN_IP_LIMIT_PER_MINUTE:-10}
   REFRESH_IP_LIMIT_PER_MINUTE: ${REFRESH_IP_LIMIT_PER_MINUTE:-30}
   # uvicorn trusts X-Forwarded-For only from these peers; set to the reverse proxy's address.

@@ -50,6 +50,17 @@ def build_providers(settings: Settings) -> Providers | None:
     return None
 
 
+def build_embedding(settings: Settings, providers: Providers | None) -> EmbeddingProvider | None:
+    """The Gemini adapter in real mode (key and pinned model checked at settings load); the fake in
+    fake mode. Calls go through the shared outbound client, looked up per call (SEC-080)."""
+    if settings.provider_mode == "real":
+        from app.providers.gemini_embedding import GeminiEmbedding
+        from app.services.http import shared_client
+
+        return GeminiEmbedding(settings.gemini_api_key.get_secret_value(), settings.embedding_model_id, shared_client)
+    return providers.embedding if providers is not None else None
+
+
 def require_providers(request: Request) -> Providers:
     """Route dependency for anything that calls an external model or service."""
     providers: Providers | None = getattr(request.app.state, "providers", None)

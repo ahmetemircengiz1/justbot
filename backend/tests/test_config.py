@@ -15,6 +15,7 @@ HTTPS = {
     "provider_mode": "real",
     "llm_model_id": "test-llm-001",
     "embedding_model_id": "test-embedding-001",
+    "gemini_api_key": "test-key",
 }
 
 
@@ -118,3 +119,9 @@ def test_upload_cap_may_not_exceed_what_the_parser_sandbox_accepts() -> None:
     Settings(justbot_env=Environment.LOCAL, upload_max_file_bytes=30 * mib, parser_max_input_bytes=30 * mib)
     with pytest.raises(ValidationError, match="PARSER_MAX_INPUT_BYTES"):
         Settings(justbot_env=Environment.LOCAL, upload_max_file_bytes=30 * mib, parser_max_input_bytes=25 * mib)
+
+
+def test_real_providers_need_the_gemini_key() -> None:
+    values = {**HTTPS, "gemini_api_key": ""}
+    with pytest.raises(ValidationError, match="GEMINI_API_KEY"):
+        Settings(justbot_env=Environment.LOCAL, **values)

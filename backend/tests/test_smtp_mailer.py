@@ -106,7 +106,7 @@ async def test_header_injection_is_a_bad_request() -> None:
 def test_settings_refuse_plain_smtp_outside_local(strong_secrets) -> None:
     base = {k: SecretStr(v) for k, v in strong_secrets.items()}
     with pytest.raises(ValidationError, match="SMTP_SECURITY=none"):
-        Settings(justbot_env=Environment.STAGING, provider_mode="real", llm_model_id="test-llm-001",
+        Settings(justbot_env=Environment.STAGING, provider_mode="real", gemini_api_key="test-key", llm_model_id="test-llm-001",
                  smtp_host="smtp.test", smtp_security="none", mail_from="no-reply@justbot.test", **base)
     with pytest.raises(ValidationError, match="MAIL_FROM"):
         Settings(justbot_env=Environment.LOCAL, smtp_host="smtp.test", mail_from="Name <x@y.z>")
