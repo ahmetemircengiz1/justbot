@@ -69,7 +69,7 @@ async def seed_bot(conn, iid: uuid.UUID, corpus: dict[str, tuple[str, str]], *, 
             "INSERT INTO chunks (id, institution_id, bot_id, document_version_id, ordinal, heading_path, context_header,"
             " text, text_folded, token_count, content_sha, tier, is_active, embedding, embedding_model)"
             " VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 50, $10, 2, true, $11::vector, 'fake-embedding-1@768')",
-            chunk, iid, bot, version, ordinal, [title, heading], header, body, fold(body), sha(searchable + str(bot)),
+            chunk, iid, bot, version, ordinal, [title, heading], header, body, fold(searchable), sha(searchable + str(bot)),
             vector,
         )
         ids[key] = chunk
@@ -319,8 +319,9 @@ async def test_a_failing_text_arm_leaves_the_others_and_all_failing_raises(app_d
 
     searcher._folded = broken
     searcher._vector = broken
-    with pytest.raises(Exception):
+    with pytest.raises(ProblemError) as raised:  # an outage, not "nothing found": 503 (Spec 03 section 13)
         await searcher.search(iid, bot, prepare_query("zorunlu staj kaç gün"))
+    assert raised.value.status == 503 and raised.value.code == "search_unavailable"
 
 
 async def test_vectors_of_another_embedding_model_are_never_compared(app_db, superuser_conn, corpus_bot) -> None:
@@ -384,3 +385,34 @@ async def test_decimals_and_dates_are_searched_as_one_word(app_db, superuser_con
     bot, ids = await seed_bot(superuser_conn, iid, corpus)
     result = await HybridSearcher(app_db, None).search(iid, bot, prepare_query("3.50"))
     assert [c.chunk_id for c in result.candidates] == [ids["gpa"]]
+
+
+def test_names_with_turkish_letters_do_not_make_an_english_question_turkish() -> None:
+    assert prepare_query("When does registration open at Süleyman Demirel Üniversitesi?").language == "en"
+    assert prepare_query("Is there a dorm?").language == "en"
+    assert prepare_query("What about Süleyman Demirel Üniversitesi?").language == "en"  # names do not vote
+    assert prepare_query("What is the deadline for bütünleme?").language == "en"  # one Turkish word is one vote
+    assert prepare_query("Öğrenci belgesi", default_language="en").language == "tr"  # the first word may be capitalised
+    assert prepare_query("ÖĞRENCİ BELGESİ NEREDEN ALINIR").language == "tr"
+
+
+async def test_headings_emails_and_dates_are_searched_as_postgres_stored_them(app_db, superuser_conn) -> None:
+    iid = await _institution(superuser_conn)
+    corpus = {
+        "heading": ("Yatay Geçiş", "Başvurular dönem başında alınır ve komisyonca değerlendirilir."),
+        "email": ("İletişim", "Sorularınızı basvuru@sdu.edu.tr adresine gönderebilirsiniz."),
+        "date": ("Takvim", "Kayıtlar 15.09.2024 tarihinde başlar."),
+    }
+    bot, ids = await seed_bot(superuser_conn, iid, corpus)
+    assert await rebuild_vocabulary(app_db, iid, bot)
+    searcher = HybridSearcher(app_db, None)
+    # The heading is folded too: typed without Turkish letters it is still found.
+    result = await searcher.search(iid, bot, prepare_query("yatay gecis"))
+    assert result.candidates[0].chunk_id == ids["heading"] and "folded" in result.candidates[0].ranks
+    # An email address is one lexeme in Postgres; split into parts it would never match.
+    result = await searcher.search(iid, bot, prepare_query("basvuru@sdu.edu.tr adresi"))
+    hit = result.candidates[0]
+    assert hit.chunk_id == ids["email"] and {"text", "folded"} <= set(hit.ranks)
+    # A date is never "corrected" into another date.
+    result = await searcher.search(iid, bot, prepare_query("15.09.2025 kayıt"))
+    assert "15.09.2025" not in result.corrections

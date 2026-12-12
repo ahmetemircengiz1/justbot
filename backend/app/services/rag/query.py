@@ -19,8 +19,10 @@ Language = Literal["tr", "en"]
 
 MAX_QUESTION_CHARS = 1000
 MAX_TERMS = 32
-# A word, or digits joined by dots ("2.50", "15.09.2025"), which Postgres keeps as one lexeme.
-WORD = re.compile(r"\d+(?:\.\d+)+|[^\W_]+")
+# A word as Postgres' parser keeps it whole: an email address, a host ("sdu.edu.tr"), digits
+# joined by dots ("2.50", "15.09.2025"), or letters and digits. Never "-", quotes or spaces.
+WORD = re.compile(r"[^\W_]+(?:\.[^\W_]+)*@[^\W_]+(?:\.[^\W_]+)+|[^\W_]+(?:\.[^\W_]+)+|[^\W_]+")
+_DOTTED_NUMBER = re.compile(r"\d+(?:\.\d+)*")
 _TURKISH_LETTERS = frozenset("çğıöşüÇĞİÖŞÜ")
 # Folded, so they match with or without Turkish letters.
 _TR_WORDS = frozenset(
@@ -30,7 +32,7 @@ _TR_WORDS = frozenset(
 _EN_WORDS = frozenset(
     # Not "a", "an", "on", "at", "is", "can", "i": Turkish words or suffixes once folded ("on" = ten).
     "the what how when where why which who are was do does could should my me to of for"
-    " and or in with about".split()
+    " and or in with about there please need have has will this that you your get apply open".split()
 )
 STOPWORDS = _TR_WORDS | _EN_WORDS
 # The only word websearch_to_tsquery reads as an operator ("and"/"not" are plain words, and
@@ -63,11 +65,22 @@ def _words(text: str) -> tuple[str, ...]:
     return tuple(dict.fromkeys(w for w in WORD.findall(text) if fold(w) not in _OPERATOR_WORDS))[:MAX_TERMS]
 
 
+def is_number(term: str) -> bool:
+    """Digits, or digits joined by dots: a date or an amount, never a typo."""
+    return _DOTTED_NUMBER.fullmatch(term) is not None
+
+
 def detect_language(text: str, terms: tuple[str, ...], default: Language) -> Language:
-    """Turkish letters decide; otherwise common words of each language; a tie keeps the default."""
-    if any(ch in _TURKISH_LETTERS for ch in text):
-        return "tr"
-    tr = sum(1 for t in terms if t in _TR_WORDS)
+    """Votes: common words of each language, and for Turkish every word with a Turkish letter
+    except capitalised ones inside the sentence (a proper name in an English
+    question). A tie keeps the default."""
+    words = WORD.findall(text)
+    lettered = sum(
+        1
+        for i, w in enumerate(words)
+        if any(ch in _TURKISH_LETTERS for ch in w) and (i == 0 or not w[0].isupper())
+    )
+    tr = lettered + sum(1 for t in terms if t in _TR_WORDS)
     en = sum(1 for t in terms if t in _EN_WORDS)
     if tr > en:
         return "tr"

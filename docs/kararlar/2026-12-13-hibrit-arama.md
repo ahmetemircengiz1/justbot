@@ -29,8 +29,14 @@ Sahte embedding kelime ve harf üçlüsü (trigram) özetinden üretiliyor, yani
 - **Türkçe kök kolu sorunun kelimelerini yazıldığı gibi Postgres'e veriyor.** `tsv` Türkçe harfleri koruyor; katlanmış kelimenin kökü ("ogrenc") hiçbir zaman "öğrenc" ile eşleşmiyor. Küçük harfe çevirmeyi de Postgres yapıyor, `tsv`'yi nasıl çevirdiyse öyle ("ISPARTA" ↔ "Isparta"; Python'un Türkçe çevirisi "ısparta" verirdi). Katlanmış kol katlanmış kelimeleri kullanıyor. İkisi de code review bulgusu, testli.
 - **Operatör kelimesi yalnızca "or".** `websearch_to_tsquery` "and" ve "not"u düz kelime sayıyor; "not" Türkçede sınav notu, aranıyor.
 - **Soru kelimeleri tam metin kollarına girmiyor** ("ne", "nasıl", "what", "is"): çoğu chunk'ta geçip kolun 40 yerini dolduruyorlar. Sorunun bütün kelimeleri soru kelimesiyse hepsi kalıyor. Postgres'in `turkish` yapılandırması Türkçe olanları zaten atıyor, İngilizceleri atmıyor.
-- **Kelime tanımı Postgres'inkiyle aynı:** harf/rakam dizileri ve noktayla birleşen rakamlar ("2.50", "15.09.2025") tek kelime. Postgres onları tek sözcük olarak saklıyor; bölünürse hiçbir kol eşleşmiyordu.
-- **Dil tespitinde Türkçe ile çakışan İngilizce kelimeler sayılmıyor** ("a", "on", "is", "can", "i"): katlanınca Türkçe ek, sayı ya da isim oluyorlar ("Erasmus'a", "on gün").
+- **Kelime tanımı Postgres'inkiyle aynı:** harf/rakam dizileri, noktayla birleşen rakamlar ("2.50", "15.09.2025"), host adları ("sdu.edu.tr") ve e-posta adresleri tek kelime. Postgres onları tek sözcük olarak saklıyor; bölünürse hiçbir kol eşleşmiyordu. Tarih ve sayılara yazım düzeltmesi yapılmıyor ("15.09.2025" asla "15.09.2024" olmuyor).
+- **Katlanmış kol başlığı da arıyor:** `text_folded` artık katlanmış "bağlam başlığı + metin" (ING-037 güncellendi). Önceden başlıktaki kelimeler ("Yatay Geçiş") Türkçe harfsiz yazılınca hiçbir kolda bulunmuyordu. Mevcut chunk'lar yeniden indekslenince güncelleniyor; üretim verisi yok.
+- **Dil tespiti oylama ile:**
+  - Her dilin sık kelimeleri birer oy.
+  - Türkçe harfli her kelime Türkçeye bir oy. Cümle içinde büyük harfle başlayan kelimeler (özel isim: "Süleyman Demirel Üniversitesi") oy vermiyor.
+  - Türkçe ile çakışan İngilizce kelimeler sayılmıyor ("a", "on", "is", "can", "i"): katlanınca Türkçe ek, sayı ya da isim oluyorlar.
+  - Eşitlikte botun varsayılan dili kullanılıyor.
+- **Bütün kollar düşerse** arama 503 `search_unavailable` veriyor (TR + EN mesaj); ham veritabanı hatası dışarı çıkmıyor.
 - **Arama metninde yalnızca tam kelimeler var.** Sözlükten gelen bir alternatif "-1234" gibi bir sözcükse atılıyor; aksi hâlde NOT operatörü olarak okunur ve neredeyse her chunk'la eşleşirdi.
 - **Soru kelimelerine yazım düzeltmesi yok.** "için", "neden", "nedir" gibi kelimeler sözlükte olmasa da yazım hatası değil; aksi hâlde "neden" → "nedenle" gibi alakasız alternatifler kolu dolduruyordu.
 - **Vektör kolu yalnızca aynı modelin vektörlerini karşılaştırıyor** (`embedding_model` = sağlayıcı etiketi, ING-052). Model değişince eski vektörler kıyaslanmıyor; yeniden embedding gelene kadar o chunk'lar yalnız tam metin kollarından bulunuyor.
@@ -38,10 +44,6 @@ Sahte embedding kelime ve harf üçlüsü (trigram) özetinden üretiliyor, yani
 - **Vektör kolu:** `hnsw.ef_search = 80` ve `hnsw.iterative_scan = relaxed_order` (pgvector 0.8). Filtreli tarama 40'ın altında kalmıyor; dış sorgu sırayı kesin mesafeyle düzeltiyor.
 - **Embedding düşükse** arama iki tam metin koluyla sürüyor ve `embedding_unavailable` bayrağı yazılıyor. Kabul eşiği: bu durumda recall@20 ≥ %90; ölçülen 48/50. Herhangi bir kol hata verirse (zaman aşımı, eski pgvector) diğerleri cevaplıyor; bayrak `vector_unavailable`, `text_unavailable` ya da `folded_unavailable`. Tam metin kollarının bağlantısı açılamazsa da vektör sonucu korunuyor. Yalnızca bütün kollar düşerse arama hata veriyor (kesinti, boş sonuç değil).
 - **Ayarlar `config.py`'de:** `SEARCH_ARM_LIMIT=40`, `SEARCH_FUSED_LIMIT=20`, `SEARCH_RRF_K=60`, `SEARCH_EF_SEARCH=80`, `SEARCH_TYPO_SIMILARITY=0.45`. Değişiklik karar kaydıyla yapılıyor.
-- **Dil tespiti:**
-  - Türkçe harf varsa soru Türkçe.
-  - Yoksa iki dilin sık kelimeleri sayılıyor.
-  - Eşitlikte botun varsayılan dili kullanılıyor.
 - **Soru sınırı 1–1000 karakter:** boş soruya 422 `question_empty`, uzun soruya 422 `question_too_long` dönüyor; metinler TR ve EN.
 
 - **Bağlantı sayısı:** bir arama aynı anda en çok 2 bağlantı kullanıyor: vektör kolu bir bağlantıda, iki tam metin kolu (ve yazım düzeltme) art arda ikinci bağlantıda, her biri kendi savepoint'inde. Ardından son okuma için 1 bağlantı. Havuz boyutunun eşzamanlı sohbet yüküne yetip yetmediği M12 yük testinde ölçülecek (OPEN).

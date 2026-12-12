@@ -50,7 +50,8 @@ from app.models import Chunk, Document, DocumentVersion
 from app.providers.base import ProviderError
 from app.providers.embedding import EmbeddingProvider, EmbeddingTask
 from app.services.content.embedding import embedding_label
-from app.services.rag.query import STOPWORDS, WORD, PreparedQuery
+from app.errors import ProblemError
+from app.services.rag.query import STOPWORDS, WORD, PreparedQuery, is_number
 from app.services.text.normalize import fold
 
 logger = logging.getLogger(__name__)
@@ -215,8 +216,8 @@ class HybridSearcher:
         if vector is not None:
             tasks.append(vector_arm())
         await asyncio.gather(*tasks)
-        if not arms:  # nothing answered: an outage, not an empty result
-            raise failures[0]
+        if not arms:  # nothing answered: an outage, not an empty result (Spec 03 section 13)
+            raise ProblemError(503, "search_unavailable") from failures[0]
         result.timings_ms["search"] = _ms(started)
 
         fused = rrf(arms, k=config.rrf_k)[: config.fused_limit]
@@ -355,7 +356,7 @@ async def _corrections(
 ) -> dict[str, list[str]]:
     """For each question word the bot's vocabulary lacks, its nearest terms (RAG-031)."""
     # Question words ("nedir", "hangi") are rarely in a vocabulary and are no typos.
-    candidates = [t for t in terms if len(t) >= MIN_TYPO_TERM and not t.isdigit() and t not in STOPWORDS]
+    candidates = [t for t in terms if len(t) >= MIN_TYPO_TERM and not is_number(t) and t not in STOPWORDS]
     if not candidates:
         return {}
     known = set(

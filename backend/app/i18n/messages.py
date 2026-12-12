@@ -36,6 +36,10 @@ PROBLEM_TITLES: dict[str, dict[Lang, str]] = {
     },
     "slug_taken": {"tr": "Bu kısa ad bu kurumda zaten kullanılıyor.", "en": "This short name is already used in this institution."},
     "question_empty": {"tr": "Lütfen bir soru yazın.", "en": "Please type a question."},
+    "search_unavailable": {
+        "tr": "Arama şu anda yapılamıyor; lütfen biraz sonra tekrar deneyin.",
+        "en": "Search is unavailable right now; please try again shortly.",
+    },
     "question_too_long": {
         "tr": "Soru çok uzun; en fazla 1000 karakter yazabilirsiniz.",
         "en": "The question is too long; the limit is 1000 characters.",
