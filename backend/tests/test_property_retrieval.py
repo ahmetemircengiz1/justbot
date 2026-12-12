@@ -32,7 +32,9 @@ def test_any_question_is_refused_cleanly_or_reduced_to_folded_words(question) ->
         return
     assert 0 < len(prepared.text) <= MAX_QUESTION_CHARS
     assert len(prepared.terms) <= MAX_TERMS and len(set(prepared.terms)) == len(prepared.terms)
-    assert all(WORD.fullmatch(t) and t not in ("or", "and", "not") for t in prepared.terms)
+    assert all(WORD.fullmatch(t) and t != "or" for t in prepared.terms)
+    assert len(prepared.words) <= MAX_TERMS
+    assert all(WORD.fullmatch(w) and w.lower() != "or" for w in prepared.words)
     assert prepared.language in ("tr", "en")
 
 

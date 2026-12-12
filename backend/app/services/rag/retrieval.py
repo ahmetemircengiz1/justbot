@@ -1,12 +1,13 @@
 """Hybrid search over a bot's searchable chunks (RAG-030...RAG-034).
 
-Three arms run in parallel, each in its own tenant session (three connections
-per search, then one for the final read), and every query names the institution
-and the bot explicitly on top of RLS (RAG-033):
+Three arms: the vector arm on one tenant session, the two text arms after each
+other on a second one (at most two pooled connections per search, then one for
+the final read). Every query names the institution and the bot explicitly on
+top of RLS (RAG-033):
 
 1. vector: the question's `RETRIEVAL_QUERY` embedding against the HNSW index;
 2. Turkish full text: `websearch_to_tsquery('turkish')` over `tsv` (stemmed),
-   from the question's words with their Turkish letters;
+   from the question's words as typed (Postgres lowercases both sides alike);
 3. folded full text over `tsv_folded`, where each question word missing from the
    bot's vocabulary gets its two nearest vocabulary terms by trigram similarity
    as alternatives (typo tolerance, RAG-031); the original word stays.
@@ -18,7 +19,10 @@ Reciprocal Rank Fusion (k = 60) merges the arms; a chunk counts once. The
 question embedding is fetched before any database session opens, so no
 connection waits on the provider. If the provider is down, search goes on with
 the two text arms and says so (`embedding_unavailable`, Spec 03 §13); a failing
-vector query does the same (`vector_unavailable`).
+vector query does the same (`vector_unavailable`), and so does a failing text
+arm (`text_unavailable`, `folded_unavailable`). Only when every arm fails does
+the search raise. The vector arm compares only chunks embedded by the same
+model (ING-052).
 
 Platform collections (ING-111) are not searched yet: no bot can open one until
 the collections arrive (M10); decision record 2026-12-13-hibrit-arama.
@@ -45,7 +49,8 @@ from app.db import Database, tenant_session
 from app.models import Chunk, Document, DocumentVersion
 from app.providers.base import ProviderError
 from app.providers.embedding import EmbeddingProvider, EmbeddingTask
-from app.services.rag.query import PreparedQuery
+from app.services.content.embedding import embedding_label
+from app.services.rag.query import STOPWORDS, PreparedQuery
 
 logger = logging.getLogger(__name__)
 
@@ -158,28 +163,44 @@ class HybridSearcher:
         arms: dict[str, list[uuid.UUID]] = {}
         similarities: dict[uuid.UUID, float] = {}
 
+        failures: list[BaseException] = []
+
+        def failed(arm: str, error: Exception) -> None:
+            # One arm down leaves the others answering (Spec 03 section 13).
+            logger.warning("search_arm_failed arm=%s error=%s", arm, type(error).__name__)
+            result.flags.append(f"{arm}_unavailable")
+            failures.append(error)
+
         async def vector_arm() -> None:
             try:
                 rows = await self._vector(institution_id, bot_id, vector)
-            except Exception as error:  # the text arms still answer (Spec 03 §13)
-                logger.warning("vector_arm_failed error=%s", type(error).__name__)
-                result.flags.append("vector_unavailable")
+            except Exception as error:
+                failed("vector", error)
                 return
             arms["vector"] = [row[0] for row in rows]
             similarities.update({row[0]: 1.0 - float(row[1]) for row in rows})
 
-        async def text_arm() -> None:
-            arms["text"] = await self._text(institution_id, bot_id, query)
+        async def text_arms() -> None:
+            # Both text arms on one connection, each behind a savepoint: a search holds at most
+            # two pooled connections at a time.
+            async with tenant_session(self._db, institution_id) as s:
+                try:
+                    async with s.begin_nested():
+                        arms["text"] = await self._text(s, institution_id, bot_id, query)
+                except Exception as error:
+                    failed("text", error)
+                try:
+                    async with s.begin_nested():
+                        arms["folded"], result.corrections = await self._folded(s, institution_id, bot_id, query)
+                except Exception as error:
+                    failed("folded", error)
 
-        async def folded_arm() -> None:
-            ids, corrections = await self._folded(institution_id, bot_id, query)
-            arms["folded"] = ids
-            result.corrections = corrections
-
-        tasks = [text_arm(), folded_arm()]
+        tasks = [text_arms()]
         if vector is not None:
             tasks.append(vector_arm())
         await asyncio.gather(*tasks)
+        if not arms:  # nothing answered: an outage, not an empty result
+            raise failures[0]
         result.timings_ms["search"] = _ms(started)
 
         fused = rrf(arms, k=config.rrf_k)[: config.fused_limit]
@@ -234,7 +255,12 @@ class HybridSearcher:
         distance = Chunk.embedding.cosine_distance(vector)
         nearest = (
             select(Chunk.id, distance.label("distance"))
-            .where(_searchable(institution_id, bot_id), Chunk.embedding.is_not(None))
+            .where(
+                _searchable(institution_id, bot_id),
+                Chunk.embedding.is_not(None),
+                # Vectors of another model live in another space (ING-052): never compared.
+                Chunk.embedding_model == embedding_label(self._embedding),
+            )
             .order_by(distance)
             .limit(self._config.arm_limit)
             .subquery()
@@ -248,25 +274,24 @@ class HybridSearcher:
             await s.execute(text("SET LOCAL hnsw.iterative_scan = relaxed_order"))
             return (await s.execute(select(nearest.c.id, nearest.c.distance).order_by(nearest.c.distance))).all()
 
-    async def _text(self, institution_id: uuid.UUID, bot_id: uuid.UUID, query: PreparedQuery) -> list[uuid.UUID]:
+    async def _text(
+        self, s: AsyncSession, institution_id: uuid.UUID, bot_id: uuid.UUID, query: PreparedQuery
+    ) -> list[uuid.UUID]:
         if not query.words:
             return []
-        # Unfolded words: `tsv` keeps Turkish letters, so its stems do too (a folded stem never matches them).
+        # The words as typed: Postgres lowercases them exactly as it lowercased `tsv`, and their
+        # Turkish letters stay (a folded stem never matches the stems of `tsv`).
         tsquery = func.websearch_to_tsquery(literal_column("'turkish'::regconfig"), websearch_text(query.words))
-        async with tenant_session(self._db, institution_id) as s:
-            return await self._ranked(s, institution_id, bot_id, Chunk.tsv, tsquery)
+        return await self._ranked(s, institution_id, bot_id, Chunk.tsv, tsquery)
 
     async def _folded(
-        self, institution_id: uuid.UUID, bot_id: uuid.UUID, query: PreparedQuery
+        self, s: AsyncSession, institution_id: uuid.UUID, bot_id: uuid.UUID, query: PreparedQuery
     ) -> tuple[list[uuid.UUID], dict[str, list[str]]]:
         if not query.terms:
             return [], {}
-        async with tenant_session(self._db, institution_id) as s:  # one connection for both steps
-            corrections = await _corrections(s, institution_id, bot_id, query.terms, self._config.typo_similarity)
-            tsquery = func.websearch_to_tsquery(
-                literal_column("'simple'::regconfig"), websearch_text(query.terms, corrections)
-            )
-            return await self._ranked(s, institution_id, bot_id, Chunk.tsv_folded, tsquery), corrections
+        corrections = await _corrections(s, institution_id, bot_id, query.terms, self._config.typo_similarity)
+        tsquery = func.websearch_to_tsquery(literal_column("'simple'::regconfig"), websearch_text(query.terms, corrections))
+        return await self._ranked(s, institution_id, bot_id, Chunk.tsv_folded, tsquery), corrections
 
     async def _ranked(
         self, s: AsyncSession, institution_id: uuid.UUID, bot_id: uuid.UUID, column, tsquery
@@ -311,7 +336,8 @@ async def _corrections(
     s: AsyncSession, institution_id: uuid.UUID, bot_id: uuid.UUID, terms: Sequence[str], similarity: float
 ) -> dict[str, list[str]]:
     """For each question word the bot's vocabulary lacks, its nearest terms (RAG-031)."""
-    candidates = [t for t in terms if len(t) >= MIN_TYPO_TERM and not t.isdigit()]
+    # Question words ("nedir", "hangi") are rarely in a vocabulary and are no typos.
+    candidates = [t for t in terms if len(t) >= MIN_TYPO_TERM and not t.isdigit() and t not in STOPWORDS]
     if not candidates:
         return {}
     known = set(

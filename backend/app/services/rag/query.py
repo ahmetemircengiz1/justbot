@@ -13,7 +13,7 @@ from dataclasses import dataclass
 from typing import Literal
 
 from app.errors import ProblemError
-from app.services.text.normalize import fold, lower_tr, normalize_text
+from app.services.text.normalize import fold, normalize_text
 
 Language = Literal["tr", "en"]
 
@@ -30,8 +30,10 @@ _EN_WORDS = frozenset(
     "the what how when where why which who is are was do does can could should i my me to of for"
     " and or in on a an at by with about".split()
 )
-# Words websearch_to_tsquery reads as operators.
-_OPERATOR_WORDS = frozenset({"or", "and", "not"})
+STOPWORDS = _TR_WORDS | _EN_WORDS
+# The only word websearch_to_tsquery reads as an operator ("and"/"not" are plain words, and
+# "not" is Turkish for a grade); the leading "-" goes with the punctuation.
+_OPERATOR_WORDS = frozenset({"or"})
 
 
 @dataclass(frozen=True)
@@ -39,7 +41,7 @@ class PreparedQuery:
     text: str  # normalized question, as the user wrote it
     folded: str
     terms: tuple[str, ...]  # folded words, in order, without duplicates or operator words
-    words: tuple[str, ...]  # the same words lowercased with their Turkish letters (the stemmed arm)
+    words: tuple[str, ...]  # the same words as typed (the stemmed arm; Postgres lowercases them as it did `tsv`)
     language: Language
 
 
@@ -51,7 +53,7 @@ def prepare_query(question: str, *, default_language: Language = "tr") -> Prepar
         raise ProblemError(422, "question_too_long")
     folded = fold(text)
     terms = _words(folded)
-    words = _words(lower_tr(text))
+    words = _words(text)
     return PreparedQuery(text, folded, terms, words, detect_language(text, terms, default_language))
 
 

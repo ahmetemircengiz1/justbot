@@ -9,6 +9,7 @@ import uuid
 from collections import Counter
 
 import pytest
+from sqlalchemy import text
 
 from app.errors import ProblemError
 from app.providers.base import ProviderError, ProviderErrorKind
@@ -210,7 +211,9 @@ def test_questions_are_cleaned_measured_and_their_language_guessed() -> None:
     assert prepare_query("kayit ne zaman").language == "tr"  # common words without Turkish letters
     assert prepare_query("Erasmus", default_language="en").language == "en"  # nothing to go on
     # Operator words and punctuation never reach text search.
-    assert prepare_query('"yurt" -burs OR staj or not').terms == ("yurt", "burs", "staj")
+    assert prepare_query('"yurt" -burs OR staj or').terms == ("yurt", "burs", "staj")
+    # Only "or" is an operator to websearch_to_tsquery; "not" is a grade, "and" a plain word.
+    assert prepare_query("not ortalaması and").terms == ("not", "ortalamasi", "and")
     for bad, code in (("   ​ ", "question_empty"), ("a" * (MAX_QUESTION_CHARS + 1), "question_too_long")):
         with pytest.raises(ProblemError) as raised:
             prepare_query(bad)
@@ -253,7 +256,7 @@ async def test_the_stemmed_arm_matches_words_with_turkish_letters(app_db, corpus
         result = await searcher.search(iid, bot, prepare_query(question))
         hit = next(c for c in result.candidates[:3] if c.chunk_id == ids[key])
         assert "text" in hit.ranks, (question, hit.ranks)
-    assert prepare_query("Öğrenci İşleri OR").words == ("öğrenci", "işleri")
+    assert prepare_query("Öğrenci İşleri OR").words == ("Öğrenci", "İşleri")
 
 
 async def test_a_failing_vector_query_or_embedding_transport_leaves_the_text_arms(app_db, corpus_bot) -> None:
@@ -273,3 +276,56 @@ async def test_a_failing_vector_query_or_embedding_transport_leaves_the_text_arm
 
     result = await HybridSearcher(app_db, Hanging()).search(iid, bot, prepare_query("zorunlu staj kaç gün"))
     assert result.flags == ["embedding_unavailable"] and result.candidates[0].chunk_id == ids["staj"]
+
+
+async def test_capital_letters_match_the_way_postgres_lowercased_the_passage(app_db, superuser_conn) -> None:
+    """`tsv` was lowercased by Postgres (I -> i); the question goes to Postgres as typed, so
+    "ISPARTA" meets "Isparta" in the stemmed arm too (Turkish lowering in Python would give a dotless i)."""
+    iid = await _institution(superuser_conn)
+    bot, ids = await seed_bot(superuser_conn, iid, {"x": ("Kampüsler", "Isparta yerleşkesinde laboratuvar dersleri yapılır.")})
+    result = await HybridSearcher(app_db, None).search(iid, bot, prepare_query("ISPARTA"))
+    assert result.candidates and "text" in result.candidates[0].ranks
+
+
+async def test_question_words_get_no_typo_alternatives(app_db, corpus_bot) -> None:
+    iid, bot, _ = corpus_bot
+    # Without the stopword rule "icin" would pull in "ici" and "icinde", "neden" "nedenle".
+    result = await HybridSearcher(app_db, None).search(iid, bot, prepare_query("burs için neden nedir hangi"))
+    assert not set(result.corrections) & {"icin", "neden", "nedir", "hangi"}, result.corrections
+
+
+async def test_a_failing_text_arm_leaves_the_others_and_all_failing_raises(app_db, corpus_bot) -> None:
+    iid, bot, ids = corpus_bot
+    searcher = HybridSearcher(app_db, EMBEDDING)
+    real_text = searcher._text
+
+    async def broken(s, *_args):
+        await s.execute(text("SELECT 1 / 0"))  # aborts the statement inside the savepoint
+
+    searcher._folded = broken
+    result = await searcher.search(iid, bot, prepare_query("zorunlu staj kaç gün"))
+    assert result.flags == ["folded_unavailable"]
+    top = result.candidates[0]
+    assert top.chunk_id == ids["staj"] and set(top.ranks) == {"vector", "text"}  # text ran after the failure
+
+    async def text_in_the_folded_slot(s, *args):
+        return await real_text(s, *args), {}
+
+    searcher._text = broken
+    searcher._folded = text_in_the_folded_slot
+    result = await searcher.search(iid, bot, prepare_query("zorunlu staj kaç gün"))
+    assert result.flags == ["text_unavailable"] and "folded" in result.candidates[0].ranks  # ran after the failure
+
+    searcher._folded = broken
+    searcher._vector = broken
+    with pytest.raises(Exception):
+        await searcher.search(iid, bot, prepare_query("zorunlu staj kaç gün"))
+
+
+async def test_vectors_of_another_embedding_model_are_never_compared(app_db, superuser_conn, corpus_bot) -> None:
+    iid, bot, ids = corpus_bot
+    await superuser_conn.execute("UPDATE chunks SET embedding_model = 'other-model@768' WHERE id = $1", ids["staj"])
+    heading, body = CORPUS["staj"]
+    result = await HybridSearcher(app_db, EMBEDDING).search(iid, bot, prepare_query(f"Lisans Yönetmeliği > {heading}\n{body}"))
+    staj = next(c for c in result.candidates if c.chunk_id == ids["staj"])  # the text arms still find it
+    assert "vector" not in staj.ranks and staj.similarity is None

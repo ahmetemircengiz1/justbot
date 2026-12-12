@@ -17,7 +17,7 @@ Komut: `pytest tests/test_retrieval_turkish.py`. Set `tests/retrieval_set.py`: 2
 | Kollar | hit@1 | hit@5 | recall@20 |
 |---|---|---|---|
 | Yalnız tam metin, kelimeler AND | 10/50 | 16/50 | 16/50 |
-| Yalnız tam metin, kelimeler **OR** | 41/50 | 48/50 | 48/50 |
+| Yalnız tam metin, kelimeler **OR** | 43/50 | 48/50 | 48/50 |
 | Yalnız vektör (sahte embedding) | 48/50 | 50/50 | 50/50 |
 | **Hibrit (RRF)** | 46/50 | 50/50 | **50/50** |
 
@@ -26,10 +26,13 @@ Sahte embedding kelime ve harf üçlüsü (trigram) özetinden üretiliyor, yani
 ## Karar
 
 - **Tam metin kolları kelimeleri OR ile bağlıyor.** Sıralama `ts_rank_cd` ile; daha çok kelime eşleşen chunk öne geçiyor. Sözlükte bulunmayan her kelimeye en yakın iki sözlük terimi alternatif olarak ekleniyor; özgün kelime kalıyor (RAG-031).
-- **Türkçe kök kolu sorunun Türkçe harfli küçük harf kelimelerini kullanıyor.** `tsv` Türkçe harfleri koruyor; katlanmış kelimenin kökü ("ogrenc") hiçbir zaman "öğrenc" ile eşleşmiyor (code review bulgusu, testli). Katlanmış kol katlanmış kelimeleri kullanıyor.
+- **Türkçe kök kolu sorunun kelimelerini yazıldığı gibi Postgres'e veriyor.** `tsv` Türkçe harfleri koruyor; katlanmış kelimenin kökü ("ogrenc") hiçbir zaman "öğrenc" ile eşleşmiyor. Küçük harfe çevirmeyi de Postgres yapıyor, `tsv`'yi nasıl çevirdiyse öyle ("ISPARTA" ↔ "Isparta"; Python'un Türkçe çevirisi "ısparta" verirdi). Katlanmış kol katlanmış kelimeleri kullanıyor. İkisi de code review bulgusu, testli.
+- **Operatör kelimesi yalnızca "or".** `websearch_to_tsquery` "and" ve "not"u düz kelime sayıyor; "not" Türkçede sınav notu, aranıyor.
+- **Soru kelimelerine yazım düzeltmesi yok.** "için", "neden", "nedir" gibi kelimeler sözlükte olmasa da yazım hatası değil; aksi hâlde "neden" → "nedenle" gibi alakasız alternatifler kolu dolduruyordu.
+- **Vektör kolu yalnızca aynı modelin vektörlerini karşılaştırıyor** (`embedding_model` = sağlayıcı etiketi, ING-052). Model değişince eski vektörler kıyaslanmıyor; yeniden embedding gelene kadar o chunk'lar yalnız tam metin kollarından bulunuyor.
 - **Arama metni yalnızca kelimelerden kuruluyor.** Tırnak, eksi işareti ve `or/and/not` gibi operatör kelimeleri atılıyor; soru tam metin sözdizimi olarak davranamıyor. Property test, kurulan metnin Postgres'te her zaman geçerli olduğunu doğruluyor.
 - **Vektör kolu:** `hnsw.ef_search = 80` ve `hnsw.iterative_scan = relaxed_order` (pgvector 0.8). Filtreli tarama 40'ın altında kalmıyor; dış sorgu sırayı kesin mesafeyle düzeltiyor.
-- **Embedding düşükse** arama iki tam metin koluyla sürüyor ve `embedding_unavailable` bayrağı yazılıyor. Kabul eşiği: bu durumda recall@20 ≥ %90; ölçülen 48/50. Vektör sorgusu hata verirse (zaman aşımı, eski pgvector) de aynı yol izleniyor, bayrak `vector_unavailable`.
+- **Embedding düşükse** arama iki tam metin koluyla sürüyor ve `embedding_unavailable` bayrağı yazılıyor. Kabul eşiği: bu durumda recall@20 ≥ %90; ölçülen 48/50. Herhangi bir kol hata verirse (zaman aşımı, eski pgvector) diğerleri cevaplıyor; bayrak `vector_unavailable`, `text_unavailable` ya da `folded_unavailable`. Yalnızca bütün kollar düşerse arama hata veriyor (kesinti, boş sonuç değil).
 - **Ayarlar `config.py`'de:** `SEARCH_ARM_LIMIT=40`, `SEARCH_FUSED_LIMIT=20`, `SEARCH_RRF_K=60`, `SEARCH_EF_SEARCH=80`, `SEARCH_TYPO_SIMILARITY=0.45`. Değişiklik karar kaydıyla yapılıyor.
 - **Dil tespiti:**
   - Türkçe harf varsa soru Türkçe.
@@ -37,7 +40,7 @@ Sahte embedding kelime ve harf üçlüsü (trigram) özetinden üretiliyor, yani
   - Eşitlikte botun varsayılan dili kullanılıyor.
 - **Soru sınırı 1–1000 karakter:** boş soruya 422 `question_empty`, uzun soruya 422 `question_too_long` dönüyor; metinler TR ve EN.
 
-- **Bağlantı sayısı:** bir arama aynı anda en çok 3 bağlantı kullanıyor (vektör, Türkçe, katlanmış + yazım düzeltme aynı oturumda), ardından 1 bağlantı da son okuma için. Havuz boyutunun eşzamanlı sohbet yüküne yetip yetmediği M12 yük testinde ölçülecek (OPEN).
+- **Bağlantı sayısı:** bir arama aynı anda en çok 2 bağlantı kullanıyor: vektör kolu bir bağlantıda, iki tam metin kolu (ve yazım düzeltme) art arda ikinci bağlantıda, her biri kendi savepoint'inde. Ardından son okuma için 1 bağlantı. Havuz boyutunun eşzamanlı sohbet yüküne yetip yetmediği M12 yük testinde ölçülecek (OPEN).
 - **Platform koleksiyonları (ING-111) henüz aranmıyor.** Spec 03 §4 arama kümesine botun açtığı platform koleksiyonlarını da katıyor. Fakat botu koleksiyona bağlayan tablo ve koleksiyon yönetimi M10'da geliyor; şu an hiçbir bot koleksiyon açamıyor. Birleşim (UNION) o issue'da `_searchable` filtresine eklenecek ve aynı testlerle kilitlenecek.
 
 ## Alternatifler
