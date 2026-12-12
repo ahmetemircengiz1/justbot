@@ -145,6 +145,8 @@ async def test_retry_after_is_read_and_bounded(header: str, expected: float | No
         json.dumps({"embeddings": {"values": [1.0]}}).encode(),
         b'{"embeddings": [{"values": [' + b"1e999," * EMBEDDING_DIM + b"1]}]}",
         b'{"embeddings": [{"values": [NaN' + b",1" * EMBEDDING_DIM + b"]}]}",
+        b'{"embeddings": [{"values": [' + b"1" * 400 + b"," + b"1," * EMBEDDING_DIM + b"1]}]}",
+        b'{"embeddings": ' + b"[" * 100_000 + b"]" * 100_000 + b"}",
     ],
 )
 async def test_malformed_response_is_unavailable(payload: bytes) -> None:

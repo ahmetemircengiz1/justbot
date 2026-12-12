@@ -138,6 +138,7 @@ class GeminiEmbedding(EmbeddingProvider):
                     raise ValueError("values")
                 vectors.append(reduce_dimension([float(v) for v in values], self.dim))
             return vectors
-        except (ValueError, KeyError, TypeError):
+        except (ValueError, KeyError, TypeError, OverflowError, RecursionError):
+            # OverflowError: an integer too large for a float; RecursionError: deeply nested JSON.
             # A malformed answer is the provider's fault; the call may be retried.
             raise ProviderError(ProviderErrorKind.UNAVAILABLE, self.name, "malformed response") from None
