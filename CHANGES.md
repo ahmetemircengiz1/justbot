@@ -4,6 +4,7 @@ Kullanıcıya dönük her değişiklik `## Yayımlanmamış` altına tek satır 
 
 ## Yayımlanmamış
 
+- Taranmış PDF'ler için OCR ve belge kalite raporu: metin katmanı olmayan sayfalar Türkçe+İngilizce OCR ile okunuyor ve OCR'lı olarak işaretleniyor; her belge için sayfa, OCR'lı sayfa, tablo ve madde sayısı ile uyarılar (okunamayan sayfa, düşük OCR güveni) çıkarılıyor; iyi yapılandırılmamış belgeler için daha iyi bir sürüm yükleme önerisi hazırlanıyor.
 - PDF ayrıştırma: yüklenen PDF'lerin metni sayfa numarasıyla okunuyor; tablolar Markdown tabloya çevriliyor; her sayfada tekrar eden üst/alt bilgi ve sayfa numaraları atılıyor; satır sonunda bölünmüş kelimeler birleştiriliyor. Parolalı PDF ve 300 sayfadan uzun belge anlaşılır mesajla reddediliyor; bozuk dosya için yeni "dosya bozuk ya da okunamıyor" mesajı var; PDF içindeki JavaScript ve ekler hiç çalıştırılmıyor ya da okunmuyor.
 - Metin normalizasyonu ve Türkçe katlama: belge metni ve sorular aynı işlemden geçiyor; görünmez ve yön değiştiren karakterler (gizli talimat kaçırmada kullanılan etiket karakterleri dahil) temizleniyor, `İ/I` Türkçe kurallarla küçültülüyor ve "ogrenci belgesi" gibi Türkçe karakter kullanmadan yazılan aramalar için katlanmış sürüm üretiliyor.
 - Güvenli belge ayrıştırma kutusu: yüklenen belgeler internete ve veritabanına erişimi olmayan ayrı bir konteynerde, her biri kendi sürecinde ve belge başına 120 sn / 1 GB sınırıyla işleniyor; sınırı aşan belge anlaşılır bir hata koduyla (ör. zaman aşımı, belge çok büyük) başarısız oluyor, sistemin geri kalanı etkilenmiyor.

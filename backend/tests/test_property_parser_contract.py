@@ -45,7 +45,7 @@ def test_every_sandbox_code_is_a_job_failure_code():
 @pytest.mark.parametrize(
     "name",
     ["BLOCK_TYPES", "BLOCK_KEYS", "META_KEYS", "MAX_BLOCKS", "MAX_TEXT_CHARS", "MAX_TOTAL_CHARS", "MAX_LEVEL",
-     "MAX_PAGE", "MAX_ATTRS", "MAX_ATTR_KEY", "MAX_ATTR_TEXT", "MAX_WARNINGS"],
+     "MAX_PAGE", "MAX_ATTRS", "MAX_ATTR_KEY", "MAX_ATTR_TEXT", "MAX_WARNINGS", "META_COUNTS", "WARNINGS"],
 )
 def test_schema_constants_match(name):
     assert getattr(parsed, name) == getattr(sandbox_blocks, name)
@@ -71,8 +71,13 @@ _meta = st.fixed_dictionaries(
     optional={
         "pages": st.one_of(st.none(), st.integers(min_value=-1, max_value=10**8), st.booleans()),
         "ocr_pages": st.integers(min_value=-1, max_value=5),
+        "ocr_low_confidence_pages": st.one_of(st.integers(min_value=-1, max_value=100_001), st.floats(max_value=3)),
         "tables": st.integers(min_value=0, max_value=5),
-        "warnings": st.one_of(st.lists(_names, max_size=3), st.text(max_size=3)),
+        "articles": st.one_of(st.none(), st.integers(min_value=-1, max_value=100_001), st.booleans()),
+        "warnings": st.one_of(
+            st.lists(st.one_of(_names, st.sampled_from(["pages_without_text", "poorly_structured", "ocr_low_confidence"])), max_size=3),
+            st.text(max_size=3),
+        ),
         "unknown": st.integers(),
     },
 )

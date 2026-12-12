@@ -2,7 +2,7 @@
 **/*.pyc
 .pytest_cache
 .hypothesis
-tests
-requirements-dev.*
 .env
 *.env
+# tests/ and requirements-dev.* are in the context for the `test` stage only; the runtime
+# stage copies nothing but app/ and requirements.txt.

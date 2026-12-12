@@ -52,7 +52,9 @@ def test_turkish_text_is_read_with_page_numbers() -> None:
         (1, FIRST),
         (2, SECOND),
     ]
-    assert document["meta"] == {"pages": 2, "tables": 0, "warnings": []}
+    assert document["meta"] == {
+        "pages": 2, "ocr_pages": 0, "ocr_low_confidence_pages": 0, "tables": 0, "articles": 0, "warnings": []
+    }
     check_document(document)
 
 
@@ -203,12 +205,13 @@ def test_page_limit_itself_is_allowed() -> None:
     assert document["meta"]["pages"] == MAX_PAGES
 
 
-def test_pages_without_text_are_reported_and_an_all_blank_pdf_is_empty() -> None:
+def test_pages_ocr_cannot_read_are_reported_and_an_unreadable_pdf_fails_as_ocr() -> None:
     document = parse_pdf(make_pdf([lines([LONG]), []]))
-    assert document["meta"]["warnings"] == [WARNING_NO_TEXT]
+    assert document["meta"]["warnings"] == [WARNING_NO_TEXT, "poorly_structured"]
+    assert document["meta"]["ocr_pages"] == 0  # OCR ran on the blank page but read nothing
     with pytest.raises(ParseError) as caught:
         parse_pdf(make_pdf([[], []]))
-    assert caught.value.code == "empty_document"
+    assert caught.value.code == "ocr_failed"
 
 
 def test_child_answers_a_pdf_job() -> None:

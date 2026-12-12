@@ -13,8 +13,10 @@
 - More than MAX_PAGES pages: `too_many_pages`. Bytes PDFium cannot open:
   `corrupt_document`.
 
-Pages with (almost) no text layer are reported in the warnings; reading them
-with OCR is ING-021.
+Pages with (almost) no text layer (fewer than 50 letters and digits) are
+rendered in greyscale and read with Tesseract `tur+eng` (ING-021); their blocks
+carry `attrs.ocr = true` and the page confidence. The result's `meta` is the
+quality report (ING-025, app.quality).
 """
 
 from __future__ import annotations
@@ -22,7 +24,9 @@ from __future__ import annotations
 import io
 import itertools
 import math
+import os
 import re
+import tempfile
 from collections import Counter
 from dataclasses import dataclass
 from typing import Any
@@ -31,6 +35,7 @@ import pdfplumber
 import pypdfium2 as pdfium
 import pypdfium2.raw as pdfium_raw
 
+from app import ocr, quality
 from app.blocks import MAX_BLOCKS, MAX_TEXT_CHARS, MAX_TOTAL_CHARS, block
 from app.errors import ParseError
 
@@ -42,9 +47,15 @@ TABLE_MIN_PATHS = 4  # pages with fewer drawn paths cannot hold a ruled table; p
 SHORT_LINE_SHARE = 0.75
 HEADING_MAX_CHARS = 120
 TYPICAL_LINE_QUANTILE = 0.8
+OCR_DPI = 300
+OCR_MAX_PIXELS = 25_000_000  # an A4 page at 300 dpi is 8.7 million; huge page boxes are scaled down
+OCR_LOW_CONFIDENCE = 60.0
+# OCR replaces a weak text layer only when it reads clearly more: a short but real text layer
+# (a cover page, a signature line) is exact, OCR of the same page is not.
+OCR_MIN_GAIN = WEAK_PAGE_CHARS // 2
 
-WARNING_NO_TEXT = "pages_without_text"
-WARNING_TABLES_FAILED = "table_detection_failed"
+WARNING_NO_TEXT = quality.NO_TEXT
+WARNING_TABLES_FAILED = quality.TABLES_FAILED
 
 # PDFium marks a word hyphenated at a line end with U+FFFE in place of "-" and the line break.
 HYPHEN_MARK = chr(0xFFFE)
@@ -56,7 +67,7 @@ _DIGITS = re.compile(r"\d+")
 _PAGE_COUNTER = re.compile(r"\b(sayfa|page|sf\.|s\.)\s*:?\s*\d+(\s*(/|of|-)\s*\d+)?", re.IGNORECASE)
 _BARE_PAGE_NUMBER = re.compile(r"^[\s()\[\]\-\u2013\u2014]*\d{1,4}(\s*(/|of)\s*\d{1,4})?[\s()\[\]\-\u2013\u2014]*$")
 _BULLET = re.compile("^[" + re.escape("".join(map(chr, (0x2022, 0x25AA, 0x25CF, 0x25E6, 0x2023, 0x2043, 0x00B7, 0x2013, 0x2D, 0x2A)))) + r"]\s+")
-_ARTICLE = re.compile(r"^(madde|article)\s+\d+", re.IGNORECASE)
+_ARTICLE = quality.ARTICLE
 _NUMBERED = re.compile(r"^(\(\d{1,3}\)|\d{1,3}[.)]\s|[a-zçğıöşü]\)\s)")
 
 
@@ -82,6 +93,9 @@ class _Page:
     number: int
     segments: list[tuple[str, Any]]  # ("text", [lines]) or ("table", _Table), in reading order
     letters: int
+    ocr_confidence: float | None = None  # set when the page was read with OCR
+    ocr: bool = False  # the page's text comes from OCR
+    ocr_tried: bool = False  # OCR ran on the page (its text layer may have been kept)
 
 
 def parse_pdf(data: bytes | bytearray) -> dict[str, Any]:
@@ -97,6 +111,9 @@ def parse_pdf(data: bytes | bytearray) -> dict[str, Any]:
             candidates = [index for index in range(count) if _may_hold_table(document, index)]
             tables = _find_tables(bytes(data), candidates, warnings)
             pages = [_read_page(document, index, tables.get(index, [])) for index in range(count)]
+            for page in pages:
+                if page.letters < WEAK_PAGE_CHARS:
+                    _read_with_ocr(document, page)
         except pdfium.PdfiumError:
             raise ParseError("corrupt_document") from None  # a page or its text layer will not load
     finally:
@@ -118,13 +135,62 @@ def parse_pdf(data: bytes | bytearray) -> dict[str, Any]:
                 blocks.extend(_split("table", content.markdown, page.number, {"rows": rows, "cols": cols}))
                 table_count += 1
             else:
-                blocks.extend(_text_blocks(content, page.number, typical))
+                blocks.extend(_text_blocks(content, page.number, typical, _ocr_attrs(page)))
         total_chars += sum(len(item["text"]) for item in blocks[first:])
         if len(blocks) > MAX_BLOCKS or total_chars > MAX_TOTAL_CHARS:
             raise ParseError("too_large")
+    ocr_pages = [page for page in pages if page.ocr]
     if not blocks:
-        raise ParseError("empty_document")
-    return {"blocks": blocks, "meta": {"pages": count, "tables": table_count, "warnings": sorted(warnings)}}
+        # Scanned pages that OCR could not read: say so rather than "no text".
+        raise ParseError("ocr_failed" if any(page.ocr_tried for page in pages) else "empty_document")
+    low = sum(1 for page in ocr_pages if page.ocr_confidence is not None and page.ocr_confidence < OCR_LOW_CONFIDENCE)
+    meta = quality.summarize(
+        blocks, warnings, pages=count, ocr_pages=len(ocr_pages), low_confidence_pages=low, tables=table_count
+    )
+    return {"blocks": blocks, "meta": meta}
+
+
+def _read_with_ocr(document: pdfium.PdfDocument, page: _Page) -> None:
+    """Read a page whose text layer is missing or weak from its image; keep the OCR text if it
+    clearly beats the text layer."""
+    page.ocr_tried = True
+    pdf_page = document[page.number - 1]
+    try:
+        width, height = pdf_page.get_size()
+        scale = OCR_DPI / 72
+        if width * height * scale * scale > OCR_MAX_PIXELS:
+            scale = math.sqrt(OCR_MAX_PIXELS / (width * height))
+        bitmap = pdf_page.render(scale=scale, grayscale=True)
+        try:
+            image = bitmap.to_pil()
+        finally:
+            bitmap.close()
+    finally:
+        pdf_page.close()
+    handle, path = tempfile.mkstemp(suffix=".png")  # inside the job's private TMPDIR
+    os.close(handle)
+    try:
+        image.save(path, format="PNG")
+        image.close()
+        result = ocr.ocr_image(path, dpi=max(1, round(scale * 72)))
+    finally:
+        os.unlink(path)
+    letters = sum(char.isalnum() for line in result.lines for char in line)
+    if letters < page.letters + OCR_MIN_GAIN:
+        return
+    page.segments = [("text", [line.strip() for line in result.lines])]
+    page.letters = letters
+    page.ocr = True
+    page.ocr_confidence = result.confidence
+
+
+def _ocr_attrs(page: _Page) -> dict[str, Any] | None:
+    if not page.ocr:
+        return None
+    attrs: dict[str, Any] = {"ocr": True}
+    if page.ocr_confidence is not None:
+        attrs["ocr_confidence"] = round(page.ocr_confidence)
+    return attrs
 
 
 def _open(data: bytes) -> pdfium.PdfDocument:
@@ -330,7 +396,7 @@ def _join_lines(lines: list[str]) -> str:
     return text
 
 
-def _text_blocks(lines: list[str], page: int, typical: int) -> list[dict[str, Any]]:
+def _text_blocks(lines: list[str], page: int, typical: int, attrs: dict[str, Any] | None = None) -> list[dict[str, Any]]:
     blocks: list[dict[str, Any]] = []
     current: list[str] = []
     kind = "paragraph"
@@ -338,7 +404,7 @@ def _text_blocks(lines: list[str], page: int, typical: int) -> list[dict[str, An
     def flush() -> None:
         nonlocal current, kind
         if current:
-            blocks.extend(_split(kind, _join_lines(current), page))
+            blocks.extend(_split(kind, _join_lines(current), page, attrs))
         current, kind = [], "paragraph"
 
     for line in lines:
@@ -347,7 +413,7 @@ def _text_blocks(lines: list[str], page: int, typical: int) -> list[dict[str, An
             continue
         if _is_heading(line):
             flush()
-            blocks.extend(_split("heading", line, page, level=1))
+            blocks.extend(_split("heading", line, page, attrs, level=1))
             continue
         bullet = _BULLET.match(line) is not None
         if bullet or _ARTICLE.match(line) or _NUMBERED.match(line.lower()):

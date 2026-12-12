@@ -110,3 +110,58 @@ def make_pdf(
         encryption = pikepdf.Encryption(owner=owner_password or "", user=user_password or "", R=6)
     pdf.save(buffer, encryption=encryption or False)
     return buffer.getvalue()
+
+
+SCAN_FONT = "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"  # installed in the parser test image
+
+
+def scanned_pdf(
+    pages: Sequence[Sequence[str] | Sequence[Item]],
+    *,
+    text_pages: Sequence[int] = (),
+    blur: float = 0.0,
+    noise: int = 0,
+    size: tuple[float, float] = (595.0, 842.0),
+) -> bytes:
+    """A scanned-looking PDF: each page is an A4 greyscale JPEG at 300 dpi of the given lines,
+    drawn with a font that has the Turkish letters, and no text layer. Pages whose 0-based index
+    is in `text_pages` are ordinary text pages built from items instead. `blur` and `noise`
+    degrade the scans (seeded, so the files are the same on every run)."""
+    import random
+
+    from PIL import Image, ImageDraw, ImageFilter, ImageFont
+
+    text_source = pikepdf.open(io.BytesIO(make_pdf([pages[index] for index in text_pages]))) if text_pages else None
+    font = ImageFont.truetype(SCAN_FONT, 42)
+    rng = random.Random(7)
+    out = pikepdf.new()
+    for index, content in enumerate(pages):
+        if index in text_pages:
+            out.pages.append(text_source.pages[list(text_pages).index(index)])
+            continue
+        width, height = size
+        image = Image.new("L", (round(width * 300 / 72), round(height * 300 / 72)), 255)
+        draw = ImageDraw.Draw(image)
+        for row, line in enumerate(content):
+            draw.text((200, 200 + row * 70), line, font=font, fill=0)
+        if blur:
+            image = image.filter(ImageFilter.GaussianBlur(blur))
+        if noise:
+            pixels = image.load()
+            for _ in range(noise):
+                pixels[rng.randrange(image.width), rng.randrange(image.height)] = rng.choice((0, 255))
+        jpeg = io.BytesIO()
+        image.save(jpeg, format="JPEG", quality=90)
+        xobject = out.make_stream(
+            jpeg.getvalue(),
+            Type=pikepdf.Name.XObject, Subtype=pikepdf.Name.Image, Width=image.width, Height=image.height,
+            ColorSpace=pikepdf.Name.DeviceGray, BitsPerComponent=8, Filter=pikepdf.Name.DCTDecode,
+        )
+        stream = out.make_stream(b"q %.2f 0 0 %.2f 0 0 cm /Im0 Do Q" % (width, height))
+        out.pages.append(pikepdf.Page(pikepdf.Dictionary(
+            Type=pikepdf.Name.Page, MediaBox=pikepdf.Array([0, 0, width, height]),
+            Resources=pikepdf.Dictionary(XObject=pikepdf.Dictionary(Im0=xobject)), Contents=stream,
+        )))
+    buffer = io.BytesIO()
+    out.save(buffer)
+    return buffer.getvalue()

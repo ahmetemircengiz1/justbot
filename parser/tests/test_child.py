@@ -42,7 +42,8 @@ def test_parse_error_refuses_unknown_codes():
 
 def test_run_ok():
     result = run("txt", b"merhaba", PARSERS)
-    assert result == {"ok": True, "blocks": [block("paragraph", "merhaba")], "meta": {"pages": None}}
+    meta = {"pages": None, "ocr_pages": 0, "ocr_low_confidence_pages": 0, "tables": 0, "articles": 0, "warnings": []}
+    assert result == {"ok": True, "blocks": [block("paragraph", "merhaba")], "meta": meta}
 
 
 def test_run_unknown_kind_is_internal():
