@@ -102,6 +102,19 @@ jobs:
           docker run --rm --tmpfs /tmp -e HOME=/tmp -e HYPOTHESIS_PROFILE=ci -e PARSER_REQUIRE_OCR=1
           justbot-parser-test:ci
 
+  reranker:
+    name: Reranker service tests (no model)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # The `test` target holds the runtime wheels, the code and the tests, but not the model:
+      # converting the official weights downloads ~2.3 GB and runs where the image is built.
+      - name: Build reranker test image (hash-verified dependencies, no model)
+        run: docker build --target test -t justbot-reranker-test:ci reranker
+      - name: pytest in the image (protocol, auth, limits, busy, properties)
+        run: docker run --rm --network none --tmpfs /tmp -e HOME=/tmp -e HYPOTHESIS_PROFILE=ci justbot-reranker-test:ci
+
   image:
     name: Backend image build + compose config
     runs-on: ubuntu-24.04

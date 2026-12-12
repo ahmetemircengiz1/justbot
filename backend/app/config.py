@@ -6,6 +6,8 @@ Outside `local`, weak or placeholder secrets make startup fail.
 
 from __future__ import annotations
 
+import re
+
 import math
 import posixpath
 from collections import Counter
@@ -280,6 +282,14 @@ class Settings(BaseSettings):
     search_query_embeddings_per_minute: int = Field(default=120, ge=1, le=100_000)
     search_embedding_timeout_ms: int = Field(default=1000, ge=50, le=30_000)
 
+    # Reranker (RAG-040...RAG-042): the internal cross-encoder service. Empty URL = no reranker,
+    # the fusion order is used (rerank_skipped). The secret is checked like the others outside
+    # local/test whenever a URL is set.
+    reranker_url: str = ""
+    reranker_secret: SecretStr = SecretStr("")
+    rerank_timeout_ms: int = Field(default=400, ge=50, le=5000)
+    rerank_top_k: int = Field(default=6, ge=4, le=10)
+
     @model_validator(mode="after")
     def _providers_match_environment(self) -> Settings:
         if self.provider_mode == "fake" and self.justbot_env not in (Environment.LOCAL, Environment.TEST):
@@ -309,6 +319,14 @@ class Settings(BaseSettings):
     def _origin_shape(cls, value: str) -> str:
         return check_origin(value)
 
+    @field_validator("reranker_url")
+    @classmethod
+    def _reranker_url_is_a_bare_origin(cls, value: str) -> str:
+        value = value.strip()
+        if value and not re.fullmatch(r"https?://[a-z0-9][a-z0-9.-]*(:\d{1,5})?", value):
+            raise ValueError("RERANKER_URL must be scheme://host[:port], nothing else")
+        return value
+
     @field_validator("outbound_allowed_hosts")
     @classmethod
     def _hosts_lowercase(cls, value: list[str]) -> list[str]:
@@ -324,6 +342,11 @@ class Settings(BaseSettings):
             if problem:
                 problems.append(f"{name.upper()}: {problem}")
         values = [getattr(self, name).get_secret_value() for name in SECRET_FIELDS]
+        if self.reranker_url:
+            problem = secret_problem(self.reranker_secret.get_secret_value())
+            if problem:
+                problems.append(f"RERANKER_SECRET: {problem}")
+            values.append(self.reranker_secret.get_secret_value())
         if len(set(values)) != len(values):
             problems.append("secrets must all be different")
         if self.justbot_env is Environment.PROD:
