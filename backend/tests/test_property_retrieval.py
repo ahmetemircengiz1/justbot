@@ -10,9 +10,10 @@ from hypothesis import strategies as st
 from sqlalchemy import text
 
 from app.errors import ProblemError
-from app.services.rag.query import MAX_QUESTION_CHARS, MAX_TERMS, WORD, prepare_query
-from app.services.rag.retrieval import rrf, websearch_text
+from app.services.rag.query import MAX_QUESTION_CHARS, WORD, prepare_query
+from app.services.rag.retrieval import lexemes, rrf, tsquery_text
 
+lexeme = st.text(st.characters(blacklist_characters="\x00", blacklist_categories=("Cs",)), min_size=1, max_size=8)
 questions = st.text(max_size=1200) | st.text(
     alphabet="abcçğıöşü -()|&!:*<>\'ORANDNOT\u200b\u0307", max_size=80
 )
@@ -28,10 +29,7 @@ def test_any_question_is_refused_cleanly_or_reduced_to_folded_words(question) ->
         assert refused.code in ("question_empty", "question_too_long")
         return
     assert 0 < len(prepared.text) <= MAX_QUESTION_CHARS
-    assert len(prepared.terms) <= MAX_TERMS and len(set(prepared.terms)) == len(prepared.terms)
-    assert all(WORD.fullmatch(t) and t != "or" for t in prepared.terms)
-    assert len(prepared.words) <= MAX_TERMS
-    assert all(WORD.fullmatch(w) and w.lower() != "or" for w in prepared.words)
+    assert len(set(prepared.terms)) == len(prepared.terms) and all(WORD.fullmatch(t) for t in prepared.terms)
     assert prepared.language in ("tr", "en")
 
 
@@ -48,15 +46,27 @@ def test_rrf_is_a_permutation_of_the_union_with_falling_scores(a, b) -> None:
 
 @pytest.mark.db
 @settings(max_examples=40, suppress_health_check=[HealthCheck.function_scoped_fixture])
-@given(questions, st.dictionaries(st.text(max_size=6), st.lists(st.text(max_size=8), max_size=2), max_size=3))
-async def test_the_built_search_text_is_always_accepted_by_postgres(app_db, question, alternatives) -> None:
+@given(questions, st.lists(lexeme, min_size=1, max_size=4))
+async def test_the_built_tsquery_holds_exactly_the_lexemes_given(app_db, question, extra) -> None:
+    """Whatever the question and whatever the vocabulary holds (alternatives are database text,
+    here arbitrary), the tsquery parses and matches exactly its own lexemes: no lexeme turns into
+    an operator, a weight or a prefix."""
     try:
         prepared = prepare_query(question)
     except ProblemError:
         return
-    # Alternatives come from the vocabulary (database text); here they are arbitrary.
-    built = websearch_text(prepared.terms, alternatives)
-    assert all(WORD.fullmatch(token) for token in built.split(" or ") if token)
     async with app_db.sessions() as s:
-        for config in ("turkish", "simple"):
-            await s.execute(text("SELECT websearch_to_tsquery(CAST(:c AS regconfig), :q)"), {"c": config, "q": built})
+        for config, source in (("turkish", prepared.text), ("simple", prepared.folded)):
+            found = await lexemes(s, config, source)
+            items = list(dict.fromkeys([*found, *extra]))
+            built = tsquery_text(found, {found[0]: extra} if found else {"": extra}) if found else tsquery_text(extra)
+            row = (
+                await s.execute(
+                    text(
+                        "SELECT array_to_tsvector(CAST(:items AS text[])) @@ CAST(:q AS tsquery),"
+                        " array_to_tsvector(ARRAY['zz-not-there']) @@ CAST(:q AS tsquery)"
+                    ),
+                    {"items": items, "q": built},
+                )
+            ).one()
+            assert row[0] is True and (row[1] is False or "zz-not-there" in items)

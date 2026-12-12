@@ -6,7 +6,7 @@
 
 ## Bağlam
 
-Spec 03 §4 üç kolu `websearch_to_tsquery` ile tanımlıyordu. Bu fonksiyon kelimeleri AND ile bağlar. Doğal bir soru ise kaynakta geçmeyen kelimeler taşır ("Staj defteri **ne zaman** teslim edilir?"). AND altında tek bir eksik kelime pasajı düşürüyor; tam metin kolları neredeyse hiç aday getirmiyordu. Embedding sağlayıcısı düşükken (Spec 03 §13) arama yalnızca bu kollara kalıyor.
+Spec 03 §4 tam metin kollarını `websearch_to_tsquery` ile tanımlıyordu. Bu fonksiyon kelimeleri AND ile bağlar. Doğal bir soru ise kaynakta geçmeyen kelimeler taşır ("Staj defteri **ne zaman** teslim edilir?"). AND altında tek bir eksik kelime pasajı düşürüyor; tam metin kolları neredeyse hiç aday getirmiyordu. Embedding sağlayıcısı düşükken (Spec 03 §13) arama yalnızca bu kollara kalıyor.
 
 Ölçümler code review düzeltmelerinden sonra yenilendi.
 
@@ -17,9 +17,9 @@ Komut: `pytest tests/test_retrieval_turkish.py`. Set `tests/retrieval_set.py`: 2
 | Kollar | hit@1 | hit@5 | recall@20 |
 |---|---|---|---|
 | Yalnız tam metin, kelimeler AND | 10/50 | 16/50 | 16/50 |
-| Yalnız tam metin, kelimeler **OR** | 44/50 | 48/50 | 48/50 |
+| Yalnız tam metin, kelimeler **OR** | 46/50 | 48/50 | 48/50 |
 | Yalnız vektör (sahte embedding) | 48/50 | 50/50 | 50/50 |
-| **Hibrit (RRF)** | 47/50 | 50/50 | **50/50** |
+| **Hibrit (RRF)** | 48/50 | 50/50 | **50/50** |
 
 Sahte embedding kelime ve harf üçlüsü (trigram) özetinden üretiliyor, yani kendisi de sözcüksel bir model. Bu yüzden buradaki vektör sonucu gerçek Gemini için temsil edici değil. Gerçek sağlayıcıyla ölçüm M8 golden set'te yapılacak (canlı test; kullanıcı onayıyla).
 
@@ -27,9 +27,10 @@ Sahte embedding kelime ve harf üçlüsü (trigram) özetinden üretiliyor, yani
 
 - **Tam metin kolları kelimeleri OR ile bağlıyor.** Sıralama `ts_rank_cd` ile; daha çok kelime eşleşen chunk öne geçiyor. Sözlükte bulunmayan her kelimeye en yakın iki sözlük terimi alternatif olarak ekleniyor; özgün kelime kalıyor (RAG-031).
 - **Türkçe kök kolu sorunun kelimelerini yazıldığı gibi Postgres'e veriyor.** `tsv` Türkçe harfleri koruyor; katlanmış kelimenin kökü ("ogrenc") hiçbir zaman "öğrenc" ile eşleşmiyor. Küçük harfe çevirmeyi de Postgres yapıyor, `tsv`'yi nasıl çevirdiyse öyle ("ISPARTA" ↔ "Isparta"; Python'un Türkçe çevirisi "ısparta" verirdi). Katlanmış kol katlanmış kelimeleri kullanıyor. İkisi de code review bulgusu, testli.
-- **Operatör kelimesi yalnızca "or".** `websearch_to_tsquery` "and" ve "not"u düz kelime sayıyor; "not" Türkçede sınav notu, aranıyor.
 - **Soru kelimeleri tam metin kollarına girmiyor** ("ne", "nasıl", "what", "is"): çoğu chunk'ta geçip kolun 40 yerini dolduruyorlar. Sorunun bütün kelimeleri soru kelimesiyse hepsi kalıyor. Postgres'in `turkish` yapılandırması Türkçe olanları zaten atıyor, İngilizceleri atmıyor.
-- **Kelime tanımı Postgres'inkiyle aynı:** harf/rakam dizileri, noktayla birleşen rakamlar ("2.50", "15.09.2025"), host adları ("sdu.edu.tr") ve e-posta adresleri tek kelime. Postgres onları tek sözcük olarak saklıyor; bölünürse hiçbir kol eşleşmiyordu. Tarih ve sayılara yazım düzeltmesi yapılmıyor ("15.09.2025" asla "15.09.2024" olmuyor).
+- **Soruyu Postgres bölüyor:** tam metin kolları sorunun sözcüklerini (lexeme) pasajın vektörünü kuran aynı ayrıştırıcı ve yapılandırmayla alıyor (`to_tsvector('turkish', soru)`, `to_tsvector('simple', katlanmış soru)`). E-posta ("ogr-isleri@sdu.edu.tr"), host, ondalık sayı, tarih ve "2024-2025" (→ '2024', '-2025') pasajdakiyle birebir aynı bölünüyor. Önce Python regex'iyle Postgres'i taklit etmek denendi; her turda yeni bir biçim (tireli e-posta, yıl aralığı) kaçtı.
+- **Her sözcük tırnaklı olarak tsquery'ye giriyor** (`tsquery_text`, `CAST(... AS tsquery)`): "-2025", "!", ":*", "<->" ya da "or" hiçbir zaman operatör olmuyor; "not" (sınav notu) sıradan bir sözcük. `websearch_to_tsquery` artık kullanılmıyor. Property test: kurulan tsquery her girdide ayrıştırılıyor ve yalnızca kendi sözcükleriyle eşleşiyor.
+- Tarih ve sayılara (işaretli olanlar dahil, "-2026") yazım düzeltmesi yapılmıyor.
 - **Katlanmış kol başlığı da arıyor:** `text_folded` artık katlanmış "bağlam başlığı + metin" (ING-037 güncellendi). Önceden başlıktaki kelimeler ("Yatay Geçiş") Türkçe harfsiz yazılınca hiçbir kolda bulunmuyordu. Değişiklik yalnızca yeni indekslenen chunk'lara uygulanıyor; geriye dönük doldurma (backfill) yok. `fold` Python'da; SQL'de kopyası onunla ayrışır. Hiçbir ortamda üretim ya da hazırlık verisi yok; yerel geliştirme veritabanındaki belgeler yeniden yüklenmeli (yeni sürüm ya da sil-yükle). İlk gerçek kurulumdan önce bu not geçersizleşiyor.
 - **Dil tespiti oylama ile:**
   - Her dilin sık kelimeleri birer oy.
@@ -53,7 +54,7 @@ Sahte embedding kelime ve harf üçlüsü (trigram) özetinden üretiliyor, yani
 ## Alternatifler
 
 - **Spec'teki gibi AND:** ölçümde tam metin recall@20 16/50. Reddedildi.
-- **`plainto_tsquery` ya da elle `to_tsquery`:** websearch zaten operatörsüz kelime listesini güvenle işliyor; ek kazanç yok.
+- **`websearch_to_tsquery` / `plainto_tsquery` ile OR'lu metin:** sözcükleri Python'da ayırmak gerekiyordu ve Postgres'in ayrıştırıcısıyla uyuşmadı (tireli e-posta, yıl aralığı); "-" ile başlayan sözcük olumsuzlama oldu. Reddedildi.
 
 ## Sonuçlar
 

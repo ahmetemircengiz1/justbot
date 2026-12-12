@@ -34,8 +34,8 @@ Arama kümesi: botun aktif chunk'ları ∪ botun açtığı platform koleksiyonl
 
 - **RAG-030 (MUST)** Üç kol paralel çalışır:
   1. **Vektör:** soru embedding'i (`RETRIEVAL_QUERY`), HNSW kosinüs, ilk **40**.
-  2. **Türkçe tam metin:** `websearch_to_tsquery('turkish', q)` ile `tsv` üzerinde `ts_rank_cd`, ilk **40** (snowball kök bulma: "yurtlarımızdaki" → "yurt"). Sorunun kelimeleri **OR** ile bağlanır; daha çok kelime eşleşen chunk `ts_rank_cd` ile öne geçer (AND, sorudaki tek bir eksik kelimede kaynağı düşürür; ölçüm: karar kaydı 2026-12-13-hibrit-arama).
-  3. **Katlanmış tam metin:** soru Türkçe karakter katlamasından geçirilir, `tsv_folded` üzerinde, ilk **40** ("ogrenci belgesi" → "öğrenci belgesi").
+  2. **Türkçe tam metin:** sorunun `to_tsvector('turkish', q)` sözcükleri, tırnaklı ve OR'lu bir tsquery olarak, `tsv` üzerinde `ts_rank_cd`, ilk **40** (snowball kök bulma: "yurtlarımızdaki" → "yurt"). Sorunun kelimeleri **OR** ile bağlanır; daha çok kelime eşleşen chunk `ts_rank_cd` ile öne geçer (AND, sorudaki tek bir eksik kelimede kaynağı düşürür; ölçüm: karar kaydı 2026-12-13-hibrit-arama).
+  3. **Katlanmış tam metin:** soru Türkçe karakter katlamasından geçirilir, sözcükleri `to_tsvector('simple', …)` ile alınır (aynı tırnaklı OR'lu tsquery), `tsv_folded` üzerinde, ilk **40** ("ogrenci belgesi" → "öğrenci belgesi").
 - **RAG-031 (MUST)** **Yazım hatası toleransı:** soru terimlerinden bot sözlüğünde (`bot_vocabulary`) bulunmayanlar için `pg_trgm` benzerliği ≥ 0,45 olan en yakın 2 terim sorguya **OR** ile eklenir ("yönetmelik" ← "yönetmelk"). Düzeltme orijinal terimi silmez.
 - **RAG-032 (MUST)** Füzyon: **Reciprocal Rank Fusion** (k = 60) üç kol üzerinde; aynı chunk tek kez sayılır. Sonuç ilk **20** reranker'a gider.
 - **RAG-033 (MUST)** Her arama sorgusu açık `bot_id`/`institution_id` filtresi taşır (RLS'e ek, ARC-023).

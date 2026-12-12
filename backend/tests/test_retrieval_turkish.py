@@ -17,7 +17,7 @@ from app.providers.fakes import FakeEmbedding
 from app.services.content.vocabulary import rebuild_vocabulary
 from app.services.rag.query import MAX_QUESTION_CHARS, prepare_query
 from app.services.rag import retrieval
-from app.services.rag.retrieval import HybridSearcher, SearchSettings, content_words, rrf, websearch_text
+from app.services.rag.retrieval import HybridSearcher, SearchSettings, content_words, lexemes, rrf, tsquery_text
 from app.services.text.normalize import fold
 from tests.content_seed import public, sha
 from tests.retrieval_set import CORPUS, QUESTIONS
@@ -211,10 +211,6 @@ def test_questions_are_cleaned_measured_and_their_language_guessed() -> None:
     assert prepare_query("When is the course registration?").language == "en"
     assert prepare_query("kayit ne zaman").language == "tr"  # common words without Turkish letters
     assert prepare_query("Erasmus", default_language="en").language == "en"  # nothing to go on
-    # Operator words and punctuation never reach text search.
-    assert prepare_query('"yurt" -burs OR staj or').terms == ("yurt", "burs", "staj")
-    # Only "or" is an operator to websearch_to_tsquery; "not" is a grade, "and" a plain word.
-    assert prepare_query("not ortalaması and").terms == ("not", "ortalamasi", "and")
     for bad, code in (("   ​ ", "question_empty"), ("a" * (MAX_QUESTION_CHARS + 1), "question_too_long")):
         with pytest.raises(ProblemError) as raised:
             prepare_query(bad)
@@ -244,7 +240,7 @@ def test_rrf_counts_a_chunk_once_and_breaks_ties_deterministically() -> None:
     assert [item[0] for item in fused] == [b, a, c]
     assert fused[0][2] == {"vector": 2, "text": 1} and fused[1][2] == {"vector": 1}
     assert fused[0][1] == pytest.approx(1 / 62 + 1 / 61)
-    assert websearch_text(["yurt", "basvru"], {"basvru": ["basvuru", "basvurusu"]}) == "yurt or basvru or basvuru or basvurusu"
+    assert tsquery_text(["yurt", "basvru"], {"basvru": ["basvuru", "basvurusu"]}) == "'yurt' | 'basvru' | 'basvuru' | 'basvurusu'"
 
 
 async def test_a_chunk_that_stops_being_searchable_during_a_search_is_dropped(app_db, superuser_conn, corpus_bot) -> None:
@@ -273,7 +269,6 @@ async def test_the_stemmed_arm_matches_words_with_turkish_letters(app_db, corpus
         result = await searcher.search(iid, bot, prepare_query(question))
         hit = next(c for c in result.candidates[:3] if c.chunk_id == ids[key])
         assert "text" in hit.ranks, (question, hit.ranks)
-    assert prepare_query("Öğrenci İşleri OR").words == ("Öğrenci", "İşleri")
 
 
 async def test_a_failing_vector_query_or_embedding_transport_leaves_the_text_arms(app_db, corpus_bot) -> None:
@@ -361,9 +356,10 @@ async def test_vectors_of_another_embedding_model_are_never_compared(app_db, sup
     assert "vector" not in staj.ranks and staj.similarity is None
 
 
-def test_search_text_holds_only_whole_words_and_question_words_go_last() -> None:
-    # A vocabulary lexeme "-1234" would read as NOT '1234' and match nearly every chunk.
-    assert websearch_text(["1234a"], {"1234a": ["-1234", "1234", "a:b"]}) == "1234a or 1234"
+def test_every_lexeme_is_quoted_and_question_words_go_last() -> None:
+    # Unquoted, "-1234" would read as NOT '1234' and "a:b" as a weight; quoted they are lexemes.
+    assert tsquery_text(["1234a"], {"1234a": ["-1234", "a:b"]}) == "'1234a' | '-1234' | 'a:b'"
+    assert tsquery_text(["o'neil", "a\\b"]) == "'o''neil' | 'a\\\\b'"
     assert content_words(["ne", "zaman", "staj", "nasıl"]) == ["staj"]
     assert content_words(["What", "the"]) == ["What", "the"]  # nothing else left: keep them
 
@@ -404,7 +400,10 @@ def test_turkish_typed_without_its_letters_stays_turkish() -> None:
 
 async def test_decimals_and_dates_are_searched_as_one_word(app_db, superuser_conn) -> None:
     """Postgres keeps "2.50" and "15.09.2025" as single lexemes; split, they never match."""
-    assert prepare_query("2.50 ortalama, 15.09.2025 tarihi").terms == ("2.50", "ortalama", "15.09.2025", "tarihi")
+    async with app_db.sessions() as s:
+        found = await lexemes(s, "simple", "2.50 ortalama 15.09.2025 ogr-isleri@sdu.edu.tr bilgi-islem.sdu.edu.tr 2024-2025")
+    assert {"2.50", "15.09.2025", "ogr-isleri@sdu.edu.tr", "bilgi-islem.sdu.edu.tr", "2024", "-2025"} <= set(found)
+    assert found[:2] == ["2.50", "ortalama"]  # question order
     iid = await _institution(superuser_conn)
     corpus = {
         "gpa": ("Onur listesi", "Genel not ortalaması 3.50 ve üzeri olan öğrenciler onur listesine girer."),
@@ -464,3 +463,27 @@ def test_search_settings_come_from_the_config() -> None:
 
     settings = Settings(_env_file=None, search_query_embeddings_per_minute=7, search_arm_limit=11)
     assert search_settings(settings).query_embeddings_per_minute == 7 and search_settings(settings).arm_limit == 11
+
+
+async def test_what_postgres_keeps_whole_is_found_whole_and_nothing_is_an_operator(app_db, superuser_conn) -> None:
+    iid = await _institution(superuser_conn)
+    corpus = {
+        "email": ("İletişim", "Öğrenci işleri: ogr-isleri@sdu.edu.tr adresine yazın."),
+        "year": ("Takvim", "2024-2025 akademik yılı güz dönemi eylülde başlar."),
+        "grade": ("Notlar", "Harf notu AA ile FF arasındadır."),
+    }
+    bot, ids = await seed_bot(superuser_conn, iid, corpus)
+    searcher = HybridSearcher(app_db, None)
+    result = await searcher.search(iid, bot, prepare_query("ogr-isleri@sdu.edu.tr"))
+    assert result.candidates[0].chunk_id == ids["email"] and {"text", "folded"} <= set(result.candidates[0].ranks)
+    assert await rebuild_vocabulary(app_db, iid, bot)
+    result = await searcher.search(iid, bot, prepare_query("2024-2025 takvimi"))
+    assert result.candidates[0].chunk_id == ids["year"]
+    # "-2026" is the second year of "2025-2026", not a typo of the stored "-2025".
+    loose = HybridSearcher(app_db, None, SearchSettings(typo_similarity=0.2))  # years are trigram-close
+    result = await loose.search(iid, bot, prepare_query("2025-2026 takvimi"))
+    assert "-2026" not in result.corrections and "2025" not in result.corrections
+    # Text search syntax in a question is only text: "-" negates nothing, "not" (a grade) is a word.
+    result = await searcher.search(iid, bot, prepare_query('"notu" -harf OR !takvim & yurt:* <-> not'))
+    found = {c.chunk_id for c in result.candidates}
+    assert {ids["grade"], ids["year"]} <= found  # "-harf" and "!takvim" match their words

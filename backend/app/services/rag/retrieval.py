@@ -6,14 +6,16 @@ the final read). Every query names the institution and the bot explicitly on
 top of RLS (RAG-033):
 
 1. vector: the question's `RETRIEVAL_QUERY` embedding against the HNSW index;
-2. Turkish full text: `websearch_to_tsquery('turkish')` over `tsv` (stemmed),
-   from the question's words as typed (Postgres lowercases both sides alike);
-3. folded full text over `tsv_folded`, where each question word missing from the
-   bot's vocabulary gets its two nearest vocabulary terms by trigram similarity
-   as alternatives (typo tolerance, RAG-031); the original word stays.
+2. Turkish full text over `tsv` (stemmed);
+3. folded full text over `tsv_folded`, where each question lexeme missing from
+   the bot's vocabulary gets its two nearest vocabulary terms by trigram
+   similarity as alternatives (typo tolerance, RAG-031); the original stays.
 
-The text arms OR the question's words and rank by `ts_rank_cd` (see
-`websearch_text`).
+The text arms take the question's lexemes from Postgres itself, with the parser
+and configuration that built the passage's vector (`to_tsvector`), so emails,
+hosts, dates and "2024-2025" split exactly as in the passage. Question words
+("ne", "what") are dropped, the lexemes are ORed (`tsquery_text`) and ranked by
+`ts_rank_cd`.
 
 Reciprocal Rank Fusion (k = 60) merges the arms; a chunk counts once. The
 question embedding is fetched before any database session opens, so no
@@ -27,9 +29,8 @@ model (ING-052).
 Platform collections (ING-111) are not searched yet: no bot can open one until
 the collections arrive (M10); decision record 2026-12-13-hibrit-arama.
 
-The query text reaches the database only as bound parameters, and the text
-arms are built from the folded words alone (see `query.py`), so a question
-cannot use text search syntax.
+The query text reaches the database only as bound parameters, and every lexeme
+enters the tsquery quoted, so a question cannot use text search syntax.
 """
 
 from __future__ import annotations
@@ -42,7 +43,8 @@ from collections.abc import Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
 
-from sqlalchemy import and_, func, literal_column, or_, select, text
+from sqlalchemy import and_, cast, func, or_, select, text
+from sqlalchemy.dialects.postgresql import TSQUERY
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db import Database, tenant_session
@@ -51,7 +53,7 @@ from app.providers.base import ProviderError
 from app.providers.embedding import EmbeddingProvider, EmbeddingTask
 from app.services.content.embedding import TokenBucket, embedding_label
 from app.errors import ProblemError
-from app.services.rag.query import STOPWORDS, WORD, PreparedQuery, is_number
+from app.services.rag.query import STOPWORDS, PreparedQuery, is_number
 from app.services.text.normalize import fold
 
 logger = logging.getLogger(__name__)
@@ -59,6 +61,7 @@ logger = logging.getLogger(__name__)
 TYPO_ALTERNATIVES = 2
 MIN_TYPO_TERM = 3
 MAX_TYPO_TERMS = 8
+MAX_LEXEMES = 32
 
 
 @dataclass(frozen=True)
@@ -136,15 +139,14 @@ def rrf(arms: dict[str, Sequence[uuid.UUID]], *, k: int = 60) -> list[tuple[uuid
     )
 
 
-def websearch_text(terms: Sequence[str], alternatives: dict[str, list[str]] | None = None) -> str:
-    """Words for websearch_to_tsquery, all ORed (with each term's typo alternatives): a chunk
-    matching any word is a candidate and `ts_rank_cd` puts the ones matching more first. AND
-    would drop a passage for one question word it lacks ("ne zaman"); measured in the decision
-    record 2026-12-13-hibrit-arama."""
+def tsquery_text(lexemes: Sequence[str], alternatives: dict[str, list[str]] | None = None) -> str:
+    """A tsquery literal ORing the lexemes (with each one's typo alternatives): a chunk matching
+    any of them is a candidate and `ts_rank_cd` puts the ones matching more first. AND would drop
+    a passage for one question word it lacks; measured in the decision record
+    2026-12-13-hibrit-arama. Every lexeme is quoted, so none can act as an operator ("-2025")."""
     alternatives = alternatives or {}
-    # Only whole words: a token such as "-1234" (a vocabulary lexeme) would read as NOT.
-    words = (w for term in terms for w in [term, *alternatives.get(term, [])] if WORD.fullmatch(w))
-    return " or ".join(dict.fromkeys(words))
+    items = dict.fromkeys(x for lexeme in lexemes for x in [lexeme, *alternatives.get(lexeme, [])] if x)
+    return " | ".join("'" + x.replace("\\", "\\\\").replace("'", "''") + "'" for x in items)
 
 
 def content_words(words: Sequence[str]) -> list[str]:
@@ -152,6 +154,18 @@ def content_words(words: Sequence[str]) -> list[str]:
     would crowd the arm's 40 places; all of them when nothing else is left."""
     kept = [w for w in words if fold(w) not in STOPWORDS]
     return kept or list(words)
+
+
+async def lexemes(s: AsyncSession, config: str, question: str) -> list[str]:
+    """The question's lexemes as `to_tsvector(config, ...)` makes them, in question order."""
+    rows = await s.execute(
+        text(
+            "SELECT lexeme FROM unnest(to_tsvector(CAST(:config AS regconfig), :question))"
+            " ORDER BY positions[1] LIMIT :n"
+        ),
+        {"config": config, "question": question, "n": MAX_LEXEMES},
+    )
+    return list(rows.scalars())
 
 
 class HybridSearcher:
@@ -309,22 +323,21 @@ class HybridSearcher:
     async def _text(
         self, s: AsyncSession, institution_id: uuid.UUID, bot_id: uuid.UUID, query: PreparedQuery
     ) -> list[uuid.UUID]:
-        if not query.words:
+        # The text as typed: Postgres lowercases and stems it exactly as it did `tsv`, Turkish
+        # letters included (a folded stem never matches the stems of `tsv`).
+        found = content_words(await lexemes(s, "turkish", query.text))
+        if not found:
             return []
-        # The words as typed: Postgres lowercases them exactly as it lowercased `tsv`, and their
-        # Turkish letters stay (a folded stem never matches the stems of `tsv`).
-        tsquery = func.websearch_to_tsquery(literal_column("'turkish'::regconfig"), websearch_text(content_words(query.words)))
-        return await self._ranked(s, institution_id, bot_id, Chunk.tsv, tsquery)
+        return await self._ranked(s, institution_id, bot_id, Chunk.tsv, cast(tsquery_text(found), TSQUERY))
 
     async def _folded(
         self, s: AsyncSession, institution_id: uuid.UUID, bot_id: uuid.UUID, query: PreparedQuery
     ) -> tuple[list[uuid.UUID], dict[str, list[str]]]:
-        if not query.terms:
+        found = content_words(await lexemes(s, "simple", query.folded))
+        if not found:
             return [], {}
-        corrections = await _corrections(s, institution_id, bot_id, query.terms, self._config.typo_similarity)
-        tsquery = func.websearch_to_tsquery(
-            literal_column("'simple'::regconfig"), websearch_text(content_words(query.terms), corrections)
-        )
+        corrections = await _corrections(s, institution_id, bot_id, found, self._config.typo_similarity)
+        tsquery = cast(tsquery_text(found, corrections), TSQUERY)
         return await self._ranked(s, institution_id, bot_id, Chunk.tsv_folded, tsquery), corrections
 
     async def _ranked(
