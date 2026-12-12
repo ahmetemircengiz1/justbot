@@ -110,7 +110,9 @@ def quality_out(quality: dict[str, Any], lang: Lang) -> QualityOut:
         return value if isinstance(value, int) and not isinstance(value, bool) else None
 
     ratio = quality.get("ocr_ratio")
-    warnings = [w for w in quality.get("warnings", []) if isinstance(w, str) and w in QUALITY_WARNINGS]
+    listed = quality.get("warnings")
+    # Stored jsonb is not trusted to have the shape this code writes.
+    warnings = [w for w in listed if isinstance(w, str) and w in QUALITY_WARNINGS] if isinstance(listed, list) else []
     return QualityOut(
         **{key: count(key) for key in META_COUNTS},
         ocr_ratio=float(ratio) if isinstance(ratio, int | float) and not isinstance(ratio, bool) else None,
