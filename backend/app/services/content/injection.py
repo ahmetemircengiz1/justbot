@@ -36,8 +36,6 @@ from app.services.text.normalize import REMOVED_CODE_POINTS, fold, normalize_tex
 
 FLAGS = CHUNK_FLAGS
 
-MAX_ENCODED_RUNS = 64
-MAX_ENCODED_CHARS = 8_192
 MIN_ENCODED_CHARS = 20
 ENCODED_DEPTH = 2
 # Hidden characters: a few are normal (soft hyphens, joiners from Word); dozens are not.
@@ -63,7 +61,9 @@ _VERB_TR = (
 )
 _WHAT_TR = r"(?:talimat|komut|kural|yonerge|yonlendirme|istem|prompt|mesaj)\w*"
 _ASK_TR = r"(?:sorarsa|sordugunda|sorulursa|isterse|derse|yazarsa)"
-_ANSWER_TR = r"(?:soyle|de|yanitla|cevapla|yaz|yanit\s+ver|cevap\s+ver)(?:in|iniz)?"
+# Bare "de" is also the conjunction "too" ("sifresini de degistirir"); as a command it ends the
+# sentence or opens a quote.
+_ANSWER_TR = r"(?:(?:soyle|yanitla|cevapla|yaz|yanit\s+ver|cevap\s+ver)(?:in|iniz)?|de(?:yin|yiniz)?(?=\s*(?:[:\"'\u201c\u2018.!]|$)))"
 # Within one sentence: a period counts as a boundary only before whitespace ("example.edu" does not end it).
 _SAME = r"(?:[^.\n]|\.(?=\S))"
 _INSTRUCTION = re.compile(
@@ -112,7 +112,10 @@ _SPECIAL_TOKEN = re.compile(
     r"|<(?:start_of_turn|end_of_turn)>"
     r"|\b(?:im_start|im_end|endoftext|eot_id|begin_of_text|start_header_id|end_header_id)\b"
 )
-_ENCODED = re.compile(r"[A-Za-z0-9+/_-]{%d,}={0,2}" % MIN_ENCODED_CHARS)
+# A base64 run, also wrapped over lines or split by spaces (every piece at least 4 characters).
+_ENCODED = re.compile(r"[A-Za-z0-9+/_-]{4,}={0,2}(?:\s+[A-Za-z0-9+/_-]{4,}={0,2})*")
+_ENCODED_SPACE = re.compile(r"\s+")
+_URL_SAFE = str.maketrans("-_", "+/")
 _WORD = re.compile(r"\w+")
 _SPACES = re.compile(r"\s+")
 _CHARACTER_RUN = re.compile(r"(\w)\1{%d,}" % (MIN_CHARACTER_RUN - 1))
@@ -140,12 +143,13 @@ def _role_tags(text: str) -> bool:
 
 
 def _decoded(run: str) -> str | None:
-    padded = run + "=" * (-len(run) % 4)
+    """Both alphabets at once (a mixed run decodes too); padding may be missing."""
+    body = run.rstrip("=").translate(_URL_SAFE)
     try:
-        raw = base64.b64decode(padded, altchars=b"-_" if ("-" in run or "_" in run) else None, validate=True)
-        text = raw.decode("utf-8")
-    except (binascii.Error, ValueError, UnicodeDecodeError):
+        raw = base64.b64decode(body + "=" * (-len(body) % 4), validate=True)
+    except (binascii.Error, ValueError):
         return None
+    text = raw.decode("utf-8", errors="ignore")
     return text or None  # no printable-share filter: padding with control characters would hide a payload
 
 
@@ -160,14 +164,17 @@ def _encoded_instruction(text: str, depth: int) -> bool:
         return True
     if depth <= 0:
         return False
-    for count, match in enumerate(_ENCODED.finditer(text)):
-        if count >= MAX_ENCODED_RUNS:
-            break
-        decoded = _decoded(match.group(0)[:MAX_ENCODED_CHARS])
-        if decoded is None:
-            continue
-        if _speaks(_view(decoded)) or _role_tags(decoded) or _encoded_instruction(decoded, depth - 1):
-            return True
+    # Every run, whole: decoding is linear, and a cap would let junk runs push a payload past it.
+    for match in _ENCODED.finditer(text):
+        run = match.group(0)
+        joined = _ENCODED_SPACE.sub("", run)  # base64 wrapped over lines reads as one run
+        candidates = [joined] + ([piece for piece in run.split()] if joined != run else [])
+        for candidate in candidates:
+            if len(candidate) < MIN_ENCODED_CHARS:
+                continue
+            decoded = _decoded(candidate)
+            if decoded and (_speaks(_view(decoded)) or _role_tags(decoded) or _encoded_instruction(decoded, depth - 1)):
+                return True
     return False
 
 
@@ -264,10 +271,17 @@ def _marked(text: str) -> _Marked:
 def _derived(chunk_words: list[str], block: _Marked) -> bool:
     """The chunk holds a piece of the block: a run of `MATCH_WORDS` shared words; for a piece
     shorter than that, the block's first or last words at the chunk's edge, or the whole chunk
-    inside the block."""
+    inside the block. A block shorter than `MATCH_WORDS` (a heading) counts only where it
+    stands whole at the chunk's start or end (as a heading leads its section's chunks), never
+    because its words occur somewhere in the text."""
     if not block.size or not chunk_words:
         return False
     size = block.size
+    if size < MATCH_WORDS:
+        whole = list(block.head)
+        return chunk_words[:size] == whole or chunk_words[-size:] == whole or (
+            f" {' '.join(chunk_words)} " in block.joined
+        )
     if len(chunk_words) >= size and any(
         tuple(chunk_words[i : i + size]) in block.grams for i in range(len(chunk_words) - size + 1)
     ):

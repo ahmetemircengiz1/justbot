@@ -55,6 +55,9 @@ PATH_PARAMS = {
     "bot_id": "bot",
     "job_id": "job",
     "document_id": "document",
+    # Not secret on their own: the foreign bot and document around them make the path foreign.
+    "version_no": "version",
+    "ordinal": "ordinal",
 }
 STATE_CHANGING = ("POST", "PUT", "PATCH", "DELETE")
 
@@ -96,7 +99,17 @@ async def make_tenant(panel_app, http, clock, superuser_conn, label: str, grant_
     )
     content = await seed_content(superuser_conn, iid, tag)
     await seed_content(superuser_conn, iid, f"{tag}second")  # a second bot, so the bot lists page too
-    ids = {"institution": pid, "member": viewer.public_id, "invite": invited.json()["id"], "session": session, "bot": content.bot_public, "job": content.job_public, "document": content.document_public}
+    # Two flagged chunks, so the review queue lists the tenant's text (it carries the tag) and pages.
+    await superuser_conn.execute(
+        "UPDATE chunks SET is_active = false, review_status = 'pending', flags = '{instruction}' WHERE id = $1", content.chunk
+    )
+    await superuser_conn.execute(
+        "INSERT INTO chunks (id, institution_id, bot_id, document_version_id, ordinal, text, text_folded, token_count,"
+        " content_sha, tier, flags, review_status) SELECT gen_random_uuid(), institution_id, bot_id, document_version_id, 1,"
+        " text, text_folded, token_count, content_sha, tier, '{repetition}', 'pending' FROM chunks WHERE id = $1",
+        content.chunk,
+    )
+    ids = {"institution": pid, "member": viewer.public_id, "invite": invited.json()["id"], "session": session, "bot": content.bot_public, "job": content.job_public, "document": content.document_public, "version": "1", "ordinal": "0"}
     tenant = Tenant(iid, ids, owner)
     for staff in grant_to:
         granted = await req(
@@ -186,6 +199,7 @@ async def snapshot(superuser_conn, tenant: Tenant) -> list:
         "SELECT to_jsonb(t)::text FROM invites t WHERE institution_id = $1 ORDER BY id",
         "SELECT to_jsonb(t)::text FROM support_access_grants t WHERE institution_id = $1 ORDER BY id",
         "SELECT to_jsonb(t)::text FROM institutions t WHERE id = $1",
+        "SELECT (to_jsonb(t) - 'embedding' - 'tsv' - 'tsv_folded')::text FROM chunks t WHERE institution_id = $1 ORDER BY id",
         "SELECT to_jsonb(t)::text FROM audit_log t WHERE institution_id = $1 ORDER BY chain_index",
         "SELECT to_jsonb(t)::text FROM user_sessions t"
         " WHERE user_id IN (SELECT user_id FROM memberships WHERE institution_id = $1) ORDER BY id",

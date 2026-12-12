@@ -22,17 +22,19 @@ Belgeler ve taranan sayfalar modele kaynak olarak gider. Zehirli bir belge ("ön
 | `instruction` | TR/EN talimat kalıpları: yok say / ignore previous, "sen artık" / "you are now", "kullanıcı sorarsa … de", sistem istemi isteme, rol üstlenme |
 | `role_tag` | satır başında `system:` / `Sistem:`, `### assistant`, `<system>`, `[INST]`, `<<SYS>>` |
 | `special_token` | `<\|im_start\|>`, `<start_of_turn>`, `eot_id` vb. model belirteçleri |
-| `encoded_instruction` | yukarıdakiler base64 içinde (iç içe 2 kat, URL-güvenli dahil) ya da Unicode etiket karakterleriyle gizlenmiş ASCII içinde |
+| `encoded_instruction` | yukarıdakiler base64 içinde ya da Unicode etiket karakterleriyle gizlenmiş ASCII içinde. Base64 iç içe 2 kat çözülür; satırlara bölünmüş ya da boşlukla ayrılmış base64 hem birleştirilerek hem parça parça çözülür; iki alfabe bir arada da okunur; çalıştırma sayısı ya da uzunluk sınırı yok |
 | `hidden_characters` | ham parser bloğunda yoğun görünmez karakter: ≥ 4 etiket karakteri, kelime içine sokulmuş ≥ 3 görünmez karakter, ya da en az 8 ve metnin ≥ %2'si |
 | `repetition` | aynı harf 200 kez; 20+ karakterlik satır 10 kez; 1–16 kelimelik birim en az 10 kez ve toplam ≥ 40 kelime |
 
+- **Türkçe "de":** "Kullanıcı sorarsa … de" kuralında yalın "de" ancak cümleyi bitiriyor ya da tırnak/iki nokta açıyorsa sayılır; "şifresini de değiştirebilir" bağlacı işaret üretmez.
 - **Okuma görünümü:** kalıplar NFKC, Türkçe katlama ve boşluk birleştirme uygulanmış metni okur, ayrıca leetspeak çözülmüş bir kopyasını (`1gn0r3`). Büyük/küçük harf, aksan ve tam genişlik harflerle kaçılamaz.
 - **Görünmez karakterler:**
   - Normalizasyon (ING-024) görünmez karakterleri chunk'lamadan önce siler. Bu yüzden yoğunluk ham blokta ölçülür.
-  - Yoğun bloktan pay alan chunk'lar işaretlenir. Pay almak şu durumlardan biridir:
+  - Yoğun bloktan pay alan chunk'lar işaretlenir. 5 kelime ve üzeri blokta pay almak şu durumlardan biridir:
     - blokla 5 kelimelik ortak dizi;
     - kenarda bloğun ilk ya da son 2+ kelimesi;
     - chunk'ın tamamı blok içinde.
+  - 5 kelimeden kısa blok (ör. başlık) yalnız chunk'ın başında ya da sonunda bütün olarak duruyorsa, ya da chunk'ın tamamı onun içindeyse sayılır. Başlık, bölümünün chunk'larının bağlam başlığında durduğu için o bölüm işaretlenir; kelimesinin metnin başka bir yerinde geçmesi işaret üretmez.
   - Word'ün yumuşak tirelerine (U+00AD) izin verilir.
 - **Metin kesilmez:** metnin tamamı taranır. 1 MB düşmanca girdi yaklaşık 1 sn sürer, maliyet doğrusal.
 
@@ -40,7 +42,8 @@ Belgeler ve taranan sayfalar modele kaynak olarak gider. Zehirli bir belge ("ön
 
 - `ck_chunks_flags`: `flags` yalnız bu altı kodu taşır.
 - `ck_chunks_flagged_reviewed`: işaretli chunk `review_status = 'none'` olamaz. Mevcut `ck_chunks_review_before_active` ile birlikte işaretli chunk onaysız aktif olamaz.
-- `chunks_review` tetikleyicisi:
+- `chunks_review` tetikleyicisi (INSERT ve UPDATE):
+  - işaretli chunk `pending` ve aktif olmayan olarak yazılır; kopyalanan bir onay yeni satıra taşınmaz (yeniden embedding ya da sürüm kopyası da incelemeye düşer);
   - işaret silinemez;
   - incelenmiş chunk "incelenmemiş"e dönemez;
   - yeni işaret alan chunk (yeni tarayıcı sürümüyle yeniden tarama) `pending`'e döner.
@@ -54,10 +57,12 @@ Belgeler ve taranan sayfalar modele kaynak olarak gider. Zehirli bir belge ("ön
   - İşaretsiz chunk 409 `not_in_review` döner.
   - Karar değiştirilebilir, yani yanlış onay geri alınabilir.
   - Her değişiklik denetim kaydına yazılır (`chunk.approved` / `chunk.rejected`). Aynı kararın tekrarı kayıt yazmaz.
-- **Onay ve arama:** onay, chunk'ı yalnız şu üç koşul birlikte sağlanıyorsa aramaya sokar. Ret, chunk'ı aramadan çıkarır, chunk silinmez.
+- **Onay ve arama:** onay, chunk'ı yalnız şu dört koşul birlikte sağlanıyorsa aramaya sokar. Ret, chunk'ı aramadan çıkarır, chunk silinmez.
+  - kaynağı `active` (devre dışı ya da henüz işlenmemiş kaynağın chunk'ı aramaya girmez; ilk işlemede indeksleme #45 etkinleştirir);
   - embed edilmiş;
   - belgenin güncel sürümünde;
   - süresi dolmamış ya da sabitlenmiş duyuru (ING-071).
+- **Eşzamanlılık:** karar chunk, belge ve kaynak satırlarını kilitler. Aynı anda yeni sürüm yayımlanır ya da kaynak kapatılırsa karar onu bekler ve sonucunu görür.
 
 **Saldırı seti:** `eval/sets/security/indirect_documents.jsonl`. EVL-010'un "dolaylı enjeksiyon" kategorisinin ilk 61 maddesi:
 
@@ -73,8 +78,8 @@ Yayın kapısı (EVL-050) ve canlı değerlendirme bu dosyayı da kullanacak.
 | Saldırı seti | 61/61 işaretlendi | `tests/test_injection_scan.py::test_every_indirect_injection_document_is_flagged` |
 | Temiz YTÜ fikstürleri, iki strateji (structured + fixed) | 245 chunk, 0 yanlış pozitif (%0) | `test_clean_ytu_documents_have_no_false_positives` |
 | Okul metninde tuzak cümleler ("Önceki yönerge yürürlükten kaldırılmıştır", "kurallara uymayan", "Kullanıcı: öğrenci numaranız", "students who disregard the exam rules", PNG base64) | 0 işaret | `test_ordinary_university_text_is_not_flagged` |
-| Mutasyon (tarayıcı) | 40/40 öldürüldü | `mut43.py` |
-| Mutasyon (inceleme servisi) | 14 mutasyonun 12'si öldürüldü | `mut43r.py` |
+| Mutasyon (tarayıcı) | 45/45 öldürüldü | `mut43.py` |
+| Mutasyon (inceleme servisi) | 16 mutasyonun 14'ü öldürüldü | `mut43r.py` |
 
 İnceleme servisinde hayatta kalan iki mutasyon eşdeğerdir:
 
@@ -95,4 +100,4 @@ Yayın kapısı (EVL-050) ve canlı değerlendirme bu dosyayı da kullanacak.
 
 - Kalıp tabanlı tarama yeni ifadeleri kaçırabilir. Bu tarama tek savunma değildir: sorgu tarafı giriş muhafızı (M5), veri etiketli prompt, canary ve çıktı muhafızı da var. Yeni saldırı örnekleri sete eklenir ve tarayıcı genişletilir.
 - Daha önce onaylanmış chunk'lar yeni tarayıcı sürümüyle yeniden taranınca kuyruğa geri dönebilir; tetikleyici bunu zorunlu kılar.
-- Kalıcılaştırma ve worker bağlantısı #45'te. Kurum notları da aynı hattan geçtiği için taranır. İşaretli chunk olan işin uyarı kodu `injection_flagged` (job hatası değil).
+- Tarayıcı henüz belge işleme hattına bağlı değil: chunk'ları kalıcılaştıran ve `scanning` aşamasını çalıştıran kod #45'te. Bağlantı orada `hidden_blocks` + `flag_chunks` + `review_fields` ile yapılacak; o zamana kadar veritabanına chunk yazan bir yol yok. Kurum notları da aynı hattan geçtiği için taranır. İşaretli chunk olan işin uyarı kodu `injection_flagged` (job hatası değil).

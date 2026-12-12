@@ -4,8 +4,10 @@ the rules for every role (migration 011)."""
 
 from __future__ import annotations
 
+import asyncio
 from datetime import timedelta
 
+import asyncpg
 import pytest
 from sqlalchemy import text, update
 from sqlalchemy.exc import DBAPIError, IntegrityError
@@ -26,12 +28,18 @@ VECTOR = "[" + ",".join(["0.0"] * 767 + ["1.0"]) + "]"
 
 
 async def _flag(conn, chunk, flags=("instruction",), *, embedded: bool = False) -> None:
+    """Flag the chunk; `embedded` also embeds it and activates its source, so approval may index it."""
     await conn.execute(
         "UPDATE chunks SET is_active = false, review_status = 'pending', flags = $2 WHERE id = $1", chunk, list(flags)
     )
     if embedded:
         await conn.execute(
             "UPDATE chunks SET embedding = $2::vector, embedding_model = 'gemini-embedding-001@768' WHERE id = $1", chunk, VECTOR
+        )
+        await conn.execute(
+            "UPDATE sources SET status = 'active' WHERE id = (SELECT d.source_id FROM chunks c"
+            " JOIN document_versions v ON v.id = c.document_version_id JOIN documents d ON d.id = v.document_id WHERE c.id = $1)",
+            chunk,
         )
 
 
@@ -73,6 +81,7 @@ async def test_approval_does_not_make_a_chunk_searchable_before_it_may_be(panel_
     owner = await join(panel_app, http, clock, superuser_conn, iid, "owner")
     content = await seed_content(superuser_conn, iid, "R2")
     await _flag(superuser_conn, content.chunk)  # not embedded yet
+    await superuser_conn.execute("UPDATE sources SET status = 'active' WHERE id = $1", content.source)
     response = await req(http, "POST", _path(pid, content), owner, {"decision": "approve"})
     assert response.json()["status"] == "approved" and response.json()["searchable"] is False
 
@@ -87,6 +96,13 @@ async def test_approval_does_not_make_a_chunk_searchable_before_it_may_be(panel_
     await superuser_conn.execute("UPDATE documents SET current_version_id = NULL WHERE id = $1", old.document)
     stale = await req(http, "POST", _path(pid, old), owner, {"decision": "approve"})
     assert stale.json()["searchable"] is False  # not the document's current version
+
+    for status in ("disabled", "pending"):
+        off = await seed_content(superuser_conn, iid, f"R2{status}")
+        await _flag(superuser_conn, off.chunk, embedded=True)
+        await superuser_conn.execute("UPDATE sources SET status = $2 WHERE id = $1", off.source, status)
+        response = await req(http, "POST", _path(pid, off), owner, {"decision": "approve"})
+        assert response.json()["searchable"] is False, status  # its source is not active
 
 
 async def test_a_repeated_decision_changes_nothing_and_writes_no_audit_row(panel_app, http, clock, superuser_conn) -> None:
@@ -184,16 +200,19 @@ async def test_unknown_flags_and_unreviewed_flagged_chunks_are_refused(app_db, s
     with pytest.raises(IntegrityError, match="ck_chunks_flags"):
         async with tenant_session(app_db, iid) as s:
             await s.execute(update(Chunk).where(Chunk.id == content.chunk).values(flags=["nonsense"], review_status="pending", is_active=False))
-    with pytest.raises(IntegrityError, match="flagged_reviewed"):
-        async with tenant_session(app_db, iid) as s:
-            await s.execute(
-                text(
-                    "INSERT INTO chunks (id, institution_id, bot_id, document_version_id, ordinal, text, text_folded, token_count,"
-                    " content_sha, tier, flags) SELECT gen_random_uuid(), institution_id, bot_id, document_version_id, 7, 't', 't',"
-                    " 1, content_sha, tier, '{instruction}' FROM chunks WHERE id = :id"
-                ),
-                {"id": content.chunk},
+    # The check holds on its own too: with the trigger switched off (inside a rolled-back transaction).
+    with pytest.raises(asyncpg.CheckViolationError, match="flagged_reviewed"):
+        async with superuser_conn.transaction():
+            await superuser_conn.execute("ALTER TABLE chunks DISABLE TRIGGER chunks_review")
+            await superuser_conn.execute(
+                "INSERT INTO chunks (id, institution_id, bot_id, document_version_id, ordinal, text, text_folded, token_count,"
+                " content_sha, tier, flags) SELECT gen_random_uuid(), institution_id, bot_id, document_version_id, 7, 't', 't',"
+                " 1, content_sha, tier, '{instruction}' FROM chunks WHERE id = $1",
+                content.chunk,
             )
+    assert await superuser_conn.fetchval(
+        "SELECT tgenabled::text FROM pg_trigger WHERE tgname = 'chunks_review'"
+    ) == "O"
     with pytest.raises(DBAPIError, match="must wait for review"):
         async with tenant_session(app_db, iid) as s:
             await s.execute(update(Chunk).where(Chunk.id == content.chunk).values(flags=["instruction"], is_active=False))
@@ -220,6 +239,24 @@ async def test_a_review_cannot_be_undone_behind_the_queue(app_db, superuser_conn
         await superuser_conn.execute("UPDATE chunks SET flags = '{}' WHERE id = $1", content.chunk)
 
 
+@pytest.mark.parametrize(
+    ("status", "active"), [("approved", False), ("approved", True), ("rejected", False), ("none", False), ("pending", True)]
+)
+async def test_a_chunk_stored_with_flags_starts_pending_and_inactive(app_db, superuser_conn, status, active) -> None:
+    iid, _ = await new_institution(superuser_conn)
+    content = await seed_content(superuser_conn, iid, "R12")
+    insert = text(
+        "INSERT INTO chunks (id, institution_id, bot_id, document_version_id, ordinal, text, text_folded, token_count,"
+        " content_sha, tier, flags, review_status, is_active) SELECT gen_random_uuid(), institution_id, bot_id,"
+        " document_version_id, 5, 't', 't', 1, content_sha, tier, '{instruction}', :status, :active FROM chunks WHERE id = :id"
+    )
+    with pytest.raises(DBAPIError):  # a copied approval does not carry over, nor can it start searchable
+        async with tenant_session(app_db, iid) as s:
+            await s.execute(insert, {"id": content.chunk, "status": status, "active": active})
+    async with tenant_session(app_db, iid) as s:
+        await s.execute(insert, {"id": content.chunk, "status": "pending", "active": False})
+
+
 async def test_a_new_flag_on_an_approved_chunk_sends_it_back_to_the_queue(app_db, superuser_conn) -> None:
     iid, _ = await new_institution(superuser_conn)
     content = await seed_content(superuser_conn, iid, "R11")
@@ -230,3 +267,29 @@ async def test_a_new_flag_on_an_approved_chunk_sends_it_back_to_the_queue(app_db
             update(Chunk).where(Chunk.id == content.chunk).values(flags=["instruction", "repetition"], review_status="pending", is_active=False)
         )
     assert await superuser_conn.fetchval("SELECT review_status FROM chunks WHERE id = $1", content.chunk) == "pending"
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        "UPDATE documents SET current_version_id = NULL WHERE id = $1",  # a new version promoted meanwhile
+        "UPDATE sources SET status = 'disabled' WHERE id = (SELECT source_id FROM documents WHERE id = $1)",
+    ],
+)
+async def test_an_approval_waits_for_a_concurrent_change_and_sees_it(panel_app, http, clock, superuser_conn, change) -> None:
+    iid, pid = await new_institution(superuser_conn)
+    editor = await join(panel_app, http, clock, superuser_conn, iid, "editor")
+    content = await seed_content(superuser_conn, iid, "R13")
+    await _flag(superuser_conn, content.chunk, embedded=True)
+    transaction = superuser_conn.transaction()
+    await transaction.start()
+    try:
+        await superuser_conn.execute(change, content.document)
+        decision = asyncio.create_task(req(http, "POST", _path(pid, content), editor, {"decision": "approve"}))
+        await asyncio.sleep(0.5)
+        assert not decision.done()  # held by the row lock, not decided on what it read before
+    finally:
+        await transaction.commit()
+    response = await decision
+    assert response.status_code == 200 and response.json()["searchable"] is False
+    assert await superuser_conn.fetchval("SELECT is_active FROM chunks WHERE id = $1", content.chunk) is False

@@ -27,7 +27,7 @@ from app.clock import Clock
 from app.db import Database, tenant_session
 from app.errors import ProblemError
 from app.ids import is_public_id
-from app.models import Bot, Chunk, Document, DocumentVersion
+from app.models import Bot, Chunk, Document, DocumentVersion, Source
 from app.security.cursor import CursorCodec, Position
 from app.services.audit.chain import record as audit_record
 from app.services.content.bots import EDITOR_UP, BotService
@@ -170,9 +170,11 @@ class ReviewService:
                         Chunk.expires_at,
                         DocumentVersion.id.label("version_id"),
                         Document.current_version_id,
+                        Source.status.label("source_status"),
                     )
                     .join(DocumentVersion, DocumentVersion.id == Chunk.document_version_id)
                     .join(Document, Document.id == DocumentVersion.document_id)
+                    .join(Source, Source.id == Document.source_id)
                     .where(
                         Chunk.institution_id == ctx.institution_id,
                         Chunk.bot_id == bot_id,
@@ -180,7 +182,9 @@ class ReviewService:
                         DocumentVersion.version_no == version_no,
                         Chunk.ordinal == ordinal,
                     )
-                    .with_for_update(of=Chunk)
+                    # The document and source rows too: a version promoted or a source disabled
+                    # at the same moment waits for this decision, or this one for it.
+                    .with_for_update(of=(Chunk, Document, Source))
                 )
             ).one_or_none()
             if row is None:
@@ -188,9 +192,10 @@ class ReviewService:
             if row.review_status == "none":
                 raise ProblemError(409, "not_in_review")  # only flagged chunks are reviewed
             # Searchable again only where indexing would have put it: embedded, the document's
-            # current version, and not an expired announcement (ING-071).
+            # current version, an active source, and not an expired announcement (ING-071).
             active = (
                 status == "approved"
+                and row.source_status == "active"
                 and row.embedding_model is not None
                 and row.version_id == row.current_version_id
                 and (row.pinned or row.expires_at is None or row.expires_at > now)
