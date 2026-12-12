@@ -220,6 +220,22 @@ def test_questions_are_cleaned_measured_and_their_language_guessed() -> None:
             prepare_query(bad)
         assert raised.value.code == code
     assert len(prepare_query("a" * MAX_QUESTION_CHARS).text) == MAX_QUESTION_CHARS
+    # Within the raw bound, what counts is the normalized length; beyond it, nothing is normalized.
+    assert prepare_query("a" + "\u200b" * 3000 + "b").text == "ab"
+
+    def never(_text):
+        raise AssertionError("normalized")
+
+    import app.services.rag.query as query_module
+
+    original = query_module.normalize_text
+    query_module.normalize_text = never
+    try:
+        with pytest.raises(ProblemError) as raised:
+            prepare_query("a" * (4 * MAX_QUESTION_CHARS + 1))
+        assert raised.value.code == "question_too_long"
+    finally:
+        query_module.normalize_text = original
 
 
 def test_rrf_counts_a_chunk_once_and_breaks_ties_deterministically() -> None:

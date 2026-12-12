@@ -19,6 +19,7 @@ Language = Literal["tr", "en"]
 
 MAX_QUESTION_CHARS = 1000
 MAX_TERMS = 32
+RAW_QUESTION_CHARS = 4 * MAX_QUESTION_CHARS  # invisible characters the normalizer removes
 # A word as Postgres' parser keeps it whole: an email address, a host ("sdu.edu.tr"), digits
 # joined by dots ("2.50", "15.09.2025"), or letters and digits. Never "-", quotes or spaces.
 WORD = re.compile(r"[^\W_]+(?:\.[^\W_]+)*@[^\W_]+(?:\.[^\W_]+)+|[^\W_]+(?:\.[^\W_]+)+|[^\W_]+")
@@ -50,6 +51,9 @@ class PreparedQuery:
 
 
 def prepare_query(question: str, *, default_language: Language = "tr") -> PreparedQuery:
+    # Far over the limit: refused before any per-character work (a 5 MB body costs nothing).
+    if len(question) > RAW_QUESTION_CHARS:
+        raise ProblemError(422, "question_too_long")
     text = normalize_text(question).strip()
     if not text:
         raise ProblemError(422, "question_empty")
