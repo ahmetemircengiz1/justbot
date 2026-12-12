@@ -16,7 +16,8 @@ from app.providers.base import ProviderError, ProviderErrorKind
 from app.providers.fakes import FakeEmbedding
 from app.services.content.vocabulary import rebuild_vocabulary
 from app.services.rag.query import MAX_QUESTION_CHARS, prepare_query
-from app.services.rag.retrieval import HybridSearcher, SearchSettings, rrf, websearch_text
+from app.services.rag import retrieval
+from app.services.rag.retrieval import HybridSearcher, SearchSettings, content_words, rrf, websearch_text
 from app.services.text.normalize import fold
 from tests.content_seed import public, sha
 from tests.retrieval_set import CORPUS, QUESTIONS
@@ -329,3 +330,37 @@ async def test_vectors_of_another_embedding_model_are_never_compared(app_db, sup
     result = await HybridSearcher(app_db, EMBEDDING).search(iid, bot, prepare_query(f"Lisans Yönetmeliği > {heading}\n{body}"))
     staj = next(c for c in result.candidates if c.chunk_id == ids["staj"])  # the text arms still find it
     assert "vector" not in staj.ranks and staj.similarity is None
+
+
+def test_search_text_holds_only_whole_words_and_question_words_go_last() -> None:
+    # A vocabulary lexeme "-1234" would read as NOT '1234' and match nearly every chunk.
+    assert websearch_text(["1234a"], {"1234a": ["-1234", "1234", "a:b"]}) == "1234a or 1234"
+    assert content_words(["ne", "zaman", "staj", "nasıl"]) == ["staj"]
+    assert content_words(["What", "is"]) == ["What", "is"]  # nothing else left: keep them
+
+
+async def test_a_lost_text_connection_keeps_the_vector_result(app_db, corpus_bot, monkeypatch) -> None:
+    iid, bot, ids = corpus_bot
+    real = retrieval.tenant_session
+    calls = []
+
+    def first_call_fails(*args, **kwargs):
+        calls.append(1)
+        if len(calls) == 1:  # the text arms open their session first
+            raise TimeoutError("pool")
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(retrieval, "tenant_session", first_call_fails)
+    result = await HybridSearcher(app_db, EMBEDDING).search(iid, bot, prepare_query("zorunlu staj kaç gün"))
+    assert sorted(result.flags) == ["folded_unavailable", "text_unavailable"]
+    assert result.candidates[0].chunk_id == ids["staj"] and set(result.candidates[0].ranks) == {"vector"}
+
+
+async def test_english_question_words_do_not_reach_the_stemmed_arm(app_db, superuser_conn) -> None:
+    """The `turkish` config drops Turkish stopwords itself, not English ones: "what is" would
+    match every English passage."""
+    iid = await _institution(superuser_conn)
+    corpus = {"noise": ("FAQ", "What is this? What is that? What is it all about?"), "staj": CORPUS["staj"]}
+    bot, ids = await seed_bot(superuser_conn, iid, corpus)
+    result = await HybridSearcher(app_db, None).search(iid, bot, prepare_query("What is staj"))
+    assert [c.chunk_id for c in result.candidates] == [ids["staj"]]

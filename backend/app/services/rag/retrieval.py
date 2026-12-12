@@ -36,6 +36,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 import time
 import uuid
 from collections.abc import Sequence
@@ -51,8 +52,11 @@ from app.providers.base import ProviderError
 from app.providers.embedding import EmbeddingProvider, EmbeddingTask
 from app.services.content.embedding import embedding_label
 from app.services.rag.query import STOPWORDS, PreparedQuery
+from app.services.text.normalize import fold
 
 logger = logging.getLogger(__name__)
+
+_WORD = re.compile(r"[^\W_]+")
 
 TYPO_ALTERNATIVES = 2
 MIN_TYPO_TERM = 3
@@ -138,7 +142,16 @@ def websearch_text(terms: Sequence[str], alternatives: dict[str, list[str]] | No
     would drop a passage for one question word it lacks ("ne zaman"); measured in the decision
     record 2026-12-13-hibrit-arama."""
     alternatives = alternatives or {}
-    return " or ".join(" or ".join([term, *alternatives.get(term, [])]) for term in terms)
+    # Only whole words: a token such as "-1234" (a vocabulary lexeme) would read as NOT.
+    words = (w for term in terms for w in [term, *alternatives.get(term, [])] if _WORD.fullmatch(w))
+    return " or ".join(dict.fromkeys(words))
+
+
+def content_words(words: Sequence[str]) -> list[str]:
+    """The words without question words ("ne", "nasil", "the"), which match most chunks and
+    would crowd the arm's 40 places; all of them when nothing else is left."""
+    kept = [w for w in words if fold(w) not in STOPWORDS]
+    return kept or list(words)
 
 
 class HybridSearcher:
@@ -183,17 +196,23 @@ class HybridSearcher:
         async def text_arms() -> None:
             # Both text arms on one connection, each behind a savepoint: a search holds at most
             # two pooled connections at a time.
-            async with tenant_session(self._db, institution_id) as s:
-                try:
-                    async with s.begin_nested():
-                        arms["text"] = await self._text(s, institution_id, bot_id, query)
-                except Exception as error:
-                    failed("text", error)
-                try:
-                    async with s.begin_nested():
-                        arms["folded"], result.corrections = await self._folded(s, institution_id, bot_id, query)
-                except Exception as error:
-                    failed("folded", error)
+            try:
+                async with tenant_session(self._db, institution_id) as s:
+                    try:
+                        async with s.begin_nested():
+                            arms["text"] = await self._text(s, institution_id, bot_id, query)
+                    except Exception as error:
+                        failed("text", error)
+                    try:
+                        async with s.begin_nested():
+                            arms["folded"], result.corrections = await self._folded(s, institution_id, bot_id, query)
+                    except Exception as error:
+                        failed("folded", error)
+            except Exception as error:  # the connection itself (pool timeout, lost connection, commit)
+                for arm in ("text", "folded"):
+                    if f"{arm}_unavailable" not in result.flags:
+                        arms.pop(arm, None)
+                        failed(arm, error)
 
         tasks = [text_arms()]
         if vector is not None:
@@ -281,7 +300,7 @@ class HybridSearcher:
             return []
         # The words as typed: Postgres lowercases them exactly as it lowercased `tsv`, and their
         # Turkish letters stay (a folded stem never matches the stems of `tsv`).
-        tsquery = func.websearch_to_tsquery(literal_column("'turkish'::regconfig"), websearch_text(query.words))
+        tsquery = func.websearch_to_tsquery(literal_column("'turkish'::regconfig"), websearch_text(content_words(query.words)))
         return await self._ranked(s, institution_id, bot_id, Chunk.tsv, tsquery)
 
     async def _folded(
@@ -290,7 +309,9 @@ class HybridSearcher:
         if not query.terms:
             return [], {}
         corrections = await _corrections(s, institution_id, bot_id, query.terms, self._config.typo_similarity)
-        tsquery = func.websearch_to_tsquery(literal_column("'simple'::regconfig"), websearch_text(query.terms, corrections))
+        tsquery = func.websearch_to_tsquery(
+            literal_column("'simple'::regconfig"), websearch_text(content_words(query.terms), corrections)
+        )
         return await self._ranked(s, institution_id, bot_id, Chunk.tsv_folded, tsquery), corrections
 
     async def _ranked(

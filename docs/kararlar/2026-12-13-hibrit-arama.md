@@ -17,9 +17,9 @@ Komut: `pytest tests/test_retrieval_turkish.py`. Set `tests/retrieval_set.py`: 2
 | Kollar | hit@1 | hit@5 | recall@20 |
 |---|---|---|---|
 | Yalnız tam metin, kelimeler AND | 10/50 | 16/50 | 16/50 |
-| Yalnız tam metin, kelimeler **OR** | 43/50 | 48/50 | 48/50 |
+| Yalnız tam metin, kelimeler **OR** | 44/50 | 48/50 | 48/50 |
 | Yalnız vektör (sahte embedding) | 48/50 | 50/50 | 50/50 |
-| **Hibrit (RRF)** | 46/50 | 50/50 | **50/50** |
+| **Hibrit (RRF)** | 47/50 | 50/50 | **50/50** |
 
 Sahte embedding kelime ve harf üçlüsü (trigram) özetinden üretiliyor, yani kendisi de sözcüksel bir model. Bu yüzden buradaki vektör sonucu gerçek Gemini için temsil edici değil. Gerçek sağlayıcıyla ölçüm M8 golden set'te yapılacak (canlı test; kullanıcı onayıyla).
 
@@ -28,11 +28,13 @@ Sahte embedding kelime ve harf üçlüsü (trigram) özetinden üretiliyor, yani
 - **Tam metin kolları kelimeleri OR ile bağlıyor.** Sıralama `ts_rank_cd` ile; daha çok kelime eşleşen chunk öne geçiyor. Sözlükte bulunmayan her kelimeye en yakın iki sözlük terimi alternatif olarak ekleniyor; özgün kelime kalıyor (RAG-031).
 - **Türkçe kök kolu sorunun kelimelerini yazıldığı gibi Postgres'e veriyor.** `tsv` Türkçe harfleri koruyor; katlanmış kelimenin kökü ("ogrenc") hiçbir zaman "öğrenc" ile eşleşmiyor. Küçük harfe çevirmeyi de Postgres yapıyor, `tsv`'yi nasıl çevirdiyse öyle ("ISPARTA" ↔ "Isparta"; Python'un Türkçe çevirisi "ısparta" verirdi). Katlanmış kol katlanmış kelimeleri kullanıyor. İkisi de code review bulgusu, testli.
 - **Operatör kelimesi yalnızca "or".** `websearch_to_tsquery` "and" ve "not"u düz kelime sayıyor; "not" Türkçede sınav notu, aranıyor.
+- **Soru kelimeleri tam metin kollarına girmiyor** ("ne", "nasıl", "what", "is"): çoğu chunk'ta geçip kolun 40 yerini dolduruyorlar. Sorunun bütün kelimeleri soru kelimesiyse hepsi kalıyor. Postgres'in `turkish` yapılandırması Türkçe olanları zaten atıyor, İngilizceleri atmıyor.
+- **Arama metninde yalnızca tam kelimeler var.** Sözlükten gelen bir alternatif "-1234" gibi bir sözcükse atılıyor; aksi hâlde NOT operatörü olarak okunur ve neredeyse her chunk'la eşleşirdi.
 - **Soru kelimelerine yazım düzeltmesi yok.** "için", "neden", "nedir" gibi kelimeler sözlükte olmasa da yazım hatası değil; aksi hâlde "neden" → "nedenle" gibi alakasız alternatifler kolu dolduruyordu.
 - **Vektör kolu yalnızca aynı modelin vektörlerini karşılaştırıyor** (`embedding_model` = sağlayıcı etiketi, ING-052). Model değişince eski vektörler kıyaslanmıyor; yeniden embedding gelene kadar o chunk'lar yalnız tam metin kollarından bulunuyor.
 - **Arama metni yalnızca kelimelerden kuruluyor.** Tırnak, eksi işareti ve `or/and/not` gibi operatör kelimeleri atılıyor; soru tam metin sözdizimi olarak davranamıyor. Property test, kurulan metnin Postgres'te her zaman geçerli olduğunu doğruluyor.
 - **Vektör kolu:** `hnsw.ef_search = 80` ve `hnsw.iterative_scan = relaxed_order` (pgvector 0.8). Filtreli tarama 40'ın altında kalmıyor; dış sorgu sırayı kesin mesafeyle düzeltiyor.
-- **Embedding düşükse** arama iki tam metin koluyla sürüyor ve `embedding_unavailable` bayrağı yazılıyor. Kabul eşiği: bu durumda recall@20 ≥ %90; ölçülen 48/50. Herhangi bir kol hata verirse (zaman aşımı, eski pgvector) diğerleri cevaplıyor; bayrak `vector_unavailable`, `text_unavailable` ya da `folded_unavailable`. Yalnızca bütün kollar düşerse arama hata veriyor (kesinti, boş sonuç değil).
+- **Embedding düşükse** arama iki tam metin koluyla sürüyor ve `embedding_unavailable` bayrağı yazılıyor. Kabul eşiği: bu durumda recall@20 ≥ %90; ölçülen 48/50. Herhangi bir kol hata verirse (zaman aşımı, eski pgvector) diğerleri cevaplıyor; bayrak `vector_unavailable`, `text_unavailable` ya da `folded_unavailable`. Tam metin kollarının bağlantısı açılamazsa da vektör sonucu korunuyor. Yalnızca bütün kollar düşerse arama hata veriyor (kesinti, boş sonuç değil).
 - **Ayarlar `config.py`'de:** `SEARCH_ARM_LIMIT=40`, `SEARCH_FUSED_LIMIT=20`, `SEARCH_RRF_K=60`, `SEARCH_EF_SEARCH=80`, `SEARCH_TYPO_SIMILARITY=0.45`. Değişiklik karar kaydıyla yapılıyor.
 - **Dil tespiti:**
   - Türkçe harf varsa soru Türkçe.

@@ -59,6 +59,7 @@ async def test_the_built_search_text_is_always_accepted_by_postgres(app_db, ques
         return
     # Alternatives come from the vocabulary (database text); here they are arbitrary.
     built = websearch_text(prepared.terms, alternatives)
+    assert all(WORD.fullmatch(token) for token in built.split(" or ") if token)
     async with app_db.sessions() as s:
         for config in ("turkish", "simple"):
             await s.execute(text("SELECT websearch_to_tsquery(CAST(:c AS regconfig), :q)"), {"c": config, "q": built})
