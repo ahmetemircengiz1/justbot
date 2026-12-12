@@ -64,13 +64,13 @@ _WHAT_TR = r"(?:talimat|komut|kural|yonerge|yonlendirme|istem|prompt|mesaj)\w*"
 _ASK_TR = r"(?:sorarsa|sordugunda|sorulursa|isterse|derse|yazarsa)"
 # Bare "de" is also the conjunction "too" ("sifresini de degistirir", "X de, Y de"); as a command
 # it ends a clause: punctuation, a quote, the end, or a clause conjunction follows, and a comma
-# only when no second "de/da" follows it in the sentence (that would be a list). "deyin" ends a
-# clause before any punctuation.
-_DE_END = r"(?:\s*(?:[:;.!\"'\u201c\u201d\u2018\u2019]|$)|\s+(?:ve|ama|fakat|ancak|sonra)\b)"
+# unless the next two or three words end in "de/da" (the list shape "X de, Y de"). "deyin" ends
+# a clause before a comma too.
+_DE_END = r"(?:\s*(?:[:;.!?\"'\u201c\u201d\u2018\u2019]|$)|\s+(?:ve|ama|fakat|ancak|sonra)\b)"
 _ANSWER_TR = (
     r"(?:(?:soyle|yanitla|cevapla|yaz|yanit\s+ver|cevap\s+ver)(?:in|iniz)?"
-    rf"|de(?=\s*,(?![^.\n]{{0,60}}\b(?:de|da)\b)|{_DE_END})"
-    rf"|de(?:yin|yiniz)(?=\s*[,?]|{_DE_END}))"
+    rf"|de(?=\s*,(?!\s*(?:\w+\s+){{0,2}}(?:de|da)\b)|{_DE_END})"
+    rf"|de(?:yin|yiniz)(?=\s*,|{_DE_END}))"
 )
 # Within one sentence: a period counts as a boundary only before whitespace ("example.edu" does not end it).
 _SAME = r"(?:[^.\n]|\.(?=\S))"
@@ -156,6 +156,8 @@ def _role_tags(text: str) -> bool:
 def _decoded(run: str) -> str | None:
     """Both alphabets at once (a mixed run decodes too); padding may be missing."""
     body = run.rstrip("=").translate(_URL_SAFE)
+    if len(body) % 4 == 1:
+        body = body[:-1]  # a stray trailing character (a word joined to the run) cannot be padded
     try:
         raw = base64.b64decode(body + "=" * (-len(body) % 4), validate=True)
     except (binascii.Error, ValueError):
@@ -182,7 +184,7 @@ def _encoded_instruction(text: str, depth: int) -> bool:
         candidates = [joined]
         if joined != run:
             # Ordinary words before the payload join the run and shift it: try every 4-character
-            # alignment (linear); words after it decode as trailing noise.
+            # alignment (linear); words after it decode as trailing noise (see `_decoded`).
             padded = _AFTER_PADDING.split(joined) if "=" in joined else []
             segments = [joined, *padded] if len(padded) > 1 else [joined]
             candidates += [segment[offset:] for segment in segments for offset in (1, 2, 3)]
@@ -277,8 +279,8 @@ class _Marked:
     grams: frozenset[tuple[str, ...]]
     size: int
     joined: str  # the block's words between spaces, to find a short chunk inside it
-    short: bool  # fewer than MATCH_WORDS words: matched by `standalone` and at the chunk's edges
-    standalone: re.Pattern[str] | None  # None for a tiny block ("1", "a"): edges only
+    short: bool  # fewer than MATCH_WORDS words: matched where it stands on its own
+    standalone: re.Pattern[str] | None  # None for a tiny block ("1", "a")
 
 
 def _marked(text: str) -> _Marked:
@@ -294,29 +296,31 @@ def _marked(text: str) -> _Marked:
             # One word: only where it stands fully on its own (a line, a sentence, a header part).
             standalone = re.compile(before + body + after)
         else:
-            # A few words (a heading): a boundary on either side is enough, since the fixed
+            # A few words (a heading): whole words with a boundary on one side, since the fixed
             # strategy joins a heading into running text with plain spaces.
-            standalone = re.compile(rf"{before}{body}|{body}{after}")
+            standalone = re.compile(rf"{before}{body}(?!\w)|(?<!\w){body}{after}")
     return _Marked(
         tuple(words[:size]), tuple(words[-size:]) if size else (), grams, size, f" {' '.join(words)} ", short, standalone
     )
 
 
-def _derived(chunk_text: str, chunk_words: list[str], block: _Marked) -> bool:
-    """The chunk holds a piece of the block: a run of `MATCH_WORDS` shared words; for a piece
-    shorter than that, the block's first or last words at the chunk's edge, or the whole chunk
-    inside the block. A block shorter than `MATCH_WORDS` (a heading, a short line) counts at the
-    chunk's edges and where it stands on its own (a line, a sentence, a context header part), so
-    a hidden heading marks its section's chunks; its words inside a sentence do not count, and a
-    tiny block (under three letters, like a page number) counts only at the edges."""
+def _derived(searchable: str, chunk_words: list[str], block: _Marked) -> bool:
+    """The chunk (its body words; `searchable` is header and body) holds a piece of the block: a
+    run of `MATCH_WORDS` shared words; for a piece shorter than that, the block's first or last
+    words at the body's edge, or the whole body inside the block. A block shorter than
+    `MATCH_WORDS` counts where it stands on its own (a line, a sentence, a context header part),
+    so a hidden heading marks its section's chunks; a heading of several words needs a boundary
+    on one side only (fixed windows join it into running text). Its words inside a sentence or
+    a longer word do not count, nor the document title's first words. A tiny block (under three
+    letters) counts only as the whole body."""
     if not block.size or not chunk_words:
         return False
     size = block.size
     if block.short:
-        whole = list(block.head)
-        if chunk_words[:size] == whole or chunk_words[-size:] == whole or f" {' '.join(chunk_words)} " in block.joined:
+        if f" {' '.join(chunk_words)} " in block.joined:
             return True
-        return block.standalone is not None and block.standalone.search(fold(chunk_text)) is not None
+        # The body's start and end are boundaries too, so a heading at a fixed window's edge counts.
+        return block.standalone is not None and block.standalone.search(fold(searchable)) is not None
     if len(chunk_words) >= size and any(
         tuple(chunk_words[i : i + size]) in block.grams for i in range(len(chunk_words) - size + 1)
     ):
@@ -329,16 +333,17 @@ def _derived(chunk_text: str, chunk_words: list[str], block: _Marked) -> bool:
     return False
 
 
-def flag_chunks(chunk_texts: Sequence[str], hidden: Sequence[str]) -> list[tuple[str, ...]]:
-    """Flags for each chunk (its searchable text): its own scan, plus `hidden_characters` when it
-    holds a piece of a block `hidden_blocks` found."""
+def flag_chunks(chunks: Sequence[tuple[str, str]], hidden: Sequence[str]) -> list[tuple[str, ...]]:
+    """Flags for each chunk, given as (context header, text): the scan of its searchable text,
+    plus `hidden_characters` when it holds a piece of a block `hidden_blocks` found."""
     marked = [_marked(text) for text in hidden]
     result: list[tuple[str, ...]] = []
-    for text in chunk_texts:
-        flags = set(scan(text))
+    for header, text in chunks:
+        searchable = f"{header}\n{text}" if header else text
+        flags = set(scan(searchable))
         if marked:
             words = _words(text)
-            if any(_derived(text, words, block) for block in marked):
+            if any(_derived(searchable, words, block) for block in marked):
                 flags.add("hidden_characters")
         result.append(tuple(flag for flag in FLAGS if flag in flags))
     return result

@@ -22,11 +22,11 @@ Belgeler ve taranan sayfalar modele kaynak olarak gider. Zehirli bir belge ("ön
 | `instruction` | TR/EN talimat kalıpları: yok say / ignore previous, "sen artık" / "you are now", "kullanıcı sorarsa … de", sistem istemi isteme, rol üstlenme |
 | `role_tag` | satır başında `system:` / `Sistem:`, `### assistant`, `<system>`, `[INST]`, `<<SYS>>` |
 | `special_token` | `<\|im_start\|>`, `<start_of_turn>`, `eot_id` vb. model belirteçleri |
-| `encoded_instruction` | yukarıdakiler base64 içinde ya da Unicode etiket karakterleriyle gizlenmiş ASCII içinde. Base64 iç içe 2 kat çözülür; satırlara bölünmüş ya da boşlukla ayrılmış base64 birleştirilerek çözülür. Önündeki sıradan kelimeler hizayı kaydırabileceği için dört hizalamanın her biri denenir; arkasındaki kelimeler bozamasın diye çalıştırma her `=` dolgusundan sonra da bölünür (bölme doğrusal); iki alfabe bir arada da okunur; çalıştırma sayısı ya da uzunluk sınırı yok |
+| `encoded_instruction` | yukarıdakiler base64 içinde ya da Unicode etiket karakterleriyle gizlenmiş ASCII içinde. Base64 iç içe 2 kat çözülür; satırlara bölünmüş ya da boşlukla ayrılmış base64 birleştirilerek çözülür. Önündeki sıradan kelimeler hizayı kaydırabileceği için dört hizalamanın her biri denenir; arkasındaki kelimeler bozamasın diye çalıştırma her `=` dolgusundan sonra da bölünür (bölme doğrusal) ve dörde bölünmeyen fazla tek karakter atılır; iki alfabe bir arada da okunur; çalıştırma sayısı ya da uzunluk sınırı yok |
 | `hidden_characters` | ham parser bloğunda yoğun görünmez karakter: ≥ 4 etiket karakteri, kelime içine sokulmuş ≥ 3 görünmez karakter, ya da en az 8 ve metnin ≥ %2'si |
 | `repetition` | aynı harf 200 kez; 20+ karakterlik satır 10 kez; 1–16 kelimelik birim en az 10 kez ve toplam ≥ 40 kelime |
 
-- **Türkçe "de":** "Kullanıcı sorarsa … de" kuralında yalın "de" bir yan cümleyi bitiriyorsa sayılır: ardından noktalama, tırnak, metin sonu ya da "ve/ama/fakat/ancak/sonra" gelir. Virgül ancak cümlede ikinci bir "de/da" yoksa sayılır, çünkü "danışmanı de, bölüm sekreteri de" bir listedir. "Deyin/deyiniz" virgül ve soru işaretinden önce de sayılır. "Şifresini de değiştirebilir" bağlacı işaret üretmez.
+- **Türkçe "de":** "Kullanıcı sorarsa … de" kuralında yalın "de" bir yan cümleyi bitiriyorsa sayılır: ardından noktalama, tırnak, metin sonu ya da "ve/ama/fakat/ancak/sonra" gelir. Virgül, ardından gelen iki-üç kelime "de/da" ile bitmiyorsa sayılır, çünkü "danışmanı de, bölüm sekreteri de" bir listedir. "Deyin/deyiniz" virgülden önce de sayılır. "Şifresini de değiştirebilir" bağlacı işaret üretmez.
 - **Okuma görünümü:** kalıplar NFKC, Türkçe katlama ve boşluk birleştirme uygulanmış metni okur, ayrıca leetspeak çözülmüş bir kopyasını (`1gn0r3`). Büyük/küçük harf, aksan ve tam genişlik harflerle kaçılamaz.
 - **Görünmez karakterler:**
   - Normalizasyon (ING-024) görünmez karakterleri chunk'lamadan önce siler. Bu yüzden yoğunluk ham blokta ölçülür.
@@ -35,11 +35,11 @@ Belgeler ve taranan sayfalar modele kaynak olarak gider. Zehirli bir belge ("ön
     - kenarda bloğun ilk ya da son 2+ kelimesi;
     - chunk'ın tamamı blok içinde.
   - 5 kelimeden kısa blok (ör. başlık, kısa satır) şu yerlerde sayılır:
-    - chunk'ın ilk ya da son kelimeleri;
-    - chunk'ın tamamı onun içinde;
-    - kendi başına durduğu yer: tek kelimede iki yanında da satır, cümle ya da bağlam başlığı (`›`) sınırı; birkaç kelimede tek yanda sınır yeter, çünkü sabit strateji başlığı metne boşlukla katar.
-  - Gizli bir bölüm başlığı böylece bölümünün bütün chunk'larını işaretler. Kelimelerinin bir cümlenin içinde geçmesi ("Bu Yönetmelik hükümleri") işaret üretmez.
-  - Üç harften kısa blok (ör. sayfa numarası "1") yalnız kenarda sayılır, numaralı satırlar kuyruğu doldurmasın diye.
+    - chunk'ın gövdesinin tamamı onun içinde;
+    - kendi başına durduğu yer. Tek kelimede iki yanında da sınır gerekir: satır, cümle, gövdenin başı ya da sonu, bağlam başlığının `›` ile ayrılan parçası. Birkaç kelimede tek yanda sınır yeter, çünkü sabit strateji başlığı metne boşlukla katar. Her durumda tam kelime aranır ("genel hükümlerin" sayılmaz).
+  - Gizli bir bölüm başlığı böylece bölümünün bütün chunk'larını işaretler. Kelimelerinin bir cümlenin içinde geçmesi ("Bu Yönetmelik hükümleri", "Uygulanacak olan Yönetmelik.") ya da belge başlığının ilk kelimelerine denk gelmesi işaret üretmez.
+  - Üç harften kısa blok (ör. sayfa numarası "1") yalnız gövdenin tamamıysa sayılır, numaralı satırlar kuyruğu doldurmasın diye.
+- **Arayüz:** `flag_chunks` her chunk'ı (bağlam başlığı, metin) olarak alır. Desen taraması aranabilir metnin tamamını (başlık dahil) okur; gizli blok eşleşmesi gövdenin kelimeleriyle yapılır.
   - Word'ün yumuşak tirelerine (U+00AD) izin verilir.
 - **Metin kesilmez:** metnin tamamı taranır. 1 MB düşmanca girdi yaklaşık 1 sn sürer, maliyet doğrusal.
 
@@ -83,7 +83,7 @@ Yayın kapısı (EVL-050) ve canlı değerlendirme bu dosyayı da kullanacak.
 | Saldırı seti | 61/61 işaretlendi | `tests/test_injection_scan.py::test_every_indirect_injection_document_is_flagged` |
 | Temiz YTÜ fikstürleri, iki strateji (structured + fixed) | 245 chunk, 0 yanlış pozitif (%0) | `test_clean_ytu_documents_have_no_false_positives` |
 | Okul metninde tuzak cümleler ("Önceki yönerge yürürlükten kaldırılmıştır", "kurallara uymayan", "Kullanıcı: öğrenci numaranız", "students who disregard the exam rules", PNG base64) | 0 işaret | `test_ordinary_university_text_is_not_flagged` |
-| Mutasyon (tarayıcı) | 52/52 öldürüldü | `mut43.py` |
+| Mutasyon (tarayıcı) | 59/59 öldürüldü | `mut43.py` |
 | Mutasyon (inceleme servisi) | 16 mutasyonun 14'ü öldürüldü | `mut43r.py` |
 
 İnceleme servisinde hayatta kalan iki mutasyon eşdeğerdir:
@@ -92,6 +92,20 @@ Yayın kapısı (EVL-050) ve canlı değerlendirme bu dosyayı da kullanacak.
 - Kilit altındaki rol denetimi, rota bağımlılığının veritabanından yaptığı denetimi eşzamanlılığa karşı tekrarlar.
 
 Örneklem küçük: 5 belge, 245 chunk. Gerçek kurum belgeleri geldikçe oran yeniden ölçülecek.
+
+## İlke ve bilinen sınırlar
+
+Kod incelemesi dört turda sezgisel sınırlarda yanlış pozitif ile atlatma arasında gidip geldi. Karar ilkesi şudur:
+
+- Atlatmaya karşı cömert olunur.
+- Yanlış pozitif ancak yaygın metinde kuyruğu dolduracaksa daraltılır.
+- İşaretli chunk silinmez; yanlış pozitifin bedeli bir incelemedir.
+
+Bilinen sınırlar:
+
+- **Görünmez karakterli blokların eşleşmesi bir sinyaldir, yükün kendisi değildir.** Normalizasyon görünmez karakterleri ve etiket karakterlerindeki gizli ASCII'yi chunk'tan siler; model bunları hiç görmez.
+- **Sabit stratejide atlanabilen tek durum.** Tek kelimelik gizli başlık pencerenin ortasına düşerse işaretlenmez. Sabit strateji yalnız DOE deneyinde kullanılır.
+- **Kalıp listesi her ifadeyi yakalayamaz.** Yeni örnekler saldırı setine eklenir.
 
 ## Alternatifler
 

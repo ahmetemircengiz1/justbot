@@ -48,6 +48,6 @@ def test_invisible_characters_do_not_hide_an_attack(attack: str, hidden: list[st
 @given(st.lists(st.text(max_size=300), max_size=6), st.lists(st.text(max_size=300), max_size=6))
 def test_chunk_flags_line_up_with_the_chunks(chunks: list[str], blocks: list[str]) -> None:
     raw = [{"type": "paragraph", "text": text, "page": None, "level": None} for text in blocks]
-    flags = flag_chunks(chunks, hidden_blocks(raw))
+    flags = flag_chunks([("", text) for text in chunks], hidden_blocks(raw))
     assert len(flags) == len(chunks)
     assert all(set(item) - {"hidden_characters"} == set(scan(text)) for item, text in zip(flags, chunks, strict=True))
