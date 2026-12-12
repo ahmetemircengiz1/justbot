@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import functools
 import logging
 import uuid
 from datetime import timedelta
@@ -22,7 +23,7 @@ from app.db import Database, create_database
 from app.providers import build_embedding, build_object_store, build_providers
 from app.services import http
 from app.services.content.embedding import EmbeddingPipeline, policy_from
-from app.services.content.ingest import IngestPipeline
+from app.services.content.ingest import IngestPipeline, mark_version_failed
 from app.services.content.jobs import FailureHook, JobRunner, RunPolicy, StageHandler, recovery_loop
 from app.services.content.parser_client import ParserClient
 from app.workers.broker import broker
@@ -52,15 +53,17 @@ def parser_client(settings: Settings) -> ParserClient:
     )
 
 
-def stage_handlers(settings: Settings, db: Database) -> tuple[dict[tuple[str, str], StageHandler], FailureHook | None]:
+def stage_handlers(settings: Settings, db: Database) -> tuple[dict[tuple[str, str], StageHandler], FailureHook]:
     """The ingest stages over this worker's object store, parser-sandbox and embedding
     provider. Without a store or an embedding provider (not configured) ingest jobs fail
-    with `internal` instead of the worker refusing to start."""
+    with `internal` instead of the worker refusing to start; the failure hook is there either
+    way, so their versions are marked failed too."""
+    on_failed = functools.partial(mark_version_failed, db)
     store = build_object_store(settings)
     embedding = build_embedding(settings, build_providers(settings))
     if store is None or embedding is None:
         logger.warning("ingest_unavailable store=%s embedding=%s", store is not None, embedding is not None)
-        return dict(STAGE_HANDLERS), None
+        return dict(STAGE_HANDLERS), on_failed
     pipeline = IngestPipeline(
         db,
         store,
@@ -69,7 +72,7 @@ def stage_handlers(settings: Settings, db: Database) -> tuple[dict[tuple[str, st
         system_clock,
         max_input_bytes=settings.parser_max_input_bytes,
     )
-    return {**STAGE_HANDLERS, **pipeline.handlers()}, pipeline.mark_failed
+    return {**STAGE_HANDLERS, **pipeline.handlers()}, on_failed
 
 
 def run_policy(settings: Settings) -> RunPolicy:

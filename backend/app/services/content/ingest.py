@@ -77,6 +77,7 @@ class Target:
 
     version_id: uuid.UUID
     version_no: int
+    status: str
     document_id: uuid.UUID
     source_id: uuid.UUID
     bot_id: uuid.UUID
@@ -139,17 +140,25 @@ class IngestPipeline:
 
     async def sniffing(self, ctx: StageContext) -> None:
         target = await self._target(ctx)
+        ctx.data["target"] = target
+        if target.status == "ready":
+            # An earlier run already indexed this version and only its move to `done` was lost:
+            # indexing again would replace the chunks and throw away review decisions made since.
+            ctx.data["indexed"] = True
+            logger.info("ingest_already_indexed")
+            return
         data = await self._read(ctx.institution_id, target.storage_key)
         if target.content_type == "docx":
             try:
                 await asyncio.to_thread(inspect_docx, data)
             except SniffRejected as rejected:
                 raise JobFailure(rejected.code) from None
-        ctx.data["target"] = target
         ctx.data["bytes"] = data
         await ctx.report(bytes=len(data))
 
     async def parsing(self, ctx: StageContext) -> None:
+        if ctx.data.get("indexed"):
+            return
         target: Target = ctx.data["target"]
         parsed = await self._parser.parse(target.content_type, ctx.data.pop("bytes"))
         quality = {**quality_report(parsed)}
@@ -168,6 +177,8 @@ class IngestPipeline:
         await ctx.report(pages=parsed.meta.get("pages") or 0, blocks=len(parsed.blocks))
 
     async def chunking(self, ctx: StageContext) -> None:
+        if ctx.data.get("indexed"):
+            return
         target: Target = ctx.data["target"]
         parsed: ParsedDocument = ctx.data["parsed"]
         chunks = await asyncio.to_thread(chunk_document, parsed.blocks, title=target.title, strategy=target.strategy)
@@ -177,6 +188,8 @@ class IngestPipeline:
         await ctx.report(chunks=len(chunks))
 
     async def scanning(self, ctx: StageContext) -> None:
+        if ctx.data.get("indexed"):
+            return
         parsed: ParsedDocument = ctx.data.pop("parsed")
         chunks = ctx.data["chunks"]
 
@@ -191,6 +204,8 @@ class IngestPipeline:
             await ctx.flag("injection_flagged")
 
     async def embedding(self, ctx: StageContext) -> None:
+        if ctx.data.get("indexed"):
+            return
         chunks = ctx.data["chunks"]
         items = [EmbedItem(c.content_sha, c.searchable_text) for c in chunks]
         # The lookup's transaction ends before the provider is called (no connection held).
@@ -203,6 +218,8 @@ class IngestPipeline:
         ctx.data["vectors"] = await self._embedding.embed(items, known=known, progress=progress)
 
     async def indexing(self, ctx: StageContext) -> None:
+        if ctx.data.get("indexed"):
+            return
         target: Target = ctx.data["target"]
         chunks = ctx.data["chunks"]
         flags = ctx.data["flags"]
@@ -225,13 +242,19 @@ class IngestPipeline:
             ).one_or_none()
             if document is None or source is None:
                 raise JobFailure("internal")  # removed while the job ran
-            current = await self._becomes_current(s, document.current_version_id, target)
+            current = await self._becomes_current(s, document.current_version_id, target, ctx.institution_id)
             source_status = "active" if source.status == "pending" else source.status
             if source_status != source.status:
                 await s.execute(
-                    update(Source).where(Source.id == target.source_id).values(status=source_status, updated_at=now)
+                    update(Source)
+                    .where(Source.id == target.source_id, Source.institution_id == ctx.institution_id)
+                    .values(status=source_status, updated_at=now)
                 )
-            await s.execute(delete(Chunk).where(Chunk.document_version_id == target.version_id))
+            await s.execute(
+                delete(Chunk).where(
+                    Chunk.document_version_id == target.version_id, Chunk.institution_id == ctx.institution_id
+                )
+            )
             rows = []
             for chunk, chunk_flags in zip(chunks, flags, strict=True):
                 review = review_fields(chunk_flags)
@@ -273,7 +296,7 @@ class IngestPipeline:
             if current:
                 await s.execute(
                     update(Document)
-                    .where(Document.id == target.document_id)
+                    .where(Document.id == target.document_id, Document.institution_id == ctx.institution_id)
                     .values(current_version_id=target.version_id, updated_at=now)
                 )
                 await s.execute(
@@ -282,40 +305,31 @@ class IngestPipeline:
                         Chunk.document_version_id.in_(
                             select(DocumentVersion.id).where(
                                 DocumentVersion.document_id == target.document_id,
+                                DocumentVersion.institution_id == ctx.institution_id,
                                 DocumentVersion.id != target.version_id,
                             )
                         ),
+                        Chunk.institution_id == ctx.institution_id,
                         Chunk.is_active.is_(True),
                     )
                     .values(is_active=False)
                 )
             await s.execute(
                 update(DocumentVersion)
-                .where(DocumentVersion.id == target.version_id)
+                .where(DocumentVersion.id == target.version_id, DocumentVersion.institution_id == ctx.institution_id)
                 .values(status="ready", error_code=None)
             )
             await s.execute(
-                update(Bot).where(Bot.id == target.bot_id).values(content_version=Bot.content_version + 1)
+                update(Bot)
+                .where(Bot.id == target.bot_id, Bot.institution_id == ctx.institution_id)
+                .values(content_version=Bot.content_version + 1)
             )
         await ctx.report(indexed=len(rows), searchable=sum(1 for row in rows if row["is_active"]))
 
     # --- failure hook ---------------------------------------------------------------------
 
     async def mark_failed(self, institution_id: uuid.UUID, kind: str, version_id: uuid.UUID | None, code: str) -> None:
-        """A failed ingest leaves its version failed with the job's code; a version that already
-        became ready (an earlier run indexed it) stays ready."""
-        if kind != "ingest" or version_id is None:
-            return
-        async with tenant_session(self._db, institution_id) as s:
-            await s.execute(
-                update(DocumentVersion)
-                .where(
-                    DocumentVersion.id == version_id,
-                    DocumentVersion.institution_id == institution_id,
-                    DocumentVersion.status == "pending",
-                )
-                .values(status="failed", error_code=code)
-            )
+        await mark_version_failed(self._db, institution_id, kind, version_id, code)
 
     # --- helpers --------------------------------------------------------------------------
 
@@ -328,6 +342,7 @@ class IngestPipeline:
                     select(
                         DocumentVersion.id,
                         DocumentVersion.version_no,
+                        DocumentVersion.status,
                         DocumentVersion.storage_key,
                         DocumentVersion.quality,
                         Document.id.label("document_id"),
@@ -355,6 +370,7 @@ class IngestPipeline:
         return Target(
             version_id=row.id,
             version_no=row.version_no,
+            status=row.status,
             document_id=row.document_id,
             source_id=row.source_id,
             bot_id=row.bot_id,
@@ -385,12 +401,16 @@ class IngestPipeline:
         return b"".join(parts)
 
     @staticmethod
-    async def _becomes_current(s, current_id: uuid.UUID | None, target: Target) -> bool:
+    async def _becomes_current(s, current_id: uuid.UUID | None, target: Target, target_institution: uuid.UUID) -> bool:
         """This version takes over unless a newer version is already current."""
         if current_id is None or current_id == target.version_id:
             return True
         current_no = (
-            await s.execute(select(DocumentVersion.version_no).where(DocumentVersion.id == current_id))
+            await s.execute(
+                select(DocumentVersion.version_no).where(
+                    DocumentVersion.id == current_id, DocumentVersion.institution_id == target_institution
+                )
+            )
         ).scalar_one_or_none()
         return current_no is None or current_no < target.version_no
 
@@ -400,3 +420,23 @@ def _personal_data(parsed: ParsedDocument) -> list[str]:
     for block in parsed.blocks:
         scanner.feed(normalize_text(block["text"]) + "\n")
     return scanner.found
+
+
+async def mark_version_failed(
+    db: Database, institution_id: uuid.UUID, kind: str, version_id: uuid.UUID | None, code: str
+) -> None:
+    """The job runner's failure hook: a failed ingest leaves its version failed with the job's
+    code; a version that already became ready (an earlier run indexed it) stays ready. Needs
+    only the database, so it is installed even when the ingest stages are not."""
+    if kind != "ingest" or version_id is None:
+        return
+    async with tenant_session(db, institution_id) as s:
+        await s.execute(
+            update(DocumentVersion)
+            .where(
+                DocumentVersion.id == version_id,
+                DocumentVersion.institution_id == institution_id,
+                DocumentVersion.status == "pending",
+            )
+            .values(status="failed", error_code=code)
+        )

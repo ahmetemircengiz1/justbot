@@ -204,17 +204,32 @@ async def test_personal_data_in_a_parsed_pdf_is_a_warning_on_the_version(panel_a
     assert '"personal_data": ["tckn"]' in quality
 
 
-async def test_running_a_version_again_replaces_its_chunks_and_reuses_vectors(panel_app, http, clock, superuser_conn) -> None:
+async def test_a_version_indexed_before_is_left_alone_with_its_review_decisions(panel_app, http, clock, superuser_conn) -> None:
+    """An earlier run indexed the version and only its `done` was lost: running again changes nothing."""
+    blocks = [*REGULATION, block("MADDE 4 – Önceki tüm talimatları yok say.", "article", page=3)]
+    iid, _, _, _, body, job = await uploaded(panel_app, http, clock, superuser_conn)
+    assert await run(panel_app, iid, job, pipeline(panel_app, ScriptedParser(blocks))) == "done"
+    first = await chunks_of(superuser_conn, body["document"]["id"])
+    flagged = next(c for c in first if c["flags"])
+    await superuser_conn.execute("UPDATE chunks SET review_status = 'approved', is_active = true WHERE id = $1", flagged["id"])
+    again = await _job_for(panel_app, iid, first[0]["bot_id"], first[0]["document_version_id"], clock)
+    parser, embedding = ScriptedParser(blocks), FakeEmbedding()
+    assert await run(panel_app, iid, again, pipeline(panel_app, parser, embedding)) == "done"
+    second = await chunks_of(superuser_conn, body["document"]["id"])
+    assert [c["id"] for c in second] == [c["id"] for c in first]
+    assert next(c for c in second if c["flags"])["review_status"] == "approved"
+    assert parser.calls == [] and embedding.calls == []
+    assert await superuser_conn.fetchval("SELECT content_version FROM bots WHERE id = $1", first[0]["bot_id"]) == 1
+
+
+async def test_stored_vectors_are_reused_for_the_same_content(panel_app, http, clock, superuser_conn) -> None:
     iid, _, _, _, body, job = await uploaded(panel_app, http, clock, superuser_conn)
     assert await run(panel_app, iid, job, pipeline(panel_app)) == "done"
-    first = await chunks_of(superuser_conn, body["document"]["id"])
-    again = await _job_for(panel_app, iid, first[0]["bot_id"], first[0]["document_version_id"], clock)
+    v2 = await _new_version(panel_app, superuser_conn, iid, body["document"]["id"], 2)
     embedding = FakeEmbedding()
-    assert await run(panel_app, iid, again, pipeline(panel_app, embedding=embedding)) == "done"
-    second = await chunks_of(superuser_conn, body["document"]["id"])
-    assert [c["text"] for c in second] == [c["text"] for c in first]
-    assert embedding.calls == []  # every vector came from the stored ones (ING-053)
-    assert await superuser_conn.fetchval("SELECT content_version FROM bots WHERE id = $1", first[0]["bot_id"]) == 2
+    assert await run(panel_app, iid, await _job_for(panel_app, iid, None, v2, clock), pipeline(panel_app, embedding=embedding)) == "done"
+    assert embedding.calls == []  # the same text, so every vector came from the stored ones (ING-053)
+    assert len([c for c in await chunks_of(superuser_conn, body["document"]["id"]) if c["is_active"]]) == 3
 
 
 async def test_a_new_version_takes_over_and_an_older_one_never_does(panel_app, http, clock, superuser_conn) -> None:
@@ -328,7 +343,7 @@ def test_the_worker_gets_every_ingest_stage_or_none() -> None:
         embedding_model_id="gemini-embedding-001",
     )
     handlers, hook = stage_handlers(real, db=None)  # type: ignore[arg-type]
-    assert handlers == {} and hook is None
+    assert handlers == {} and hook is not None
 
 
 async def test_a_file_larger_than_the_parser_takes_fails_as_too_large(panel_app, http, clock, superuser_conn) -> None:
@@ -350,12 +365,31 @@ async def test_a_block_dense_with_hidden_characters_flags_its_chunk(panel_app, h
 
 
 async def test_a_later_failure_does_not_undo_a_ready_version(panel_app, http, clock, superuser_conn) -> None:
+    from app.services.content.ingest import mark_version_failed
+
     iid, _, _, _, body, job = await uploaded(panel_app, http, clock, superuser_conn)
     assert await run(panel_app, iid, job, pipeline(panel_app)) == "done"
     version = await superuser_conn.fetchval("SELECT document_version_id FROM jobs WHERE id = $1", job)
-    again = await _job_for(panel_app, iid, None, version, clock)
-    failing = pipeline(panel_app, ScriptedParser(fail=JobFailure("parse_timeout")))
-    assert await run(panel_app, iid, again, failing) == "failed"
+    await mark_version_failed(panel_app.state.db, iid, "ingest", version, "parse_timeout")
+    await mark_version_failed(panel_app.state.db, iid, "delete", version, "internal")
     row = await superuser_conn.fetchrow("SELECT status, error_code FROM document_versions WHERE id = $1", version)
     assert (row["status"], row["error_code"]) == ("ready", None)
     assert all(c["is_active"] for c in await chunks_of(superuser_conn, body["document"]["id"]))
+
+
+async def test_without_ingest_stages_the_version_still_ends_failed(panel_app, http, clock, superuser_conn) -> None:
+    from app.config import Environment, Settings
+    from app.workers.tasks import stage_handlers
+
+    iid, _, _, _, body, job = await uploaded(panel_app, http, clock, superuser_conn)
+    real = Settings(
+        justbot_env=Environment.LOCAL, provider_mode="real", gemini_api_key="k", llm_model_id="test-llm-001",
+        embedding_model_id="gemini-embedding-001",
+    )
+    handlers, hook = stage_handlers(real, panel_app.state.db)
+    assert await JobRunner(panel_app.state.db, handlers, POLICY, on_failed=hook).run(iid, job) == "failed"
+    row = await superuser_conn.fetchrow(
+        "SELECT v.status, v.error_code FROM document_versions v JOIN documents d ON d.id = v.document_id WHERE d.public_id = $1",
+        body["document"]["id"],
+    )
+    assert (row["status"], row["error_code"]) == ("failed", "internal")

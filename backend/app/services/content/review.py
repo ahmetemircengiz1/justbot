@@ -160,6 +160,22 @@ class ReviewService:
         async with tenant_session(self._db, ctx.institution_id, user_id=ctx.user_id) as s:
             await BotService._lock(s, ctx, EDITOR_UP)  # the role again, from the database, under the lock
             bot_id = await _bot_id(s, ctx.institution_id, bot_public_id)
+            owner = (
+                await s.execute(
+                    select(Document.id, Document.source_id).where(
+                        Document.institution_id == ctx.institution_id,
+                        Document.bot_id == bot_id,
+                        Document.public_id == document_public_id,
+                    )
+                )
+            ).one_or_none()
+            if owner is None:
+                raise _not_found()
+            # The document and source rows first, then the chunk: the order indexing takes them in,
+            # so a version promoted or a source disabled at the same moment waits for this
+            # decision (or this one for it) and the two never deadlock.
+            await s.execute(select(Document.id).where(Document.id == owner.id).with_for_update())
+            await s.execute(select(Source.id).where(Source.id == owner.source_id).with_for_update())
             row = (
                 await s.execute(
                     select(
@@ -183,9 +199,7 @@ class ReviewService:
                         DocumentVersion.version_no == version_no,
                         Chunk.ordinal == ordinal,
                     )
-                    # The document and source rows too: a version promoted or a source disabled
-                    # at the same moment waits for this decision, or this one for it.
-                    .with_for_update(of=(Chunk, Document, Source))
+                    .with_for_update(of=Chunk)
                 )
             ).one_or_none()
             if row is None:
