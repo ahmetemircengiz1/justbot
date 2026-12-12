@@ -102,8 +102,8 @@ async def test_each_bot_has_its_own_vocabulary(panel_app, http, clock, superuser
     second = await uploaded(panel_app, http, clock, superuser_conn)
     assert await run(panel_app, first[0], first[5], pipeline(panel_app, ScriptedParser([block("MADDE 1 – Yurt başvurusu.")]))) == "done"
     assert await run(panel_app, second[0], second[5], pipeline(panel_app, ScriptedParser([block("MADDE 1 – Burs ödemesi.")]))) == "done"
-    assert set(await vocabulary(superuser_conn, first[3], panel_app.state.db)) == {"madde", "yurt", "basvurusu"}
-    assert set(await vocabulary(superuser_conn, second[3], panel_app.state.db)) == {"madde", "burs", "odemesi"}
+    assert set(await vocabulary(superuser_conn, first[3], panel_app.state.db)) == {"madde", "yurt", "basvurusu", "yonetmelik"}  # header words too
+    assert set(await vocabulary(superuser_conn, second[3], panel_app.state.db)) == {"madde", "burs", "odemesi", "yonetmelik"}
 
 
 # --- tenant fences and privileges ------------------------------------------------------------------

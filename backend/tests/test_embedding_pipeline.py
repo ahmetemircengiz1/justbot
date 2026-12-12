@@ -240,6 +240,15 @@ async def test_a_take_larger_than_the_bucket_waits_for_a_full_bucket() -> None:
     assert clock.now == pytest.approx(5.0)
 
 
+async def test_try_take_never_waits_and_refills_with_time() -> None:
+    clock = Clock()
+    bucket = TokenBucket(1.0, 2.0, monotonic=clock.monotonic, sleep=clock.sleep)
+    assert bucket.try_take(1) and bucket.try_take(1) and not bucket.try_take(1)
+    assert clock.now == 0  # refused at once
+    await clock.sleep(1.0)
+    assert bucket.try_take(1) and not bucket.try_take(1)
+
+
 def test_label_carries_model_and_dimension() -> None:
     assert embedding_label(FakeEmbedding()) == f"fake-embedding-1@{EMBEDDING_DIM}"
     with pytest.raises(ValueError):

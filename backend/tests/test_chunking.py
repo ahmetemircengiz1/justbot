@@ -108,7 +108,7 @@ def test_fixed_strategy_windows() -> None:
 def test_text_is_normalized_and_folded() -> None:
     chunks = chunk_document([block("İSTANBUL​ Şehri\r\nçok güzel"), block("   ")], title="Ad​ı")
     assert chunks[0].text == "İSTANBUL Şehri\nçok güzel" and chunks[0].context_header == "Adı"
-    assert chunks[0].text_folded == fold(chunks[0].text) == "istanbul sehri\ncok guzel"
+    assert chunks[0].text_folded == fold(f"{chunks[0].context_header}\n{chunks[0].text}") == "adi\nistanbul sehri\ncok guzel"
 
 
 def test_content_sha_changes_with_the_header_and_the_text() -> None:

@@ -593,7 +593,9 @@ def _finish(ordinal: int, draft: _Draft, document_title: str) -> Chunk:
         ordinal=ordinal,
         kind=draft.kind,
         text=draft.text,
-        text_folded=fold(draft.text),
+        # Folded header and text: the folded arm searches what `tsv` covers (decision record
+        # 2026-12-13-hibrit-arama).
+        text_folded=fold(f"{header}\n{draft.text}"),
         context_header=header,
         heading_path=draft.heading_path,
         article_no=draft.article_no,

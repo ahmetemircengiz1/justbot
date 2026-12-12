@@ -30,16 +30,16 @@ soru ─▶ [1] limit + giriş muhafızı + maskeleme ─▶ [2] dil + normaliza
 
 ## 4. Hibrit arama
 
-Arama kümesi: botun aktif chunk'ları ∪ botun açtığı platform koleksiyonlarının aktif chunk'ları; `is_active = true`, süresi dolmamış, inceleme kuyruğunda olmayan.
+Arama kümesi: botun aktif chunk'ları ∪ botun açtığı platform koleksiyonlarının aktif chunk'ları; `is_active = true`, süresi dolmamış, inceleme kuyruğunda olmayan. Platform koleksiyonu birleşimi, koleksiyonlar geldiğinde (M10, ING-111) eklenir; o zamana kadar küme botun kendi chunk'larıdır (karar kaydı 2026-12-13-hibrit-arama).
 
 - **RAG-030 (MUST)** Üç kol paralel çalışır:
   1. **Vektör:** soru embedding'i (`RETRIEVAL_QUERY`), HNSW kosinüs, ilk **40**.
-  2. **Türkçe tam metin:** `websearch_to_tsquery('turkish', q)` ile `tsv` üzerinde `ts_rank_cd`, ilk **40** (snowball kök bulma: "yurtlarımızdaki" → "yurt").
-  3. **Katlanmış tam metin:** soru Türkçe karakter katlamasından geçirilir, `tsv_folded` üzerinde, ilk **40** ("ogrenci belgesi" → "öğrenci belgesi").
+  2. **Türkçe tam metin:** sorunun `to_tsvector('turkish', q)` sözcükleri, tırnaklı ve OR'lu bir tsquery olarak, `tsv` üzerinde `ts_rank_cd`, ilk **40** (snowball kök bulma: "yurtlarımızdaki" → "yurt"). Sorunun kelimeleri **OR** ile bağlanır; daha çok kelime eşleşen chunk `ts_rank_cd` ile öne geçer (AND, sorudaki tek bir eksik kelimede kaynağı düşürür; ölçüm: karar kaydı 2026-12-13-hibrit-arama).
+  3. **Katlanmış tam metin:** soru Türkçe karakter katlamasından geçirilir, sözcükleri `to_tsvector('simple', …)` ile alınır (aynı tırnaklı OR'lu tsquery), `tsv_folded` üzerinde, ilk **40** ("ogrenci belgesi" → "öğrenci belgesi").
 - **RAG-031 (MUST)** **Yazım hatası toleransı:** soru terimlerinden bot sözlüğünde (`bot_vocabulary`) bulunmayanlar için `pg_trgm` benzerliği ≥ 0,45 olan en yakın 2 terim sorguya **OR** ile eklenir ("yönetmelik" ← "yönetmelk"). Düzeltme orijinal terimi silmez.
 - **RAG-032 (MUST)** Füzyon: **Reciprocal Rank Fusion** (k = 60) üç kol üzerinde; aynı chunk tek kez sayılır. Sonuç ilk **20** reranker'a gider.
 - **RAG-033 (MUST)** Her arama sorgusu açık `bot_id`/`institution_id` filtresi taşır (RLS'e ek, ARC-023).
-- **RAG-034 (SHOULD)** HNSW `ef_search` ve kol ağırlıkları DOE/perf ile ayarlanır; varsayılan `ef_search = 80`.
+- **RAG-034 (SHOULD)** HNSW `ef_search` ve kol ağırlıkları DOE/perf ile ayarlanır; varsayılan `ef_search = 80`. Filtreli HNSW taraması sınırın altında kalmasın diye `hnsw.iterative_scan = relaxed_order` açılır, sıra dış sorguda kesin mesafeyle düzeltilir. Kol sınırı, füzyon sınırı, RRF `k`, `ef_search` ve yazım benzerlik eşiği `config.py`'dedir (`SEARCH_*`).
 - **Kabul:** `test_retrieval_turkish.py` — çekim eki, Türkçe karakter eksikliği ve tek harf yazım hatası içeren 50 soruluk deterministik set üzerinde (sahte embedding'le bile) beklenen chunk ilk 20'de; recall@20 ≥ %95.
 
 ## 5. Rerank
