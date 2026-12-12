@@ -1,5 +1,10 @@
 # Compile: uv pip compile requirements.in -o requirements.txt --python-version 3.12 --universal --generate-hashes
 # Runtime dependencies of the parsers. Licenses: pypdfium2 Apache-2.0/BSD-3 (bundles PDFium,
 # BSD-3), pdfplumber MIT, pdfminer.six MIT. PyMuPDF is never used (AGPL).
+# HTML/DOCX/Markdown (#41): trafilatura Apache-2.0 (and its courlan/htmldate Apache-2.0,
+# dateparser BSD-3, regex Apache-2.0, certifi MPL-2.0), lxml BSD-3, markdown-it-py MIT.
 pypdfium2==5.15.2
 pdfplumber==0.11.11
+trafilatura==2.4.0
+lxml==6.2.1
+markdown-it-py==4.3.0

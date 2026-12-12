@@ -161,6 +161,21 @@ def test_worker_parses_a_real_pdf_through_the_sandbox():
     assert remote["meta"] == local["meta"]
 
 
+@pytest.mark.parametrize(
+    ("kind", "name", "parse"),
+    [("docx", "sinav-yonergesi.docx", "parse_docx"), ("html", "ogi-mevzuat-sayfasi.html", "parse_html")],
+)
+def test_worker_parses_word_and_html_through_the_sandbox(kind, name, parse):
+    """lxml and trafilatura load and run under the sandbox's limits; same result as a local parse."""
+    from app.parsers import docx, html
+
+    data = (Path(__file__).parent / "fixtures" / "ytu" / name).read_bytes()
+    remote = parse_in_worker(kind, data)
+    local = getattr({"parse_docx": docx, "parse_html": html}[parse], parse)(data)
+    assert remote["blocks"] == [[item["text"], item["attrs"]] for item in local["blocks"]]
+    assert remote["meta"] == local["meta"]
+
+
 def test_scanned_pdf_is_ocred_inside_the_sandbox():
     """Tesseract ships in the sandbox image and works on its read-only root and small /tmp."""
     data = (Path(__file__).parent / "fixtures" / "synthetic" / "taranmis-yonerge-ornegi.pdf").read_bytes()

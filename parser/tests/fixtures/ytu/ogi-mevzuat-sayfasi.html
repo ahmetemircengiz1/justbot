@@ -1,0 +1,2023 @@
+<!DOCTYPE html>
+<html lang="tr" dir="ltr" prefix="og: https://ogp.me/ns#" class="has-modern-header">
+<head>
+  <!-- Meta domain doğrulama -->
+  <meta name="facebook-domain-verification" content="2jabomtpsjm1om60z1nhyrk0w8wbkp" />
+
+  <!-- Meta Pixel Code -->
+  <script>
+    !function(f,b,e,v,n,t,s)
+    {if(f.fbq)return;n=f.fbq=function(){n.callMethod?
+    n.callMethod.apply(n,arguments):n.queue.push(arguments)};
+    if(!f._fbq)f._fbq=n;n.push=n;n.loaded=!0;n.version='2.0';
+    n.queue=[];t=b.createElement(e);t.async=!0;
+    t.src=v;s=b.getElementsByTagName(e)[0];
+    s.parentNode.insertBefore(t,s)}(window, document,'script',
+    'https://connect.facebook.net/en_US/fbevents.js');
+    fbq('init', '4098821720360109');
+    fbq('track', 'PageView');
+  </script>
+  <noscript>
+    <img height="1" width="1" style="display:none"
+    src="https://www.facebook.com/tr?id=4098821720360109&ev=PageView&noscript=1" />
+  </noscript>
+  <!-- End Meta Pixel Code -->
+
+  <!-- Twitter Pixel Code -->
+  <script>
+    !function(e,t,n,s,u,a){
+      e.twq||(s=e.twq=function(){
+        s.exe?s.exe.apply(s,arguments):s.queue.push(arguments);
+      },s.version='1.1',s.queue=[],u=t.createElement(n),
+      u.async=!0,u.src='https://static.ads-twitter.com/uwt.js',
+      a=t.getElementsByTagName(n)[0],a.parentNode.insertBefore(u,a))
+    }(window,document,'script');
+    twq('config','o2xz9');
+  </script>
+  <!-- End Twitter Pixel Code -->
+
+  <meta charset="utf-8" />
+<style>/* @see https://github.com/aFarkas/lazysizes#broken-image-symbol */.js img.lazyload:not([src]) { visibility: hidden; }/* @see https://github.com/aFarkas/lazysizes#automatically-setting-the-sizes-attribute */.js img.lazyloaded[data-sizes=auto] { display: block; width: 100%; }</style>
+<link rel="canonical" href="http://ogi.yildiz.edu.tr/mevzuat" />
+<meta name="Generator" content="Drupal 10 (https://www.drupal.org)" />
+<meta name="MobileOptimized" content="width" />
+<meta name="HandheldFriendly" content="true" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<script type="application/ld+json">{
+    "@context": "https://schema.org",
+    "@type": "BreadcrumbList",
+    "itemListElement": [
+        {
+            "@type": "ListItem",
+            "position": 1,
+            "name": "Anasayfa",
+            "item": "http://ogi.yildiz.edu.tr/"
+        },
+        {
+            "@type": "ListItem",
+            "position": 2,
+            "name": "Mevzuat"
+        }
+    ]
+}</script>
+<style data-ytu-critical="modern-header">/**
+ * @file
+ * Modern subsite header CRITICAL CSS.
+ *
+ * This file is read by ytu_preprocess_html() and inlined into <head>
+ * BEFORE any external stylesheet, so its rules apply on the very first
+ * paint and there is no Flash of Unstyled Content.
+ *
+ * Keep it minimal — anything that can wait for the full component CSS
+ * should NOT be here.  Only rules that prevent visible jank/jump on
+ * reload belong below.
+ *
+ * Scoped via the `has-modern-header` class added by ytu_preprocess_html()
+ * to both <html> and <body>.
+ */
+
+/* --------------------------------------------------------------
+   1. Sticky header support.
+   _global/_base.scss puts `overflow-x: hidden` on both <html> and
+   <body>, which silently breaks every `position: sticky` descendant
+   (each becomes its own scroll container instead of the viewport).
+   `overflow-x: clip` prevents horizontal scroll without creating a
+   scroll container, so sticky keeps working.
+   -------------------------------------------------------------- */
+html.has-modern-header,
+body.has-modern-header {
+  overflow-x: clip !important;
+}
+
+/* --------------------------------------------------------------
+   2. Neutralise legacy `html { max-width: 100vw }`.
+   `100vw` includes the scrollbar gutter, so when a vertical
+   scrollbar appears it pushes the html box's right edge under the
+   scrollbar — which would shift every centered max-width container
+   horizontally.
+   -------------------------------------------------------------- */
+html.has-modern-header,
+body.has-modern-header {
+  max-width: none !important;
+}
+
+/* --------------------------------------------------------------
+   3. Always reserve the vertical scrollbar gutter.
+   Modern property + classic fallback + a +1px height hack for the
+   browsers that ignore `overflow-y: scroll` when the page is short.
+   Together these guarantee the viewport width is identical on every
+   page, so the centered header never visibly jitters between
+   long (home) and short (inner) pages.
+   -------------------------------------------------------------- */
+html.has-modern-header {
+  scrollbar-gutter: stable !important;
+  overflow-y: scroll !important;
+}
+
+body.has-modern-header {
+  min-height: calc(100vh + 1px) !important;
+}
+
+/* --------------------------------------------------------------
+   4. Kill the legacy body fade-in animation from _global/_base.scss
+   so the header doesn't flicker on page transitions.
+   -------------------------------------------------------------- */
+body.has-modern-header {
+  animation: none !important;
+  -webkit-animation: none !important;
+  -moz-animation: none !important;
+  -o-animation: none !important;
+}
+
+/* --------------------------------------------------------------
+   5. Pre-paint menu structure to prevent submenu FOUC.
+   Drupal renders the full nested <ul><li>...</li></ul> tree
+   server-side. Without these rules the browser's user-agent styles
+   render every dropdown <ul> inline and bullet-listed for the brief
+   moment before the component CSS is parsed, producing a visible
+   "menu stack" flash on every reload.
+
+   IMPORTANT: only the TOP-LEVEL <ul> gets the margin/padding reset.
+   Dropdown <ul>s (level 2+) are intentionally left alone here so the
+   component CSS's panel padding/margin/border-radius are not in a
+   specificity fight with these rules. The dropdowns are taken out of
+   normal flow and hidden below, which already prevents the bullet
+   stack flash without overriding panel geometry.
+   -------------------------------------------------------------- */
+.has-modern-header .ymh__nav > .block > ul,
+.has-modern-header .ymh__nav > nav > ul,
+.has-modern-header .ymh__nav > ul {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+/* Dropdown <ul>s: take out of normal flow + hide so they don't flash
+   as a bullet stack. We do NOT zero margin/padding/border-radius here
+   on purpose — those are owned by the component CSS panel rules and
+   would otherwise have to win an unnecessary specificity fight. */
+.has-modern-header .ymh__nav li ul {
+  list-style: none;
+  position: absolute;
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+}
+
+/* Prevent default-blue underlined links flashing for one frame. */
+.has-modern-header .ymh__nav a {
+  color: inherit;
+  text-decoration: none;
+}
+
+/* --------------------------------------------------------------
+   6. Pre-paint the chevron on items with sub-menus.
+   Without this rule the chevron is unstyled until the full component
+   CSS arrives, so it briefly disappears on every reload and the
+   parent link visibly shifts as the chevron pops back in.
+
+   `:has(> ul)` matches purely from the HTML, with no class or JS
+   dependency, so the chevron is correct from frame 1.
+   -------------------------------------------------------------- */
+.has-modern-header .ymh__nav li:has(> ul) > a::after {
+  content: "";
+  display: inline-block;
+  /* em-based so the chevron scales together with --ymh-link-fs (clamp 13-15px). */
+  width: 0.73em;
+  height: 0.47em;
+  /* Lock to the link's flex centerline & disable shrink so the icon
+     never bobs vertically during fluid resize. */
+  align-self: center;
+  flex-shrink: 0;
+  margin-left: 0.2rem;
+  background-color: currentColor;
+  -webkit-mask: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 8'><path d='M1 1.5L6 6.5L11 1.5' stroke='black' stroke-width='2.5' stroke-linecap='round' stroke-linejoin='round' fill='none'/></svg>") no-repeat center / contain;
+          mask: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 8'><path d='M1 1.5L6 6.5L11 1.5' stroke='black' stroke-width='2.5' stroke-linecap='round' stroke-linejoin='round' fill='none'/></svg>") no-repeat center / contain;
+}
+</style>
+<style data-ytu-inline="modern-header">/**
+ * YTU Modern Subsite Header (ymh)
+ *
+ * Hull-inspired clean header for sub-sites.
+ * All selectors are prefixed with `.ymh` to isolate from the legacy header.
+ *
+ * Activation: $settings['ytu_modern_header'] = TRUE in site's settings.php
+ *
+ * Breakpoints:
+ *   - >= 1024px : full horizontal nav, ALWAYS. No early collapse.
+ *   - <  1024px : hamburger drawer (pure CSS, no JS overflow watcher)
+ *
+ * Fitting strategy in the awkward 1024-1199px band:
+ *   1. Type scale shrinks fluidly (clamp on --ymh-link-fs/--ymh-brand-fs).
+ *   2. Long department names wrap to a 2nd line (slogan -webkit-line-clamp:2).
+ *   3. The brand container is allowed to compress (flex: 0 1 auto + min-width:0).
+ *   4. The 1024-1199 tight band media query trims spacing & control sizes.
+ * Together these keep long Turkish names + 6-7 menu items on one row.
+ */
+
+/* ============================================================
+   Tokens
+   ============================================================ */
+.ymh {
+  --ymh-max-width: 1390px;
+  --ymh-pad-x: 1.5rem;
+  --ymh-height: 84px;
+  --ymh-bg: #ffffff;
+  --ymh-fg: #111827;
+  --ymh-fg-muted: #4b5563;
+  --ymh-border: #e6e6e6;
+  --ymh-accent: #0076ff;
+  /* Logo fill color — bound to the foreground color so the star SVG
+     visually matches the brand text (university name + slogan). Both
+     light and dark mode keep them in sync automatically. */
+  --ymh-logo: var(--ymh-fg);
+  --ymh-hover-bg: #f3f4f6;
+  /* Outer rhythm of the header row.
+     `--ymh-row-gap` controls the brand <-> nav <-> controls spacing
+     and is used as the source-of-truth for the controls divider so
+     the visual gap on BOTH sides of the divider stays equal. The
+     tight band (1024-1199px) overrides --ymh-row-gap, and the divider
+     padding follows automatically — no separate tweak needed. */
+  --ymh-row-gap: 2.5rem;
+  /* Fluid type scale (desktop band, ≥1024px).
+     Both menu links and brand text shrink CONTINUOUSLY as the viewport
+     narrows, instead of stepping down at a single 1199px breakpoint.
+     Goal: long department names ("Gemi İnşaatı ve Gemi Makineleri
+     Mühendisliği" etc.) gracefully fit by the time space is tight, so
+     the brand text never has to fall back to "...".
+
+     Formula: linear interpolation between 1024px and 1400px viewports.
+       --ymh-link-fs : 13px @ 1024vw → 15px @ 1400vw
+       --ymh-brand-fs: 11px @ 1024vw → 13px @ 1400vw
+     The clamp() floors prevent further shrinking on smaller laptops,
+     and the ceilings cap growth on very wide monitors. Below 1024px
+     the mobile media query takes over (hamburger layout). */
+  --ymh-link-fs: clamp(13px, 0.55vw + 7.5px, 15px);
+  /* Brand text size — both rows (university name & department name)
+     read from this token. Slightly reduced on mobile to fit even very
+     narrow viewports without truncation. */
+  --ymh-brand-fs: clamp(11px, 0.55vw + 5.5px, 13px);
+  /* Width bounds for the dropdown panel itself.
+     - min: keeps short menus from looking like a single skinny pill.
+     - max: caps an editor-entered long item ("Kütüphane ve Dokümantasyon
+       Daire Başkanlığı" etc.) from stretching the panel without bound.
+       400px (~28ch) is generous enough that most realistic department
+       names fit on a single row, while still preventing extreme outliers
+       from blowing the panel out to half the screen. */
+  --ymh-dropdown-min-width: 240px;
+  --ymh-dropdown-max-width: 400px;
+  --ymh-transition: 180ms ease;
+  font-family: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Oxygen, Ubuntu, sans-serif;
+}
+
+/* ============================================================
+   Drupal admin toolbar coexistence
+
+   Drupal's admin toolbar tray (the second-row panel that opens when
+   you click "Manage" → its sub-menus) lives at z-index ~502. Our
+   sticky header is z-index 1000 and its dropdown panels are 1001 —
+   without intervention they'd render OVER the toolbar's tray menus
+   and the editor couldn't reach them.
+
+   Drop the header (and therefore its dropdowns) below the toolbar's
+   stacking layer whenever any toolbar body class is present. End
+   users never carry these classes, so nothing changes for them.
+
+   The vertical-offset rules further down (top: 39px / 79px) handle
+   the vertical stacking; this rule handles the z-axis stacking.
+   ============================================================ */
+body.toolbar-fixed .ymh,
+body.toolbar-tray-open .ymh,
+body.toolbar-horizontal .ymh,
+body.toolbar-vertical .ymh {
+  z-index: 100;
+}
+
+/* ============================================================
+   Header shell
+   ============================================================ */
+.ymh {
+  position: sticky;
+  top: 0;
+  left: 0;
+  right: 0;
+  z-index: 1000;
+  width: 100%;
+  /* Forced so legacy header background rules cannot leak through and
+     create a visible tone difference between header and dropdown panel. */
+  background-color: var(--ymh-bg) !important;
+  /* Single 1px separator. We deliberately do NOT add a box-shadow here:
+     border + shadow stacked would render a ~2px darker strip at the
+     header bottom (≈ #f0f0f0) and read as a subtle gradient between
+     the header and the dropdown panel. */
+  border-bottom: 1px solid var(--ymh-border);
+}
+
+.ymh__inner {
+  display: flex;
+  /* Stretch so the nav <li>'s reach the bottom of the header — this is what
+     anchors the dropdown panels flush to the header bottom. Brand & controls
+     re-center themselves vertically inside their own flex containers below. */
+  align-items: stretch;
+  /* Token-driven so the controls divider can mirror it exactly. */
+  gap: var(--ymh-row-gap);
+  max-width: var(--ymh-max-width);
+  min-height: var(--ymh-height);
+  margin: 0 auto;
+  padding: 0 var(--ymh-pad-x);
+}
+
+/* ============================================================
+   Brand (logo + site name + site slogan)
+   The system_branding_block renders a wrapper <div> with three direct
+   <a> children (no classes):
+     a:nth-child(1) -> logo (with <img>)
+     a:nth-child(2) -> site_name  ("YILDIZ TEKNİK ÜNİVERSİTESİ")
+     a:nth-child(3) -> site_slogan ("Fen Bilimleri Enstitüsü" etc.)
+   We use CSS Grid to stack the two text rows next to the logo.
+   ============================================================ */
+.ymh__brand {
+  position: relative;
+  /* Brand can SHRINK (flex-shrink: 1) but never grow.
+     This lets long department names wrap to a second line (Layer 1)
+     instead of pushing into the menu — because the nav alongside is
+     pinned with flex-shrink: 0. min-width: 0 is required so the grid
+     child inside is allowed to compress at all (default min-content). */
+  flex: 0 1 auto;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+}
+
+/* Inline SVG monogram painted on top of the (now visually empty) logo
+   anchor. Color follows --ymh-logo via currentColor — no filter, no mask,
+   no JS. Theme switch is instant because it's just CSS color cascade.
+   The container is exactly 58px wide with overflow:hidden — the SVG keeps
+   its full original viewBox (152x58.5) at its native height, so the star
+   renders at the same crisp size as the legacy <img> (no scale-down,
+   no thicker-looking strokes). The horizontal overflow hides the "YTÜ"
+   wordmark on the right side of the source SVG. */
+.ymh__brand-logo {
+  position: absolute;
+  top: 50%;
+  left: 0;
+  transform: translateY(-50%);
+  width: 58px;
+  height: 58px;
+  overflow: hidden;
+  pointer-events: none;
+  color: var(--ymh-logo);
+  z-index: 1;
+}
+.ymh__brand-logo svg {
+  display: block;
+  height: 58px;
+  /* Let the SVG keep its intrinsic 152x58.5 aspect ratio (≈150px wide
+     when height is 58px). The container clips it to the leftmost 58px. */
+  width: auto;
+  max-width: none;
+}
+
+/* Brand container — fixed height locked to the logo so the two text rows
+   can never grow taller than the SVG. Two grid rows stack the
+   site_name and site_slogan with a tiny gap between them.
+
+   IMPORTANT: `min-width: 0` + `minmax(0, 1fr)` on the text column is the
+   bridge that lets the brand actually shrink. Without these, the grid's
+   text column locks to the natural width of the (nowrap) university name
+   on row 1 — so the brand refuses to compress and bumps into the nav
+   somewhere around 1150px viewport (the exact symptom that broke before).
+   Together with `.ymh__brand { flex: 0 1 auto; min-width: 0 }` above,
+   this is what allows Layer 1 (slogan wrapping to 2 lines) to actually
+   trigger. */
+.ymh__brand > div {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  grid-template-rows: auto auto;
+  align-content: center;
+  height: 58px;
+  column-gap: 0.5rem;
+  row-gap: 2px;
+  min-width: 0;
+}
+
+/* Logo anchor — kept as the click target for "go to home" but visually
+   empty: the inline SVG (.ymh__brand-logo) is painted on top of it.
+   The native <img> is hidden because it cannot follow the dark/light
+   theme on its own. */
+.ymh__brand > div > a:nth-child(1) {
+  grid-row: 1 / span 2;
+  grid-column: 1;
+  position: relative;
+  display: block;
+  width: 58px;
+  height: 58px;
+  overflow: hidden;
+  text-decoration: none;
+}
+
+.ymh__brand img {
+  display: none !important;
+}
+
+/* Top row: site_name — uppercase Inter Regular at the fluid --ymh-brand-fs,
+   anchored to the bottom of row 1 so it sits flush against the slogan.
+
+   `min-width: 0` releases the grid item's default min-content lock so the
+   parent grid's text column can actually shrink. `text-overflow: ellipsis`
+   is a far-edge safety valve: the full "YILDIZ TEKNİK ÜNİVERSİTESİ" fits
+   at normal widths; only extremely narrow shells truncate it gracefully. */
+.ymh__brand > div > a:nth-child(2) {
+  grid-row: 1;
+  grid-column: 2;
+  align-self: end;
+  font-family: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  font-size: var(--ymh-brand-fs);
+  font-weight: 400;
+  /* PIXEL line-height (not em) keeps the row height identical across the
+     fluid 11–13px font range, so neither the brand text nor the chevrons
+     in the menu next to it shift vertically during a window resize.
+     16px is generous enough that Turkish diacritics (İ, Ü, Ö dots that sit
+     above the ascender) render fully without clipping, while still fitting
+     comfortably under the 58px logo grid cell. */
+  line-height: 16px;
+  letter-spacing: 0;
+  text-transform: uppercase;
+  color: var(--ymh-fg);
+  text-decoration: none;
+  white-space: nowrap;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  margin: 0;
+  padding: 0;
+}
+
+/* Bottom row: site_slogan (department / unit name).
+   Long Turkish unit names like "Gemi İnşaatı ve Gemi Makineleri Mühendisliği"
+   or "Kütüphane ve Dokümantasyon Daire Başkanlığı" are common, so the text
+   may wrap onto a SECOND line. With the pixel line-height (16px) and the
+   max-height cap (32px) below, the slogan box is at most:
+     16px (row 1)  +  2px (row gap)  +  32px (slogan, 2 lines)  =  50px
+   which sits comfortably inside the 58px brand height — so header
+   geometry stays rock-solid whether the name is 1 line or 2. */
+.ymh__brand > div > a:nth-child(3) {
+  grid-row: 2;
+  grid-column: 2;
+  align-self: start;
+  font-family: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  font-size: var(--ymh-brand-fs);
+  font-weight: 600;
+  /* PIXEL line-height (not em) — same reason as the university name above:
+     keeps the slogan rows the exact same height regardless of where the
+     fluid font-size lands, eliminating vertical jitter. */
+  line-height: 16px;
+  letter-spacing: 0;
+  text-transform: uppercase;
+  color: var(--ymh-fg);
+  text-decoration: none;
+  white-space: normal;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  /* Hard physical cap = exactly 2 line-boxes tall on a real pixel boundary.
+     `-webkit-line-clamp` alone counts lines but can leak the top few
+     pixels of a 3rd line when totals are fractional. With pixel
+     line-height + max-height locked to a clean 32px, the clip always
+     lands on the integer boundary — no phantom sliver below the ellipsis. */
+  max-height: 32px;
+  margin: 0;
+  padding: 0;
+}
+
+/* Brand text & logo are clickable (all three anchors point to home) but
+   they should NOT change color on hover — only act as a navigation target.
+   We use !important to defeat legacy global a:hover rules from subsite.css
+   that have higher inherited specificity in the cascade. */
+.ymh .ymh__brand > div > a,
+.ymh .ymh__brand > div > a:link,
+.ymh .ymh__brand > div > a:visited,
+.ymh .ymh__brand > div > a:hover,
+.ymh .ymh__brand > div > a:focus,
+.ymh .ymh__brand > div > a:focus-visible,
+.ymh .ymh__brand > div > a:active {
+  color: var(--ymh-fg) !important;
+  text-decoration: none !important;
+  background-color: transparent !important;
+  outline: none !important;
+  border: none !important;
+}
+
+/* ============================================================
+   Primary nav (right-aligned)
+   ============================================================ */
+.ymh__nav {
+  /* Grows to fill remaining space (so it stays right-aligned), but
+     NEVER shrinks below its content width. This is the second half of
+     the brand/nav handshake: brand is allowed to compress, nav is not.
+     The result: long brand text wraps onto a 2nd line cleanly instead
+     of overlapping the menu items. */
+  flex: 1 0 auto;
+  display: flex;
+  justify-content: flex-end;
+  align-items: stretch;
+}
+
+.ymh__nav .block,
+.ymh__nav nav.navbar {
+  display: contents;
+}
+
+.ymh__nav ul,
+.ymh__nav ul.menu,
+.ymh__nav ul.navbar-nav {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  align-items: stretch;
+  /* Inter-item spacing — tight band overrides this to 0 for a denser row. */
+  gap: 1.25rem;
+}
+
+/* Top-level items */
+.ymh__nav > .block > ul > li,
+.ymh__nav > nav > ul > li,
+.ymh__nav > ul > li {
+  position: relative;
+  display: flex;
+  align-items: stretch;
+}
+
+.ymh__nav > .block > ul > li > a,
+.ymh__nav > .block > ul > li > span,
+.ymh__nav > nav > ul > li > a,
+.ymh__nav > nav > ul > li > span,
+.ymh__nav > ul > li > a,
+.ymh__nav > ul > li > span {
+  position: relative;
+  /* Sit at the natural text height, vertically centered inside the
+     stretched <li>. The <li> still spans the full header height (so
+     dropdowns can anchor flush to the header bottom), but the link itself
+     keeps its compact size — and the underline indicator lands right under
+     the text instead of at the header's bottom edge. */
+  align-self: center;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  padding: 0.5rem 0.25rem;
+  font-size: var(--ymh-link-fs);
+  font-weight: 500;
+  /* PIXEL-fixed line-height (not em/unitless) is critical: while --ymh-link-fs
+     is being fluidly interpolated by clamp(), an em-based line-height would
+     also change continuously and shift every link's vertical center by
+     fractions of a pixel — making chevrons & brand text "bob" during resize.
+     A flat 20px line-box comfortably fits the 13–15px fluid range without
+     clipping descenders, and stays identical across every nav item. */
+  line-height: 20px;
+  color: var(--ymh-fg);
+  text-decoration: none;
+  white-space: nowrap;
+  background-color: transparent;
+  transition: color var(--ymh-transition);
+  cursor: pointer;
+}
+
+/* Underline indicator (border-bottom effect) */
+.ymh__nav > .block > ul > li > a::before,
+.ymh__nav > nav > ul > li > a::before,
+.ymh__nav > ul > li > a::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 2px;
+  background-color: var(--ymh-accent);
+  transform: scaleX(0);
+  transform-origin: center;
+  transition: transform var(--ymh-transition);
+  pointer-events: none;
+}
+
+.ymh__nav > .block > ul > li > a:hover::before,
+.ymh__nav > .block > ul > li > a:focus-visible::before,
+.ymh__nav > .block > ul > li.is-open > a::before,
+.ymh__nav > .block > ul > li > a.is-active::before,
+.ymh__nav > .block > ul > li > a.is-active-trail::before,
+.ymh__nav > nav > ul > li > a:hover::before,
+.ymh__nav > nav > ul > li > a:focus-visible::before,
+.ymh__nav > nav > ul > li.is-open > a::before,
+.ymh__nav > nav > ul > li > a.is-active::before,
+.ymh__nav > nav > ul > li > a.is-active-trail::before,
+.ymh__nav > ul > li > a:hover::before,
+.ymh__nav > ul > li > a:focus-visible::before,
+.ymh__nav > ul > li.is-open > a::before,
+.ymh__nav > ul > li > a.is-active::before,
+.ymh__nav > ul > li > a.is-active-trail::before {
+  transform: scaleX(1);
+}
+
+/* Top-level nav links keep their default text color in every state.
+   The ONLY visual feedback for hover / focus / open / active-trail is
+   the underline indicator (::before). No blue color shift.
+   `!important` is required here because Bootstrap's reboot.scss sets a
+   global `a:hover { color: $link-hover-color }` (blue) at the same
+   specificity, which would otherwise win on hover. */
+.ymh .ymh__nav > .block > ul > li > a,
+.ymh .ymh__nav > .block > ul > li > a:link,
+.ymh .ymh__nav > .block > ul > li > a:visited,
+.ymh .ymh__nav > .block > ul > li > a:hover,
+.ymh .ymh__nav > .block > ul > li > a:focus,
+.ymh .ymh__nav > .block > ul > li > a:focus-visible,
+.ymh .ymh__nav > .block > ul > li > a:active,
+.ymh .ymh__nav > .block > ul > li.is-open > a,
+.ymh .ymh__nav > .block > ul > li > a.is-active,
+.ymh .ymh__nav > .block > ul > li > a.is-active-trail,
+.ymh .ymh__nav > nav > ul > li > a,
+.ymh .ymh__nav > nav > ul > li > a:link,
+.ymh .ymh__nav > nav > ul > li > a:visited,
+.ymh .ymh__nav > nav > ul > li > a:hover,
+.ymh .ymh__nav > nav > ul > li > a:focus,
+.ymh .ymh__nav > nav > ul > li > a:focus-visible,
+.ymh .ymh__nav > nav > ul > li > a:active,
+.ymh .ymh__nav > nav > ul > li.is-open > a,
+.ymh .ymh__nav > nav > ul > li > a.is-active,
+.ymh .ymh__nav > nav > ul > li > a.is-active-trail,
+.ymh .ymh__nav > ul > li > a,
+.ymh .ymh__nav > ul > li > a:link,
+.ymh .ymh__nav > ul > li > a:visited,
+.ymh .ymh__nav > ul > li > a:hover,
+.ymh .ymh__nav > ul > li > a:focus,
+.ymh .ymh__nav > ul > li > a:focus-visible,
+.ymh .ymh__nav > ul > li > a:active,
+.ymh .ymh__nav > ul > li.is-open > a,
+.ymh .ymh__nav > ul > li > a.is-active,
+.ymh .ymh__nav > ul > li > a.is-active-trail {
+  color: var(--ymh-fg) !important;
+  text-decoration: none !important;
+}
+
+/* Chevron for items with a submenu.
+   `:has(> ul)` is a pure-CSS detector of a nested <ul>, so the chevron
+   renders on first paint without depending on Drupal class flags
+   (`.menu-item--expanded` is only added when "Show as expanded" is
+   ticked in the menu admin) or JavaScript class injection.
+
+   Note: the chevron does NOT rotate on hover/open. The dropdown
+   appearance itself is a sufficient affordance, and the rotation was
+   considered visually noisy. */
+.ymh__nav li:has(> ul) > a::after {
+  content: "";
+  display: inline-block;
+  /* Sized in `em` so the chevron scales together with --ymh-link-fs.
+     At 15px link size: 11x7px (the original ratio); at 13px: ~9.5x6px. */
+  width: 0.73em;
+  height: 0.47em;
+  /* Lock vertical position to the link's flex centerline and prevent the
+     icon from being shrunk by flex-children rules elsewhere — together
+     these stop the 1px chevron jitter during fluid resize. */
+  align-self: center;
+  flex-shrink: 0;
+  margin-left: 0.2rem;
+  background-color: currentColor;
+  -webkit-mask: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 8'><path d='M1 1.5L6 6.5L11 1.5' stroke='black' stroke-width='2.5' stroke-linecap='round' stroke-linejoin='round' fill='none'/></svg>") no-repeat center / contain;
+          mask: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 8'><path d='M1 1.5L6 6.5L11 1.5' stroke='black' stroke-width='2.5' stroke-linecap='round' stroke-linejoin='round' fill='none'/></svg>") no-repeat center / contain;
+}
+
+/* ============================================================
+   Dropdown panels (level 2)
+   All structural rules use `:has(> ul)` so they apply to every <li>
+   that contains a nested <ul>, regardless of Drupal/JS class flags.
+   ============================================================ */
+.ymh__nav li:has(> ul) > ul {
+  position: absolute;
+  top: 100%;
+  /* Anchored to the parent <li>'s LEFT edge and pulled out by 1rem so
+     that (panel padding 0.5rem + item padding-left 0.75rem) - 1rem == 0.25rem,
+     which is exactly the parent menu link's own padding-left.  Result: the
+     dropdown row text is left-aligned with the parent menu item text. */
+  left: -1rem;
+  transform: translateY(-6px);
+  min-width: var(--ymh-dropdown-min-width);
+  max-width: var(--ymh-dropdown-max-width);
+  margin: 0;
+  padding: 0.5rem;
+  /* `!important` is here to defeat any legacy `ul { background: ... }`
+     reset that might shade the dropdown a different tone than the header. */
+  background-color: var(--ymh-bg) !important;
+  /* No borders: side borders against the header's bottom border read as a
+     visible gray seam.  We rely on the box-shadow alone for the panel
+     boundary, which keeps the header↔dropdown joint perfectly seamless. */
+  border: 0;
+  border-radius: 0 0 8px 8px;
+  /* Single downward shadow so the panel looks lit from above and shares no
+     visible tone difference with the header at the seam. */
+  box-shadow: 0 14px 28px rgba(15, 23, 42, 0.10);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+  transition: opacity var(--ymh-transition), transform var(--ymh-transition), visibility 0s linear var(--ymh-transition);
+  z-index: 1001;
+}
+
+.ymh__nav > .block > ul > li:hover > ul,
+.ymh__nav > .block > ul > li.is-open > ul,
+.ymh__nav > .block > ul > li:focus-within > ul,
+.ymh__nav > nav > ul > li:hover > ul,
+.ymh__nav > nav > ul > li.is-open > ul,
+.ymh__nav > nav > ul > li:focus-within > ul,
+.ymh__nav > ul > li:hover > ul,
+.ymh__nav > ul > li.is-open > ul,
+.ymh__nav > ul > li:focus-within > ul {
+  opacity: 1;
+  visibility: visible;
+  pointer-events: auto;
+  /* Flush against the header bottom (no gap). Only Y changes; X stays
+     anchored so left-alignment is preserved both at rest and on open. */
+  transform: translateY(0);
+  transition: opacity var(--ymh-transition), transform var(--ymh-transition), visibility 0s;
+}
+
+/* Dropdown item rows.
+   We zero margin/padding/list-style explicitly here (rather than rely on
+   the critical CSS) so the row geometry is owned by ONE place — this
+   component file — and cannot regress if the critical CSS ever changes. */
+.ymh__nav li:has(> ul) > ul li {
+  position: relative;
+  display: block;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.ymh__nav li:has(> ul) > ul li > a,
+.ymh__nav li:has(> ul) > ul li > span {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  padding: 0.5rem 0.75rem;
+  /* Same token as the top-level nav so they shrink together in the
+     1024-1199 tight band. Without this the dropdown items would stay
+     at 15px while the parent menu went to 13px — visually disjointed. */
+  font-size: var(--ymh-link-fs);
+  font-weight: 500;
+  line-height: 1.35;
+  color: var(--ymh-fg);
+  text-decoration: none;
+  border-radius: 6px;
+  /* Wrap onto multiple lines when the editor enters a very long
+     submenu name. Combined with the panel's max-width above, this
+     keeps the dropdown a sensible size instead of growing horizontally
+     forever. `overflow-wrap: anywhere` is a safety valve for single
+     long words/URLs without spaces. */
+  white-space: normal;
+  overflow-wrap: anywhere;
+  transition: background-color var(--ymh-transition), color var(--ymh-transition);
+}
+
+/* When the row text wraps to multiple lines, keep the chevron pinned
+   to the right and vertically centered against the wrapped text — never
+   let it shrink or jump to a new line. */
+.ymh__nav li:has(> ul) > ul li > a::after,
+.ymh__nav li:has(> ul) > ul li > span::after {
+  flex-shrink: 0;
+}
+
+.ymh__nav li:has(> ul) > ul li > a:hover,
+.ymh__nav li:has(> ul) > ul li > a:focus-visible {
+  color: var(--ymh-accent);
+  background-color: var(--ymh-hover-bg);
+}
+
+/* Active submenu item — when the user is currently ON one of the dropdown
+   pages, mark that link with the accent color so it visually matches the
+   parent's underline indicator in the top bar. We cover all the class
+   names Drupal's menu system may emit: `.is-active` / `.is-active-trail`
+   on the <a>, and `.menu-item--active(-trail)` on the wrapping <li>.
+   No background tint here (background is reserved for hover) — keeps the
+   "where am I" cue subtle and consistent with the top-level treatment. */
+.ymh .ymh__nav li:has(> ul) > ul li > a.is-active,
+.ymh .ymh__nav li:has(> ul) > ul li > a.is-active-trail,
+.ymh .ymh__nav li:has(> ul) > ul li.menu-item--active > a,
+.ymh .ymh__nav li:has(> ul) > ul li.menu-item--active-trail > a {
+  color: var(--ymh-accent) !important;
+}
+
+/* Last-item radius harmony.
+   The panel itself has border-radius 0 0 8px 8px with an inner padding
+   of 0.5rem (8px). The visible inner radius is therefore ~0 (8 - 8),
+   so the LAST item's hover background sits flush against a straight
+   inner corner — its bottom corners must also be square or the row
+   radius would visibly "step" out of the panel's straight inner edge. */
+.ymh__nav li:has(> ul) > ul > li:last-child > a,
+.ymh__nav li:has(> ul) > ul > li:last-child > span {
+  border-bottom-left-radius: 0;
+  border-bottom-right-radius: 0;
+}
+
+/* Inner submenu chevron points right */
+.ymh__nav li:has(> ul) > ul li:has(> ul) > a::after {
+  transform: rotate(-90deg);
+}
+
+/* ============================================================
+   Dropdown panels (level 3+) - flyout right
+   ============================================================ */
+.ymh__nav li:has(> ul) > ul li:has(> ul) > ul {
+  position: absolute;
+  top: -0.5rem;
+  left: 100%;
+  transform: translate(6px, 0);
+  border-radius: 8px;
+}
+
+.ymh__nav li:has(> ul) > ul li:has(> ul):hover > ul,
+.ymh__nav li:has(> ul) > ul li:has(> ul).is-open > ul,
+.ymh__nav li:has(> ul) > ul li:has(> ul):focus-within > ul {
+  opacity: 1;
+  visibility: visible;
+  pointer-events: auto;
+  transform: translate(0, 0);
+  transition: opacity var(--ymh-transition), transform var(--ymh-transition), visibility 0s;
+}
+
+/* ============================================================
+   Edge clamp – align dropdowns to viewport when near right edge.
+   For the last two top-level items we anchor by `right` instead of
+   `left` so the panel doesn't overflow the viewport. The -1rem mirror
+   keeps the right-side text alignment with the parent's right edge.
+   ============================================================ */
+.ymh__nav > .block > ul > li:nth-last-child(-n+2) > ul,
+.ymh__nav > nav > ul > li:nth-last-child(-n+2) > ul,
+.ymh__nav > ul > li:nth-last-child(-n+2) > ul {
+  left: auto;
+  right: -1rem;
+}
+
+.ymh__nav > .block > ul > li:nth-last-child(-n+2):hover > ul,
+.ymh__nav > .block > ul > li:nth-last-child(-n+2).is-open > ul,
+.ymh__nav > nav > ul > li:nth-last-child(-n+2):hover > ul,
+.ymh__nav > nav > ul > li:nth-last-child(-n+2).is-open > ul,
+.ymh__nav > ul > li:nth-last-child(-n+2):hover > ul,
+.ymh__nav > ul > li:nth-last-child(-n+2).is-open > ul {
+  transform: translate(0, 0);
+}
+
+/* ============================================================
+   Right-side controls
+   ============================================================ */
+.ymh__controls {
+  position: relative;
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: 0.125rem;
+  /* Center the vertical divider EXACTLY in the middle of the
+     brand/nav/controls row gap. The trick:
+       - margin-left pulls the controls box back by half the row gap,
+         so the divider (pinned to its left edge) lands at the visual
+         midpoint between the nav and the controls.
+       - padding-left of the SAME magnitude restores symmetric breathing
+         room on the controls side.
+     Net effect: nav last item -> divider distance ===
+                 divider -> EN distance, regardless of viewport. */
+  margin-left: calc(var(--ymh-row-gap) / -2);
+  padding-left: calc(var(--ymh-row-gap) / 2);
+}
+
+/* Short, centered vertical divider between the nav and the controls.
+   Sits inside the controls (left edge), independent of header height. */
+.ymh__controls::before {
+  content: "";
+  position: absolute;
+  top: 50%;
+  left: 0;
+  width: 1px;
+  height: 24px;
+  transform: translateY(-50%);
+  background-color: var(--ymh-border);
+  pointer-events: none;
+}
+
+/* On narrow screens (when nav is hidden), the divider would look orphaned. */
+@media (max-width: 1023.98px) {
+  .ymh__controls {
+    padding-left: 0;
+    margin-left: auto;
+  }
+  .ymh__controls::before {
+    display: none;
+  }
+}
+
+.ymh__icon-btn {
+  --size: 40px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: var(--size);
+  height: var(--size);
+  padding: 0;
+  background: transparent;
+  border: none;
+  border-radius: 50%;
+  color: var(--ymh-fg);
+  cursor: pointer;
+  transition: background-color var(--ymh-transition), color var(--ymh-transition);
+}
+
+.ymh__icon-btn:hover,
+.ymh__icon-btn:focus-visible {
+  background-color: var(--ymh-hover-bg);
+  color: var(--ymh-accent);
+  outline: none;
+}
+
+.ymh__icon-btn svg {
+  width: 20px;
+  height: 20px;
+}
+
+/* Hamburger bars */
+.ymh__bars {
+  position: relative;
+  display: inline-block;
+  width: 22px;
+  height: 16px;
+}
+.ymh__bars span {
+  position: absolute;
+  left: 0;
+  width: 100%;
+  height: 2px;
+  background-color: currentColor;
+  border-radius: 2px;
+  transition: transform var(--ymh-transition), opacity var(--ymh-transition), top var(--ymh-transition);
+}
+.ymh__bars span:nth-child(1) { top: 0; }
+.ymh__bars span:nth-child(2) { top: 7px; }
+.ymh__bars span:nth-child(3) { top: 14px; }
+
+[data-ymh-toggle="drawer"][aria-expanded="true"] .ymh__bars span:nth-child(1) { top: 7px; transform: rotate(45deg); }
+[data-ymh-toggle="drawer"][aria-expanded="true"] .ymh__bars span:nth-child(2) { opacity: 0; }
+[data-ymh-toggle="drawer"][aria-expanded="true"] .ymh__bars span:nth-child(3) { top: 7px; transform: rotate(-45deg); }
+
+/* ============================================================
+   Language switcher (compact)
+   ============================================================ */
+.ymh__lang {
+  display: flex;
+  align-items: center;
+}
+.ymh__lang .block {
+  margin: 0;
+  padding: 0;
+}
+.ymh__lang ul,
+.ymh__lang .links {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  gap: 4px;
+}
+.ymh__lang li {
+  display: inline-flex;
+}
+/* Language link sized to match the icon buttons (40x40 circle) so the EN /
+   moon / search trio share the exact same hover hit-area shape. */
+.ymh__lang a,
+.ymh__lang .lang-switcher a {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 40px;
+  height: 40px;
+  padding: 0;
+  font-size: 0.8125rem;
+  font-weight: 600;
+  color: var(--ymh-fg);
+  text-decoration: none;
+  text-transform: uppercase;
+  letter-spacing: 0.02em;
+  border-radius: 50%;
+  transition: background-color var(--ymh-transition), color var(--ymh-transition);
+  /* Reset the legacy globe icon */
+  background-image: none !important;
+  filter: none !important;
+  position: static !important;
+  margin: 0 !important;
+  line-height: 1 !important;
+}
+.ymh__lang a::before,
+.ymh__lang .lang-switcher a::before {
+  display: none !important;
+}
+/* Hide the legacy globe SVG that lang-switcher prepends to the link;
+   we only want to show the language code (EN/TR). */
+.ymh__lang .lang-icon,
+.ymh__lang svg.lang-icon {
+  display: none !important;
+}
+.ymh__lang a:hover,
+.ymh__lang a:focus-visible {
+  color: var(--ymh-accent);
+  background-color: var(--ymh-hover-bg);
+  outline: none;
+}
+.ymh__lang a.is-active {
+  display: none !important;
+}
+
+/* ============================================================
+   Dark mode single-button toggle.
+   Shows the sun icon while light mode is active (click -> switch to dark).
+   Shows the moon icon while dark mode is active.
+   ============================================================ */
+.ymh__mode-btn {
+  position: relative;
+}
+.ymh__mode-icon {
+  position: absolute;
+  inset: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  transition: opacity var(--ymh-transition), transform var(--ymh-transition);
+}
+.ymh__mode-icon svg {
+  width: 18px;
+  height: 18px;
+}
+.ymh__mode-icon--moon {
+  opacity: 0;
+  transform: rotate(-90deg) scale(0.6);
+}
+body.dark-mode .ymh__mode-icon--sun {
+  opacity: 0;
+  transform: rotate(90deg) scale(0.6);
+}
+body.dark-mode .ymh__mode-icon--moon {
+  opacity: 1;
+  transform: rotate(0) scale(1);
+}
+
+/* ============================================================
+   Search overlay
+   ============================================================ */
+.ymh__search-overlay {
+  position: absolute;
+  top: 100%;
+  left: 0;
+  right: 0;
+  background: var(--ymh-bg);
+  border-bottom: 1px solid var(--ymh-border);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.06);
+  padding: 1rem var(--ymh-pad-x);
+  z-index: 1000;
+  animation: ymh-fade-down 200ms ease both;
+}
+.ymh__search-overlay[hidden] { display: none; }
+
+.ymh__search-inner {
+  max-width: var(--ymh-max-width);
+  margin: 0 auto;
+}
+
+.ymh__search-inner form {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  border: 1px solid var(--ymh-border);
+  border-radius: 32px;
+  padding: 0.25rem 0.25rem 0.25rem 1.25rem;
+  background: var(--ymh-bg);
+}
+
+.ymh__search-inner input {
+  flex: 1;
+  border: none;
+  outline: none;
+  background: transparent;
+  font-size: 1rem;
+  color: var(--ymh-fg);
+  padding: 0.5rem 0;
+  font-family: inherit;
+}
+
+.ymh__search-inner input::placeholder {
+  color: var(--ymh-fg-muted);
+}
+
+@keyframes ymh-fade-down {
+  from { opacity: 0; transform: translateY(-8px); }
+  to   { opacity: 1; transform: translateY(0); }
+}
+
+/* ============================================================
+   Mobile drawer
+
+   Full-width panel anchored BELOW the sticky header (`top: var(--ymh-height)`)
+   so the logo + brand stay visible while the drawer is open. The hamburger
+   button morphs into an X to act as the only close affordance, which is
+   why there's no separate close button inside the drawer.
+
+   `[hidden]` keeps the drawer fully removed when closed, so screen
+   readers and tabbing skip it. The `is-closing` class drives the
+   reverse fade animation; matching JS waits for it to finish before
+   applying `[hidden]`.
+   ============================================================ */
+.ymh__drawer {
+  position: fixed;
+  top: var(--ymh-height);
+  left: 0;
+  right: 0;
+  bottom: 0;
+  background: var(--ymh-bg);
+  z-index: 1100;
+  animation: ymh-slide-in-left 260ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+.ymh__drawer[hidden] { display: none; }
+.ymh__drawer.is-closing {
+  animation: ymh-slide-out-left 220ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.ymh__drawer-inner {
+  width: 100%;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  overflow-y: auto;
+  /* Prevent scroll chaining: when the drawer content hits its own
+     top/bottom boundary, do NOT let the scroll propagate to the
+     background page. Pairs with the position:fixed body lock in JS. */
+  overscroll-behavior: contain;
+}
+
+.ymh__drawer-nav {
+  padding: 0.75rem 0.75rem 1rem;
+  flex: 1;
+}
+
+.ymh__drawer-nav ul {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+/* All drawer links: comfortable touch target (44px+ tall once padding
+   and line-height are added), large readable type. The flex layout lets
+   the chevron sit on the right side of the row. */
+.ymh__drawer-nav > .block > ul > li > a,
+.ymh__drawer-nav > nav > ul > li > a,
+.ymh__drawer-nav ul li a {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  padding: 0.875rem 0.875rem;
+  font-size: 1rem;
+  font-weight: 500;
+  line-height: 1.3;
+  color: var(--ymh-fg);
+  text-decoration: none;
+  border-radius: 8px;
+  transition: background-color var(--ymh-transition), color var(--ymh-transition);
+}
+
+.ymh__drawer-nav ul li a:hover,
+.ymh__drawer-nav ul li a:focus-visible {
+  background: var(--ymh-hover-bg);
+  color: var(--ymh-accent);
+  outline: none;
+}
+
+/* Top-level rows visually separated by a subtle divider — gives the
+   long list a clearer rhythm without needing to add bordered cards. */
+.ymh__drawer-nav > .block > ul > li + li,
+.ymh__drawer-nav > nav > ul > li + li,
+.ymh__drawer-nav > ul > li + li {
+  border-top: 1px solid var(--ymh-border);
+}
+
+/* Active page (and its ancestors) — same accent color as the desktop
+   nav's active-trail underline, keeping the visual language consistent. */
+.ymh .ymh__drawer-nav a.is-active,
+.ymh .ymh__drawer-nav a.is-active-trail,
+.ymh .ymh__drawer-nav li.menu-item--active > a,
+.ymh .ymh__drawer-nav li.menu-item--active-trail > a {
+  color: var(--ymh-accent) !important;
+}
+
+/* Submenu container — collapsed by default. The matching JS toggles
+   `is-open` on the parent <li> when the user taps it (initMobileSubmenuClicks). */
+.ymh__drawer-nav ul ul {
+  display: none;
+  padding-left: 1rem;
+  margin: 0.25rem 0 0.5rem;
+  border-left: 1px solid var(--ymh-border);
+}
+.ymh__drawer-nav li.is-open > ul {
+  display: block;
+}
+
+/* Chevron next to any drawer link that has a submenu. Detected with pure
+   CSS via `:has(> ul)`, so no extra Drupal class is required. The chevron
+   rotates when the submenu is open, providing a clear open/closed cue
+   that the desktop dropdowns intentionally don't (taps need affordance,
+   hovers don't). */
+.ymh__drawer-nav li:has(> ul) > a::after {
+  content: "";
+  display: inline-block;
+  width: 12px;
+  height: 8px;
+  margin-left: 0.5rem;
+  flex-shrink: 0;
+  background-color: currentColor;
+  transition: transform var(--ymh-transition);
+  -webkit-mask: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 8'><path d='M1 1.5L6 6.5L11 1.5' stroke='black' stroke-width='2.5' stroke-linecap='round' stroke-linejoin='round' fill='none'/></svg>") no-repeat center / contain;
+          mask: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 8'><path d='M1 1.5L6 6.5L11 1.5' stroke='black' stroke-width='2.5' stroke-linecap='round' stroke-linejoin='round' fill='none'/></svg>") no-repeat center / contain;
+}
+.ymh__drawer-nav li.is-open > a::after {
+  transform: rotate(180deg);
+}
+
+.ymh__drawer-foot {
+  padding: 1rem;
+  border-top: 1px solid var(--ymh-border);
+  /* Lay out the language switcher and the dark mode toggle in a single
+     row, evenly spaced. The mode button anchors to the right; the
+     language list to the left. */
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+}
+
+/* Drawer-scoped lang/mode controls.  These are normally hidden by the
+   `.ymh__controls .ymh__lang` rule above only when they live in the
+   header's controls bar; inside the drawer footer they should ALWAYS
+   render as their normal selves regardless of viewport. */
+.ymh__drawer-foot .ymh__lang {
+  display: flex;
+  align-items: center;
+}
+.ymh__drawer-foot .ymh__mode-btn {
+  display: inline-flex;
+}
+
+@keyframes ymh-fade {
+  from { opacity: 0; }
+  to   { opacity: 1; }
+}
+@keyframes ymh-fade-out {
+  from { opacity: 1; }
+  to   { opacity: 0; }
+}
+@keyframes ymh-slide-in-left {
+  from { transform: translateX(-100%); }
+  to   { transform: translateX(0); }
+}
+@keyframes ymh-slide-out-left {
+  from { transform: translateX(0); }
+  to   { transform: translateX(-100%); }
+}
+
+/* ============================================================
+   Responsive collapse — single, predictable Hull-style breakpoint.
+
+   At 1024px (Bootstrap lg) the desktop nav folds into the hamburger
+   drawer. Above 1024px the nav is ALWAYS visible — no content-aware
+   early collapse, no surprises. To keep things comfortable in the
+   awkward 1024-1199px band, see the "tight band" rules further down
+   that shrink the brand-to-nav gap and item-to-item gap.
+   ============================================================ */
+.ymh__menu-btn { display: none; }
+
+@media (max-width: 1023.98px) {
+  /* Hide the desktop nav, and move the language switcher + dark mode
+     toggle out of the top header into the drawer footer. This frees up
+     the entire right side for just [search][hamburger] — a slim 80px
+     trio — so the brand text on the left can claim the rest of the
+     row without ever needing to truncate on common phone widths.
+
+     Selectors are scoped to `.ymh__controls` so the same .ymh__lang /
+     .ymh__mode-btn rendered INSIDE the drawer footer stays visible. */
+  .ymh__nav,
+  .ymh__controls .ymh__lang,
+  .ymh__controls .ymh__mode-btn {
+    display: none;
+  }
+  .ymh__menu-btn { display: inline-flex; }
+
+  /* Tighten the outer rhythm and side padding so the brand gets all the
+     extra room on phones. The divider auto-mirrors via --ymh-row-gap.
+     `--ymh-brand-fs` is pinned to a fixed 13px (overriding the desktop
+     clamp() floor of 11px) so even very narrow viewports — iPhone SE
+     at 375px — keep the full "YILDIZ TEKNİK ÜNİVERSİTESİ" readable. */
+  .ymh {
+    --ymh-row-gap: 0.75rem;
+    --ymh-pad-x: 1rem;
+    --ymh-brand-fs: 13px;
+  }
+}
+
+/* ============================================================
+   Tight band — 1024 to 1199px (laptops / small desktops).
+
+   The nav is fully visible here, so we tighten SPACING across the
+   board (gap, padding, control sizes) so the whole row compresses
+   uniformly. The fluid type scale (clamp on --ymh-link-fs and
+   --ymh-brand-fs) handles font sizing on its own across the entire
+   1024-1400px range — no font overrides in this band.
+   ============================================================ */
+@media (min-width: 1024px) and (max-width: 1199.98px) {
+  /* Outer rhythm: tighter brand <-> nav <-> controls gap; the divider
+     geometry auto-mirrors via the --ymh-row-gap token. */
+  .ymh {
+    --ymh-row-gap: 1rem;
+  }
+
+  /* — Menu items: tighten gap and link padding — */
+  .ymh__nav ul,
+  .ymh__nav ul.menu,
+  .ymh__nav ul.navbar-nav {
+    /* 0.25rem -> 0 : items already have horizontal padding, so dropping
+       the inter-item gap reads as natural tightening rather than crowding. */
+    gap: 0;
+  }
+  .ymh__nav > .block > ul > li > a,
+  .ymh__nav > .block > ul > li > span,
+  .ymh__nav > nav > ul > li > a,
+  .ymh__nav > nav > ul > li > span,
+  .ymh__nav > ul > li > a,
+  .ymh__nav > ul > li > span {
+    /* Trim horizontal padding a hair so the underline indicators stay
+       tight under the link text without shrinking the click target. */
+    padding-left: 0.625rem;
+    padding-right: 0.625rem;
+  }
+
+  /* — Right-side controls: gap between EN / dark / search, and the
+     micro-gap inside the language pill list. The divider geometry is
+     handled automatically by the token override above. — */
+  .ymh__controls {
+    /* 0.125rem -> 0 : icon-button trio sits flush together. */
+    gap: 0;
+  }
+  .ymh__lang ul,
+  .ymh__lang .links {
+    /* 4px -> 0 between language pills. */
+    gap: 0;
+  }
+  /* Smaller circular hit-areas — same icon size inside (20px), only
+     the surrounding hover circle shrinks. Visually subtle, gives back
+     ~4px per control (~16px total). */
+  .ymh__icon-btn {
+    --size: 36px;
+  }
+  .ymh__lang a,
+  .ymh__lang .lang-switcher a {
+    width: 36px;
+    height: 36px;
+  }
+}
+
+/* ============================================================
+   Dark mode body class compatibility
+   ============================================================ */
+body.dark-mode .ymh {
+  --ymh-bg: #0f172a;
+  --ymh-fg: #e5e7eb;
+  --ymh-fg-muted: #9ca3af;
+  --ymh-border: rgba(255, 255, 255, 0.08);
+  --ymh-hover-bg: rgba(255, 255, 255, 0.06);
+  --ymh-accent: #4f9cff;
+  /* --ymh-logo follows --ymh-fg automatically — no override needed. */
+}
+
+/* ============================================================
+   Admin toolbar offset
+
+   Drupal's core admin toolbar (and Gin) is `position: fixed; top: 0`
+   on the viewport. Our header is `position: sticky; top: 0` — without
+   an offset, the two would overlap visually whenever an editor with
+   toolbar access loads a subsite page.
+
+   We push the sticky header down by the toolbar's height so they stack
+   cleanly. End users (no toolbar classes on body) are unaffected.
+
+   Heights:
+     - core toolbar bar:        39px
+     - core toolbar + open tray: 79px (extra ~40px tray)
+     - vertical toolbar tray:   leaves bar at 39px (tray docks left)
+     - Gin: uses its own --gin-toolbar-y-offset variable.
+   ============================================================ */
+body.toolbar-fixed .ymh {
+  top: 39px;
+}
+body.toolbar-fixed.toolbar-horizontal.toolbar-tray-open .ymh {
+  top: 79px;
+}
+body.gin--horizontal-toolbar .ymh,
+body.gin--classic-toolbar .ymh {
+  top: var(--gin-toolbar-y-offset, 39px);
+}
+
+/* The mobile drawer is anchored to the SAME logical "below header" point.
+   When an admin toolbar is present, push the drawer's top so it still
+   starts right under the header (not under the toolbar). */
+body.toolbar-fixed .ymh__drawer {
+  top: calc(var(--ymh-height) + 39px);
+}
+body.toolbar-fixed.toolbar-horizontal.toolbar-tray-open .ymh__drawer {
+  top: calc(var(--ymh-height) + 79px);
+}
+
+/* ============================================================
+   Reset legacy body padding — subsite.css reserves 102px for the
+   old fixed header; our sticky header sits in normal flow and
+   does not need that offset.
+   ============================================================ */
+html body.has-modern-header {
+  padding-top: 0 !important;
+}
+.layout-container.layout-container--modern-header {
+  margin-top: 0;
+}
+
+/* ============================================================
+   Make sticky work on subsites that use the modern header.
+   _global/_base.scss sets `overflow-x: hidden` on both <html> and <body>,
+   which silently breaks every `position: sticky` descendant (because each
+   becomes its own scroll container instead of the viewport).
+   We swap that to `overflow-x: clip`, which prevents horizontal scroll
+   without creating a scroll container — so sticky keeps working.
+
+   We use the body class (added by ytu_preprocess_html) instead of the
+   `:has(.layout-container--modern-header)` selector so the rule matches
+   on the very first paint and avoids a brief sticky/animation FOUC during
+   reloads.
+   ============================================================ */
+html:has(body.has-modern-header),
+body.has-modern-header {
+  overflow-x: clip !important;
+}
+
+/* ============================================================
+   Page-load fade — keep the content fade-in effect from
+   _global/_base.scss but exclude the header so it stays rock-solid
+   between page navigations (no flicker / no opacity dip).
+   We disable the body-level animation only on subsites that opted
+   into the modern header, then re-apply it to every direct child of
+   .layout-container--modern-header EXCEPT the header itself.
+   ============================================================ */
+body.has-modern-header {
+  animation: none !important;
+  -webkit-animation: none !important;
+  -moz-animation: none !important;
+  -o-animation: none !important;
+}
+body.has-modern-header .layout-container--modern-header > *:not(.ymh):not(header) {
+  animation: fadein 1s ease both;
+}
+</style>
+<link rel="icon" href="/themes/custom/ytu/favicon.ico" type="image/vnd.microsoft.icon" />
+<link rel="alternate" hreflang="tr" href="http://ogi.yildiz.edu.tr/mevzuat" />
+<link rel="alternate" hreflang="en" href="http://ogi.yildiz.edu.tr/en/legislation" />
+
+  <title>Mevzuat | YTÜ Öğrenci İşleri Daire Başkanlığı</title>
+  <link rel="stylesheet" media="all" href="/core/themes/stable9/css/system/components/align.module.css?tpsp91" />
+<link rel="stylesheet" media="all" href="/core/themes/stable9/css/system/components/fieldgroup.module.css?tpsp91" />
+<link rel="stylesheet" media="all" href="/core/themes/stable9/css/system/components/container-inline.module.css?tpsp91" />
+<link rel="stylesheet" media="all" href="/core/themes/stable9/css/system/components/clearfix.module.css?tpsp91" />
+<link rel="stylesheet" media="all" href="/core/themes/stable9/css/system/components/details.module.css?tpsp91" />
+<link rel="stylesheet" media="all" href="/core/themes/stable9/css/system/components/hidden.module.css?tpsp91" />
+<link rel="stylesheet" media="all" href="/core/themes/stable9/css/system/components/item-list.module.css?tpsp91" />
+<link rel="stylesheet" media="all" href="/core/themes/stable9/css/system/components/js.module.css?tpsp91" />
+<link rel="stylesheet" media="all" href="/core/themes/stable9/css/system/components/nowrap.module.css?tpsp91" />
+<link rel="stylesheet" media="all" href="/core/themes/stable9/css/system/components/position-container.module.css?tpsp91" />
+<link rel="stylesheet" media="all" href="/core/themes/stable9/css/system/components/reset-appearance.module.css?tpsp91" />
+<link rel="stylesheet" media="all" href="/core/themes/stable9/css/system/components/resize.module.css?tpsp91" />
+<link rel="stylesheet" media="all" href="/core/themes/stable9/css/system/components/system-status-counter.css?tpsp91" />
+<link rel="stylesheet" media="all" href="/core/themes/stable9/css/system/components/system-status-report-counters.css?tpsp91" />
+<link rel="stylesheet" media="all" href="/core/themes/stable9/css/system/components/system-status-report-general-info.css?tpsp91" />
+<link rel="stylesheet" media="all" href="/core/themes/stable9/css/system/components/tablesort.module.css?tpsp91" />
+<link rel="stylesheet" media="all" href="/modules/contrib/extlink/css/extlink.css?tpsp91" />
+<link rel="stylesheet" media="all" href="/modules/contrib/paragraphs/css/paragraphs.unpublished.css?tpsp91" />
+<link rel="stylesheet" media="all" href="/core/themes/stable9/css/core/assets/vendor/normalize-css/normalize.css?tpsp91" />
+<link rel="stylesheet" media="all" href="/themes/custom/ytu/css/_global/bs/bootstrap-grid.css?tpsp91" />
+<link rel="stylesheet" media="all" href="/themes/custom/ytu/css/_global/style.css?tpsp91" />
+<link rel="stylesheet" media="all" href="/themes/custom/ytu/css/_global/dark-mode.css?tpsp91" />
+<link rel="stylesheet" media="all" href="/themes/custom/ytu/css/_global/icons.css?tpsp91" />
+<link rel="stylesheet" media="all" href="/themes/custom/ytu/css/_global/print.css?tpsp91" />
+<link rel="stylesheet" media="all" href="/themes/custom/ytu/css/header-centered.css?tpsp91" />
+<link rel="stylesheet" media="all" href="/themes/custom/ytu/css/header-modern-controls.css?tpsp91" />
+<link rel="stylesheet" media="all" href="/themes/custom/ytu/css/inline-content-images.css?tpsp91" />
+<link rel="stylesheet" media="all" href="/themes/custom/ytu/components/_global/aos/aos.min.css?tpsp91" />
+<link rel="stylesheet" media="all" href="/themes/custom/ytu/css/_global/bs/buttons.css?tpsp91" />
+<link rel="stylesheet" media="all" href="/themes/custom/ytu/css/_global/utilities.css?tpsp91" />
+<link rel="stylesheet" media="all" href="/themes/custom/ytu/components/_global/select2/select2.min.css?tpsp91" />
+<link rel="stylesheet" media="all" href="/themes/custom/ytu/css/_global/select2/select2-custom.css?tpsp91" />
+<link rel="stylesheet" media="all" href="/themes/custom/ytu/css/static-search/static-search.css?tpsp91" />
+<link rel="stylesheet" media="all" href="/themes/custom/ytu/css/subsite/css/subsite-footer.css?tpsp91" />
+<link rel="stylesheet" media="all" href="/themes/custom/ytu/css/subsite/css/subsite.css?tpsp91" />
+
+  
+
+  <!-- Google Analytics -->
+  <script async src="//www.google-analytics.com/analytics.js"></script>
+  <script async src="https://www.googletagmanager.com/gtag/js?id=G-DWKC67PSKG"></script>
+  <script>
+    window.dataLayer = window.dataLayer || [];
+    function gtag(){dataLayer.push(arguments);}
+    gtag('js', new Date());
+    gtag('config', 'G-DWKC67PSKG');
+  </script>
+</head>
+
+  <body class="has-modern-header path-node">
+        <a href="#main-content" class="visually-hidden focusable">
+      Ana içeriğe atla
+    </a>
+    
+      <div class="dialog-off-canvas-main-canvas" data-off-canvas-main-canvas>
+    
+<div class="layout-container layout-container--modern-header">
+
+  
+
+<header class="ymh" data-ymh-root>
+  <div class="ymh__inner">
+        <div class="ymh__brand">
+      <div>
+  
+    
+        <a href="/" rel="home">
+      <img src="/themes/custom/ytu/logo-subsite.svg" alt="Anasayfa" fetchpriority="high" />
+    </a>
+        <a href="/" rel="home">YILDIZ TEKNİK ÜNİVERSİTESİ</a>
+    <a href="/" rel="home">Öğrenci İşleri Daire Başkanlığı</a>
+</div>
+
+      <span class="ymh__brand-logo" aria-hidden="true">
+                <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 152.034 58.521" preserveAspectRatio="xMinYMid meet">
+          <path d="M49.093,35.268l13.083-8.574L46.5,26.849l4.924-14.841L38.74,21.321,34.189,6.355,29.655,21.42l-12.689-9.4,5.011,14.894-15.651-.2L19.064,35.63,6.42,44.719l15.714-.258L17.079,59.306l12.709-9.652,4.393,15.222L38.9,49.723l12.461,9.671L46.02,44.386l16.015.4Zm7.107-6.7-8.6,5.6-2.831-2.081L45.889,28.7ZM48.212,16.454,44.725,26.866l-4.285.042L39.3,23.154Zm-14.04-3.826,3,9.847-3.06,2.246-2.925-2.167ZM20.564,16.966,29.1,23.26l-1.122,3.727-4.135-.052Zm-8.006,11.74H22.581l1.191,3.538-3.049,2.192Zm-.5,14.159L20.591,36.7l3.38,2.366-1.2,3.538Zm8.66,11.4,3.468-9.837,4.075-.067.987,3.422Zm13.555,4.221-2.9-10.034,2.979-2.262,2.878,2.235ZM37.793,46.5l-3.416-2.615-3.547,2.7-1.2-4.145-4.785.117,1.475-4.184L22.243,35.5l3.572-2.581-1.387-4.216h4.906l1.3-4.319L34.177,27l3.556-2.673,1.36,4.463,5.01-.066L42.737,32.8l3.251,2.414L41.93,37.857l1.426,4.3-4.22-.234Zm9.383,7.184L39.5,47.807l1.108-3.556,3.472.087ZM45.265,42.266l-1.3-3.64,3.512-2.3,8.824,6.554Z" transform="translate(-6.326 -6.355)" fill="currentColor"/>
+        </svg>
+      </span>
+    </div>
+
+        <nav class="ymh__nav" aria-label="Ana menü" data-ymh-nav>
+      
+              <ul>
+              <li>
+        <a href="/" data-drupal-link-system-path="&lt;front&gt;">Anasayfa</a>
+              </li>
+          <li>
+        <a href="/birim-hakkinda" data-drupal-link-system-path="node/16665">Birim Hakkında</a>
+                                <ul>
+              <li>
+        <a href="/birim-hakkinda/misyon-ve-vizyon" data-drupal-link-system-path="node/16668">Misyon ve Vizyon</a>
+              </li>
+          <li>
+        <a href="/birim-hakkinda/idari-yapi" data-drupal-link-system-path="node/16671">İdari Yapı</a>
+              </li>
+          <li>
+        <a href="/birim-hakkinda/yapilan-isler" data-drupal-link-system-path="node/16674">Yapılan İşler</a>
+              </li>
+          <li>
+        <a href="/birim-hakkinda/akis-surecleri" data-drupal-link-system-path="node/16677">İş Akış Süreçleri</a>
+              </li>
+          <li>
+        <a href="/birim-hakkinda/ogrenci-istatistikleri" data-drupal-link-system-path="node/16680">Öğrenci İstatistikleri</a>
+              </li>
+          <li>
+        <a href="/birim-hakkinda/hizli-erisim" data-drupal-link-system-path="node/16695">Hızlı Erişim</a>
+                                <ul>
+              <li>
+        <a href="/birim-hakkinda/hizli-erisim/sikca-sorulan-sorular" data-drupal-link-system-path="node/16704">Sıkça Sorulan Sorular</a>
+              </li>
+          <li>
+        <a href="/iletisim/hizli-erisim/yok-doktora-bursu" data-drupal-link-system-path="node/16707">YÖK Doktora Bursu</a>
+              </li>
+          <li>
+        <a href="/birim-hakkinda/hizli-erisim/universite-fakulte-ve-bolum-bazinda-dereceye-giren-ogrenciler" data-drupal-link-system-path="node/16710">Üniversite, Fakülte ve Bölüm Bazında Dereceye Giren Öğrenciler</a>
+              </li>
+          <li>
+        <a href="/iletisim/hizli-erisim/diploma-diploma-eki-ve-mezuniyete-iliskin-belgelerin-duzenlenme-islemleri" data-drupal-link-system-path="node/16713">Diploma, Diploma Eki ve Mezuniyete İlişkin Belgelerin Düzenlenme İşlemleri</a>
+              </li>
+          <li>
+        <a href="/iletisim/hizli-erisim/formlar-ve-dilekceler" data-drupal-link-system-path="node/16716">Formlar ve Dilekçeler</a>
+              </li>
+          <li>
+        <a href="/birim-hakkinda/hizli-erisim/bilgilendirmeler" data-drupal-link-system-path="node/16719">Bilgilendirmeler</a>
+              </li>
+          <li>
+        <a href="/iletisim/hizli-erisim/yonetmelik-ve-yonergeler" data-drupal-link-system-path="node/16722">Yönetmelik ve Yönergeler</a>
+              </li>
+        </ul>
+  
+              </li>
+        </ul>
+  
+              </li>
+          <li>
+        <a href="/akademik-takvim" data-drupal-link-system-path="node/16683">Akademik Takvim</a>
+              </li>
+          <li>
+        <a href="/uluslararasi-ogrenci-birimi" data-drupal-link-system-path="node/16686">Öğrenci Ofisleri</a>
+              </li>
+          <li>
+        <a href="/mevzuat" data-drupal-link-system-path="node/16689" class="is-active" aria-current="page">Mevzuat</a>
+              </li>
+          <li>
+        <a href="/iletisim" data-drupal-link-system-path="node/16692">İletişim</a>
+              </li>
+        </ul>
+  
+
+
+    </nav>
+
+        <div class="ymh__controls">
+            <div class="ymh__lang">
+        <div class="language-switcher-language-url" role="navigation">
+  
+    
+        <div class="lang-switcher">
+                                                                    <a href="/en/legislation" class="lang-btn" hreflang="en">
+            <svg class="lang-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5">
+              <circle cx="12" cy="12" r="10"/>
+              <path d="M2 12h20"/>
+              <path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/>
+            </svg>
+            <span class="lang-code">EN</span>
+          </a>
+                    </div>
+
+  </div>
+
+      </div>
+
+            <button type="button" class="ymh__icon-btn ymh__mode-btn" data-ymh-toggle="darkmode" aria-label="Karanlık / aydınlık mod" aria-pressed="false">
+        <span class="ymh__mode-icon ymh__mode-icon--sun" aria-hidden="true">  <svg viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+    <circle cx="12" cy="12" r="4" stroke="currentColor" stroke-width="1.75"/>
+    <path d="M12 2V4M12 20V22M4.93 4.93L6.34 6.34M17.66 17.66L19.07 19.07M2 12H4M20 12H22M4.93 19.07L6.34 17.66M17.66 6.34L19.07 4.93" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"/>
+  </svg>
+</span>
+        <span class="ymh__mode-icon ymh__mode-icon--moon" aria-hidden="true">  <svg viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+    <path d="M21 12.79A9 9 0 1 1 11.21 3a7 7 0 0 0 9.79 9.79Z" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"/>
+  </svg>
+</span>
+      </button>
+
+            <button type="button" class="ymh__icon-btn ymh__search-btn" data-ymh-toggle="search" aria-label="Ara" aria-expanded="false">
+          <svg viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+    <circle cx="11" cy="11" r="7" stroke="currentColor" stroke-width="1.75"/>
+    <path d="M20 20L16.5 16.5" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"/>
+  </svg>
+
+      </button>
+
+            <button type="button" class="ymh__icon-btn ymh__menu-btn" data-ymh-toggle="drawer" aria-label="Menü" aria-expanded="false">
+        <span class="ymh__bars" aria-hidden="true">
+          <span></span><span></span><span></span>
+        </span>
+      </button>
+    </div>
+  </div>
+
+    <div class="ymh__search-overlay" data-ymh-panel="search" hidden>
+    <div class="ymh__search-inner">
+      <form action="/search/content" role="search">
+        <label class="visually-hidden" for="ymh-search-input">Arama</label>
+        <input id="ymh-search-input" type="text" name="keys" autocomplete="off" placeholder="YTÜ'de ara...">
+        <button type="submit" class="ymh__icon-btn" aria-label="Ara">  <svg viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+    <circle cx="11" cy="11" r="7" stroke="currentColor" stroke-width="1.75"/>
+    <path d="M20 20L16.5 16.5" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"/>
+  </svg>
+</button>
+        <button type="button" class="ymh__icon-btn" data-ymh-toggle="search" aria-label="Kapat">  <svg viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+    <path d="M5 5L19 19M19 5L5 19" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"/>
+  </svg>
+</button>
+      </form>
+    </div>
+  </div>
+
+    <div class="ymh__drawer" data-ymh-panel="drawer" hidden>
+    <div class="ymh__drawer-inner">
+      <div class="ymh__drawer-nav">
+        
+              <ul>
+              <li>
+        <a href="/" data-drupal-link-system-path="&lt;front&gt;">Anasayfa</a>
+              </li>
+          <li>
+        <a href="/birim-hakkinda" data-drupal-link-system-path="node/16665">Birim Hakkında</a>
+                                <ul>
+              <li>
+        <a href="/birim-hakkinda/misyon-ve-vizyon" data-drupal-link-system-path="node/16668">Misyon ve Vizyon</a>
+              </li>
+          <li>
+        <a href="/birim-hakkinda/idari-yapi" data-drupal-link-system-path="node/16671">İdari Yapı</a>
+              </li>
+          <li>
+        <a href="/birim-hakkinda/yapilan-isler" data-drupal-link-system-path="node/16674">Yapılan İşler</a>
+              </li>
+          <li>
+        <a href="/birim-hakkinda/akis-surecleri" data-drupal-link-system-path="node/16677">İş Akış Süreçleri</a>
+              </li>
+          <li>
+        <a href="/birim-hakkinda/ogrenci-istatistikleri" data-drupal-link-system-path="node/16680">Öğrenci İstatistikleri</a>
+              </li>
+          <li>
+        <a href="/birim-hakkinda/hizli-erisim" data-drupal-link-system-path="node/16695">Hızlı Erişim</a>
+                                <ul>
+              <li>
+        <a href="/birim-hakkinda/hizli-erisim/sikca-sorulan-sorular" data-drupal-link-system-path="node/16704">Sıkça Sorulan Sorular</a>
+              </li>
+          <li>
+        <a href="/iletisim/hizli-erisim/yok-doktora-bursu" data-drupal-link-system-path="node/16707">YÖK Doktora Bursu</a>
+              </li>
+          <li>
+        <a href="/birim-hakkinda/hizli-erisim/universite-fakulte-ve-bolum-bazinda-dereceye-giren-ogrenciler" data-drupal-link-system-path="node/16710">Üniversite, Fakülte ve Bölüm Bazında Dereceye Giren Öğrenciler</a>
+              </li>
+          <li>
+        <a href="/iletisim/hizli-erisim/diploma-diploma-eki-ve-mezuniyete-iliskin-belgelerin-duzenlenme-islemleri" data-drupal-link-system-path="node/16713">Diploma, Diploma Eki ve Mezuniyete İlişkin Belgelerin Düzenlenme İşlemleri</a>
+              </li>
+          <li>
+        <a href="/iletisim/hizli-erisim/formlar-ve-dilekceler" data-drupal-link-system-path="node/16716">Formlar ve Dilekçeler</a>
+              </li>
+          <li>
+        <a href="/birim-hakkinda/hizli-erisim/bilgilendirmeler" data-drupal-link-system-path="node/16719">Bilgilendirmeler</a>
+              </li>
+          <li>
+        <a href="/iletisim/hizli-erisim/yonetmelik-ve-yonergeler" data-drupal-link-system-path="node/16722">Yönetmelik ve Yönergeler</a>
+              </li>
+        </ul>
+  
+              </li>
+        </ul>
+  
+              </li>
+          <li>
+        <a href="/akademik-takvim" data-drupal-link-system-path="node/16683">Akademik Takvim</a>
+              </li>
+          <li>
+        <a href="/uluslararasi-ogrenci-birimi" data-drupal-link-system-path="node/16686">Öğrenci Ofisleri</a>
+              </li>
+          <li>
+        <a href="/mevzuat" data-drupal-link-system-path="node/16689" class="is-active" aria-current="page">Mevzuat</a>
+              </li>
+          <li>
+        <a href="/iletisim" data-drupal-link-system-path="node/16692">İletişim</a>
+              </li>
+        </ul>
+  
+
+
+      </div>
+            <div class="ymh__drawer-foot">
+        <div class="ymh__lang">
+          <div class="language-switcher-language-url" role="navigation">
+  
+    
+        <div class="lang-switcher">
+                                                                    <a href="/en/legislation" class="lang-btn" hreflang="en">
+            <svg class="lang-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5">
+              <circle cx="12" cy="12" r="10"/>
+              <path d="M2 12h20"/>
+              <path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/>
+            </svg>
+            <span class="lang-code">EN</span>
+          </a>
+                    </div>
+
+  </div>
+
+        </div>
+        <button type="button" class="ymh__icon-btn ymh__mode-btn" data-ymh-toggle="darkmode" aria-label="Karanlık / aydınlık mod" aria-pressed="false">
+          <span class="ymh__mode-icon ymh__mode-icon--sun" aria-hidden="true">  <svg viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+    <circle cx="12" cy="12" r="4" stroke="currentColor" stroke-width="1.75"/>
+    <path d="M12 2V4M12 20V22M4.93 4.93L6.34 6.34M17.66 17.66L19.07 19.07M2 12H4M20 12H22M4.93 19.07L6.34 17.66M17.66 6.34L19.07 4.93" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"/>
+  </svg>
+</span>
+          <span class="ymh__mode-icon ymh__mode-icon--moon" aria-hidden="true">  <svg viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+    <path d="M21 12.79A9 9 0 1 1 11.21 3a7 7 0 0 0 9.79 9.79Z" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"/>
+  </svg>
+</span>
+        </button>
+      </div>
+    </div>
+  </div>
+</header>
+
+    <div id="block-ytu-breadcrumbs">
+  
+    
+      
+
+
+  <nav class="align-self-center pt-1 container">
+    <h2 id="system-breadcrumb" class="visually-hidden">Sayfa yolu</h2>
+    <ul class="breadcrumb d-flex p-0">
+          <li class="breadcrumb-item">
+                  <a href="/" class="text-dark">Anasayfa</a>
+              </li>
+          <li class="breadcrumb-item">
+                  <span class="text-dark">Mevzuat</span>
+              </li>
+        </ul>
+  </nav>
+
+  </div>
+
+<div id="block-ytu-page-title" class="page-title-wrapper text-center">
+  <div class="container">
+    <div class="row">
+              <div class="col-md-12">
+  <h1 class="border-bottom"><span>Mevzuat</span>
+</h1>
+  <div class="title-tools print-none" style="margin-top: -17px;">
+    <ul class="d-flex align-items-center float-right p-0 ms-auto me-0 mt-n2 border rounded bg-white m-0" style="width: 106px;">
+      <li class="font-increase d-block py-1 px-2" style="border-right: 1px solid #e2e2e2;font-size: 16px;line-height:1.5;" role="button">A+</li>
+      <li class="font-decrease d-block py-1 px-2" style="border-right: 1px solid #e2e2e2;font-size: 16px;line-height:1.5;" role="button">A-</li>
+      <li class="page-print d-block py-1 px-2" style="font-size: 16px;line-height:1.5;" onclick="window.print()" role="button">
+        <i class="ytu-icon print" style="font-size: 16px;line-height:1.5;">&nbsp;</i>
+      </li>
+    </ul>
+  </div>
+
+</div>
+          </div>
+  </div>
+</div>
+
+
+  
+  
+
+  <main>
+    <a id="main-content" tabindex="-1"></a>
+    <div class="layout-content">
+        <div data-drupal-messages-fallback class="hidden"></div>
+<div id="block-ytu-content">
+  
+    
+      <div>
+
+  
+    
+
+  
+  
+      <div>
+              <div>
+
+
+
+
+  <div class="paragraph container paragraph--type--prg-grid prg_id--2847 paragraph--view-mode--container" id="section2847">
+          
+
+
+
+
+
+			
+      <div class="row">
+              
+        	      		      			      	      	
+      		      		      			      	      	
+        	      		      			      	      	
+        
+        <div class="col-sm-12 col-md-12 col-lg-12">
+          
+
+
+
+        <div class="paragraph paragraph--type--prg-text paragraph--view-mode--default">
+                                              <h2>Yönetmelik</h2><ul><li data-list-item-id="e2af45857a766fe902995aae12b5d1cfd">YTÜ Önlisans ve Lisans Eğitim-Öğretim Yönetmeliği belgesine ulaşmak için <a style="color:#0444c4;" href="https://www.mevzuat.gov.tr/mevzuat?MevzuatNo=15812&amp;MevzuatTur=8&amp;MevzuatTertip=5" target="_blank" rel="noopener noreferrer">tıklayınız.</a></li></ul><h2>&nbsp;</h2><h2>Yönergeler</h2><ul><li data-list-item-id="ecf657192c27579245106f4b1eacd3292">YTÜ Akademik Danışmanlık Yönergesi (YÖ-031) belgesine ulaşmak için <a style="color:#0444c4;" href="https://kalite.yildiz.edu.tr/login/sys/admin/subPages/img/Y%C3%96-031-YT%C3%9C%20Akademik%20Dan%C4%B1%C5%9Fmanl%C4%B1k%20Y%C3%B6nergesi.docx" target="_blank" rel="noopener noreferrer">tıklayınız.</a></li><li data-list-item-id="ed8e9f3985c82320e09159f9456a93b77">YTÜ Azami Öğrenim Süresini Tamamlayan Öğrencilerin Ek Süre ve Sınav Yönergesi (YÖ-096) belgesine ulaşmak için <a style="color:#0444c4;" href="https://kalite.yildiz.edu.tr/media/files/Y%C3%96-096%20YT%C3%9C%20Azami%20%C3%96%C4%9Frenim%20S%C3%BCresini%20Tamamlayan%20%C3%96%C4%9Frencilerin%20Ek%20S%C3%BCre%20ve%20S%C4%B1nav%20Y%C3%B6nergesi.docx" target="_blank" rel="noopener noreferrer">tıklayınız.</a></li><li data-list-item-id="e7b189114d68c85feb05b3531e98141a9">YTÜ Eşdeğerlik ve İntibak İşlemleri Yönergesi (YÖ-097) belgesine ulaşmak için <a style="color:#0444c4;" href="https://kalite.yildiz.edu.tr/media/files/YO%CC%88-097-YTU%CC%88%20Es%CC%A7deg%CC%86erlik%20ve%20I%CC%87ntibak%20I%CC%87s%CC%A7lemleri%20Yo%CC%88nergesi.doc" target="_blank" rel="noopener noreferrer">tıklayınız.</a></li><li data-list-item-id="eded7f5614936b7f6e9a4b4e6d9a1b69a">YTÜ Lisans Düzeyindeki Programlar Arasında Geçiş ile Çift Anadal, Yan Dal Yönergesi (YÖ-098) belgesine ulaşmak için <a style="color:#0444c4;" href="https://ogi.yildiz.edu.tr/sites/ogi.yildiz.edu.tr/files/ytu-lisans-duzeyindeki-programlar-icin-gecis-ile-cift-anadal-ve-yan-dal-yonergesi-2026.pdf" target="_blank" rel="noopener noreferrer">tıklayınız</a><a style="color:#0444c4;" href="https://kalite.yildiz.edu.tr/media/files/Y%C3%96-098-YT%C3%9C%20Lisans%20D%C3%BCzeyindeki%20Programlar%20%C4%B0%C3%A7in%20Ge%C3%A7i%C5%9F%20%C4%B0le%20%C3%87ift%20Anadal%20ve%20Yan%20Dal%20Y%C3%B6nergesi(1).doc" target="_blank" rel="noopener noreferrer">.</a></li><li data-list-item-id="e1aa00f5b56814caa886001e4dedbd690">YTÜ Meslek Yüksekokulları Mezunlarının Lisans Öğrenimine Devamları Hakkında Yönerge (YÖ-015) belgesine ulaşmak için <a style="color:#0444c4;" href="https://kalite.yildiz.edu.tr/login/sys/admin/subPages/img/Y%C3%96-015-Meslek%20Y%C3%BCksekokullar%C4%B1%20Mezunlar%C4%B1n%C4%B1n%20Lisans%20%C3%96%C4%9Frenimine%20Devamlar%C4%B1%20Hakk%C4%B1nda%20Y%C3%B6nerge.doc" target="_blank" rel="noopener noreferrer">tıklayınız.</a></li><li data-list-item-id="ecb14189a59d86228931b210d173abc78">YTÜ İşletmede Mesleki Eğitim Yönergesi belgesine ulaşmak için <a style="color:#0444c4;" href="https://kalite.yildiz.edu.tr/media/files/YO%CC%88-088-YTU%CC%88%20I%CC%87s%CC%A7letmede%20Mesleki%20Eg%CC%86itim%20Yo%CC%88nergesi.docx" target="_blank" rel="noopener noreferrer">tıklayınız.</a></li><li data-list-item-id="ef42768d0f46761f80eaae32d822d6b5b">YTÜ Mühendislik Tamamlama Esasları Yönergesi (YÖ-095) belgesine ulaşmak için <a style="color:#0444c4;" href="https://kalite.yildiz.edu.tr/media/files/Y%C3%96-095%20YT%C3%9C%20M%C3%BChendislik%20Tamamlama%20Program%C4%B1%20Esaslar%C4%B1%20Y%C3%B6nergesi.doc" target="_blank" rel="noopener noreferrer">tıklayınız.</a></li><li data-list-item-id="e9a1f2edbf09cb5bc5bbb69b55b2cf20e">YTÜ Önceki Öğrenmenin Tanınmasına İlişkin Yönerge (YÖ-064) belgesine ulaşmak için <a style="color:#0444c4;" href="https://kalite.yildiz.edu.tr/login/sys/admin/subPages/img/Y%C3%96-064-YT%C3%9C%20%C3%96nceki%20%C3%96%C4%9Frenmenin%20Tan%C4%B1nmas%C4%B1na%20%C4%B0li%C5%9Fkin%20Y%C3%B6nerge.docx" target="_blank" rel="noopener noreferrer">tıklayınız.</a></li><li data-list-item-id="ebe222a3350851383f476528d0a588818">YTÜ Özel Öğrenci Yönergesi (YÖ-014) belgesine ulaşmak için <a style="color:#0444c4;" href="https://kalite.yildiz.edu.tr/media/files/YO%CC%88-014-YTU%CC%88%20%C3%96zel%20%C3%96%C4%9Frenci%20Yo%CC%88nergesi.doc" target="_blank" rel="noopener noreferrer">tıklayınız.</a></li><li data-list-item-id="e2f6e608119a2d2839bcd34de897ea128">YTÜ Sınav Yönergesi (YÖ-075) belgesine ulaşmak için <a style="color:#0444c4;" href="https://kalite.yildiz.edu.tr/media/files/Y%C3%96-075-YT%C3%9C%20S%C4%B1nav%20Y%C3%B6nergesi.docx" target="_blank" rel="noopener noreferrer">tıklayınız.</a></li><li data-list-item-id="e5e31eacbbf2edb684eda84faa066ec9a">YTÜ Staj Yönergesi (YÖ-103) belgesine ulaşmak için <a style="color:#0444c4;" href="https://kalite.yildiz.edu.tr/media/files/Y%C3%96-103-YTU%CC%88%20Staj%20Yo%CC%88nergesi(1).doc" target="_blank" rel="noopener noreferrer">tıklayınız.</a></li><li data-list-item-id="e868168f5be12d271935ee093bda2036e">YTÜ Yaz Okulu Yönergesi (YÖ-007) belgesine ulaşmak için <a style="color:#0444c4;" href="https://kalite.yildiz.edu.tr/login/sys/admin/subPages/img/Y%C3%96-007-YT%C3%9C%20Yaz%20Okulu%20Y%C3%B6nergesi.doc" target="_blank" rel="noopener noreferrer">tıklayınız.</a></li><li data-list-item-id="e7ff9d9b97147540391828929bcdb68be">YTÜ Yurt Dışından Lisans Programlarına Öğrenci Kabul Yönergesi (YÖ-102) belgesine ulaşmak için <a style="color:#0444c4;" href="https://ogi.yildiz.edu.tr/sites/ogi.yildiz.edu.tr/files/yo-102-ytu-yurt-disindan-lisans-programlarina-ogrenci-kabul-yonergesi-25.06.2026.docx" target="_blank" rel="noopener noreferrer">tıklayınız.</a></li><li data-list-item-id="e465ceee36c9b23dab5ef2f012a539fba">YTÜ Diploma, Diploma Eki ve Mezuniyete İlişkin Belgelerin Düzenlenme Yönergesi (YÖ-119) belgesine ulaşmak için <a style="color:#0444c4;" href="https://kalite.yildiz.edu.tr/media/files/YO%CC%88-119%20YT%C3%9C%20Diploma%2C%20Diploma%20Eki%20ve%20Mezuniyete%20%C4%B0li%C5%9Fkin%20Belgelerin%20D%C3%BCzenlenme%20Y%C3%B6nergesi.docx" target="_blank" rel="noopener noreferrer">tıklayınız.</a></li></ul><h2>&nbsp;</h2><h2>Esas ve İlkeler</h2><ul><li data-list-item-id="ee7ef336f1e8c8eb7d9f5fd46cd00e233">YTÜ 4'lük Sistemdeki Notların 100'lük Sistemdeki Karşılıkları (DD-039) belgesine ulaşmak için <a style="color:#0444c4;" href="https://kalite.yildiz.edu.tr/media/files/DD-039-4%20l%C3%BCk%20Sistemdeki%20Notlar%C4%B1n%20100%20l%C3%BCk%20Sistemdeki%20Kar%C5%9F%C4%B1l%C4%B1klar%C4%B1.xls" target="_blank" rel="noopener noreferrer">tıklayınız.</a></li><li data-list-item-id="ef9b9dcfd1fcb2ca8d446ad3ca25a432b">YTÜ II. Öğretim Öğrencilerinin Sıralamasına İlişkin Esaslar (DD-040) belgesine ulaşmak için <a style="color:#0444c4;" href="https://kalite.yildiz.edu.tr/media/files/DD-040-2.%C3%96%C4%9Fretim%20%C3%96%C4%9Frencilerinin%20Y%C3%BCzde%20On%20S%C4%B1ralamas%C4%B1na%20%C4%B0li%C5%9Fkin%20Esaslar.doc" target="_blank" rel="noopener noreferrer">tıklayınız.</a></li><li data-list-item-id="ebe487cd1d1c0217148994c12ce97242a">YTÜ Bologna 2013 Öğretim Planından Bologna 2018 Öğretim Planına Geçişte Uygulanacak İntibak Esasları (DD-058) belgesine ulaşmak için <a style="color:#0444c4;" href="https://kalite.yildiz.edu.tr/media/files/DD-058-Bologna%202018%20%C3%96%C4%9Fretim%20Plan%C4%B1na%20Ge%C3%A7i%C5%9Fte%20Uygulanacak%20%C4%B0ntibak%20Esaslar%C4%B1.docx" target="_blank" rel="noopener noreferrer">tıklayınız.</a></li><li data-list-item-id="e7d973c14d433d51441f31aaf91af52d5">YTÜ Denklik (Lisans Tamamlama) Programına İlişkin Esaslar (DD-052) belgesine ulaşmak için <a style="color:#0444c4;" href="https://kalite.yildiz.edu.tr/media/files/DD-052-YT%C3%9C%20Denklik%20(Lisans%20%20Tamamlama)%20Program%C4%B1na%20%C4%B0li%C5%9Fkin%20Esaslar.doc" target="_blank" rel="noopener noreferrer">tıklayınız.</a></li><li data-list-item-id="e834b8f42d272d77fff5b0004c93e4fda">YTÜ Ders Kayıt Esasları (DD-125) belgesine ulaşmak için <a style="color:#0444c4;" href="https://kalite.yildiz.edu.tr/media/files/DD-125-YT%C3%9C%20Ders%20Kay%C4%B1t%20Esaslar%C4%B1.docx" target="_blank" rel="noopener noreferrer">tıklayınız.</a></li><li data-list-item-id="efbbc1c2d6001786d4446d933383b1abc">YTÜ Lisans Programı Açma ve Yürütme Esasları (DD-014) belgesine ulaşmak için <a style="color:#0444c4;" href="https://kalite.yildiz.edu.tr/media/files/DD-014-YT%C3%9C%20Lisans%20Program%C4%B1%20A%C3%A7ma%20ve%20Y%C3%BCr%C3%BCtme%20Esaslar%C4%B1.docx" target="_blank" rel="noopener noreferrer">tıklayınız.</a></li><li data-list-item-id="e4c6f1ef8bc9ba3f7dee9aca4a76a0612">YTÜ Lisans Mezunlarının Derece Tespitine Yönelik Usul ve Esaslar (DD-118) belgesine ulaşmak için <a style="color:#0444c4;" href="https://kalite.yildiz.edu.tr/media/files/DD-118-YT%C3%9C%20Lisans%20Mezunlar%C4%B1n%C4%B1n%20Derece%20Tespitine%20Y%C3%B6nelik%20Usul%20ve%20Esaslar.docx" target="_blank" rel="noopener noreferrer">tıklayınız.</a></li><li data-list-item-id="e095ee4f814001868576360ef80797b02">YTÜ Lisans Öğretimi Bitirme Çalışması İlkeleri (DD-022) belgesine ulaşmak için <a style="color:#0444c4;" href="https://kalite.yildiz.edu.tr/media/files/DD-022-YT%C3%9C%20Lisans%20%C3%96%C4%9Fretimi%20Bitirme%20%C3%87al%C4%B1%C5%9Fmas%C4%B1%20%C4%B0lkeleri.docx" target="_blank" rel="noopener noreferrer">tıklayınız.</a></li><li data-list-item-id="e14b508f704b4c66ce5cc8b2897472d54">YTÜ Mezuniyet Sınavı ile İlgili Esaslar (DD-015) belgesine ulaşmak için <a style="color:#0444c4;" href="https://kalite.yildiz.edu.tr/media/files/DD-015-YT%C3%9C%20Mezuniyet%20S%C4%B1nav%20Esaslar%C4%B1.docx" target="_blank" rel="noopener noreferrer">tıklayınız.</a></li><li data-list-item-id="e4a505790c7af84fed04ee328381570cc">YTÜ Sınav Sonuçlarına Yapılacak İtirazlar ile İlgili Esaslar (DD-042) belgesine ulaşmak için <a style="color:#0444c4;" href="https://kalite.yildiz.edu.tr/media/files/DD-042-S%C4%B1nav%20Sonu%C3%A7lar%C4%B1na%20Yap%C4%B1lacak%20%C4%B0tirazlar%20%C4%B0le%20%C4%B0lgili%20Esaslar.docx" target="_blank" rel="noopener noreferrer">tıklayınız.</a></li><li data-list-item-id="ee0b4f7005452f0a7bb7ce594911a1f94">YTÜ Yarıyıl İçi Sınavları için Mazeretlerin Kabulü ve Mazeret Sınavlarının Yapılış Esasları (DD-007) belgesine ulaşmak için <a style="color:#0444c4;" href="https://kalite.yildiz.edu.tr/media/files/DD-007-YT%C3%9C%20Yar%C4%B1y%C4%B1l%20%C4%B0%C3%A7i%20%20S%C4%B1nav%C4%B1%20%C4%B0%C3%A7in%20Mazeretlerin%20Kabul%C3%BC%20ve%20Yap%C4%B1l%C4%B1%C5%9F%20Esaslar%C4%B1.doc" target="_blank" rel="noopener noreferrer">tıklayınız.</a></li></ul><h2>&nbsp;</h2><h2>Af Kanunu ile İlgili Uygulama Esasları</h2><ul><li data-list-item-id="e5cdec2ed7b835c6efdee7bcf062862d0">YTÜ 7592 Sayılı Öğrenci Affına İlişkin Uygulama, Usul ve Esasları ile Başvuru Sonrasına İlişkin Takvim belgesine ulaşmak için <a style="color:#0444c4;" target="_blank" rel="noopener noreferrer" href="https://kalite.yildiz.edu.tr/media/files/DD-161-YT%C3%9C%207592%20Say%C4%B1l%C4%B1%20Kanunla%20Kabul%20Edilen%20%C3%96%C4%9Frenci%20Aff%C4%B1%20%C4%B0le%20%C4%B0lgili%20Uygulama%2C%20Usul%20ve%20Esaslar.docx">tıklayınız.</a></li><li data-list-item-id="ec60695212164a6b2e26f0b0505b224e3">YTÜ 7417 Sayılı Öğrenci Affına İlişkin Uygulama, Usul ve Esasları ile Başvuru Sonrasına İlişkin Takvim belgesine ulaşmak için <a style="color:#0444c4;" href="https://kalite.yildiz.edu.tr/media/files/DD-079-YTU%CC%88_7417_Say%C4%B1l%C4%B1_Kanunla_Kabul_Edilen_O%CC%88g%CC%86renci_Aff%C4%B1_I%CC%87le_I%CC%87lgili_Uygulama%2C_Usul_ve_Esaslar.doc" target="_blank" rel="noopener noreferrer">tıklayınız.</a></li><li data-list-item-id="e1a75826640e642bb37eea0405aaabc04">YTÜ 7143 Sayılı Kanunla Kabul Edilen Öğrenci Affı ile İlgili Genel (Önlisans, Lisans ve Lisansüstü) Uygulama Esasları (DD-059) belgesine ulaşmak için <a style="color:#0444c4;" href="https://kalite.yildiz.edu.tr/media/files/DD-059-7143%20Say%C4%B1l%C4%B1%20Af%20Kanununa%20%C4%B0li%C5%9Fkin%20Esaslar%20ve%20Ba%C5%9Fvuru%20Sonras%C4%B1%20%C4%B0%C5%9Flemler%20Takvimi.docx" target="_blank" rel="noopener noreferrer">tıklayınız.</a></li><li data-list-item-id="efda352df1c3131e245962bbd00fdf376">6569 Sayılı Kanun kapsamındaki af uygulama esasları (DD-041) belgesine ulaşmak için <a style="color:#0444c4;" href="https://kalite.yildiz.edu.tr/media/files/DD-041-6569%20Say%C4%B1l%C4%B1%20Kanun%20Kapsam%C4%B1ndaki%20Af%20Uygulama%20Esaslar%C4%B1.doc" target="_blank" rel="noopener noreferrer">tıklayınız.</a></li></ul><h2>&nbsp;</h2><h2>Kaldırılan Yönerge, Esas ve İlkeler</h2><ul><li data-list-item-id="e59a8be378ca8adfd30b48cbec10e6c98">YTÜ Azami Öğrenim Süresini Tamamlayan Ancak Mezun Olamayan Önlisans ve Lisans Öğrencileri İçin Uygulama Usul ve Esasları (DD-054) belgesine ulaşmak için <a style="color:#0444c4;" href="/sites/ogi.yildiz.edu.tr/media/files/DD-054-YTÜ Azami Öğrenim Süresini Tamamlayan Ancak Mezun Olamayan Öğrenciler İçin Uygulama usül ve Esasları(1).docx" target="_blank" rel="noopener noreferrer">tıklayınız.</a></li><li data-list-item-id="ee9662a5885f97440d3020c118d476dbf">YTÜ Ders Eşdeğerlilik ve İntibak Esasları (DD-009) belgesine ulaşmak için <a style="color:#0444c4;" href="/sites/ogi.yildiz.edu.tr/media/files/DD-009-YTÜ Ders Eşdeğerlilik ve İntibak Esasları.doc" target="_blank" rel="noopener noreferrer">tıklayınız.</a></li><li data-list-item-id="ee79abc128087cd223c0a133df305ac50">YTÜ Ders Kayıt ve Seçim Esasları (DD-008) belgesine ulaşmak için <a style="color:#0444c4;" href="/sites/ogi.yildiz.edu.tr/media/files/DD-008-YT%C3%9C%20Ders%20Kay%C4%B1t%20ve%20Se%C3%A7im%20%C4%B0%C5%9Flemi%20Esaslar%C4%B1.doc" target="_blank" rel="noopener noreferrer">tıklayınız.</a></li><li data-list-item-id="ed56782f76c3fa4fecaa849803df312a3">YTÜ Dereceye Giren Mezunların Tespitine İlişkin Esaslar (DD-013) belgesine ulaşmak için <a style="color:#0444c4;" href="/sites/ogi.yildiz.edu.tr/media/files/DD-013-YTÜ Dereceye Giren Mezunların Tespitine İlişkin Esaslar.doc" target="_blank" rel="noopener noreferrer">tıklayınız.</a></li><li data-list-item-id="e40668795c54ae6cbb44b3a43e2e296c7">YTÜ Lisans Öğretimi Staj Uygulama Yönergesi (YÖ-006) belgesine ulaşmak için <a style="color:#0444c4;" href="/sites/ogi.yildiz.edu.tr/media/files/YÖ-006-YTÜ Lisans Öğretimi Staj Uygulama Yönergesi.doc" target="_blank" rel="noopener noreferrer">tıklayınız.</a></li><li data-list-item-id="e09721f88a733c941754bf149bff3a3b3">YTÜ Merkezi Yerleştirme Puanına Göre Kurumlararası Yatay Geçiş Yapılabilmesine İlişkin Esaslar (DD-021) belgesine ulaşmak için <a style="color:#0444c4;" href="/sites/ogi.yildiz.edu.tr/media/files/DD-021-YTÜ Merkezi Yerlestime Puanina Göre Kurumlararası Yatay Gecis Yapılabilmesine İliskin Esaslar.docx" target="_blank" rel="noopener noreferrer">tıklayınız.</a></li><li data-list-item-id="ef2dbb9c10522c791064aafe46752546b">YTÜ Mühendislik Tamamlama Programına İlişkin Esaslar (DD-020) belgesine ulaşmak için <a style="color:#0444c4;" href="/sites/ogi.yildiz.edu.tr/media/files/DD-020-YTÜ Mühendislik Tamamlama Programına İlişkin Esaslar.doc" target="_blank" rel="noopener noreferrer">tıklayınız.</a></li><li data-list-item-id="e7ef61cbdd717f27f02e09b388fb93846">YTÜ Önlisans ve Lisans Düzeyindeki Programlar Arasında Geçiş ve Çift Anadal Yönergesi (YÖ-005) belgesine ulaşmak için <a style="color:#0444c4;" href="/sites/ogi.yildiz.edu.tr/media/files/YÖ-005-YTÜ Ön Lisans ve Lisans Düzeyindeki Programlar Arasında Geçiş ve Çift Anadal Yönergesi.doc" target="_blank" rel="noopener noreferrer">tıklayınız.</a></li><li data-list-item-id="e452e8b299877057fd37ac84125843e98">YTÜ Yurt Dışından Lisans Programlarına Öğrenci Kabul Yönergesi (YÖ-025) belgesine ulaşmak için <a style="color:#0444c4;" href="/sites/ogi.yildiz.edu.tr/media/files/YÖ-025-YTÜ Yurtdışından Lisans Programlarına Öğrenci Kabul Yönergesi(1).docx" target="_blank" rel="noopener noreferrer">tıklayınız.</a></li><li data-list-item-id="e4a46a55b7ae31de1884bb21350ed39c8">YTÜ Yurt Dışından Lisans Programlarına Öğrenci Kabul Yönergesi (YÖ-025) (02.08.2022 tarihinde kabul edilen) belgesine ulaşmak için <a style="color:#0444c4;" href="/sites/ogi.yildiz.edu.tr/media/files/YÖ-025-YTÜ Yurt Dışından Lisans Programlarına Öğrenci Kabul Yönergesi (02_08_2022 tarihinde kabul edilen).docx" target="_blank" rel="noopener noreferrer">tıklayınız.</a></li><li data-list-item-id="e09738b1fe9116670373d49ba01950fca">YTÜ Yurt Dışından Lisans Programlarına Öğrenci Kabul Yönergesi (YÖ-102) (23.05.2023 tarihinde kabul edilen) belgesine ulaşmak için <a style="color:#0444c4;" href="/sites/ogi.yildiz.edu.tr/media/files/YÖ-102-YTÜ Yurt Dışından Lisans Programlarına Öğrenci Kabul Yönergesi (23_05_2023-05-06 YTÜ Senatosu).docx" target="_blank" rel="noopener noreferrer">tıklayınız.</a></li><li data-list-item-id="e13f093079dddbbb2df7607caf40dc331">YTÜ Ders Kayıt Esasları (DD-008) (28.08.2025-08-20 YTÜ Senatosu ile kaldırılan) belgesine ulaşmak için <a style="color:#0444c4;" href="/sites/ogi.yildiz.edu.tr/media/files/DD-008-YTÜ Ders Kayıt Esasları (28_08_2025-08-20 YTÜ Senatosu ile kaldırılan).doc" target="_blank" rel="noopener noreferrer">tıklayınız.</a></li><li data-list-item-id="e1a7cda5d8eeaa3c6ae124cb556d4e4c1">YTÜ Diploma, Diploma Yerine Geçerli Belge, Öğrenim Belgesi ve Mezun Yazısı Esasları (DD-045) belgesine ulaşmak için <a style="color:#0444c4;" href="/sites/ogi.yildiz.edu.tr/media/files/DD-045-YTÜ Diploma Diploma Yerine Geçerli Belge Öğrenim Belgesi ve Mezun Yazısı Esasları.docx" target="_blank" rel="noopener noreferrer">tıklayınız.</a></li></ul><h2>&nbsp;</h2><h2>YÖK Not Dönüşüm Cetvelleri</h2><ul><li data-list-item-id="e2b2e8684dfc21ec178d7e4a9d9e1bdb9">YÖK-4’lük Sistemdeki Notların 100’lük Sistemdeki Karşılıkları belgesine ulaşmak için <a style="color:#0444c4;" href="/sites/ogi.yildiz.edu.tr/media/files/4lukSistem.pdf" target="_blank" rel="noopener noreferrer">tıklayınız.</a></li><li data-list-item-id="e0dc0af6e5cf030c5c0c297396c9e916a">YÖK-5’lik Sistemdeki Notların 100’lük Sistemdeki Karşılıkları belgesine ulaşmak için <a style="color:#0444c4;" href="/sites/ogi.yildiz.edu.tr/media/files/5likSistem.pdf" target="_blank" rel="noopener noreferrer">tıklayınız.</a></li></ul><h2>&nbsp;</h2><h2>YÖK Yükseköğretim Kurumlarında Uzaktan Öğretime İlişkin Usul ve Esaslar</h2><ul><li data-list-item-id="e6d377118fe0a2b7510f3a5be3752c8d3">Yükseköğretim Kurumlarında Uzaktan Öğretime İlişkin Usul ve Esaslar belgesine ulaşmak için <a style="color:#0444c4;" href="https://www.yok.gov.tr/Documents/Kurumsal/egitim_ogretim_dairesi/Uzaktan_ogretim/yuksekogretim-kurumlarinda-uzaktan-ogretime-iliskin-usul-ve-esaslar.pdf" target="_blank" rel="noopener noreferrer">tıklayınız.</a>&nbsp;<br><em>14.09.2022 Yükseköğretim Yürütme Kurulu</em></li></ul>
+                    
+
+            </div>
+    
+
+        </div>
+          </div>
+  
+      </div>
+
+</div>
+          </div>
+  
+
+</div>
+
+  </div>
+
+
+    </div>
+  </main>
+
+        <footer class="main-footer text-white bg-dark-blue d-block mt-0">
+        <div class="container">
+              <div id="block-footeraddresstr">
+  
+    
+      
+            <div><div class="d-lg-flex justify-content-center mb-lg-6 footer-adress text-center"><div class="ps-lg-4 pe-lg-4 text-lg-center border-end">YTÜ Davutpaşa Kampüsü, 34220, Esenler/İstanbul</div><div class="ps-lg-4 pe-lg-4 text-lg-center border-end">Tel: (+90) 212 383 60 00</div><div class="ps-lg-4 pe-lg-4 text-lg-center">E-posta: ogidb@yildiz.edu.tr</div></div></div>
+      
+  </div>
+<div id="block-footercoprighttr">
+  
+    
+      
+            <div><div><div class="row copyright" style="align-items:center;display:flex;margin-top:0 !important;"><hr><div class="col-md-4"><span>© 2026 Yıldız Teknik Üniversitesi. İstanbul, Türkiye.</span></div><div class="col-md-4" style="filter:brightness(0) invert(1);text-align:center;"><div><a href="https://yildiz.edu.tr/" rel="home"><img alt="YTÜ Anasayfa" width="303" height="58" loading="lazy" class="lazyload" data-src="/themes/custom/ytu/logo.svg" src="/themes/custom/ytu/images/lazy-load.png"></a></div></div><div class="col-md-4"><ul><li><a href="https://yildiz.edu.tr/gizlilik">Gizlilik</a></li><li><a href="https://yildiz.edu.tr/cerezler">Çerezler</a></li><li><a href="https://yildiz.edu.tr/universite/hukuksal-metinler/kvkk-aydinlatma-metni">KVKK Aydınlatma Metni</a></li></ul></div></div></div></div>
+      
+  </div>
+
+
+        </div>
+    </footer>
+
+  </div>
+  </div>
+
+    
+    <script type="application/json" data-drupal-selector="drupal-settings-json">{"path":{"baseUrl":"\/","pathPrefix":"","currentPath":"node\/16689","currentPathIsAdmin":false,"isFront":false,"currentLanguage":"tr"},"pluralDelimiter":"\u0003","suppressDeprecationErrors":true,"lazy":{"lazysizes":{"lazyClass":"lazyload","loadedClass":"lazyloaded","loadingClass":"lazyloading","preloadClass":"lazypreload","errorClass":"lazyerror","autosizesClass":"lazyautosizes","srcAttr":"data-src","srcsetAttr":"data-srcset","sizesAttr":"data-sizes","minSize":40,"customMedia":[],"init":true,"expFactor":1.5,"hFac":0.8,"loadMode":2,"loadHidden":true,"ricTimeout":0,"throttleDelay":125,"plugins":[]},"placeholderSrc":"\/themes\/custom\/ytu\/images\/lazy-load.png","preferNative":false,"minified":true,"libraryPath":"\/libraries\/lazysizes"},"data":{"extlink":{"extTarget":true,"extTargetAppendNewWindowDisplay":true,"extTargetAppendNewWindowLabel":"(opens in a new window)","extTargetNoOverride":false,"extNofollow":false,"extTitleNoOverride":false,"extNoreferrer":true,"extFollowNoOverride":false,"extClass":"0","extLabel":"(link is external)","extImgClass":false,"extSubdomains":false,"extExclude":"","extInclude":"","extCssExclude":"","extCssInclude":"","extCssExplicit":"","extAlert":false,"extAlertText":"This link will take you to an external web site. We are not responsible for their content.","extHideIcons":false,"mailtoClass":"0","telClass":"","mailtoLabel":"(link sends email)","telLabel":"(link is a phone number)","extUseFontAwesome":false,"extIconPlacement":"append","extPreventOrphan":false,"extFaLinkClasses":"fa fa-external-link","extFaMailtoClasses":"fa fa-envelope-o","extAdditionalLinkClasses":"","extAdditionalMailtoClasses":"","extAdditionalTelClasses":"","extFaTelClasses":"fa fa-phone","allowedDomains":[],"extExcludeNoreferrer":""}},"user":{"uid":0,"permissionsHash":"42674119ef67ca40ebd73146113048297fb6618321fb5a085514e024b749ebe1"}}</script>
+<script src="/core/assets/vendor/jquery/jquery.min.js?v=3.7.1"></script>
+<script src="/core/assets/vendor/once/once.min.js?v=1.0.1"></script>
+<script src="/sites/ogi.yildiz.edu.tr/files/languages/tr_KbsXKuS0fGKqCayPFpU_Qq-BBYJVIOjwyJe5sMm0c1I.js?tpsp91"></script>
+<script src="/core/misc/drupalSettingsLoader.js?v=10.6.23"></script>
+<script src="/core/misc/drupal.js?v=10.6.23"></script>
+<script src="/core/misc/drupal.init.js?v=10.6.23"></script>
+<script src="/modules/contrib/extlink/js/extlink.js?tpsp91"></script>
+<script src="/modules/contrib/lazy/js/lazy.js?v=10.6.23"></script>
+<script src="/themes/custom/ytu/components/_global/aos/aos.min.js?v=0.1"></script>
+<script src="/themes/custom/ytu/components/_global/script.js?v=7.5.6"></script>
+<script src="/themes/custom/ytu/components/_global/inline-content-images.js?v=7.5.6"></script>
+<script src="/themes/custom/ytu/components/_global/select2/select2.min.js?v=0.1"></script>
+<script src="/themes/custom/ytu/components/_global/select2/select2-tr.min.js?v=0.1"></script>
+<script src="/themes/custom/ytu/components/_global/mark/jquery.mark.min.js?v=0.1"></script>
+<script src="/themes/custom/ytu/components/static-search/static-search.js?v=0.1"></script>
+<script src="/themes/custom/ytu/components/subsite_modern_header/js/subsite-modern-header.js?v=3.0.1"></script>
+<script src="/themes/custom/ytu/components/subsite/js/subsite.js?v=1.0.1"></script>
+<script src="/themes/custom/ytu/components/_global/svg-injector/svg-injector.min.js?v=0.1"></script>
+
+
+  <script src="https://ajax.googleapis.com/ajax/libs/webfont/1.6.26/webfont.js"></script>
+  <script>
+      WebFont.load({
+        custom: {
+          families: ['Fakt Pro', 'Fakt Pro Med', 'Felix Titling'],
+          urls: ['/themes/custom/ytu/css/_global/fonts.css'],
+        }
+      });
+  </script>
+  <script>
+        (function(i,s,o,g,r,a,m){i['GoogleAnalyticsObject']=r;i[r]=i[r]||function(){
+        (i[r].q=i[r].q||[]).push(arguments)},i[r].l=1*new Date();a=s.createElement(o),
+        m=s.getElementsByTagName(o)[0];a.async=1;a.src=g;m.parentNode.insertBefore(a,m)
+        })(window,document,'script','//www.google-analytics.com/analytics.js','ga');
+
+      ga('create', 'UA-32348550-1', 'auto');
+      ga('send', 'pageview', {
+        'dimension1':  '193.35.200.234'
+      }); 
+  </script>
+        
+        <!-- LinkedIn Insight Tag -->
+  <script type="text/javascript">
+    _linkedin_partner_id = "7537754";
+    window._linkedin_data_partner_ids = window._linkedin_data_partner_ids || [];
+    window._linkedin_data_partner_ids.push(_linkedin_partner_id);
+  </script>
+
+  <script type="text/javascript">
+    (function(l) {
+      if (!l){window.lintrk = function(a,b){window.lintrk.q.push([a,b])};
+      window.lintrk.q=[]}
+      var s = document.getElementsByTagName("script")[0];
+      var b = document.createElement("script");
+      b.type = "text/javascript";b.async = true;
+      b.src = "https://snap.licdn.com/li.lms-analytics/insight.min.js";
+      s.parentNode.insertBefore(b, s);
+    })(window.lintrk);
+  </script>
+
+  <noscript>
+    <img height="1" width="1" style="display:none;" alt=""
+    src="https://px.ads.linkedin.com/collect/?pid=7537754&fmt=gif" />
+  </noscript>
+  <!-- End LinkedIn Insight Tag -->
+
+  </body>
+</html>
