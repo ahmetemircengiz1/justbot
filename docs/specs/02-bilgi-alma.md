@@ -114,6 +114,6 @@ Hedef: aramanın birimi **anlamca bütün** olsun; mevzuatta bu birim **maddedir
 
 ## 12. İş durumu ve hata kodları
 
-Ingestion işleri `queued → sniffing → parsing → chunking → scanning → embedding → indexing → done | failed`. Hata kodları (kullanıcıya TR/EN açıklamayla): `unsupported_type`, `too_large`, `too_many_pages`, `archive_bomb`, `encrypted_pdf`, `parse_timeout`, `ocr_failed`, `empty_document`, `injection_flagged` (uyarı), `embedding_quota`, `internal`.
+Ingestion işleri `queued → sniffing → parsing → chunking → scanning → embedding → indexing → done | failed`. Hata kodları (kullanıcıya TR/EN açıklamayla): `unsupported_type`, `too_large`, `too_many_pages`, `archive_bomb`, `encrypted_pdf`, `parse_timeout`, `ocr_failed`, `empty_document`, `corrupt_document`, `injection_flagged` (uyarı), `embedding_quota`, `internal`.
 
 - **ING-120 (MUST)** Hata mesajları iç ayrıntı (yığın izi, dosya yolu, kütüphane adı) içermez.

@@ -1,3 +1,5 @@
 # Compile: uv pip compile requirements.in -o requirements.txt --python-version 3.12 --universal --generate-hashes
-# Runtime dependencies of the parsers (PDF, OCR, DOCX, HTML) arrive with #39-#41; the sandbox
-# itself uses the standard library only.
+# Runtime dependencies of the parsers. Licenses: pypdfium2 Apache-2.0/BSD-3 (bundles PDFium,
+# BSD-3), pdfplumber MIT, pdfminer.six MIT. PyMuPDF is never used (AGPL).
+pypdfium2==5.15.2
+pdfplumber==0.11.11

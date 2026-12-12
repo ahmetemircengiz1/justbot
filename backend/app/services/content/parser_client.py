@@ -48,6 +48,7 @@ ERROR_CODES = (
     "parse_timeout",
     "ocr_failed",
     "empty_document",
+    "corrupt_document",
     "internal",
 )
 TRANSFER_MARGIN_SECONDS = 30
