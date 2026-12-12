@@ -15,10 +15,12 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import re
+import time
 import unicodedata
 import uuid
 from collections.abc import AsyncIterable, AsyncIterator, Callable, Sequence
 from dataclasses import dataclass, field
+from datetime import timedelta
 
 from app.providers.base import ProviderError, ProviderErrorKind
 from app.providers.embedding import EMBEDDING_DIM, EmbeddingProvider, EmbeddingTask, Vector, l2_normalize
@@ -26,6 +28,7 @@ from app.providers.human_check import HumanCheck, HumanCheckResult
 from app.providers.llm import Finished, FinishReason, LLMEvent, LLMProvider, LLMRequest, TextDelta, TokenUsage
 from app.providers.mailer import Mailer, MailMessage
 from app.providers.object_store import (
+    KEY,
     READ_CHUNK,
     Digest,
     ObjectExists,
@@ -239,6 +242,8 @@ class FakeObjectStore(ObjectStore):
 
     def __init__(self) -> None:
         self.objects: dict[str, bytes] = {}
+        # When each object was written; an object put into `objects` directly counts as old.
+        self.written_at: dict[str, float] = {}
 
     async def put(
         self, key: str, institution_id: uuid.UUID, chunks: AsyncIterable[bytes], *, max_bytes: int
@@ -257,6 +262,7 @@ class FakeObjectStore(ObjectStore):
         if key in self.objects:
             raise ObjectExists("object already stored")
         self.objects[key] = b"".join(parts)
+        self.written_at[key] = time.time()
         return StoredObject(key, digest.size, digest.hexdigest)
 
     async def get(self, key: str, institution_id: uuid.UUID) -> AsyncIterator[bytes]:
@@ -273,6 +279,14 @@ class FakeObjectStore(ObjectStore):
     async def exists(self, key: str, institution_id: uuid.UUID) -> bool:
         check_key(key, institution_id)
         return key in self.objects
+
+    async def stale_keys(self, older_than: timedelta) -> list[tuple[uuid.UUID, str]]:
+        cutoff = time.time() - older_than.total_seconds()
+        return [
+            (uuid.UUID(key.split("/", 1)[0]), key)
+            for key in list(self.objects)
+            if KEY.fullmatch(key) and self.written_at.get(key, 0.0) < cutoff
+        ]
 
 
 async def _chunked(data: bytes) -> AsyncIterator[bytes]:

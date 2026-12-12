@@ -26,6 +26,7 @@ from app.services.content.embedding import EmbeddingPipeline, policy_from
 from app.services.content.ingest import IngestPipeline, mark_version_failed
 from app.services.content.jobs import FailureHook, JobRunner, RunPolicy, StageHandler, recovery_loop
 from app.services.content.parser_client import ParserClient
+from app.services.content.storage import orphan_sweep_loop
 from app.workers.broker import broker
 
 logger = logging.getLogger(__name__)
@@ -33,6 +34,7 @@ logger = logging.getLogger(__name__)
 # Stage handlers by (job kind, stage), built at worker start (`stage_handlers`). A kind
 # without all of its stages fails with `internal`.
 STAGE_HANDLERS: dict[tuple[str, str], StageHandler] = {}
+ORPHAN_SWEEP_EVERY = timedelta(hours=1)
 
 
 class TaskiqJobQueue:
@@ -121,6 +123,10 @@ async def _start_jobs(state: TaskiqState) -> None:
     )
     handlers, on_failed = stage_handlers(settings, db)
     state.job_runner = JobRunner(db, handlers, run_policy(settings), on_failed=on_failed)
+    store = build_object_store(settings)
+    if store is not None:
+        # Files whose rows are gone (a failed delete, an upload that never committed).
+        state.orphan_sweep = asyncio.create_task(orphan_sweep_loop(db, store, every=ORPHAN_SWEEP_EVERY))
     state.job_recovery = asyncio.create_task(
         recovery_loop(
             db,
@@ -133,11 +139,12 @@ async def _start_jobs(state: TaskiqState) -> None:
 
 @broker.on_event(TaskiqEvents.WORKER_SHUTDOWN)
 async def _stop_jobs(state: TaskiqState) -> None:
-    recovery = getattr(state, "job_recovery", None)
-    if recovery is not None:
-        recovery.cancel()
-        with contextlib.suppress(asyncio.CancelledError):
-            await recovery
+    for name in ("job_recovery", "orphan_sweep"):
+        loop_task = getattr(state, name, None)
+        if loop_task is not None:
+            loop_task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await loop_task
     db = getattr(state, "job_db", None)
     if db is not None:
         await db.dispose()

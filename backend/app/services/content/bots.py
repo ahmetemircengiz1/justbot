@@ -28,10 +28,12 @@ from app.clock import Clock
 from app.db import Database, tenant_session
 from app.errors import ProblemError
 from app.ids import is_public_id, public_id, uuid7
-from app.models import Bot, Institution, Membership
+from app.models import Bot, DocumentVersion, Institution, Membership
+from app.providers.object_store import ObjectStore
 from app.security.cursor import CursorCodec, Position
 from app.services.audit.chain import record as audit_record
 from app.services.identity.invites import Actor
+from app.services.content.storage import remove_objects
 from app.services.identity.members import Page, TenantPrincipal, _paged
 
 EDITOR_UP = frozenset({"owner", "editor"})
@@ -202,10 +204,11 @@ def _ttl(days: int) -> int:
 
 
 class BotService:
-    def __init__(self, db: Database, cursors: CursorCodec, clock: Clock) -> None:
+    def __init__(self, db: Database, cursors: CursorCodec, clock: Clock, store: ObjectStore | None = None) -> None:
         self._db = db
         self._cursors = cursors
         self._clock = clock
+        self._store = store
 
     # --- reads ------------------------------------------------------------------------------
 
@@ -320,15 +323,32 @@ class BotService:
             return _view(await self._row(s, ctx.institution_id, bot_public_id))
 
     async def delete(self, ctx: TenantPrincipal, bot_public_id: str, confirm_name: str, *, ip_hash: str | None) -> None:
-        """Owner only; the bot's sources, documents, versions, chunks and jobs go with it (FK cascade)."""
+        """Owner only; the bot's sources, documents, versions, chunks and jobs go with it (FK
+        cascade, one transaction), then its stored files (after the commit; a file whose delete
+        fails is left to the orphan sweep). A job of the bot still running loses its row and
+        stops at its next write."""
         async with tenant_session(self._db, ctx.institution_id, user_id=ctx.user_id) as s:
             await self._lock(s, ctx, frozenset({"owner"}))
             row = await self._row(s, ctx.institution_id, bot_public_id, lock=True)
             # API-061: the destructive action names its target; checked on the server too.
             if unicodedata.normalize("NFC", confirm_name).strip() != row.name:
                 raise _invalid()
-            await s.execute(delete(Bot).where(Bot.id == row.id))
-            await self._audit(s, ctx, "bot.deleted", bot_public_id, {"status": row.status}, ip_hash)
+            keys = list(
+                (
+                    await s.execute(
+                        select(DocumentVersion.storage_key).where(
+                            DocumentVersion.institution_id == ctx.institution_id,
+                            DocumentVersion.bot_id == row.id,
+                            DocumentVersion.storage_key.is_not(None),
+                        )
+                    )
+                ).scalars()
+            )
+            await s.execute(delete(Bot).where(Bot.id == row.id, Bot.institution_id == ctx.institution_id))
+            await self._audit(
+                s, ctx, "bot.deleted", bot_public_id, {"status": row.status, "files": len(keys)}, ip_hash
+            )
+        await remove_objects(self._store, ctx.institution_id, keys)
 
     # --- helpers ----------------------------------------------------------------------------
 

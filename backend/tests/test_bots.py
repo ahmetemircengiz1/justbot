@@ -205,7 +205,7 @@ async def test_delete_needs_a_recent_totp_and_the_typed_name_and_takes_the_conte
     for table in ("sources", "documents", "document_versions", "chunks", "jobs"):
         assert await superuser_conn.fetchval(f"SELECT count(*) FROM {table} WHERE institution_id = $1", iid) == 1, table  # noqa: S608
     assert await superuser_conn.fetchval("SELECT count(*) FROM chunks WHERE bot_id = $1", keep.bot) == 1
-    assert await audit_metadata(superuser_conn, iid, "bot.deleted") == [{"status": "draft"}]
+    assert await audit_metadata(superuser_conn, iid, "bot.deleted") == [{"status": "draft", "files": 1}]
     assert_problem(await req(http, "GET", f"/{pid}/bots/{seeded.bot_public}", owner), 404)
 
 

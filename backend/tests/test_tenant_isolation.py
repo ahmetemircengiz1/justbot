@@ -31,7 +31,7 @@ import pytest
 from sqlalchemy import text
 
 from app.db import tenant_session, unscoped_session
-from tests.content_seed import seed_content
+from tests.content_seed import public, seed_content
 from tests.openapi_strategies import operations
 from tests.test_members import Member, join, req
 from tests.test_panel_sessions import (  # noqa: F401  (fixtures)
@@ -108,6 +108,12 @@ async def make_tenant(panel_app, http, clock, superuser_conn, label: str, grant_
         " content_sha, tier, flags, review_status) SELECT gen_random_uuid(), institution_id, bot_id, document_version_id, 1,"
         " text, text_folded, token_count, content_sha, tier, '{repetition}', 'pending' FROM chunks WHERE id = $1",
         content.chunk,
+    )
+    # A second document of the bot (carrying the tag), so the document list pages too.
+    await superuser_conn.execute(
+        "INSERT INTO documents (id, public_id, institution_id, source_id, bot_id, title, content_type)"
+        " SELECT gen_random_uuid(), $2, institution_id, source_id, bot_id, title || ' 2', content_type FROM documents WHERE id = $1",
+        content.document, public("doc"),
     )
     ids = {"institution": pid, "member": viewer.public_id, "invite": invited.json()["id"], "session": session, "bot": content.bot_public, "job": content.job_public, "document": content.document_public, "version": "1", "ordinal": "0"}
     tenant = Tenant(iid, ids, owner)

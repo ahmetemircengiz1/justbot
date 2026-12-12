@@ -31,6 +31,7 @@ from pathlib import Path
 from typing import Any
 
 from app.providers.object_store import (
+    KEY,
     READ_CHUNK,
     Digest,
     ObjectExists,
@@ -220,6 +221,26 @@ class LocalObjectStore(ObjectStore):
         except ObjectNotFound:
             return False
         return await asyncio.to_thread(self._regular, path) is not None
+
+    async def stale_keys(self, older_than: timedelta) -> list[tuple[uuid.UUID, str]]:
+        return await asyncio.to_thread(self._stale, older_than)
+
+    def _stale(self, older_than: timedelta) -> list[tuple[uuid.UUID, str]]:
+        cutoff = time.time() - older_than.total_seconds()
+        found: list[tuple[uuid.UUID, str]] = []
+        with os.scandir(self._root) as institutions:
+            for folder in institutions:
+                if not _is_institution_folder(folder.name) or not folder.is_dir(follow_symlinks=False):
+                    continue
+                institution = uuid.UUID(folder.name)
+                with os.scandir(folder.path) as entries:
+                    for entry in entries:
+                        key = f"{folder.name}/{entry.name}"
+                        if not KEY.fullmatch(key) or not entry.is_file(follow_symlinks=False):
+                            continue  # partial writes and anything else are not objects
+                        if entry.stat(follow_symlinks=False).st_mtime < cutoff:
+                            found.append((institution, key))
+        return found
 
     # --- housekeeping ---------------------------------------------------------------------------
 

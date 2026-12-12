@@ -4,6 +4,7 @@ Kullanıcıya dönük her değişiklik `## Yayımlanmamış` altına tek satır 
 
 ## Yayımlanmamış
 
+- Panelde belge listesi ve ayrıntısı (sürümler, kalite raporu, aranabilir ve incelemede bekleyen parça sayısı), belgeye yeni sürüm yükleme ve belge silme; belge ya da bot silinince depodaki dosyaları da siliniyor, arta kalan dosyaları saatlik tarama temizliyor.
 - Yüklenen belgeler artık işleniyor: ayrıştırma, parçalama, içerik enjeksiyon taraması, embedding ve indeksleme tek işte; kalite raporu ve PDF/DOCX için kişisel veri uyarısı sürüme yazılıyor; yeni sürüm, eskisini aramada boşluk bırakmadan değiştiriyor.
 - Belge parçaları için embedding hattı: toplu çağrı, sağlayıcı hız sınırına uyum, geçici hatalarda yeniden deneme ve değişmemiş içeriğin yeniden embed edilmemesi.
 - Panelde inceleme kuyruğu: içerik enjeksiyon taramasının işaretlediği belge parçaları silinmeden kuyruğa düşüyor, Editor ya da Owner onaylayana kadar aranmıyor; kararlar geri alınabiliyor ve denetim kaydına yazılıyor. Tarama her yüklemede çalışıyor.
