@@ -170,7 +170,10 @@ async def lexemes(s: AsyncSession, config: str, question: str) -> list[str]:
 
 class HybridSearcher:
     """One searcher per process (the orchestrator keeps it in app state): its bucket is the
-    process's budget of question embeddings, apart from the ingestion worker's (ING-051)."""
+    process's budget of question embeddings, apart from the ingestion worker's (ING-051).
+
+    Precondition (SEC-030): the prepared question is already masked; its text goes to the
+    embedding provider as it is."""
 
     def __init__(self, db: Database, embedding: EmbeddingProvider | None, config: SearchSettings | None = None) -> None:
         self._db = db
