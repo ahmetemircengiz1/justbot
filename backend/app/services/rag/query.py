@@ -19,7 +19,8 @@ Language = Literal["tr", "en"]
 
 MAX_QUESTION_CHARS = 1000
 MAX_TERMS = 32
-_WORD = re.compile(r"[^\W_]+")
+# A word, or digits joined by dots ("2.50", "15.09.2025"), which Postgres keeps as one lexeme.
+WORD = re.compile(r"\d+(?:\.\d+)+|[^\W_]+")
 _TURKISH_LETTERS = frozenset("çğıöşüÇĞİÖŞÜ")
 # Folded, so they match with or without Turkish letters.
 _TR_WORDS = frozenset(
@@ -27,8 +28,9 @@ _TR_WORDS = frozenset(
     " kim var yok olur olarak gibi daha en ya da de da ben benim".split()
 )
 _EN_WORDS = frozenset(
-    "the what how when where why which who is are was do does can could should i my me to of for"
-    " and or in on a an at by with about".split()
+    # Not "a", "an", "on", "at", "is", "can", "i": Turkish words or suffixes once folded ("on" = ten).
+    "the what how when where why which who are was do does could should my me to of for"
+    " and or in with about".split()
 )
 STOPWORDS = _TR_WORDS | _EN_WORDS
 # The only word websearch_to_tsquery reads as an operator ("and"/"not" are plain words, and
@@ -58,7 +60,7 @@ def prepare_query(question: str, *, default_language: Language = "tr") -> Prepar
 
 
 def _words(text: str) -> tuple[str, ...]:
-    return tuple(dict.fromkeys(w for w in _WORD.findall(text) if fold(w) not in _OPERATOR_WORDS))[:MAX_TERMS]
+    return tuple(dict.fromkeys(w for w in WORD.findall(text) if fold(w) not in _OPERATOR_WORDS))[:MAX_TERMS]
 
 
 def detect_language(text: str, terms: tuple[str, ...], default: Language) -> Language:

@@ -36,7 +36,6 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import re
 import time
 import uuid
 from collections.abc import Sequence
@@ -51,12 +50,10 @@ from app.models import Chunk, Document, DocumentVersion
 from app.providers.base import ProviderError
 from app.providers.embedding import EmbeddingProvider, EmbeddingTask
 from app.services.content.embedding import embedding_label
-from app.services.rag.query import STOPWORDS, PreparedQuery
+from app.services.rag.query import STOPWORDS, WORD, PreparedQuery
 from app.services.text.normalize import fold
 
 logger = logging.getLogger(__name__)
-
-_WORD = re.compile(r"[^\W_]+")
 
 TYPO_ALTERNATIVES = 2
 MIN_TYPO_TERM = 3
@@ -143,7 +140,7 @@ def websearch_text(terms: Sequence[str], alternatives: dict[str, list[str]] | No
     record 2026-12-13-hibrit-arama."""
     alternatives = alternatives or {}
     # Only whole words: a token such as "-1234" (a vocabulary lexeme) would read as NOT.
-    words = (w for term in terms for w in [term, *alternatives.get(term, [])] if _WORD.fullmatch(w))
+    words = (w for term in terms for w in [term, *alternatives.get(term, [])] if WORD.fullmatch(w))
     return " or ".join(dict.fromkeys(words))
 
 

@@ -336,7 +336,7 @@ def test_search_text_holds_only_whole_words_and_question_words_go_last() -> None
     # A vocabulary lexeme "-1234" would read as NOT '1234' and match nearly every chunk.
     assert websearch_text(["1234a"], {"1234a": ["-1234", "1234", "a:b"]}) == "1234a or 1234"
     assert content_words(["ne", "zaman", "staj", "nasıl"]) == ["staj"]
-    assert content_words(["What", "is"]) == ["What", "is"]  # nothing else left: keep them
+    assert content_words(["What", "the"]) == ["What", "the"]  # nothing else left: keep them
 
 
 async def test_a_lost_text_connection_keeps_the_vector_result(app_db, corpus_bot, monkeypatch) -> None:
@@ -357,10 +357,30 @@ async def test_a_lost_text_connection_keeps_the_vector_result(app_db, corpus_bot
 
 
 async def test_english_question_words_do_not_reach_the_stemmed_arm(app_db, superuser_conn) -> None:
-    """The `turkish` config drops Turkish stopwords itself, not English ones: "what is" would
+    """The `turkish` config drops Turkish stopwords itself, not English ones: "what about" would
     match every English passage."""
     iid = await _institution(superuser_conn)
-    corpus = {"noise": ("FAQ", "What is this? What is that? What is it all about?"), "staj": CORPUS["staj"]}
+    corpus = {"noise": ("FAQ", "What about this? What about that? What was it all about?"), "staj": CORPUS["staj"]}
     bot, ids = await seed_bot(superuser_conn, iid, corpus)
-    result = await HybridSearcher(app_db, None).search(iid, bot, prepare_query("What is staj"))
+    result = await HybridSearcher(app_db, None).search(iid, bot, prepare_query("What about staj"))
     assert [c.chunk_id for c in result.candidates] == [ids["staj"]]
+
+
+def test_turkish_typed_without_its_letters_stays_turkish() -> None:
+    # "a", "on", "is", "can" are Turkish once folded: a suffix, ten, "is" with its letter, a name.
+    for question in ("Erasmus'a basvuru", "on gun icinde izin", "is yeri stajı", "Can hoca ofis saati"):
+        assert prepare_query(question).language == "tr", question
+    assert prepare_query("What does the exchange office do?").language == "en"
+
+
+async def test_decimals_and_dates_are_searched_as_one_word(app_db, superuser_conn) -> None:
+    """Postgres keeps "2.50" and "15.09.2025" as single lexemes; split, they never match."""
+    assert prepare_query("2.50 ortalama, 15.09.2025 tarihi").terms == ("2.50", "ortalama", "15.09.2025", "tarihi")
+    iid = await _institution(superuser_conn)
+    corpus = {
+        "gpa": ("Onur listesi", "Genel not ortalaması 3.50 ve üzeri olan öğrenciler onur listesine girer."),
+        "other": ("Burs", "Ortalaması 2 ile 50 arasında puan alan öğrenciler başvurabilir."),
+    }
+    bot, ids = await seed_bot(superuser_conn, iid, corpus)
+    result = await HybridSearcher(app_db, None).search(iid, bot, prepare_query("3.50"))
+    assert [c.chunk_id for c in result.candidates] == [ids["gpa"]]

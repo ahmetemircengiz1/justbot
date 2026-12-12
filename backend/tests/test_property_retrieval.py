@@ -4,18 +4,15 @@ the text search input built from them is always valid text search syntax for Pos
 
 from __future__ import annotations
 
-import re
-
 import pytest
 from hypothesis import HealthCheck, example, given, settings
 from hypothesis import strategies as st
 from sqlalchemy import text
 
 from app.errors import ProblemError
-from app.services.rag.query import MAX_QUESTION_CHARS, MAX_TERMS, prepare_query
+from app.services.rag.query import MAX_QUESTION_CHARS, MAX_TERMS, WORD, prepare_query
 from app.services.rag.retrieval import rrf, websearch_text
 
-WORD = re.compile(r"[^\W_]+")
 questions = st.text(max_size=1200) | st.text(
     alphabet="abcçğıöşü -()|&!:*<>\'ORANDNOT\u200b\u0307", max_size=80
 )
