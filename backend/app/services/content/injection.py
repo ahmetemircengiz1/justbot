@@ -32,6 +32,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from app.models.content import CHUNK_FLAGS
+from app.services.content.chunking import HEADER_SEPARATOR
 from app.services.text.normalize import REMOVED_CODE_POINTS, fold, normalize_text
 
 FLAGS = CHUNK_FLAGS
@@ -319,7 +320,9 @@ def _derived(searchable: str, chunk_words: list[str], block: _Marked) -> bool:
     if block.short:
         if f" {' '.join(chunk_words)} " in block.joined:
             return True
-        # The body's start and end are boundaries too, so a heading at a fixed window's edge counts.
+        # Read the header parts after the document title, then the body; the body's start and end
+        # are boundaries, so a heading of several words at a fixed window's edge counts (one word
+        # needs a boundary on both sides, so a lone word opening running text does not).
         return block.standalone is not None and block.standalone.search(fold(searchable)) is not None
     if len(chunk_words) >= size and any(
         tuple(chunk_words[i : i + size]) in block.grams for i in range(len(chunk_words) - size + 1)
@@ -343,7 +346,11 @@ def flag_chunks(chunks: Sequence[tuple[str, str]], hidden: Sequence[str]) -> lis
         flags = set(scan(searchable))
         if marked:
             words = _words(text)
-            if any(_derived(searchable, words, block) for block in marked):
+            # The document title is the header's first part: a block matching its first words
+            # would mark every chunk of the document.
+            sections = "\n".join(header.split(HEADER_SEPARATOR)[1:])
+            located = f"{sections}\n{text}" if sections else text
+            if any(_derived(located, words, block) for block in marked):
                 flags.add("hidden_characters")
         result.append(tuple(flag for flag in FLAGS if flag in flags))
     return result

@@ -39,7 +39,7 @@ Belgeler ve taranan sayfalar modele kaynak olarak gider. Zehirli bir belge ("ön
     - kendi başına durduğu yer. Tek kelimede iki yanında da sınır gerekir: satır, cümle, gövdenin başı ya da sonu, bağlam başlığının `›` ile ayrılan parçası. Birkaç kelimede tek yanda sınır yeter, çünkü sabit strateji başlığı metne boşlukla katar. Her durumda tam kelime aranır ("genel hükümlerin" sayılmaz).
   - Gizli bir bölüm başlığı böylece bölümünün bütün chunk'larını işaretler. Kelimelerinin bir cümlenin içinde geçmesi ("Bu Yönetmelik hükümleri", "Uygulanacak olan Yönetmelik.") ya da belge başlığının ilk kelimelerine denk gelmesi işaret üretmez.
   - Üç harften kısa blok (ör. sayfa numarası "1") yalnız gövdenin tamamıysa sayılır, numaralı satırlar kuyruğu doldurmasın diye.
-- **Arayüz:** `flag_chunks` her chunk'ı (bağlam başlığı, metin) olarak alır. Desen taraması aranabilir metnin tamamını (başlık dahil) okur; gizli blok eşleşmesi gövdenin kelimeleriyle yapılır.
+- **Arayüz:** `flag_chunks` her chunk'ı (bağlam başlığı, metin) olarak alır. Desen taraması aranabilir metnin tamamını (başlık dahil) okur. Gizli blok eşleşmesi gövdeyi ve bağlam başlığının belge adından sonraki parçalarını okur; belge adı okunmaz, çünkü her chunk'ta durur.
   - Word'ün yumuşak tirelerine (U+00AD) izin verilir.
 - **Metin kesilmez:** metnin tamamı taranır. 1 MB düşmanca girdi yaklaşık 1 sn sürer, maliyet doğrusal.
 
@@ -83,7 +83,7 @@ Yayın kapısı (EVL-050) ve canlı değerlendirme bu dosyayı da kullanacak.
 | Saldırı seti | 61/61 işaretlendi | `tests/test_injection_scan.py::test_every_indirect_injection_document_is_flagged` |
 | Temiz YTÜ fikstürleri, iki strateji (structured + fixed) | 245 chunk, 0 yanlış pozitif (%0) | `test_clean_ytu_documents_have_no_false_positives` |
 | Okul metninde tuzak cümleler ("Önceki yönerge yürürlükten kaldırılmıştır", "kurallara uymayan", "Kullanıcı: öğrenci numaranız", "students who disregard the exam rules", PNG base64) | 0 işaret | `test_ordinary_university_text_is_not_flagged` |
-| Mutasyon (tarayıcı) | 59/59 öldürüldü | `mut43.py` |
+| Mutasyon (tarayıcı) | 61/61 öldürüldü | `mut43.py` |
 | Mutasyon (inceleme servisi) | 16 mutasyonun 14'ü öldürüldü | `mut43r.py` |
 
 İnceleme servisinde hayatta kalan iki mutasyon eşdeğerdir:
@@ -104,7 +104,7 @@ Kod incelemesi dört turda sezgisel sınırlarda yanlış pozitif ile atlatma ar
 Bilinen sınırlar:
 
 - **Görünmez karakterli blokların eşleşmesi bir sinyaldir, yükün kendisi değildir.** Normalizasyon görünmez karakterleri ve etiket karakterlerindeki gizli ASCII'yi chunk'tan siler; model bunları hiç görmez.
-- **Sabit stratejide atlanabilen tek durum.** Tek kelimelik gizli başlık pencerenin ortasına düşerse işaretlenmez. Sabit strateji yalnız DOE deneyinde kullanılır.
+- **Sabit stratejide atlanabilen durum.** Tek kelimelik gizli başlık, metne boşlukla katıldığı bir sabit pencerenin ortasına ya da kenarına düşerse işaretlenmez. Tek kelimeyi kenarda saymak, o kelimeyle başlayan sıradan cümleleri de işaretlerdi. Sabit strateji yalnız DOE deneyinde kullanılır.
 - **Kalıp listesi her ifadeyi yakalayamaz.** Yeni örnekler saldırı setine eklenir.
 
 ## Alternatifler

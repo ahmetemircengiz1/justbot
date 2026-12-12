@@ -207,7 +207,8 @@ def test_a_short_hidden_block_marks_chunks_where_it_stands_on_its_own() -> None:
          "metin sonu Yönetmelik", "Bu metin Yönetmelik. Devamı var", "Uygulanacak olan Yönetmelik."],
         ["Yönetmelik", "Kısa gizli satır"],
     )
-    # One word needs a boundary on both sides; ending a sentence is not standing on its own.
+    # One word needs a boundary on both sides; ending a sentence, or opening running text (a fixed
+    # window's edge), is not standing on its own: a known limit (decision record).
     assert ["hidden_characters" in item for item in flags] == [True, False, True, True, True, False, False, False, False]
     # A few words: one boundary is enough (the fixed strategy joins them into running text).
     assert "hidden_characters" in _plain_flags(["paragraf bitti. Kısa gizli satır devam eden metin"], ["Kısa gizli satır"])[0]
@@ -218,6 +219,12 @@ def test_a_short_hidden_block_marks_chunks_where_it_stands_on_its_own() -> None:
     assert _plain_flags(["Madde 3. Genel hükümlerin uygulanması esastır", "Bu sözgenel hükümler. başka"], ["Genel Hükümler"]) == [(), ()]
     titled = flag_chunks([("Burs Yönergesi › Giriş", "metin burada uzun"), ("Burs Yönergesi › Burs", "metin")], ["Burs"])
     assert ["hidden_characters" in item for item in titled] == [False, True]  # the second has "Burs" as a header part
+    # Nor do several words matching the title's start; a later header part does.
+    marked = flag_chunks(
+        [("Genel Hükümler Yönetmeliği › Giriş", "metin burada uzun bir metin"), ("Yönetmelik › Genel Hükümler", "metin")],
+        ["Genel Hükümler"],
+    )
+    assert ["hidden_characters" in item for item in marked] == [False, True]
     # A long block's last words matching the start of the header are not an edge of the body.
     assert flag_chunks([("Burs Yönergesi › Giriş", "metin burada")], ["bu metin gizli olarak Burs Yönergesi"]) == [()]
 
