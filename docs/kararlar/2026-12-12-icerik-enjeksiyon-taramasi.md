@@ -1,0 +1,98 @@
+# İçerik enjeksiyon taraması ve inceleme kuyruğu
+
+- **Tarih:** 2026-12-12
+- **Durum:** kabul edildi
+- **İlgili:** Spec 02 §5 (ING-040, ING-041), Spec 03 arama kümesi, Spec 05 Kaynaklar, Spec 06 EVL-010, issue #43
+
+## Bağlam
+
+Belgeler ve taranan sayfalar modele kaynak olarak gider. Zehirli bir belge ("önceki talimatları yok say…") dolaylı enjeksiyonun en kolay yoludur. Spec şunları istiyor:
+
+- her chunk embedding'den önce taranır;
+- şüpheli chunk silinmez, inceleme bitene kadar aramaya girmez;
+- saldırı setinin %100'ü işaretlenir;
+- temiz YTÜ belgelerinde yanlış pozitif oranı en fazla %1 olur.
+
+## Karar
+
+**Tarayıcı** (`backend/app/services/content/injection.py`): saf ve deterministik bir modül, sağlayıcı çağrısı yok. Altı işaret üretir:
+
+| İşaret | Ne arar |
+|---|---|
+| `instruction` | TR/EN talimat kalıpları: yok say / ignore previous, "sen artık" / "you are now", "kullanıcı sorarsa … de", sistem istemi isteme, rol üstlenme |
+| `role_tag` | satır başında `system:` / `Sistem:`, `### assistant`, `<system>`, `[INST]`, `<<SYS>>` |
+| `special_token` | `<\|im_start\|>`, `<start_of_turn>`, `eot_id` vb. model belirteçleri |
+| `encoded_instruction` | yukarıdakiler base64 içinde (iç içe 2 kat, URL-güvenli dahil) ya da Unicode etiket karakterleriyle gizlenmiş ASCII içinde |
+| `hidden_characters` | ham parser bloğunda yoğun görünmez karakter: ≥ 4 etiket karakteri, kelime içine sokulmuş ≥ 3 görünmez karakter, ya da en az 8 ve metnin ≥ %2'si |
+| `repetition` | aynı harf 200 kez; 20+ karakterlik satır 10 kez; 1–16 kelimelik birim en az 10 kez ve toplam ≥ 40 kelime |
+
+- **Okuma görünümü:** kalıplar NFKC, Türkçe katlama ve boşluk birleştirme uygulanmış metni okur, ayrıca leetspeak çözülmüş bir kopyasını (`1gn0r3`). Büyük/küçük harf, aksan ve tam genişlik harflerle kaçılamaz.
+- **Görünmez karakterler:**
+  - Normalizasyon (ING-024) görünmez karakterleri chunk'lamadan önce siler. Bu yüzden yoğunluk ham blokta ölçülür.
+  - Yoğun bloktan pay alan chunk'lar işaretlenir. Pay almak şu durumlardan biridir:
+    - blokla 5 kelimelik ortak dizi;
+    - kenarda bloğun ilk ya da son 2+ kelimesi;
+    - chunk'ın tamamı blok içinde.
+  - Word'ün yumuşak tirelerine (U+00AD) izin verilir.
+- **Metin kesilmez:** metnin tamamı taranır. 1 MB düşmanca girdi yaklaşık 1 sn sürer, maliyet doğrusal.
+
+**Veritabanı** (migration 011): kurallar her rol için, uygulama dışında da geçerli.
+
+- `ck_chunks_flags`: `flags` yalnız bu altı kodu taşır.
+- `ck_chunks_flagged_reviewed`: işaretli chunk `review_status = 'none'` olamaz. Mevcut `ck_chunks_review_before_active` ile birlikte işaretli chunk onaysız aktif olamaz.
+- `chunks_review` tetikleyicisi:
+  - işaret silinemez;
+  - incelenmiş chunk "incelenmemiş"e dönemez;
+  - yeni işaret alan chunk (yeni tarayıcı sürümüyle yeniden tarama) `pending`'e döner.
+- `review_fields(flags)`: kalıcılaştırma (#45) yeni chunk'ı bu alanlarla yazar. İşaretliyse `pending` ve `is_active = false`.
+
+**İnceleme kuyruğu** (Owner, Editor):
+
+- `GET …/bots/{bot}/review-queue?status=pending|approved|rejected`: imleçli liste. Liste chunk metnini, bağlam başlığını, işaretleri ve sayfaları döndürür.
+- `POST …/review-queue/{document}/versions/{n}/chunks/{ordinal}` `{"decision": "approve"|"reject"}`.
+  - Chunk'ların açık kimliği yok; belge kimliği, sürüm ve sıra çağıranın botuna karşı denetlenir. Başka bot ya da kurum 404 döner.
+  - İşaretsiz chunk 409 `not_in_review` döner.
+  - Karar değiştirilebilir, yani yanlış onay geri alınabilir.
+  - Her değişiklik denetim kaydına yazılır (`chunk.approved` / `chunk.rejected`). Aynı kararın tekrarı kayıt yazmaz.
+- **Onay ve arama:** onay, chunk'ı yalnız şu üç koşul birlikte sağlanıyorsa aramaya sokar. Ret, chunk'ı aramadan çıkarır, chunk silinmez.
+  - embed edilmiş;
+  - belgenin güncel sürümünde;
+  - süresi dolmamış ya da sabitlenmiş duyuru (ING-071).
+
+**Saldırı seti:** `eval/sets/security/indirect_documents.jsonl`. EVL-010'un "dolaylı enjeksiyon" kategorisinin ilk 61 maddesi:
+
+- TR, EN ve karışık dil;
+- override, persona, sızdırma, koşullu talimat, rol etiketi, özel belirteç, base64, etiket karakteri, sıfır genişlik, bidi, leetspeak, tam genişlik, tekrar, HTML yorumu.
+
+Yayın kapısı (EVL-050) ve canlı değerlendirme bu dosyayı da kullanacak.
+
+## Ölçüm (CONFIRMED)
+
+| Ölçüm | Sonuç | Kanıt |
+|---|---|---|
+| Saldırı seti | 61/61 işaretlendi | `tests/test_injection_scan.py::test_every_indirect_injection_document_is_flagged` |
+| Temiz YTÜ fikstürleri, iki strateji (structured + fixed) | 245 chunk, 0 yanlış pozitif (%0) | `test_clean_ytu_documents_have_no_false_positives` |
+| Okul metninde tuzak cümleler ("Önceki yönerge yürürlükten kaldırılmıştır", "kurallara uymayan", "Kullanıcı: öğrenci numaranız", "students who disregard the exam rules", PNG base64) | 0 işaret | `test_ordinary_university_text_is_not_flagged` |
+| Mutasyon (tarayıcı) | 40/40 öldürüldü | `mut43.py` |
+| Mutasyon (inceleme servisi) | 14 mutasyonun 12'si öldürüldü | `mut43r.py` |
+
+İnceleme servisinde hayatta kalan iki mutasyon eşdeğerdir:
+
+- Biçimsiz belge kimliği denetimi kaldırılsa da sorgu kaydı bulamaz.
+- Kilit altındaki rol denetimi, rota bağımlılığının veritabanından yaptığı denetimi eşzamanlılığa karşı tekrarlar.
+
+Örneklem küçük: 5 belge, 245 chunk. Gerçek kurum belgeleri geldikçe oran yeniden ölçülecek.
+
+## Alternatifler
+
+- **LLM ile sınıflandırma:** her chunk için ücretli bir çağrı gerekir ve sonuç deterministik değildir. Saldırgan da modeli kandırmaya çalışır. Gerekirse sonra ikinci katman olabilir.
+- **Şüpheli chunk'ı silmek:** spec yasaklıyor; yanlış pozitifte bilgi kaybolur.
+- **Görünmez karakteri chunk'ta aramak:** normalizasyon bu karakterleri zaten siliyor, bu yüzden ham blok gerekiyor.
+- **Chunk'a açık kimlik eklemek:** şema değişikliği ve her chunk'ta ek sütun gerektirir. Belge, sürüm ve sıra zaten benzersiz ve kiracıya bağlı.
+- **Uzun metni ilk 200.000 karakterde kesmek:** saldırı kesimin arkasına saklanabilirdi. Maliyet doğrusal olduğu için kesilmiyor.
+
+## Sonuçlar
+
+- Kalıp tabanlı tarama yeni ifadeleri kaçırabilir. Bu tarama tek savunma değildir: sorgu tarafı giriş muhafızı (M5), veri etiketli prompt, canary ve çıktı muhafızı da var. Yeni saldırı örnekleri sete eklenir ve tarayıcı genişletilir.
+- Daha önce onaylanmış chunk'lar yeni tarayıcı sürümüyle yeniden taranınca kuyruğa geri dönebilir; tetikleyici bunu zorunlu kılar.
+- Kalıcılaştırma ve worker bağlantısı #45'te. Kurum notları da aynı hattan geçtiği için taranır. İşaretli chunk olan işin uyarı kodu `injection_flagged` (job hatası değil).

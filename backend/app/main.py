@@ -24,6 +24,7 @@ from app.routers import (
     panel_audit,
     panel_bots,
     panel_jobs,
+    panel_review,
     panel_invites,
     panel_members,
     panel_mfa,
@@ -61,6 +62,7 @@ from app.services.identity.members import MemberService
 from app.services.audit.log import AuditLogService
 from app.services.content.bots import BotService
 from app.services.content.jobs import JobQueue, JobService
+from app.services.content.review import ReviewService
 from app.services.content.sources import SourceService, UploadLimits
 from app.services.identity.support import SupportService
 
@@ -164,6 +166,7 @@ def create_app(settings: Settings | None = None, providers: Providers | None = N
     app.include_router(panel_bots.router)
     app.include_router(panel_jobs.router)
     app.include_router(panel_sources.router)
+    app.include_router(panel_review.router)
     app.include_router(platform_institutions.router)
     app.include_router(platform_support.router)
     _enforce_route_auth(app, settings)
@@ -240,6 +243,7 @@ def _build_auth(app: FastAPI, settings: Settings, resources: AsyncExitStack) -> 
     app.state.audit = AuditLogService(app.state.db, list_cursors, clock)
     app.state.bots = BotService(app.state.db, list_cursors, clock)
     app.state.jobs = JobService(app.state.db, list_cursors, clock)
+    app.state.review = ReviewService(app.state.db, list_cursors, clock)
     app.state.sources = SourceService(
         app.state.db,
         app.state.object_store,

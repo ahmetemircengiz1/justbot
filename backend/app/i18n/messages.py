@@ -35,6 +35,7 @@ PROBLEM_TITLES: dict[str, dict[Lang, str]] = {
         "en": "The institution's last owner cannot be demoted or removed; appoint another owner first.",
     },
     "slug_taken": {"tr": "Bu kısa ad bu kurumda zaten kullanılıyor.", "en": "This short name is already used in this institution."},
+    "not_in_review": {"tr": "Bu parça inceleme kuyruğunda değil.", "en": "This chunk is not in the review queue."},
     "bot_limit_reached": {"tr": "Kurumun bot sayısı üst sınırına ulaştı.", "en": "The institution has reached its bot limit."},
     "payload_too_large": {"tr": "Gönderilen veri çok büyük.", "en": "The payload is too large."},
     "export_too_large": {"tr": "Dışa aktarılacak kayıt sayısı sınırı aşıyor; tarih ya da eylem filtresiyle daraltın.", "en": "Too many entries to export; narrow it with a date or action filter."},

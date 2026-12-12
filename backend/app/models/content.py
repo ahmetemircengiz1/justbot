@@ -43,6 +43,8 @@ SOURCE_STATUSES = ("pending", "active", "disabled")
 CONTENT_TYPES = ("pdf", "docx", "txt", "md", "html", "note")
 VERSION_STATUSES = ("pending", "ready", "failed")
 REVIEW_STATUSES = ("none", "pending", "approved", "rejected")
+# The content injection scanner's codes (ING-040); migration 011 holds the same list.
+CHUNK_FLAGS = ("instruction", "role_tag", "special_token", "encoded_instruction", "hidden_characters", "repetition")
 JOB_KINDS = ("ingest", "reembed", "delete")
 JOB_STATES = ("queued", "sniffing", "parsing", "chunking", "scanning", "embedding", "indexing", "done", "failed")
 JOB_ERROR_CODES = (
@@ -247,6 +249,8 @@ class Chunk(Base):
         CheckConstraint(f"content_sha ~ '{_SHA256_HEX}'", name="content_sha"),
         CheckConstraint("(embedding IS NULL) = (embedding_model IS NULL)", name="embedding_model"),
         CheckConstraint("NOT is_active OR review_status IN ('none', 'approved')", name="review_before_active"),
+        CheckConstraint("flags <@ ARRAY[" + ", ".join(f"'{flag}'" for flag in CHUNK_FLAGS) + "]::text[]", name="flags"),
+        CheckConstraint("cardinality(flags) = 0 OR review_status <> 'none'", name="flagged_reviewed"),
         CheckConstraint(_PLATFORM_ONLY_WITHOUT_BOT, name="platform_collection"),
         Index(
             "ix_chunks_embedding",
