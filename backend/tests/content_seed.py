@@ -1,4 +1,5 @@
-"""Seed content rows (bot -> source -> document -> version -> chunk, job) straight into the database.
+"""Seed content rows (bot -> source -> document -> version -> chunk, job;
+conversation -> message -> trace; a vocabulary term) straight into the database.
 
 Used by the content-model tests and as tenant canary data in the isolation suite. Goes through the
 superuser connection: it sets up state, it does not exercise the app's write path.
@@ -22,6 +23,8 @@ class SeededContent:
     job: uuid.UUID
     job_public: str = ""
     document_public: str = ""
+    conversation: uuid.UUID | None = None
+    message: uuid.UUID | None = None
 
 
 def sha(value: str) -> str:
@@ -69,4 +72,25 @@ async def seed_content(conn, iid: uuid.UUID, tag: str) -> SeededContent:
         " VALUES ($1, $2, $3, $4, $5, 'ingest', 'done', now())",
         job, job_public, iid, bot, version,
     )
-    return SeededContent(bot, bot_public, source, document, version, chunk, job, job_public, document_public)
+    conversation, message = uuid.uuid4(), uuid.uuid4()
+    await conn.execute(
+        "INSERT INTO conversations (id, public_id, institution_id, bot_id, channel, anon_subject_hash, expires_at)"
+        " VALUES ($1, $2, $3, $4, 'widget', $5, now() + interval '90 days')",
+        conversation, public("cnv"), iid, bot, sha(f"{tag} subject"),
+    )
+    await conn.execute(
+        "INSERT INTO messages (id, public_id, conversation_id, institution_id, role, text_masked)"
+        " VALUES ($1, $2, $3, $4, 'user', $5)",
+        message, public("msg"), conversation, iid, f"{tag} canary question",
+    )
+    await conn.execute(
+        "INSERT INTO query_traces (id, message_id, institution_id, bot_id, pipeline_j) VALUES ($1, $2, $3, $4, 'j2')",
+        uuid.uuid4(), message, iid, bot,
+    )
+    await conn.execute(
+        "INSERT INTO bot_vocabulary (institution_id, bot_id, term_folded, frequency) VALUES ($1, $2, $3, 1)",
+        iid, bot, tag.lower()[:64],
+    )
+    return SeededContent(
+        bot, bot_public, source, document, version, chunk, job, job_public, document_public, conversation, message
+    )

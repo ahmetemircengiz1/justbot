@@ -1,0 +1,181 @@
+"""Chat models: conversations, messages, query traces, bot vocabulary (Spec 01 §5.3-5.4).
+
+Mirrors migration 013; RLS, grants and the reasons for the composite foreign
+keys live there (and in 008). Text columns hold masked text only (ARC-031).
+"""
+
+from __future__ import annotations
+
+import uuid
+from datetime import datetime
+from typing import Any
+
+from sqlalchemy import (
+    BigInteger,
+    Boolean,
+    CheckConstraint,
+    DateTime,
+    ForeignKey,
+    ForeignKeyConstraint,
+    Index,
+    Integer,
+    String,
+    Text,
+    UniqueConstraint,
+    func,
+)
+from sqlalchemy import text as sql
+from sqlalchemy.dialects.postgresql import ARRAY, JSONB, REAL, UUID
+from sqlalchemy.orm import Mapped, mapped_column
+
+from app.models.base import Base
+
+CHANNELS = ("widget", "hosted", "api")
+LANGUAGES = ("tr", "en")
+ROLES = ("user", "assistant")
+REFUSAL_REASONS = (
+    "low_relevance",
+    "model_no_answer",
+    "grounding_failed",
+    "out_of_scope",
+    "input_guard",
+    "output_guard",
+    "search_only",
+)
+PIPELINES = ("j0", "j1", "j2", "j3", "j5")
+QUERY_CLASSES = ("i1", "i2", "i3", "i4", "i5", "i6")
+MAX_MESSAGE_CHARS = 8000
+MAX_TERM_CHARS = 64
+
+
+def _in(column: str, values: tuple[str, ...]) -> str:
+    return f"{column} IN (" + ", ".join(f"'{v}'" for v in values) + ")"
+
+
+def _institution_fk() -> Mapped[uuid.UUID]:
+    return mapped_column(UUID(as_uuid=True), ForeignKey("institutions.id", ondelete="CASCADE"))
+
+
+class Conversation(Base):
+    __tablename__ = "conversations"
+    __table_args__ = (
+        UniqueConstraint("id", "institution_id"),
+        UniqueConstraint("id", "institution_id", "bot_id"),
+        ForeignKeyConstraint(["bot_id", "institution_id"], ["bots.id", "bots.institution_id"], ondelete="CASCADE"),
+        CheckConstraint(_in("channel", CHANNELS), name="channel"),
+        CheckConstraint(_in("language", LANGUAGES), name="language"),
+        CheckConstraint("anon_subject_hash ~ '^[0-9a-f]{64}$'", name="subject"),
+        CheckConstraint("public_id ~ '^cnv_[0-9A-Za-z]{22}$'", name="public_id"),
+        CheckConstraint("expires_at > started_at", name="expiry"),
+        Index("ix_conversations_bot_id", "bot_id"),
+        Index("ix_conversations_expires_at", "expires_at"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True)
+    public_id: Mapped[str] = mapped_column(String(40), unique=True)
+    institution_id: Mapped[uuid.UUID] = _institution_fk()
+    bot_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True))
+    widget_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))  # foreign key with widgets (M6)
+    channel: Mapped[str] = mapped_column(String(8))
+    anon_subject_hash: Mapped[str] = mapped_column(String(64))
+    language: Mapped[str] = mapped_column(String(8), server_default=sql("'tr'"))
+    started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    last_activity_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+class Message(Base):
+    __tablename__ = "messages"
+    __table_args__ = (
+        UniqueConstraint("id", "institution_id"),
+        ForeignKeyConstraint(
+            ["conversation_id", "institution_id"],
+            ["conversations.id", "conversations.institution_id"],
+            ondelete="CASCADE",
+        ),
+        CheckConstraint(_in("role", ROLES), name="role"),
+        CheckConstraint(f"char_length(text_masked) <= {MAX_MESSAGE_CHARS}", name="text"),
+        CheckConstraint("jsonb_typeof(citations) = 'array'", name="citations"),
+        CheckConstraint(
+            "refusal_reason IS NULL OR (role = 'assistant' AND " + _in("refusal_reason", REFUSAL_REASONS) + ")",
+            name="refusal",
+        ),
+        CheckConstraint("public_id ~ '^msg_[0-9A-Za-z]{22}$'", name="public_id"),
+        Index("ix_messages_conversation_id_created_at", "conversation_id", "created_at"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True)
+    public_id: Mapped[str] = mapped_column(String(40), unique=True)
+    conversation_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True))
+    institution_id: Mapped[uuid.UUID] = _institution_fk()
+    role: Mapped[str] = mapped_column(String(10))
+    text_masked: Mapped[str] = mapped_column(Text)
+    citations: Mapped[list[Any]] = mapped_column(JSONB, server_default=sql("'[]'::jsonb"))
+    refusal_reason: Mapped[str | None] = mapped_column(String(24))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class QueryTrace(Base):
+    __tablename__ = "query_traces"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["message_id", "institution_id"], ["messages.id", "messages.institution_id"], ondelete="CASCADE"
+        ),
+        ForeignKeyConstraint(["bot_id", "institution_id"], ["bots.id", "bots.institution_id"], ondelete="CASCADE"),
+        CheckConstraint(_in("pipeline_j", PIPELINES), name="pipeline"),
+        CheckConstraint("query_class_i IS NULL OR " + _in("query_class_i", QUERY_CLASSES), name="class"),
+        CheckConstraint("router_confidence IS NULL OR router_confidence BETWEEN 0 AND 1", name="confidence"),
+        CheckConstraint(
+            "tokens_in >= 0 AND tokens_out >= 0 AND cost_micro_usd >= 0 AND total_ms >= 0"
+            " AND (ttft_ms IS NULL OR ttft_ms >= 0)",
+            name="counts",
+        ),
+        CheckConstraint(
+            "jsonb_typeof(retrieved) = 'array' AND jsonb_typeof(rerank_scores) = 'array'"
+            " AND jsonb_typeof(timings_ms) = 'object'",
+            name="json",
+        ),
+        Index("ix_query_traces_bot_id_created_at", "bot_id", "created_at"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True)
+    message_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), unique=True)
+    institution_id: Mapped[uuid.UUID] = _institution_fk()
+    bot_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True))
+    pipeline_j: Mapped[str] = mapped_column(String(4))
+    query_class_i: Mapped[str | None] = mapped_column(String(4))
+    router_confidence: Mapped[float | None] = mapped_column(REAL)
+    cache_hit: Mapped[bool] = mapped_column(Boolean, server_default=sql("false"))
+    retrieved: Mapped[list[Any]] = mapped_column(JSONB, server_default=sql("'[]'::jsonb"))
+    rerank_scores: Mapped[list[Any]] = mapped_column(JSONB, server_default=sql("'[]'::jsonb"))
+    prompt_version: Mapped[str | None] = mapped_column(String(40))
+    model_id: Mapped[str | None] = mapped_column(String(80))
+    tokens_in: Mapped[int] = mapped_column(Integer, server_default=sql("0"))
+    tokens_out: Mapped[int] = mapped_column(Integer, server_default=sql("0"))
+    cost_micro_usd: Mapped[int] = mapped_column(BigInteger, server_default=sql("0"))
+    timings_ms: Mapped[dict[str, Any]] = mapped_column(JSONB, server_default=sql("'{}'::jsonb"))
+    flags: Mapped[list[str]] = mapped_column(ARRAY(Text), server_default=sql("'{}'"))
+    guard_flags: Mapped[list[str]] = mapped_column(ARRAY(Text), server_default=sql("'{}'"))
+    ttft_ms: Mapped[int | None] = mapped_column(Integer)
+    total_ms: Mapped[int] = mapped_column(Integer, server_default=sql("0"))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class BotVocabulary(Base):
+    __tablename__ = "bot_vocabulary"
+    __table_args__ = (
+        ForeignKeyConstraint(["bot_id", "institution_id"], ["bots.id", "bots.institution_id"], ondelete="CASCADE"),
+        CheckConstraint(f"char_length(term_folded) BETWEEN 2 AND {MAX_TERM_CHARS}", name="term"),
+        CheckConstraint("frequency > 0", name="frequency"),
+        Index(
+            "ix_bot_vocabulary_trgm",
+            "term_folded",
+            postgresql_using="gin",
+            postgresql_ops={"term_folded": "gin_trgm_ops"},
+        ),
+    )
+
+    institution_id: Mapped[uuid.UUID] = _institution_fk()
+    bot_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True)
+    term_folded: Mapped[str] = mapped_column(String(MAX_TERM_CHARS), primary_key=True)
+    frequency: Mapped[int] = mapped_column(Integer)

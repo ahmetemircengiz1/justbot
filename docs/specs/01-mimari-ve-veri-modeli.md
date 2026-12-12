@@ -146,7 +146,7 @@ Kimlikler: iç birincil anahtar `uuid` (v7); dışa görünen kimlikler önekli 
 | `documents` | id, public_id, source_id, bot_id (kaynağınki), institution_id, external_url, title, original_filename (yalnız görüntü, SEC-070), content_type, language, published_at (duyuru tarihi), is_announcement, pinned, expires_at, current_version_id (yalnız kendi sürümü; sha256 sürümde) |
 | `document_versions` | id, institution_id, document_id, bot_id (belgeninki), version_no, storage_key, sha256, byte_size, parsed_at, parser_version, page_count, quality (jsonb, ING-025), status (`pending/ready/failed`), error_code |
 | `chunks` | id, institution_id, bot_id, document_version_id, ordinal, heading_path (text[]), context_header (ING-036), article_no, page_from/page_to, text, text_folded, token_count, content_sha (ING-053), tsv (üretilmiş: `turkish`, bağlam başlığı + metin), tsv_folded (üretilmiş: `simple`, katlanmış metin), embedding vector(768), embedding_model, tier, published_at, expires_at, pinned, is_active, flags[], review_status (`none/pending/approved/rejected`; ING-041: inceleme bitmeden `is_active` olamaz), attrs (jsonb, ör. `ocr`) |
-| `bot_vocabulary` | bot_id, term_folded, frequency — yazım düzeltme sözlüğü (trigram indeksli) |
+| `bot_vocabulary` | institution_id, bot_id, term_folded, frequency (terimi taşıyan aranabilir chunk sayısı) — yazım düzeltme sözlüğü (trigram indeksli); `content_version` ile aynı işlemde yeniden kurulur |
 | `conflicts` | id, institution_id, bot_id, chunk_a, chunk_b, kind (`date/number/policy`), detected_at, status (`open/resolved/dismissed`), resolved_by |
 | `crawl_targets` | id, institution_id, bot_id, domain_id, start_urls[], include_patterns[], exclude_patterns[], is_announcement_section, schedule, max_pages |
 | `crawl_pages` | id, target_id, url, etag, last_modified, content_hash, last_status, consecutive_failures, last_crawled_at, document_id |
@@ -160,9 +160,9 @@ Kimlikler: iç birincil anahtar `uuid` (v7); dışa görünen kimlikler önekli 
 
 | Tablo | Ana alanlar |
 |---|---|
-| `conversations` | id, public_id, institution_id, widget_id, bot_id, channel (`widget/hosted/api`), anon_subject_hash, language, started_at, expires_at (90 gün) |
-| `messages` | id, conversation_id, institution_id, role, text_masked, citations (jsonb), refusal_reason, created_at |
-| `query_traces` | id, message_id, institution_id, bot_id, pipeline_j, query_class_i, router_confidence, cache_hit, retrieved (jsonb: chunk id + skorlar), rerank_scores, prompt_version, model_id, tokens_in/out, cost_micro_usd, timings_ms (jsonb: her aşama), guard_flags[], ttft_ms, total_ms |
+| `conversations` | id, public_id, institution_id, widget_id (FK widget tablosuyla, M6), bot_id, channel (`widget/hosted/api`), anon_subject_hash, language, started_at, last_activity_at (30 dk hareketsizlik, RAG-020), expires_at (90 gün) |
+| `messages` | id, public_id, conversation_id, institution_id, role (`user/assistant`), text_masked (≤ 8000), citations (jsonb dizi), refusal_reason (yalnız asistan: `low_relevance/model_no_answer/grounding_failed/out_of_scope/input_guard/output_guard/search_only`), created_at |
+| `query_traces` | id, message_id, institution_id, bot_id, pipeline_j, query_class_i, router_confidence, cache_hit, retrieved (jsonb: chunk id + skorlar), rerank_scores, prompt_version, model_id, tokens_in/out, cost_micro_usd, timings_ms (jsonb: her aşama), flags[] (ör. `rerank_skipped`), guard_flags[], ttft_ms, total_ms |
 | `feedback` | message_id, institution_id, rating (`up/down`), reason_code, comment_masked |
 | `knowledge_gaps` | id, institution_id, bot_id, normalized_question_masked, count, last_seen_at, status — cevapsız kalan soruların kümesi |
 | `usage_daily` | institution_id, bot_id, day, questions, tokens_in, tokens_out, cost_micro_usd, cache_hits, refusals |
