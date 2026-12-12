@@ -30,7 +30,7 @@ soru ─▶ [1] limit + giriş muhafızı + maskeleme ─▶ [2] dil + normaliza
 
 ## 4. Hibrit arama
 
-Arama kümesi: botun aktif chunk'ları ∪ botun açtığı platform koleksiyonlarının aktif chunk'ları; `is_active = true`, süresi dolmamış, inceleme kuyruğunda olmayan.
+Arama kümesi: botun aktif chunk'ları ∪ botun açtığı platform koleksiyonlarının aktif chunk'ları; `is_active = true`, süresi dolmamış, inceleme kuyruğunda olmayan. Platform koleksiyonu birleşimi, koleksiyonlar geldiğinde (M10, ING-111) eklenir; o zamana kadar küme botun kendi chunk'larıdır (karar kaydı 2026-12-13-hibrit-arama).
 
 - **RAG-030 (MUST)** Üç kol paralel çalışır:
   1. **Vektör:** soru embedding'i (`RETRIEVAL_QUERY`), HNSW kosinüs, ilk **40**.

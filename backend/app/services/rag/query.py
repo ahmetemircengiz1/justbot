@@ -13,7 +13,7 @@ from dataclasses import dataclass
 from typing import Literal
 
 from app.errors import ProblemError
-from app.services.text.normalize import fold, normalize_text
+from app.services.text.normalize import fold, lower_tr, normalize_text
 
 Language = Literal["tr", "en"]
 
@@ -39,6 +39,7 @@ class PreparedQuery:
     text: str  # normalized question, as the user wrote it
     folded: str
     terms: tuple[str, ...]  # folded words, in order, without duplicates or operator words
+    words: tuple[str, ...]  # the same words lowercased with their Turkish letters (the stemmed arm)
     language: Language
 
 
@@ -49,8 +50,13 @@ def prepare_query(question: str, *, default_language: Language = "tr") -> Prepar
     if len(text) > MAX_QUESTION_CHARS:
         raise ProblemError(422, "question_too_long")
     folded = fold(text)
-    terms = tuple(dict.fromkeys(w for w in _WORD.findall(folded) if w not in _OPERATOR_WORDS))[:MAX_TERMS]
-    return PreparedQuery(text, folded, terms, detect_language(text, terms, default_language))
+    terms = _words(folded)
+    words = _words(lower_tr(text))
+    return PreparedQuery(text, folded, terms, words, detect_language(text, terms, default_language))
+
+
+def _words(text: str) -> tuple[str, ...]:
+    return tuple(dict.fromkeys(w for w in _WORD.findall(text) if fold(w) not in _OPERATOR_WORDS))[:MAX_TERMS]
 
 
 def detect_language(text: str, terms: tuple[str, ...], default: Language) -> Language:

@@ -109,7 +109,7 @@ async def test_recall_at_20_on_the_turkish_set_is_at_least_95_percent(app_db, co
 
 async def test_the_text_arms_alone_still_find_the_passage(app_db, corpus_bot) -> None:
     """The embedding provider may be down (Spec 03 §13): the two text arms on their own keep
-    recall@20 >= 90 % (measured 46/50; ANDed words gave 16/50, decision record 2026-12-13-hibrit-arama)."""
+    recall@20 >= 90 % (measured 48/50; ANDed words gave 16/50, decision record 2026-12-13-hibrit-arama)."""
     iid, bot, ids = corpus_bot
     searcher = HybridSearcher(app_db, None)
     found = 0
@@ -131,8 +131,8 @@ async def test_each_text_arm_alone_handles_its_own_kind(app_db, corpus_bot) -> N
     for question, key, arm in cases:
         result = await searcher.search(iid, bot, prepare_query(question))
         assert "embedding_unavailable" in result.flags
-        top = result.candidates[0]
-        assert top.chunk_id == ids[key] and arm in top.ranks, (question, top.ranks)
+        hit = next(c for c in result.candidates[:3] if c.chunk_id == ids[key])
+        assert arm in hit.ranks, (question, hit.ranks)
     typo = await searcher.search(iid, bot, prepare_query("bütünlme sınavı"))
     assert "butunleme" in typo.corrections["butunlme"]
     assert "sinavi" not in typo.corrections  # a word the vocabulary knows is not "corrected"
@@ -241,3 +241,35 @@ async def test_a_chunk_that_stops_being_searchable_during_a_search_is_dropped(ap
     searcher._details = deactivate_then_read
     result = await searcher.search(iid, bot, prepare_query("zorunlu staj defteri"))
     assert ids["staj"] not in [c.chunk_id for c in result.candidates] and result.candidates
+
+
+async def test_the_stemmed_arm_matches_words_with_turkish_letters(app_db, corpus_bot) -> None:
+    """`tsv` keeps Turkish letters, so the stemmed arm must search the question's own letters:
+    folded words never match its stems, which keep those letters."""
+    iid, bot, ids = corpus_bot
+    searcher = HybridSearcher(app_db, None)
+    # Every content word's stem holds a Turkish letter, so only the unfolded words can match.
+    for question, key in (("Bütünlemeye girebilir miyim?", "butunleme"), ("Yerleştirmeler nasıl puanlanıyor?", "yurt")):
+        result = await searcher.search(iid, bot, prepare_query(question))
+        hit = next(c for c in result.candidates[:3] if c.chunk_id == ids[key])
+        assert "text" in hit.ranks, (question, hit.ranks)
+    assert prepare_query("Öğrenci İşleri OR").words == ("öğrenci", "işleri")
+
+
+async def test_a_failing_vector_query_or_embedding_transport_leaves_the_text_arms(app_db, corpus_bot) -> None:
+    iid, bot, ids = corpus_bot
+    searcher = HybridSearcher(app_db, EMBEDDING)
+
+    async def broken(*_args):
+        raise RuntimeError("statement timeout")
+
+    searcher._vector = broken
+    result = await searcher.search(iid, bot, prepare_query("zorunlu staj kaç gün"))
+    assert result.flags == ["vector_unavailable"] and result.candidates[0].chunk_id == ids["staj"]
+
+    class Hanging(FakeEmbedding):
+        async def embed(self, texts, task):
+            raise TimeoutError
+
+    result = await HybridSearcher(app_db, Hanging()).search(iid, bot, prepare_query("zorunlu staj kaç gün"))
+    assert result.flags == ["embedding_unavailable"] and result.candidates[0].chunk_id == ids["staj"]

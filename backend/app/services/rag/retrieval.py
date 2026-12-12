@@ -1,10 +1,12 @@
 """Hybrid search over a bot's searchable chunks (RAG-030...RAG-034).
 
-Three arms run in parallel, each in its own tenant session, and every query
-names the institution and the bot explicitly on top of RLS (RAG-033):
+Three arms run in parallel, each in its own tenant session (three connections
+per search, then one for the final read), and every query names the institution
+and the bot explicitly on top of RLS (RAG-033):
 
 1. vector: the question's `RETRIEVAL_QUERY` embedding against the HNSW index;
-2. Turkish full text: `websearch_to_tsquery('turkish')` over `tsv` (stemmed);
+2. Turkish full text: `websearch_to_tsquery('turkish')` over `tsv` (stemmed),
+   from the question's words with their Turkish letters;
 3. folded full text over `tsv_folded`, where each question word missing from the
    bot's vocabulary gets its two nearest vocabulary terms by trigram similarity
    as alternatives (typo tolerance, RAG-031); the original word stays.
@@ -15,7 +17,11 @@ The text arms OR the question's words and rank by `ts_rank_cd` (see
 Reciprocal Rank Fusion (k = 60) merges the arms; a chunk counts once. The
 question embedding is fetched before any database session opens, so no
 connection waits on the provider. If the provider is down, search goes on with
-the two text arms and says so (`embedding_unavailable`, Spec 03 §13).
+the two text arms and says so (`embedding_unavailable`, Spec 03 §13); a failing
+vector query does the same (`vector_unavailable`).
+
+Platform collections (ING-111) are not searched yet: no bot can open one until
+the collections arrive (M10); decision record 2026-12-13-hibrit-arama.
 
 The query text reaches the database only as bound parameters, and the text
 arms are built from the folded words alone (see `query.py`), so a question
@@ -153,7 +159,12 @@ class HybridSearcher:
         similarities: dict[uuid.UUID, float] = {}
 
         async def vector_arm() -> None:
-            rows = await self._vector(institution_id, bot_id, vector)
+            try:
+                rows = await self._vector(institution_id, bot_id, vector)
+            except Exception as error:  # the text arms still answer (Spec 03 §13)
+                logger.warning("vector_arm_failed error=%s", type(error).__name__)
+                result.flags.append("vector_unavailable")
+                return
             arms["vector"] = [row[0] for row in rows]
             similarities.update({row[0]: 1.0 - float(row[1]) for row in rows})
 
@@ -213,6 +224,10 @@ class HybridSearcher:
             logger.warning("query_embedding_failed kind=%s", error.kind)
             result.flags.append("embedding_unavailable")
             return None
+        except Exception as error:  # a transport error or timeout outside the port's mapping
+            logger.warning("query_embedding_failed error=%s", type(error).__name__)
+            result.flags.append("embedding_unavailable")
+            return None
         return list(vector)
 
     async def _vector(self, institution_id: uuid.UUID, bot_id: uuid.UUID, vector: list[float]):
@@ -234,24 +249,28 @@ class HybridSearcher:
             return (await s.execute(select(nearest.c.id, nearest.c.distance).order_by(nearest.c.distance))).all()
 
     async def _text(self, institution_id: uuid.UUID, bot_id: uuid.UUID, query: PreparedQuery) -> list[uuid.UUID]:
-        if not query.terms:
+        if not query.words:
             return []
-        tsquery = func.websearch_to_tsquery(literal_column("'turkish'::regconfig"), websearch_text(query.terms))
-        return await self._ranked(institution_id, bot_id, Chunk.tsv, tsquery)
+        # Unfolded words: `tsv` keeps Turkish letters, so its stems do too (a folded stem never matches them).
+        tsquery = func.websearch_to_tsquery(literal_column("'turkish'::regconfig"), websearch_text(query.words))
+        async with tenant_session(self._db, institution_id) as s:
+            return await self._ranked(s, institution_id, bot_id, Chunk.tsv, tsquery)
 
     async def _folded(
         self, institution_id: uuid.UUID, bot_id: uuid.UUID, query: PreparedQuery
     ) -> tuple[list[uuid.UUID], dict[str, list[str]]]:
         if not query.terms:
             return [], {}
-        async with tenant_session(self._db, institution_id) as s:
+        async with tenant_session(self._db, institution_id) as s:  # one connection for both steps
             corrections = await _corrections(s, institution_id, bot_id, query.terms, self._config.typo_similarity)
-        tsquery = func.websearch_to_tsquery(
-            literal_column("'simple'::regconfig"), websearch_text(query.terms, corrections)
-        )
-        return await self._ranked(institution_id, bot_id, Chunk.tsv_folded, tsquery), corrections
+            tsquery = func.websearch_to_tsquery(
+                literal_column("'simple'::regconfig"), websearch_text(query.terms, corrections)
+            )
+            return await self._ranked(s, institution_id, bot_id, Chunk.tsv_folded, tsquery), corrections
 
-    async def _ranked(self, institution_id: uuid.UUID, bot_id: uuid.UUID, column, tsquery) -> list[uuid.UUID]:
+    async def _ranked(
+        self, s: AsyncSession, institution_id: uuid.UUID, bot_id: uuid.UUID, column, tsquery
+    ) -> list[uuid.UUID]:
         rank = func.ts_rank_cd(column, tsquery)
         statement = (
             select(Chunk.id)
@@ -259,8 +278,7 @@ class HybridSearcher:
             .order_by(rank.desc(), Chunk.id)
             .limit(self._config.arm_limit)
         )
-        async with tenant_session(self._db, institution_id) as s:
-            return list((await s.execute(statement)).scalars())
+        return list((await s.execute(statement)).scalars())
 
     async def _details(self, institution_id: uuid.UUID, bot_id: uuid.UUID, ids: list[uuid.UUID]):
         if not ids:
