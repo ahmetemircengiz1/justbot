@@ -4,6 +4,7 @@ Kullanıcıya dönük her değişiklik `## Yayımlanmamış` altına tek satır 
 
 ## Yayımlanmamış
 
+- Belgeler madde bazlı parçalanıyor: her madde ayrı parça ve madde numarası taşıyor; mevzuat dışı metin başlıklara göre, tablolar ve SSS çiftleri bütün olarak bölünüyor; her parçanın başında belge › bölüm › madde bağlam başlığı var.
 - Word (DOCX), HTML, Markdown ve düz metin belgeleri artık yapısıyla okunuyor: başlıklar (kalın başlık satırları dahil), numaralı listeler ve tablolar korunuyor; HTML'de menü ve alt bilgi gibi kalıp kısımlar atılıyor. Sayfada ya da belgede gizlenmiş metin (gizli öğeler, sıfır punto, Word'de gizli yazı, silinmiş revizyonlar) hiçbir zaman okunmuyor.
 - Taranmış PDF'ler için OCR ve belge kalite raporu: metin katmanı olmayan sayfalar Türkçe+İngilizce OCR ile okunuyor ve OCR'lı olarak işaretleniyor; her belge için sayfa, OCR'lı sayfa, tablo ve madde sayısı ile uyarılar (okunamayan sayfa, düşük OCR güveni) çıkarılıyor; iyi yapılandırılmamış belgeler için daha iyi bir sürüm yükleme önerisi hazırlanıyor.
 - PDF ayrıştırma: yüklenen PDF'lerin metni sayfa numarasıyla okunuyor; tablolar Markdown tabloya çevriliyor; her sayfada tekrar eden üst/alt bilgi ve sayfa numaraları atılıyor; satır sonunda bölünmüş kelimeler birleştiriliyor. Parolalı PDF ve 300 sayfadan uzun belge anlaşılır mesajla reddediliyor; bozuk dosya için yeni "dosya bozuk ya da okunamıyor" mesajı var; PDF içindeki JavaScript ve ekler hiç çalıştırılmıyor ya da okunmuyor.
