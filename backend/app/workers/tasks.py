@@ -27,6 +27,7 @@ from app.services.content.ingest import IngestPipeline, mark_version_failed
 from app.services.content.jobs import FailureHook, JobRunner, RunPolicy, StageHandler, recovery_loop
 from app.services.content.parser_client import ParserClient
 from app.services.content.storage import orphan_sweep_loop
+from app.services.content.vocabulary import vocabulary_loop
 from app.workers.broker import broker
 
 logger = logging.getLogger(__name__)
@@ -123,6 +124,8 @@ async def _start_jobs(state: TaskiqState) -> None:
     )
     handlers, on_failed = stage_handlers(settings, db)
     state.job_runner = JobRunner(db, handlers, run_policy(settings), on_failed=on_failed)
+    # Spelling vocabularies of bots whose content changed (RAG-031).
+    state.vocabulary_rebuild = asyncio.create_task(vocabulary_loop(db))
     store = build_object_store(settings)
     if store is not None:
         # Files whose rows are gone (a failed delete, an upload that never committed).
@@ -139,7 +142,7 @@ async def _start_jobs(state: TaskiqState) -> None:
 
 @broker.on_event(TaskiqEvents.WORKER_SHUTDOWN)
 async def _stop_jobs(state: TaskiqState) -> None:
-    for name in ("job_recovery", "orphan_sweep"):
+    for name in ("job_recovery", "orphan_sweep", "vocabulary_rebuild"):
         loop_task = getattr(state, name, None)
         if loop_task is not None:
             loop_task.cancel()

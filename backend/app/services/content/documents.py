@@ -16,7 +16,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
 
-from sqlalchemy import and_, delete, func, select, update
+from sqlalchemy import and_, delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.clock import Clock
@@ -28,6 +28,7 @@ from app.providers.object_store import ObjectStore
 from app.security.cursor import CursorCodec, Position
 from app.services.content.bots import EDITOR_UP, BotService
 from app.services.content.storage import remove_objects
+from app.services.content.vocabulary import content_changed, lock_bot
 from app.services.identity.members import Page, TenantPrincipal, _paged
 
 SINGLE_DOCUMENT_SOURCES = ("file", "note")
@@ -144,6 +145,7 @@ class DocumentService:
         async with tenant_session(self._db, ctx.institution_id, user_id=ctx.user_id) as s:
             await BotService._lock(s, ctx, EDITOR_UP)
             bot_id = await _bot_id(s, ctx.institution_id, bot_public_id)
+            await lock_bot(s, ctx.institution_id, bot_id)  # the bot row first (see vocabulary.py)
             row = (
                 await s.execute(
                     select(Document.id, Document.source_id, Source.kind)
@@ -177,11 +179,7 @@ class DocumentService:
                 await s.execute(
                     delete(Document).where(Document.id == row.id, Document.institution_id == ctx.institution_id)
                 )
-            await s.execute(
-                update(Bot)
-                .where(Bot.id == bot_id, Bot.institution_id == ctx.institution_id)
-                .values(content_version=Bot.content_version + 1)
-            )
+            await content_changed(s, ctx.institution_id, bot_id)
             await BotService._audit(
                 s, ctx, "document.deleted", document_public_id, {"versions": len(keys), "source_kind": row.kind}, ip_hash
             )
