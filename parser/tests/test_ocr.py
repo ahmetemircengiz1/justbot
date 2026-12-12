@@ -257,7 +257,8 @@ def test_quality_counts_articles_but_not_inside_tables() -> None:
         (paragraphs(2), set(), {"pages": 3, "unreadable_pages": 1, "ocr_pages": 1}, True),
         (paragraphs(2), set(), {"pages": 4, "ocr_pages": 3}, True),  # mostly scanned
         (paragraphs(2), set(), {"pages": 4, "ocr_pages": 2}, False),
-        (paragraphs(12), set(), {"pages": None}, False),  # text files: no layout to judge
+        (paragraphs(12), set(), {"pages": None}, True),  # DOCX/HTML/Markdown are judged too
+        (paragraphs(12), set(), {"pages": None, "judge_structure": False}, False),  # plain text is not
         (paragraphs(2), set(), {"pages": 4, "ocr_pages": 1, "low_confidence_pages": 1}, True),
         (paragraphs(2), set(), {"pages": None}, False),  # text files have no pages
     ],

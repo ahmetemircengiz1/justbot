@@ -1,6 +1,10 @@
 # covers: ING-012
 from __future__ import annotations
 
+import subprocess
+import sys
+from pathlib import Path
+
 import pytest
 
 from app.blocks import MAX_TEXT_CHARS, block, check_document
@@ -12,7 +16,7 @@ from app.parsers.text import parse_plain_text
 
 def test_plain_text_paragraphs():
     document = parse_plain_text("\ufeffBirinci  paragraf\nsatır\r\n\r\n \n İkinci\r\rÜçüncü".encode())
-    assert [b["text"] for b in document["blocks"]] == ["Birinci  paragraf\nsatır", "İkinci", "Üçüncü"]
+    assert [b["text"] for b in document["blocks"]] == ["Birinci paragraf satır", "İkinci", "Üçüncü"]
     assert all(b["type"] == "paragraph" for b in document["blocks"])
     check_document(document)
 
@@ -96,3 +100,14 @@ def test_a_real_word_list_parses():
     document = parse_plain_text(words)
     check_document(document)
     assert len(document["blocks"]) < 100 and "kelime149999" in document["blocks"][-1]["text"]
+
+
+@pytest.mark.parametrize(("kind", "data", "absent"), [("txt", b"metin", "trafilatura"), ("md", b"# baslik", "trafilatura"), ("txt", b"metin", "pypdfium2")])
+def test_a_child_loads_only_the_parser_its_kind_needs(kind, data, absent):
+    """Each document gets a fresh child: importing every parser would cost each job half a second."""
+    code = (
+        "import sys\nfrom app.parsers import PARSERS\n"
+        f"PARSERS[{kind!r}]({data!r})\nprint({absent!r} in sys.modules)"
+    )
+    result = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, cwd=Path(__file__).parents[1], check=True)
+    assert result.stdout.strip() == "False"

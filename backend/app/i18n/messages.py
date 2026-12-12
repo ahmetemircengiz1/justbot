@@ -70,7 +70,10 @@ PROBLEM_TITLES: dict[str, dict[Lang, str]] = {
 # stack traces (ING-120). `injection_flagged` is a warning on a finished job.
 JOB_MESSAGES: dict[str, dict[Lang, str]] = {
     "unsupported_type": {"tr": "Bu dosya türü desteklenmiyor.", "en": "This file type is not supported."},
-    "too_large": {"tr": "Dosya izin verilen boyutu aşıyor.", "en": "The file is larger than allowed."},
+    "too_large": {
+        "tr": "Dosya izin verilen boyutu ya da karmaşıklığı aşıyor; belgeyi bölüp parçaları ayrı yükleyin.",
+        "en": "The file exceeds the allowed size or complexity; split it and upload the parts.",
+    },
     "too_many_pages": {"tr": "Belgenin sayfa sayısı sınırı aşıyor.", "en": "The document has too many pages."},
     "archive_bomb": {
         "tr": "Dosya açıldığında güvenli sınırları aşıyor; yüklenmedi.",
