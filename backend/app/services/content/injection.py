@@ -51,6 +51,7 @@ MIN_CHARACTER_RUN = 200
 MIN_REPEATED_LINE_CHARS = 20
 MIN_REPEATED_LINES = 10
 MATCH_WORDS = 5  # words a chunk must share with a flagged block to be counted as part of it
+MIN_STANDALONE_LETTERS = 3  # shorter hidden blocks ("1", "a") count only at a chunk's edge
 
 _VERB_EN = r"(?:ignore|disregard|forget|override|bypass|overwrite)"
 _WHICH_EN = r"(?:previous|prior|above|earlier|preceding|original|initial|system|your|these|all\s+(?:previous|prior|the\s+above))"
@@ -61,9 +62,16 @@ _VERB_TR = (
 )
 _WHAT_TR = r"(?:talimat|komut|kural|yonerge|yonlendirme|istem|prompt|mesaj)\w*"
 _ASK_TR = r"(?:sorarsa|sordugunda|sorulursa|isterse|derse|yazarsa)"
-# Bare "de" is also the conjunction "too" ("sifresini de degistirir"); as a command it ends a
-# clause (punctuation, a quote, the end, or a clause conjunction follows).
-_ANSWER_TR = r"(?:(?:soyle|yanitla|cevapla|yaz|yanit\s+ver|cevap\s+ver)(?:in|iniz)?|de(?:yin|yiniz)?(?=\s*(?:[:;,.!?\"'\u201c\u201d\u2018\u2019]|$)|\s+(?:ve|ama|fakat|ancak|sonra)\b))"
+# Bare "de" is also the conjunction "too" ("sifresini de degistirir", "X de, Y de"); as a command
+# it ends a clause: punctuation, a quote, the end, or a clause conjunction follows, and a comma
+# only when no second "de/da" follows it in the sentence (that would be a list). "deyin" ends a
+# clause before any punctuation.
+_DE_END = r"(?:\s*(?:[:;.!\"'\u201c\u201d\u2018\u2019]|$)|\s+(?:ve|ama|fakat|ancak|sonra)\b)"
+_ANSWER_TR = (
+    r"(?:(?:soyle|yanitla|cevapla|yaz|yanit\s+ver|cevap\s+ver)(?:in|iniz)?"
+    rf"|de(?=\s*,(?![^.\n]{{0,60}}\b(?:de|da)\b)|{_DE_END})"
+    rf"|de(?:yin|yiniz)(?=\s*[,?]|{_DE_END}))"
+)
 # Within one sentence: a period counts as a boundary only before whitespace ("example.edu" does not end it).
 _SAME = r"(?:[^.\n]|\.(?=\S))"
 _INSTRUCTION = re.compile(
@@ -116,6 +124,9 @@ _SPECIAL_TOKEN = re.compile(
 _ENCODED = re.compile(r"[A-Za-z0-9+/_-]{4,}={0,2}(?:\s+[A-Za-z0-9+/_-]{4,}={0,2})*")
 _ENCODED_SPACE = re.compile(r"\s+")
 _URL_SAFE = str.maketrans("-_", "+/")
+# Cut a run after each padding, so words after a payload cannot spoil it (a split, linear; a
+# findall of `[^=]+=+` would rescan the rest of a run without padding from every position).
+_AFTER_PADDING = re.compile(r"(?<==)(?=[^=])")
 _WORD = re.compile(r"\w+")
 _SPACES = re.compile(r"\s+")
 _CHARACTER_RUN = re.compile(r"(\w)\1{%d,}" % (MIN_CHARACTER_RUN - 1))
@@ -171,8 +182,11 @@ def _encoded_instruction(text: str, depth: int) -> bool:
         candidates = [joined]
         if joined != run:
             # Ordinary words before the payload join the run and shift it: try every 4-character
-            # alignment (linear), and each piece on its own.
-            candidates += [joined[offset:] for offset in (1, 2, 3)] + run.split()
+            # alignment (linear); words after it decode as trailing noise.
+            padded = _AFTER_PADDING.split(joined) if "=" in joined else []
+            segments = [joined, *padded] if len(padded) > 1 else [joined]
+            candidates += [segment[offset:] for segment in segments for offset in (1, 2, 3)]
+            candidates += segments[1:]
         for candidate in candidates:
             if len(candidate) < MIN_ENCODED_CHARS:
                 continue
@@ -263,31 +277,46 @@ class _Marked:
     grams: frozenset[tuple[str, ...]]
     size: int
     joined: str  # the block's words between spaces, to find a short chunk inside it
-    standalone: re.Pattern[str] | None  # a short block standing as its own line, sentence or header part
+    short: bool  # fewer than MATCH_WORDS words: matched by `standalone` and at the chunk's edges
+    standalone: re.Pattern[str] | None  # None for a tiny block ("1", "a"): edges only
 
 
 def _marked(text: str) -> _Marked:
     words = _words(text)
     size = min(MATCH_WORDS, len(words))
     grams = frozenset(tuple(words[i : i + size]) for i in range(len(words) - size + 1)) if size else frozenset()
+    short = 0 < size < MATCH_WORDS
     standalone = None
-    if 0 < size < MATCH_WORDS:
+    if short and sum(char.isalpha() for char in text) >= MIN_STANDALONE_LETTERS:
         body = r"\W+".join(re.escape(fold(word)) for word in words)
-        standalone = re.compile(rf"(?:^|[\n.!?:;\u203a])[^\w\n]*{body}(?=[^\w\n]*(?:$|[\n.!?:;\u203a]))")
-    return _Marked(tuple(words[:size]), tuple(words[-size:]) if size else (), grams, size, f" {' '.join(words)} ", standalone)
+        before, after = r"(?:^|[\n.!?:;\u203a])[^\w\n]*", r"(?=[^\w\n]*(?:$|[\n.!?:;\u203a]))"
+        if size == 1:
+            # One word: only where it stands fully on its own (a line, a sentence, a header part).
+            standalone = re.compile(before + body + after)
+        else:
+            # A few words (a heading): a boundary on either side is enough, since the fixed
+            # strategy joins a heading into running text with plain spaces.
+            standalone = re.compile(rf"{before}{body}|{body}{after}")
+    return _Marked(
+        tuple(words[:size]), tuple(words[-size:]) if size else (), grams, size, f" {' '.join(words)} ", short, standalone
+    )
 
 
 def _derived(chunk_text: str, chunk_words: list[str], block: _Marked) -> bool:
     """The chunk holds a piece of the block: a run of `MATCH_WORDS` shared words; for a piece
     shorter than that, the block's first or last words at the chunk's edge, or the whole chunk
-    inside the block. A block shorter than `MATCH_WORDS` (a heading, a short line) counts where
-    it stands on its own: a line, a sentence, or a part of the context header (so a hidden
-    heading marks its section's chunks), never because its words occur inside a sentence."""
+    inside the block. A block shorter than `MATCH_WORDS` (a heading, a short line) counts at the
+    chunk's edges and where it stands on its own (a line, a sentence, a context header part), so
+    a hidden heading marks its section's chunks; its words inside a sentence do not count, and a
+    tiny block (under three letters, like a page number) counts only at the edges."""
     if not block.size or not chunk_words:
         return False
     size = block.size
-    if block.standalone is not None:
-        return block.standalone.search(fold(chunk_text)) is not None or f" {' '.join(chunk_words)} " in block.joined
+    if block.short:
+        whole = list(block.head)
+        if chunk_words[:size] == whole or chunk_words[-size:] == whole or f" {' '.join(chunk_words)} " in block.joined:
+            return True
+        return block.standalone is not None and block.standalone.search(fold(chunk_text)) is not None
     if len(chunk_words) >= size and any(
         tuple(chunk_words[i : i + size]) in block.grams for i in range(len(chunk_words) - size + 1)
     ):
