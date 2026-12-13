@@ -23,6 +23,7 @@ import uuid
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from datetime import datetime
+from zoneinfo import ZoneInfo
 
 from app.config import Settings
 from app.i18n.messages import Lang
@@ -35,6 +36,8 @@ PROMPT_NAME = "answer"
 PROMPT_VERSION = 1
 CONFLICT_PROMPT_NAME = "answer_conflict"
 CONFLICT_PROMPT_VERSION = 1
+UPDATE_PROMPT_NAME = "answer_update"
+UPDATE_PROMPT_VERSION = 1
 NO_ANSWER = "<<NO_ANSWER>>"
 MODEL_NO_ANSWER = "model_no_answer"
 SHORT_PIPELINE = "j1"
@@ -70,7 +73,8 @@ class GenerationSettings:
     temperature: float = 1.0
     max_output_tokens: int = 700
     max_output_tokens_short: int = 300
-    thinking_level: ThinkingLevel = ""
+    thinking_level: ThinkingLevel = "minimal"
+    timezone: str = "Europe/Istanbul"
 
 
 def generation_settings(settings: Settings) -> GenerationSettings:
@@ -79,6 +83,7 @@ def generation_settings(settings: Settings) -> GenerationSettings:
         max_output_tokens=settings.llm_max_output_tokens,
         max_output_tokens_short=settings.llm_max_output_tokens_short,
         thinking_level=settings.llm_thinking_level,
+        timezone=settings.content_timezone,
     )
 
 
@@ -130,11 +135,13 @@ def order_sources(candidates: Sequence[Candidate]) -> list[Candidate]:
     return [candidate for _, candidate in sorted(enumerate(candidates), key=key)]
 
 
-def _date(value: datetime | None) -> str:
-    return value.date().isoformat() if value is not None else ""
+def _date(value: datetime, zone: ZoneInfo) -> str:
+    """The calendar day in the institution's zone: 00:00 in Istanbul is 21:00 UTC the day before."""
+    return (value.astimezone(zone) if value.tzinfo is not None else value).date().isoformat()
 
 
-def render_source(sid: str, candidate: Candidate) -> str:
+def render_source(sid: str, candidate: Candidate, zone: ZoneInfo | None = None) -> str:
+    zone = zone or ZoneInfo(GenerationSettings.timezone)
     attributes = [
         f'id="{sid}"',
         f'tier="{candidate.tier} {TIER_LABELS.get(candidate.tier, "unknown")}"',
@@ -145,7 +152,7 @@ def render_source(sid: str, candidate: Candidate) -> str:
     if candidate.context_header.strip():
         attributes.append(f'section="{escape_attribute(candidate.context_header)}"')
     if candidate.published_at is not None:
-        attributes.append(f'date="{_date(candidate.published_at)}"')
+        attributes.append(f'date="{_date(candidate.published_at, zone)}"')
     if candidate.is_announcement:
         attributes.append('kind="announcement"')
     url = safe_url(candidate.external_url)
@@ -165,6 +172,23 @@ def _conflicts(
             first, second = sorted((sid_of[a], sid_of[b]), key=order.__getitem__)
             pairs.add((first, second))
     return tuple(sorted(pairs, key=lambda pair: (order[pair[0]], order[pair[1]])))
+
+
+def _announcements_with_older_sources(numbered: Sequence[PromptSource]) -> list[str]:
+    """RAG-062: a dated announcement may change what an older or undated source says. Whether it
+    does cannot be told without reading both, so the notice goes in whenever such a pair is
+    among the chosen sources, and the model is told to stay silent when nothing changed."""
+    found = []
+    for source in numbered:
+        announced = source.candidate.published_at
+        if not source.candidate.is_announcement or announced is None:
+            continue
+        if any(
+            other is not source and (other.candidate.published_at is None or other.candidate.published_at < announced)
+            for other in numbered
+        ):
+            found.append(source.sid)
+    return found
 
 
 def build_answer_prompt(
@@ -190,20 +214,24 @@ def build_answer_prompt(
         max_words=str(MAX_WORDS_SHORT if short else MAX_WORDS),
         answer_language=LANGUAGE_NAMES[lang],
     )
+    version = load_prompt(PROMPT_NAME, PROMPT_VERSION).label
     if pairs:
-        system += load_prompt(CONFLICT_PROMPT_NAME, CONFLICT_PROMPT_VERSION).render(
-            pairs="; ".join(f"{a} and {b}" for a, b in pairs)
-        )
-    sources = "\n".join(render_source(s.sid, s.candidate) for s in numbered)
+        conflict = load_prompt(CONFLICT_PROMPT_NAME, CONFLICT_PROMPT_VERSION)
+        system += conflict.render(pairs="; ".join(f"{a} and {b}" for a, b in pairs))
+        version += "+" + conflict.label
+    updates = _announcements_with_older_sources(numbered)
+    if updates:
+        update = load_prompt(UPDATE_PROMPT_NAME, UPDATE_PROMPT_VERSION)
+        system += update.render(announcements=", ".join(updates))
+        version += "+" + update.label
+    zone = ZoneInfo(generation.timezone)
+    sources = "\n".join(render_source(s.sid, s.candidate, zone) for s in numbered)
     user = f"<sources>\n{sources}\n</sources>\n<question>\n{escape(_visible(question_masked))}\n</question>"
     config = GenerationConfig(
         temperature=generation.temperature,
         max_output_tokens=generation.max_output_tokens_short if short else generation.max_output_tokens,
         thinking_level=generation.thinking_level,
     )
-    version = load_prompt(PROMPT_NAME, PROMPT_VERSION).label
-    if pairs:
-        version += "+" + load_prompt(CONFLICT_PROMPT_NAME, CONFLICT_PROMPT_VERSION).label
     request = LLMRequest(system=system, messages=(LLMMessage("user", user),), config=config, prompt_version=version)
     return AnswerPrompt(request, numbered, pairs)
 

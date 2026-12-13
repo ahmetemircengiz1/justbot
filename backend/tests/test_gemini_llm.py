@@ -177,6 +177,26 @@ async def test_malformed_events_are_unavailable(payload) -> None:
     assert caught.value.kind == ProviderErrorKind.UNAVAILABLE and caught.value.retryable
 
 
+async def test_a_last_event_without_its_newline_still_counts() -> None:
+    handler, _ = sse(event("Cevap."), event(finish="STOP").rstrip(b"\r\n"))
+    llm, client = adapter(handler)
+    async with client:
+        events = await collect(llm)
+    assert events == [TextDelta("Cevap."), Finished("stop", TokenUsage(0, 0))]
+
+
+@pytest.mark.parametrize("reason", ["STOP", "MAX_TOKENS"])
+async def test_a_finish_without_any_text_is_an_error(reason) -> None:
+    thinking_only = {"candidates": [{"content": {"parts": [{"text": "plan", "thought": True}]}, "finishReason": reason}],
+                     "usageMetadata": {"promptTokenCount": 10, "thoughtsTokenCount": 300}}
+    handler, _ = sse(b"data: " + json.dumps(thinking_only).encode() + b"\n\n")
+    llm, client = adapter(handler)
+    async with client:
+        with pytest.raises(ProviderError) as caught:
+            await collect(llm)
+    assert caught.value.kind == ProviderErrorKind.UNAVAILABLE and caught.value.detail.startswith("no text")
+
+
 async def test_comments_and_event_fields_are_ignored() -> None:
     handler, _ = sse(b": keepalive\n", b"event: message\n", event("x", finish="STOP"))
     llm, client = adapter(handler)

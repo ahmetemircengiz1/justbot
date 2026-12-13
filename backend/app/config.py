@@ -297,13 +297,27 @@ class Settings(BaseSettings):
     answerable_rerank_threshold: float = Field(default=0.1, ge=0.0, le=1.0)
     answerable_vector_threshold: float = Field(default=0.6, ge=0.0, le=1.0)
 
-    # Generation (RAG-092, RAG-093): starting values are the provider's recommendations for the
-    # model (temperature 1.0, its default thinking level); fixed by evaluation (OPEN-calibration).
-    # Stored with every answer's trace.
+    # Generation (RAG-092, RAG-093): temperature starts at the provider's recommendation (1.0).
+    # Thinking starts at "minimal": thinking tokens count against max_output_tokens, so the model's
+    # default level could spend the whole 300/700 budget before any answer text (decision record
+    # 2026-12-13-prompt-v1-ve-gemini-llm). Fixed by evaluation (OPEN-calibration); stored in traces.
     llm_temperature: float = Field(default=1.0, ge=0.0, le=2.0)
     llm_max_output_tokens: int = Field(default=700, ge=50, le=8192)
     llm_max_output_tokens_short: int = Field(default=300, ge=50, le=8192)  # pipeline j1
-    llm_thinking_level: Literal["", "minimal", "low", "medium", "high"] = ""
+    llm_thinking_level: Literal["", "minimal", "low", "medium", "high"] = "minimal"
+    # Dates shown to users and to the model (RAG-063) are calendar days in this zone.
+    content_timezone: str = "Europe/Istanbul"
+
+    @field_validator("content_timezone")
+    @classmethod
+    def _known_timezone(cls, value: str) -> str:
+        from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+
+        try:
+            ZoneInfo(value)
+        except (ZoneInfoNotFoundError, ValueError):
+            raise ValueError("CONTENT_TIMEZONE must be an IANA zone name such as Europe/Istanbul") from None
+        return value
 
     @model_validator(mode="after")
     def _providers_match_environment(self) -> Settings:

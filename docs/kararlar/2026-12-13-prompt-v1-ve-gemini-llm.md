@@ -10,9 +10,9 @@ Kapıyı (#63) geçen soru LLM'e gidecek. Prompt'un kaynakları önceliğe göre
 
 ## Karar
 
-- **Sürümlü dosyalar:** `backend/app/prompts/answer.v1.md` (sistem talimatı) ve `answer_conflict.v1.md` (çelişki notu).
+- **Sürümlü dosyalar:** `backend/app/prompts/answer.v1.md` (sistem talimatı), `answer_conflict.v1.md` (çelişki notu) ve `answer_update.v1.md` (duyuru notu).
   - Yer tutucular `string.Template` ile (`$institution` gibi); eksik yer tutucu hata veriyor.
-  - İzdeki sürüm `answer.v1`; çelişki notu eklendiğinde `answer.v1+answer_conflict.v1`.
+  - İzdeki sürüm `answer.v1`; eklenen her not sürüme ekleniyor (`answer.v1+answer_conflict.v1+answer_update.v1`).
 - **Talimat dili İngilizce:** cevap dili ayrıca belirtiliyor ("Answer in Turkish"). Talimat modelin en iyi izlediği dilde; kullanıcıya görünen bir metin değil.
 - **Katmanlar:**
   - sistem turu talimatı taşıyor;
@@ -26,16 +26,24 @@ Kapıyı (#63) geçen soru LLM'e gidecek. Prompt'un kaynakları önceliğe göre
   - Kontrol ve biçim karakterleri (bidi, sıfır genişlik) atılıyor.
   - Kurum ve bot adı tek satır, böylece talimata satır (sahte kural) ekleyemiyor.
   - Bağlantı yalnızca `safe_url`'den geçerse ekleniyor.
-- **Çelişki notu (RAG-062):** yalnızca seçilen kaynaklardan ikisi arasında kayıtlı bir çelişki varsa ekleniyor. Çelişki kaydını üreten tespit (ING-060) henüz yok; orkestratör (#68) eldeki kayıtları veriyor.
+- **Çelişki notları (RAG-062):**
+  - **Kayıtlı çelişki:** seçilen kaynaklardan ikisi arasında kayıtlı bir çelişki varsa çelişki notu ekleniyor. Kaydı üreten tespit (ING-060) henüz yok; orkestratör (#68) eldeki kayıtları veriyor.
+  - **Duyuru ve daha eski kaynak:** tarihli bir duyuru, daha eski ya da tarihsiz bir kaynakla birlikte seçildiyse duyuru notu ekleniyor. Duyurunun eskisini değiştirip değiştirmediği iki metni okumadan bilinemiyor. Not bu yüzden koşullu: "değiştiriyorsa ikisini de tarihleriyle ver, değiştirmiyorsa bu nottan söz etme".
+- **Tarihler (RAG-063):** kaynak tarihi `CONTENT_TIMEZONE` (varsayılan `Europe/Istanbul`) takvim günü olarak veriliyor. İstanbul'da gece yarısı UTC'de önceki günün 21:00'i; UTC günü bir gün erken gösterirdi. Bilinmeyen bölge adı başlangıçta hata veriyor.
 - **`<<NO_ANSWER>>` (RAG-091):**
   - İşaret cevabın **herhangi bir yerinde** geçerse (büyük/küçük harf ve boşluk farkı dahil) cevap verilmiyor; yarım bir cevap işaretle bitse bile gösterilmiyor (P2).
   - Yerine yerelleştirilmiş ret gidiyor, `refusal_reason = model_no_answer`.
-- **Model parametreleri (RAG-093):** başlangıç değerleri sağlayıcının önerisi: sıcaklık 1.0, düşünme seviyesi modelin varsayılanı. `max_output_tokens` j1'de 300, diğer hatlarda 700. Hepsi config'den geliyor, değerlendirmeyle sabitlenecek (AÇIK-kalibrasyon).
+- **Model parametreleri (RAG-093):**
+  - Sıcaklık sağlayıcının önerisi: 1.0.
+  - Düşünme seviyesi `minimal`; spec'teki "sağlayıcı önerisinden başla" kuralından bilinçli sapma. Gemini'de düşünme token'ları `maxOutputTokens`'a sayılıyor, varsayılan seviye 300/700 bütçesini cevaptan önce tüketebilir. Kaynaktan cevap çıkarmak derin akıl yürütme istemiyor; TTFT de düşük kalıyor.
+  - `max_output_tokens` j1'de 300, diğer hatlarda 700.
+  - Hepsi config'den geliyor, değerlendirmeyle sabitlenecek (AÇIK-kalibrasyon).
+  - Hiç metin üretmeden biten akış (bütçe düşünmeye gittiyse) hata sayılıyor; boş cevap gösterilmiyor.
   - `GenerationConfig.trace_params()` izde saklanacak değerleri veriyor.
   - `query_traces`'te bunlar için bir kolon yok: izi yazan orkestratör (#68), kolonu migration'la birlikte ekleyecek.
 - **Gemini adaptörü:**
   - `streamGenerateContent?alt=sse`, paylaşılan dış istemci üzerinden; anahtar başlıkta.
-  - Akış satır satır okunuyor. Satır 256 KiB, akış 1 MiB ile sınırlı.
+  - Akış satır satır okunuyor. Satır 256 KiB, akış 1 MiB ile sınırlı. Son olay satır sonu olmadan gelirse de okunuyor.
   - Bozuk olay, birden fazla aday ya da bitiş sebebi olmadan kapanan akış hata.
   - "Düşünce" parçaları hiçbir zaman iletilmiyor.
   - Güvenlik engeli: metinden önce gelirse `blocked` hatası; metinden sonra gelirse akış `finish_reason=blocked` ile bitiyor, böylece #65 tamponladığını geri çekebiliyor.

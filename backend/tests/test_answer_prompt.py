@@ -57,7 +57,11 @@ def test_prompt_files_are_versioned_and_loaded_by_version() -> None:
 
 
 def test_every_prompt_file_renders_with_its_known_placeholders() -> None:
-    placeholders = {"answer": {"institution", "bot_name", "max_words", "answer_language"}, "answer_conflict": {"pairs"}}
+    placeholders = {
+        "answer": {"institution", "bot_name", "max_words", "answer_language"},
+        "answer_conflict": {"pairs"},
+        "answer_update": {"announcements"},
+    }
     for name, version in available():
         text = (PROMPT_DIR / f"{name}.v{version}.md").read_text(encoding="utf-8")
         found = set(re.findall(r"\$([a-z_]+)", text))
@@ -159,7 +163,46 @@ def test_model_parameters_come_from_the_config_and_go_to_the_trace() -> None:
 
 def test_defaults_are_the_provider_recommendations() -> None:
     settings = Settings(_env_file=None)
-    assert generation_settings(settings) == GenerationSettings(1.0, 700, 300, "")
+    assert generation_settings(settings) == GenerationSettings(1.0, 700, 300, "minimal", "Europe/Istanbul")
+
+
+def test_an_unknown_timezone_is_refused_at_startup() -> None:
+    with pytest.raises(ValueError, match="CONTENT_TIMEZONE"):
+        Settings(_env_file=None, content_timezone="Mars/Olympus")
+
+
+def test_dates_are_calendar_days_in_the_institution_zone() -> None:
+    midnight_istanbul = datetime(2026, 8, 9, 21, 0, tzinfo=UTC)  # 2026-08-10 00:00 +03:00
+    one = dataclasses.replace(src(0), published_at=midnight_istanbul)
+    assert 'date="2026-08-10"' in user_text(build([one]))
+    utc = dataclasses.replace(GEN, timezone="UTC")
+    assert 'date="2026-08-09"' in user_text(build([one], generation=utc))
+
+
+def test_an_announcement_with_an_older_source_gets_the_update_notice() -> None:
+    news = src(0, tier=3, date="2026-08-10", is_announcement=True)
+    regulation = src(1, tier=2, date="2024-01-01")
+    prompt = build([news, regulation])
+    assert "Announcement notice: these sources are announcements: S2." in prompt.request.system  # tier 2 first: news is S2
+    assert prompt.request.prompt_version == "answer.v1+answer_update.v1"
+    undated = build([news, src(2)])
+    assert "announcements: S2." in undated.request.system
+
+
+@pytest.mark.parametrize("others", [
+    [],  # alone
+    [src(1, 2, "2026-09-01")],  # only newer sources
+    [src(1, 2, "2026-08-10")],  # same day
+])
+def test_no_update_notice_without_an_older_source(others) -> None:
+    news = src(0, tier=3, date="2026-08-10", is_announcement=True)
+    assert "Announcement notice" not in build([news, *others]).request.system
+
+
+def test_an_undated_announcement_or_a_plain_newer_document_gets_no_update_notice() -> None:
+    undated_news = src(0, tier=3, is_announcement=True)
+    assert "Announcement notice" not in build([undated_news, src(1, 2, "2020-01-01")]).request.system
+    assert "Announcement notice" not in build([src(0, 2, "2026-08-10"), src(1, 2, "2020-01-01")]).request.system
 
 
 def test_a_prompt_needs_sources() -> None:

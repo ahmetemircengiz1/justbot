@@ -63,6 +63,12 @@ def _count(value: object) -> int:
     return 0
 
 
+async def _with_final_newline(response: httpx.Response) -> AsyncIterator[bytes]:
+    async for chunk in response.aiter_bytes():
+        yield chunk
+    yield b"\n"  # the last event may arrive without its newline
+
+
 class _Malformed(ValueError):
     pass
 
@@ -143,7 +149,7 @@ class GeminiLLM(LLMProvider):
         produced_text = False
         usage = TokenUsage(0, 0)
         buffer = b""
-        async for chunk in response.aiter_bytes():
+        async for chunk in _with_final_newline(response):
             total += len(chunk)
             if total > MAX_STREAM_BYTES:
                 raise ResponseTooLarge("stream too large")
@@ -167,6 +173,8 @@ class GeminiLLM(LLMProvider):
                     yield Finished("blocked", usage)
                     return
                 if finish is not None:
+                    if not produced_text:  # e.g. the whole budget went to thinking: no answer at all
+                        raise ProviderError(ProviderErrorKind.UNAVAILABLE, self.name, f"no text, finish {finish}")
                     yield Finished(finish, usage)
                     return
             if len(buffer) > MAX_LINE_BYTES:
