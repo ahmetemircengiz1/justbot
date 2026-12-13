@@ -29,7 +29,7 @@ from app.models.chat import Conversation, Message
 from app.prompts import load_prompt
 from app.providers.base import ProviderError
 from app.providers.llm import GenerationConfig, LLMMessage, LLMProvider, LLMRequest, ThinkingLevel, TokenUsage
-from app.services.rag.prompt import LANGUAGE_NAMES, escape, unescape_model_text
+from app.services.rag.prompt import LANGUAGE_NAMES, _visible, escape, unescape_model_text
 from app.services.text.normalize import fold
 
 logger = logging.getLogger(__name__)
@@ -81,7 +81,8 @@ def condense_settings(settings: Settings) -> CondenseSettings:
         level = "low"
     else:
         level = "minimal"
-    tokens = 1024 if level == "low" else 512  # Pro's low level still thinks: room for it (OPEN: measure)
+    # Pro's low level and a model's own default (empty) still think: room for it (OPEN: measure).
+    tokens = 512 if level == "minimal" else 1024
     return CondenseSettings(
         temperature=settings.llm_temperature,
         thinking_level=level,
@@ -113,21 +114,27 @@ async def load_history(
     now: datetime,
 ) -> list[Turn]:
     """The last three question-answer pairs of an open conversation, oldest first. The session
-    must be a tenant session; institution and bot are filtered explicitly as well."""
+    must be a tenant session; institution and bot are filtered explicitly as well.
+
+    Idle time is measured from the newest answer, not from `last_activity_at`: the chat path may
+    store the incoming question (and touch the conversation) before or after reading the memory,
+    and either way a conversation quiet for 30 minutes brings no memory. `now` must be aware."""
+    if now.tzinfo is None:
+        raise ValueError("now must carry a time zone")
     conversation = (
         await session.execute(
-            select(Conversation.last_activity_at, Conversation.expires_at).where(
+            select(Conversation.expires_at).where(
                 Conversation.id == conversation_id,
                 Conversation.institution_id == institution_id,
                 Conversation.bot_id == bot_id,
             )
         )
     ).one_or_none()
-    if conversation is None or not conversation_is_open(conversation.last_activity_at, conversation.expires_at, now):
+    if conversation is None or now >= conversation.expires_at:
         return []
     rows = (
         await session.execute(
-            select(Message.role, Message.text_masked, Message.refusal_reason)
+            select(Message.role, Message.text_masked, Message.refusal_reason, Message.created_at)
             .where(
                 Message.conversation_id == conversation_id,
                 Message.institution_id == institution_id,
@@ -143,10 +150,13 @@ async def load_history(
     # no link to the question they answer, so the chat path asks one question at a time per
     # conversation (#68); two answers in a row mean turns overlapped anyway, and that stretch (up
     # to the next answer) is dropped rather than paired wrongly.
+    last_answer = next((row.created_at for row in rows if row.role == "assistant"), None)
+    if last_answer is None or not conversation_is_open(last_answer, conversation.expires_at, now):
+        return []
     turns: list[Turn] = []
     answer: tuple[str, str | None] | None = None
     overlapped = False
-    for role, text, refusal_reason in rows:
+    for role, text, refusal_reason, _ in rows:
         if role == "assistant":
             if answer is not None or overlapped:
                 answer, overlapped = None, True  # answers in a row: none of them can be paired
@@ -179,7 +189,7 @@ def needs_condensing(question: str, history: Sequence[Turn], similarity_to_previ
 
 
 def _clip(text: str) -> str:
-    flat = " ".join(text.split())
+    flat = " ".join(_visible(text).split())  # no hidden (bidi, zero-width) text reaches the rewrite
     return flat if len(flat) <= MAX_HISTORY_CHARS else flat[: MAX_HISTORY_CHARS - 1] + "…"
 
 
@@ -223,7 +233,9 @@ async def condense(
     *,
     similarity_to_previous: float | None = None,
 ) -> Condensed:
-    """The question to search with. The question and history must already be masked (SEC-030)."""
+    """The question to search with. The question and history must already be masked (SEC-030).
+    A rewrite (`condensed`) is model output built from earlier turns: the caller runs the input
+    guard on it again before it is searched or put in the answer prompt."""
     if not needs_condensing(question, history, similarity_to_previous):
         return Condensed(question)
     request = build_condense_request(question, history, lang, settings)

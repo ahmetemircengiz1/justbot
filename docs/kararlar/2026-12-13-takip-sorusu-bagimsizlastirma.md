@@ -55,3 +55,10 @@
 - **Uzun soru:** 300 karakteri geçen soru bağımsızlaştırılmıyor. Kendi bağlamını taşıyor; yeniden yazmak onu ancak kısaltır.
 - **Yeniden yazım:** herhangi bir satır sonu (`\r`, U+2028/2029, U+0085), kontrol ya da biçim karakteri (bidi, sıfır genişlik) içeriyorsa reddediliyor.
 - **Pro:** `low` düşünme düzeyinde çıktı sınırı 1024. Süre ve başarı oranı ölçülmedi (AÇIK).
+
+## Ek (inceleme 3)
+
+- **Hareketsizlik son cevaptan ölçülüyor**, `last_activity_at`'ten değil. Sohbet yolu gelen soruyu hafızayı okumadan önce de sonra da yazsa, 30 dakika sessiz kalan konuşma hafıza getirmiyor. `now` saat dilimli olmak zorunda.
+- **Yeniden yazım muhafızdan yeniden geçer:** yeniden yazılmış soru, önceki turlardan derlenmiş model çıktısı. #68 onu aramadan ve cevap prompt'una koymadan önce giriş muhafızından bir daha geçirir.
+- Geçmiş metni de kontrol ve biçim karakterlerinden arındırılıyor (gizli metin yeniden yazıma taşınmıyor).
+- Modelin varsayılan düşünme düzeyinde (boş ayar) çıktı sınırı da 1024.

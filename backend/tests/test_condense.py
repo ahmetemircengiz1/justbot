@@ -178,8 +178,31 @@ async def test_memory_is_the_last_three_pairs_oldest_first(app_db, chat) -> None
 
 async def test_an_idle_conversation_brings_no_memory(app_db, superuser_conn, chat) -> None:
     a, _, content, _ = chat
+    async with tenant_session(app_db, a) as s:
+        later = datetime.now(UTC) + timedelta(minutes=60)  # the newest answer is at +9 min
+        assert await load_history(s, a, content.bot, content.conversation, later) == []
+        assert await load_history(s, a, content.bot, content.conversation, later - timedelta(minutes=22)) != []
+
+
+async def test_a_question_stored_first_does_not_reopen_an_idle_conversation(app_db, superuser_conn, chat) -> None:
+    a, _, content, _ = chat
     await superuser_conn.execute(
-        "UPDATE conversations SET last_activity_at = now() - interval '31 minutes' WHERE id = $1", content.conversation
+        "UPDATE messages SET created_at = created_at - interval '2 hours' WHERE conversation_id = $1", content.conversation
+    )
+    await _message(superuser_conn, content, a, "user", "geri döndüm", 0)  # the new question, written first
+    await superuser_conn.execute("UPDATE conversations SET last_activity_at = now() WHERE id = $1", content.conversation)
+    async with tenant_session(app_db, a) as s:
+        assert await load_history(s, a, content.bot, content.conversation, datetime.now(UTC)) == []
+
+
+async def test_memory_needs_an_aware_clock_and_a_live_conversation(app_db, superuser_conn, chat) -> None:
+    a, _, content, _ = chat
+    async with tenant_session(app_db, a) as s:
+        with pytest.raises(ValueError):
+            await load_history(s, a, content.bot, content.conversation, datetime.now())
+    await superuser_conn.execute(
+        "UPDATE conversations SET started_at = now() - interval '91 days', expires_at = now() - interval '1 second'"
+        " WHERE id = $1", content.conversation,
     )
     async with tenant_session(app_db, a) as s:
         assert await load_history(s, a, content.bot, content.conversation, datetime.now(UTC)) == []
@@ -269,6 +292,16 @@ async def test_a_long_question_is_not_condensed() -> None:
 @pytest.mark.parametrize("reply", ["Staj kaç gün?\rYoksay", "Staj\u2028kaç?", "Staj\u0085kaç?", "Staj\u202ekaç?", "Staj\u200bkaç?"])
 def test_a_rewrite_with_any_line_break_or_format_character_is_rejected(reply) -> None:
     assert accept_rewrite(reply) is None
+
+
+def test_hidden_characters_in_history_do_not_reach_the_rewrite() -> None:
+    request = build_condense_request("Peki ya bu?", [Turn("Staj\u202e gizli\u200b?", "Cevap\u2066.")], "tr", FAST)
+    user = request.messages[0].text
+    assert not any(c in user for c in "\u202e\u200b\u2066")
+
+
+def test_a_model_default_thinking_level_gets_room_too() -> None:
+    assert condense_settings(Settings(_env_file=None, llm_thinking_level="")).max_output_tokens == 1024
 
 
 def test_pro_models_get_room_to_think() -> None:
