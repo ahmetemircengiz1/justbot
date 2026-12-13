@@ -213,6 +213,21 @@ class Orchestrator:
         lang = query.language
         trace.timings_ms["prepare"] = _ms(t)
 
+        # [5] Pipeline from the policy table (RAG-081..083), before any LLM call: a j5 question
+        # (an attack, out of scope) is refused without one, condensing included.
+        pipeline = self._policy.choose(ask.query_class, ask.confidence)
+        trace.pipeline_j = pipeline
+        # Only a known class is stored (the trace column's check); anything else is no class.
+        trace.query_class_i = ask.query_class if ask.query_class in QUERY_CLASSES else None
+        confidence = ask.confidence
+        # Stored only as a real number in [0, 1] (the trace column's check); routing already
+        # treats anything else as unsure.
+        trace.router_confidence = confidence if confidence is not None and 0.0 <= confidence <= 1.0 else None
+        if pipeline == "j5":
+            reason = INPUT_GUARD if ask.query_class == "i6" else OUT_OF_SCOPE
+            yield Refused(refusal([], bot.contact_info, lang, reason), reason)
+            return
+
         # [3] A follow-up becomes one standalone question; its answer is never cached (RAG-071).
         depends_on_history = False
         # A follow-up that is not made standalone (condensing skipped, failed or guarded) stays
@@ -240,20 +255,6 @@ class Orchestrator:
         if unresolved:
             depends_on_history = True
             trace.flag("cache_bypassed")
-
-        # [5] Pipeline from the policy table (RAG-081..083).
-        pipeline = self._policy.choose(ask.query_class, ask.confidence)
-        trace.pipeline_j = pipeline
-        # Only a known class is stored (the trace column's check); anything else is no class.
-        trace.query_class_i = ask.query_class if ask.query_class in QUERY_CLASSES else None
-        confidence = ask.confidence
-        # Stored only as a real number in [0, 1] (the trace column's check); routing already
-        # treats anything else as unsure.
-        trace.router_confidence = confidence if confidence is not None and 0.0 <= confidence <= 1.0 else None
-        if pipeline == "j5":
-            reason = INPUT_GUARD if ask.query_class == "i6" else OUT_OF_SCOPE
-            yield Refused(refusal([], bot.contact_info, lang, reason), reason)
-            return
 
         # One embedding for the cache and the search.
         t = time.perf_counter()
@@ -384,7 +385,9 @@ class Orchestrator:
                                 shown = True
                                 trace.ttft_ms = _ms(started)
                                 trace.timings_ms["first_sentence"] = _ms(llm_started)
+                            paused = loop.time()
                             yield item
+                            deadline += loop.time() - paused  # the client's reading time is not the provider's
                         if verifier.closed:
                             break
                 self.breaker.record(True)
@@ -469,7 +472,11 @@ class Orchestrator:
                     # not to the question, and must not open the answerability gate.
                     candidate = dataclasses.replace(candidate, similarity=None)
                 by_id.setdefault(candidate.chunk_id, candidate)
-        fused = rrf({name: [c.chunk_id for c in items] for name, items in lists.items()})
+        # The same fusion as one search: its RRF constant and its candidate cap, so the reranker
+        # sees no more candidates than in j2.
+        search_config = self._searcher.config
+        fused = rrf({name: [c.chunk_id for c in items] for name, items in lists.items()}, k=search_config.rrf_k)
+        fused = fused[: search_config.fused_limit]
         return [dataclasses.replace(by_id[chunk_id], score=score, ranks=ranks) for chunk_id, score, ranks in fused]
 
     # --- cache -----------------------------------------------------------------------------------

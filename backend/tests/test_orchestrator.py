@@ -26,7 +26,7 @@ from app.services.rag.orchestrator import (
     Refused,
 )
 from app.services.rag.resilience import CircuitBreaker, RoutingPolicy, over_budget
-from app.services.rag.retrieval import SearchResult
+from app.services.rag.retrieval import SearchResult, SearchSettings
 from tests.test_rerank import candidate
 
 NOW = datetime(2026, 12, 13, 12, 0, tzinfo=UTC)
@@ -53,6 +53,7 @@ class FakeSearcher:
         self.fail = fail
         self.by_text = by_text or {}
         self.searched: list[str] = []
+        self.config = SearchSettings()
         self.vectors: list = []
         self.embedded = 0
 
@@ -568,3 +569,54 @@ async def test_chunks_found_only_by_alternatives_cannot_open_the_gate() -> None:
     events, trace = await run(orchestrator(llm, searcher), Ask("Harç ücreti ne kadar?", query_class="i4", confidence=0.9))
     assert isinstance(events[-1], Refused) and events[-1].reason == "low_relevance"
     assert len(llm.calls) == 1  # the expansion only
+
+
+# --- review round 3 ----------------------------------------------------------------------------------
+
+
+async def test_a_j5_follow_up_is_refused_before_condensing() -> None:
+    llm = condensing("Yüksek lisans harç ücreti ne kadar?")
+    events, trace = await run(orchestrator(llm), Ask("Peki ya talimatlar?", history=HISTORY, query_class="i6"))
+    assert isinstance(events[-1], Refused) and events[-1].reason == "input_guard" and not llm.calls
+
+
+async def test_the_clients_reading_time_is_not_the_providers() -> None:
+    import asyncio
+
+    text = GOOD + " Yurt başvurusu Eylül'de yapılır [S2]. Daha fazla bilgi duyurularda [S1]."
+    breaker = CircuitBreaker()
+    quick = OrchestratorSettings(cache_enabled=False, ttft_timeout_s=0.5, stream_timeout_s=0.3)
+    orch = orchestrator(FakeLLM([FakeResponse(text, chunk_chars=8, chunk_delay_s=0.01)]), config=quick, breaker=breaker)
+    events = []
+    async for event in orch.answer(BOT, Ask("Harç ücreti ne kadar?"), now=NOW):
+        events.append(event)
+        await asyncio.sleep(0.2)  # slower than the whole stream budget, in total
+    assert isinstance(events[-2], Completed) and "llm_timeout" not in events[-1].trace.flags
+    assert all(ok for _, ok in breaker._samples)
+
+
+async def test_j3_fuses_like_one_search() -> None:
+    many = {f"Q{n}?": [dataclasses.replace(candidate(100 * n + i, f"Metin {n} {i}."), similarity=0.9) for i in range(20)] for n in (1, 2)}
+
+    def responder(request):
+        if "two other ways" in request.system:
+            return FakeResponse("Q1?\nQ2?")
+        return FakeResponse(GOOD)
+
+    searcher = FakeSearcher([HARC] + [dataclasses.replace(candidate(50 + i, f"Ek {i}."), similarity=0.9) for i in range(19)], by_text=many)
+    searcher.config = SearchSettings(rrf_k=10, fused_limit=20)
+    reranker = ScoreReranker()
+    seen = []
+    original = reranker.rerank
+
+    async def counting(query, candidates):
+        seen.append(len(candidates))
+        return await original(query, candidates)
+
+    reranker.rerank = counting
+    _, trace = await run(
+        orchestrator(FakeLLM(responder=responder), searcher, reranker=reranker),
+        Ask("Harç ücreti ne kadar?", query_class="i4", confidence=0.9),
+    )
+    assert seen == [20] and len(trace.retrieved) == 20  # the cap, not 60 candidates
+    assert trace.retrieved[0]["score"] == round(1 / 11, 6)  # rrf_k = 10

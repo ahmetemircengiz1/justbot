@@ -207,6 +207,10 @@ class HybridSearcher:
         self._bot_seen: dict[uuid.UUID, float] = {}  # monotonic time of each bot's last question
         self._monotonic = time.monotonic
 
+    @property
+    def config(self) -> SearchSettings:
+        return self._config
+
     async def question_vector(self, bot_id: uuid.UUID, query: PreparedQuery) -> tuple[list[float] | None, list[str]]:
         """The question's embedding under the same budget as a search, with its flags: the
         orchestrator embeds once for the cache and the search (Spec 03 section 8)."""

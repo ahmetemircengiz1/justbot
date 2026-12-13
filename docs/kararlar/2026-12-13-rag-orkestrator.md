@@ -89,3 +89,9 @@ M4'ün parçaları ayrı ayrı yazıldı: takip sorusu (#66), önbellek (#67), h
 - **Erken kapanan ya da `Finished` olmadan biten akış** `usage_unknown` ile işaretleniyor; defter tahmini ücretlendiriyor, sıfır değil.
 - **Konuşma kilidinin ömrü** ayarlardan türetiliyor (`conversation_lock_ttl_ms`): iki akış denemesi, iki yardımcı LLM çağrısı ve 30 sn pay; en az 120 sn. Sohbet uçları kilidi bu değerle kuracak.
 - **j3'te yalnız alternatiflerle bulunan parçaların benzerliği `null`.** Benzerlik model yazımına göre ölçülmüş; cevaplanabilirlik kapısını açamaz.
+
+## Ek (inceleme 3)
+
+- **Yönlendirme takip sorusu yeniden yazımından önce yapılıyor:** j5 sorusu (saldırı, kapsam dışı) hiçbir LLM çağrısı olmadan reddediliyor.
+- **Akış son tarihine istemcinin okuma süresi sayılmıyor:** son tarih, her teslimde (yield) beklenen süre kadar ileri alınıyor. Yalnız sağlayıcıyı bekleme süresi sayılıyor; yavaş istemci ne cevabını kaybediyor ne devre kesiciyi açıyor.
+- **j3 birleştirmesi tek aramanınkiyle aynı:** aramanın RRF sabiti (`rrf_k`) ve aday sınırı (`fused_limit`) kullanılıyor; `HybridSearcher.config` dışa açıldı.
