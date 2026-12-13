@@ -20,7 +20,10 @@ RAG-050'ye göre en iyi rerank skoru `τ_answerable` altındaysa (reranker yoksa
     - Gerekçe: reranker isteğe bağlı ve varsayılan kurulumda kapalı. Soruyu geçirseydik, embedding bütçesini dolduran herkes RAG-050'yi kapatabilir ve LLM maliyetini istediği gibi harcatabilirdi.
   - Hiç aday yoksa soru reddediliyor (`low_relevance`).
 - **Bot bazında ayar:** bot ayarındaki `answerable_rerank_threshold` ve `answerable_vector_threshold` yalnızca **daha sıkıysa** (platform değeri ile 1 arası) platform değerinin yerine geçiyor (ARC-042). Bir bot kapıyı gevşetemiyor; gevşetmek, platform değerini karar kaydıyla değiştirmek demek (EVL-020). Geçersiz değer (aralık dışı, bool, metin, NaN) yok sayılıyor.
-- **Sahte reranker:** skoru, sorunun özelliklerinden pasajda bulunanların oranı (0–1). Jaccard, uzun pasajlarda eşiğin çok altında kalıp yerel ve test akışında her soruyu reddettirirdi.
+- **Sahte reranker:** skor, sorunun içerik kelimelerinden (katlanmış, en az 3 harf, soru ve durak kelimesi değil; ilk beş harf eşleşmesi, Türkçe ekler için) pasajda bulunanların oranının karesi (0–1). Bu, gerçek modelin davranışına kabaca benziyor: cevabı içeren uzun pasaj yüksek skor alıyor, yalnızca "kadar" gibi ortak bir kelimeyi paylaşan ilgisiz pasaj sıfıra yakın kalıyor. Böylece eşik sahte modda da aşağı yukarı aynı anlama geliyor.
+  - Önceki iki tasarım reddedildi:
+    - Jaccard: uzun pasajlarda eşiğin çok altında kaldığı için her soruyu reddettiriyordu;
+    - trigram kapsaması: ortak trigramlar yüzünden ilgisiz her soruyu geçiriyordu.
 - **Ret cevabı (RAG-051):**
   - yerelleştirilmiş ret metni (TR/EN);
   - botun iletişim bilgisi, boş değilse;
@@ -37,5 +40,6 @@ RAG-050'ye göre en iyi rerank skoru `τ_answerable` altındaysa (reranker yoksa
 
 ## Sonuçlar
 
+- **Bot bazında eşiği yazma yolu henüz yok.** Okuma tarafı hazır ve testli, botun ayar kaydındaki diğer anahtarlar güncellemede korunuyor. Panelde alan ve API alanı açık: panel bot ayarları işinde eklenecek. O zamana kadar her bot platform değerini kullanıyor. Aynı durum `top_k` (#62) için de geçerli.
 - Eşik değişikliği bu kayda ek bir karar kaydıyla yapılıyor (EVL-020). Kalibrasyon M8'de yapılacak, sonuçları `docs/perf/` ya da eval raporunda olacak.
 - Kapının "LLM çağrılmaz" garantisi orkestratörde (#68) testle kilitlenecek; bu PR yalnızca kararı veriyor.

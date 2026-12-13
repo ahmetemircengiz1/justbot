@@ -85,8 +85,11 @@ async def test_with_fake_providers_a_question_found_in_a_long_passage_passes_the
     result = await rerank(FakeReranker(), prepare_query("Bütünleme sınavına kimler girebilir?"), [long, unrelated], top_k=4, timeout_ms=400)
     verdict = judge(result, [long, unrelated], GATE)
     assert verdict.answerable and verdict.basis == "rerank" and result.candidates[0].chunk_id == long.chunk_id
-    off_topic = await rerank(FakeReranker(), prepare_query("Kampüste otopark ücreti ne kadar?"), [unrelated], top_k=4, timeout_ms=400)
-    assert not judge(off_topic, [unrelated], GATE).answerable
+    # A long unrelated passage shares common words ("kadar", trigrams) and must still be refused.
+    regulation = candidate(2, filler + " Başvurular dönem sonuna kadar öğrenci işlerine yapılır; belgeler elden teslim edilir.")
+    for passage in (unrelated, regulation):
+        off_topic = await rerank(FakeReranker(), prepare_query("Kampüste otopark ücreti ne kadar?"), [passage], top_k=4, timeout_ms=400)
+        assert not judge(off_topic, [passage], GATE).answerable
 
 
 def test_the_refusal_names_the_contact_and_two_distinct_closest_documents() -> None:
