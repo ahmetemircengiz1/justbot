@@ -1695,3 +1695,32 @@ def test_a_labelled_line_keeps_its_facts_and_honorifics_mark_names() -> None:
     assert isinstance(verify_answer(prompt(harc), text, "", "tr", ZONE)[-1], Replace)
     birim = source("Başvurular öğrenci işlerine yapılır.")
     assert isinstance(verdict("Başvuruları Kasım hoca alır [S1].", birim), Completed)
+
+
+# --- review round 33 ----------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("text", [
+    "Bilgi yok.\n<\n<NO_ANSWER>>\nDiğer cümle [S1].",
+    "Bilgi yok.\n<<N\nO_ANSWER>>\nDiğer cümle [S1].",
+])
+def test_a_marker_split_over_lines_is_never_shown(text: str) -> None:
+    kayit = source("Diğer cümle.")
+    for size in (1, 3, 7):
+        events = streamed_with(kayit, text, size)
+        assert not any(isinstance(e, Delta) and "<" in e.text for e in events), (text, size)
+        assert isinstance(events[-1], Replace)
+
+
+def streamed_with(candidate, text: str, size: int):
+    verifier = AnswerVerifier(prompt(candidate), "", "tr", ZONE)
+    events = []
+    for i in range(0, len(text), size):
+        events += verifier.feed(text[i : i + size])
+    return events + verifier.finish("stop")
+
+
+def test_a_marker_split_after_text_on_its_line_is_caught() -> None:
+    events = streamed_with(source("Bilgi."), "Bilgi yok [S1] <\n<NO_ANSWER>>\nDevam [S1].", 4)
+    assert not any(isinstance(e, Delta) and "NO_ANSWER" in e.text for e in events)
+    assert isinstance(events[-1], Replace)

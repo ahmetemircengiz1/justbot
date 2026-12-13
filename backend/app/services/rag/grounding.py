@@ -1084,15 +1084,16 @@ def _squeezed_marker(text: str) -> bool:
 
 
 def _marker_start(raw: str) -> bool:
-    """`raw` ends with the start of the marker: "<<", "<<NO", "<<NO_ANS" at the end of the line."""
+    """`raw` ends with the start of the marker: "<", "<<", "<<N", "<<NO_ANS" at the end of the line."""
     at = raw.rfind("<<")
     if at == -1:
-        return False
+        line = raw.rstrip().rsplit("\n", 1)[-1]
+        return line.strip(" \t*_`>") == "<"  # a lone "<": maybe "<\n<NO_ANSWER>>"
     tail = re.sub(r"[\s\\_*`]", "", raw[at + 2 :]).upper()
     if not tail:  # "<<" must stand alone on its line: "x <<" at a line end is an operator
         line = raw[: at].rsplit("\n", 1)[-1]
         return not line.strip(" \t*_`>")
-    return tail.startswith("NO") and "NOANSWER>>".startswith(tail)
+    return "NOANSWER>>".startswith(tail)  # "<<N", "<<NO_ANS"
 
 
 def snippet(text: str, limit: int = SNIPPET_CHARS) -> str:
@@ -1256,6 +1257,8 @@ class AnswerVerifier:
                 return self._replace(MODEL_NO_ANSWER)
             if has_no_answer_marker(seen) or _squeezed_marker(seen):
                 return self._replace(MODEL_NO_ANSWER)  # mid-reply: never shown as answer text
+            if _squeezed_marker(_visible("".join(self._raw))[-40:] + seen):
+                return self._replace(MODEL_NO_ANSWER)  # "<\n<NO_ANSWER>>": split over released pieces
             if _marker_start(seen) and not (last and index == len(sentences) - 1):
                 # "<<NO" may be the marker split over lines, or "cout << no": decided with the next line.
                 self._held = raw

@@ -340,3 +340,7 @@ Model çıktısı kullanıcıya gösterilmeden önce cümle cümle doğrulanmal�
 - **"vb.", "vs.", "etc."** büyük harfle başlayan sözcükten önce cümleyi bitiriyor.
 - **Sondaki kırık işaret** görünür metin üzerinden kesiliyor ("<\u200b<NO").
 - **Cevapta para birimi olmayan "4 100 kişilik"** 4100 ya da 4 ile 100 olabilir. Para biriminde ("1 500 TL") tek sayı (inceleme 24).
+
+## Ek (inceleme 33)
+
+- **Satırlara bölünmüş işaret** ("<\n<NO_ANSWER>>", "<<N\nO_ANSWER>>") gösterilmiyor. Tek başına "<" ve "<<N" satırları işaret başlangıcı olarak bekletiliyor. Her parça, önceden bırakılan metnin sonuyla birlikte de işarete karşı denetleniyor.
