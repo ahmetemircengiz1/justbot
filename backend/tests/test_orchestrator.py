@@ -759,3 +759,36 @@ async def test_a_bug_of_our_own_is_no_outage(monkeypatch) -> None:
     with pytest.raises(KeyError):
         await run(orchestrator(llm, breaker=breaker))
     assert len(llm.calls) == 1 and not any(not ok for _, ok in breaker._samples)
+
+
+# --- review round 7 ----------------------------------------------------------------------------------
+
+
+async def test_a_lost_lock_ends_in_a_503_even_if_the_body_swallows_the_stop(redis_client) -> None:
+    import asyncio
+
+    from app.services.rag.resilience import ConversationLock
+
+    conversation = uuid.uuid4()
+    lock = ConversationLock(redis_client, ttl_ms=300)
+    with pytest.raises(ProblemError) as stopped:
+        async with lock.hold(conversation):
+            await redis_client.set(f"rag:conv:{conversation}", "someone-else", px=5000)
+            try:
+                await asyncio.sleep(1.0)
+            except asyncio.CancelledError:
+                pass  # a body that ignores the stop
+    assert stopped.value.status == 503 and not asyncio.current_task().cancelling()
+    await asyncio.sleep(0.01)  # no stray cancel is left on the task
+    await redis_client.delete(f"rag:conv:{conversation}")
+
+
+async def test_j3_times_its_extra_searches_apart() -> None:
+    def responder(request):
+        if "two other ways" in request.system:
+            return FakeResponse("Katkı payı ne kadar?", chunk_delay_s=0.2)
+        return FakeResponse(GOOD)
+
+    _, trace = await run(orchestrator(FakeLLM(responder=responder)), Ask("Harç ücreti ne kadar?", query_class="i4", confidence=0.9))
+    assert trace.timings_ms["expand"] >= 150 and trace.timings_ms["search"] < 100
+    assert "expanded_search" in trace.timings_ms and trace.timings_ms["expanded_search"] < 100

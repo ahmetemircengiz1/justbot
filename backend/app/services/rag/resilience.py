@@ -156,15 +156,23 @@ class ConversationLock:
         try:
             yield
         except asyncio.CancelledError:
-            if lost and holder.uncancel() == 0:  # our own cancel only: an outside one goes on
-                raise ProblemError(503, "maintenance") from None
-            raise
+            if not lost:  # an outside cancel goes on
+                raise
         finally:
             renewer.cancel()
             try:
                 await self._redis.eval(_RELEASE, 1, key, token)
             except RedisError as error:  # the TTL frees it
                 logger.warning("conversation_unlock_failed error=%s", type(error).__name__)
+            except asyncio.CancelledError:
+                if not lost:
+                    raise
+            # A lost lock always ends in 503, wherever our cancel landed: in the body, in the
+            # release, or swallowed by the body. Our one cancel request is withdrawn first.
+            if lost:
+                if holder.cancelling():
+                    holder.uncancel()
+                raise ProblemError(503, "maintenance")
 
 
 # --- latency budget (Spec 03 section 14, RAG-130) -------------------------------------------------

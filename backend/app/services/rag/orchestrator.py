@@ -299,9 +299,12 @@ class Orchestrator:
         found = await self._searcher.search(bot.institution_id, bot.bot_id, query, vector=vector)
         candidates = found.candidates
         trace.flag(*found.flags)
+        trace.timings_ms["search"] = _ms(t)  # one search, against its own budget
         if pipeline == "j3":
+            t = time.perf_counter()
             candidates = await self._expanded(bot, query, lang, found, trace, ask.guard)
-        trace.timings_ms["search"] = _ms(t)
+            # The alternatives' searches, apart from the expansion call (timed as "expand").
+            trace.timings_ms["expanded_search"] = max(0, _ms(t) - trace.timings_ms.get("expand", 0))
         trace.retrieved = [
             {"chunk_id": str(c.chunk_id), "score": round(c.score, 6), "similarity": _finite(c.similarity)}
             for c in candidates

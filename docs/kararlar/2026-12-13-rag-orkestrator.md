@@ -113,3 +113,8 @@ M4'ün parçaları ayrı ayrı yazıldı: takip sorusu (#66), önbellek (#67), h
 - **Kaybedilen kilit tutanı durduruyor (kapalı başarısızlık):** kilit başkasına geçtiyse ya da yenilemeler TTL dolmadan başaramayacaksa tutan görev iptal ediliyor ve `ProblemError(503, "maintenance")` alıyor. Dışarıdan gelen iptal (`uncancel` ile ayırt ediliyor) olduğu gibi yukarı çıkıyor.
 - **Boş yanıt (EMPTY) her zaman sağlayıcının cevabı sayılıyor:** devre kesiciye başarı yazılıyor. Metin gösterilmişse `Replace(model_no_answer)`, gösterilmemişse `Refused` dönüyor.
 - **Kendi kodumuzun hatası kesinti sayılmıyor:** genel hata yakalama yalnız sağlayıcıdan okumayı (`anext`) kapsıyor (`_StreamFailed`). Doğrulayıcı ya da istem hatası yukarı çıkıyor; yeniden deneme yok, devre kesiciye örnek yok.
+
+## Ek (inceleme 7)
+
+- **Kaybedilen kilit her durumda 503 ile bitiyor:** iptal gövdede, serbest bırakmada ya da gövde tarafından yutulmuş olarak gelebilir. Her üç durumda da kendi iptal isteğimiz geri alınıyor (`uncancel`) ve `ProblemError(503, "maintenance")` yükseltiliyor. Göreve iptal artığı kalmıyor.
+- **j3'te `search` yalnız ilk aramanın süresi:** genişletme `expand` olarak, alternatif aramalar `expanded_search` olarak ayrı ölçülüyor. Bütçe aşımı metriği her j3 sorusunda yanlışlıkla tetiklenmiyor.
