@@ -61,7 +61,7 @@ _ID_ITEM = r"S\d{1,3}(?:\s*[-\u2013]\s*S\d{1,3})?"
 # After the first id, only a capital "S" starts another: "[S1, s12]" is S1 and page 12.
 _NEXT_ID_ITEM = r"(?-i:S)\d{1,3}(?:\s*[-\u2013]\s*(?-i:S)\d{1,3})?"
 _CITATION_RE = re.compile(
-    rf"\[\s*({_ID_ITEM}(?:(?:\s*[,;]\s*|\s+){_NEXT_ID_ITEM})*)(?:(?:\s*,|\s+)[^\[\]\n]{{0,80}})?\s*\]", re.IGNORECASE
+    rf"\[\s*({_ID_ITEM}(?:(?:\s*[,;]\s*|\s+){_NEXT_ID_ITEM})*)(?:(?:\s*,|\s+)[^\[\]\n]{{0,80}})?\s*\](?!\()", re.IGNORECASE
 )
 # A page in a citation note ("[S1, s. 3]", "[S1 p. 3-4]") points into the document; the citation
 # shows the chunk's own pages, so it is no fact to ground.
@@ -82,7 +82,7 @@ _LONG_ID_RE = re.compile(r"\[[^\[\]\n]{0,120}?(?<![A-Za-z0-9])S\d{4,}")  # "s120
 # A cut reply keeps its last piece only if it closes with a citation ("... [S1]." ) or a line
 # break: "Harc ucreti 1." may be "1.500" cut at the dot.
 _ENDED_RE = re.compile(r"(?:\][.!?\u2026:;]?|\n)[\s*_`\"']*\Z")
-_BRACKET_RE = re.compile(r"\[[^\[\]\n]{0,120}\]")
+_BRACKET_RE = re.compile(r"\[[^\[\]\n]{0,120}\](?!\()")  # a Markdown link's text ("[S205](...)") is no citation
 _ID_RE = re.compile(r"S(\d{1,3})(?:\s*[-\u2013]\s*S(\d{1,3}))?", re.IGNORECASE)
 _SID_RE = re.compile(r"(?<![A-Za-z0-9])S\d{1,3}(?![0-9])", re.IGNORECASE)  # a source id outside a bracket is no fact either
 MAX_ID_RANGE = 20
@@ -134,6 +134,8 @@ _NUM_DATE_RE = re.compile(r"(?<![\d.,/])(\d{1,2})[./](\d{1,2})[./](\d{4}|\d{2})(
 # A Turkish case suffix may follow the month, with or without an apostrophe ("15 Agustosta",
 # "1 Ekim'den"); folded, so dotless and dotted vowels are one. English days may carry an
 # ordinal ("5th of May", "May 5th").
+_LABEL_BEFORE_RE = re.compile(r"(?<![a-z])(?:madde|md|article|art|no|nr|sayi|bolum|kat|sinif|fikra)\.?\s*\Z")
+_SENTENCE_START_RE = re.compile(r"(?:\A|[.!?:]\s+|\n)[\s*_#>-]*\Z")
 _MONTH_SUFFIX = r"(?:['\u2019]?(?:n?d[ae]n?|t[ae]n?|n[ae]|y?[ae]|n?[iu]n|y?[iu]))?(?![a-z])"
 _ORDINAL = r"(?:st|nd|rd|th)?"
 _DAY_MONTH_RE = re.compile(
@@ -319,6 +321,16 @@ def extract_facts(text: str, *, convention: str = "tr", us_dates: bool = False, 
             taken[i] = True
         return True
 
+    def source_day_month(token: str) -> None:
+        """A source's "24.10" outside a time or an amount is a day and month: it grounds "24 Ekim"."""
+        if (dotted := _DOTTED_RE.match(token)) and (found := _date(int(dotted[1]), int(dotted[2]), None)):
+            facts.dates.add(found)
+
+    for match in _SHORT_YEAR_RANGE_RE.finditer(folded):  # "2026-27" states 2026 and 2027, not 27
+        first = int(match[1])
+        if int(match[2]) == (first + 1) % 100 and claim(match.start(), match.end()):
+            facts.numbers += [frozenset({Decimal(first)}), frozenset({Decimal(first + 1)})]
+
     def year_of(match: re.Match[str], group: int, date_end: int) -> tuple[int | None, int]:
         """The year a written date carries, and where the date ends. A year out of range or
         followed by a unit is not the date's: the date ends before it, and the number is read
@@ -334,12 +346,16 @@ def extract_facts(text: str, *, convention: str = "tr", us_dates: bool = False, 
     def lowercase_english(match: re.Match[str], group: int) -> bool:
         return match[group] in _ENGLISH_MONTHS and not text[match.start(group)].isupper()
 
-    def ambiguous(match: re.Match[str], group: int) -> bool:
+    def ambiguous(match: re.Match[str], group: int, is_range: bool) -> bool:
+        """"1-5 aralikta" (an interval: only a range reads so) and "May 5 students" (only where a
+        sentence starts); "15 aralikta" and "is May 5" are dates."""
         word = match[group]
-        return word == "may" or (word == "aralik" and not text[match.start(group)].isupper())
+        if word == "aralik":
+            return is_range and not text[match.start(group)].isupper()
+        return word == "may" and bool(_SENTENCE_START_RE.search(text, 0, match.start()))
 
     def add_dates(match: re.Match[str], group: int, found: set[DateFact], days: tuple[int, ...]) -> None:
-        if ambiguous(match, group) and all(date.year is None for date in found):  # "May 5, 2027" is a date
+        if ambiguous(match, group, len(days) > 1) and all(date.year is None for date in found):  # "May 5, 2027" is a date
             facts.loose.append((frozenset(found), tuple(Decimal(day) for day in days)))
         else:
             facts.dates |= found
@@ -347,6 +363,9 @@ def extract_facts(text: str, *, convention: str = "tr", us_dates: bool = False, 
     for match in _DAY_RANGE_RE.finditer(folded):
         if lowercase_english(match, 3):
             continue
+        worded = any(c.isalpha() for c in folded[match.end(1) : match.start(2)])
+        if worded and _LABEL_BEFORE_RE.search(folded, 0, match.start()):
+            continue  # "Madde 4 ve 5 Ekim": an article and a date, read below
         month = _MONTHS[match[3]]
         year, end = year_of(match, 4, match.end(3))
         first, last = _date(int(match[1]), month, year), _date(int(match[2]), month, year)
@@ -406,12 +425,15 @@ def extract_facts(text: str, *, convention: str = "tr", us_dates: bool = False, 
         if claim(match.start(), match.end()):
             facts.times.add((hour, int(match[2] or 0)))
     for match in _TIME_RE.finditer(folded):
+        if _UNIT_RE.match(folded, match.end()):
+            continue  # "10.00 TL": an amount, read as a number below
         if claim(match.start(), match.end()):
             facts.times.add((int(match[1]), int(match[2])))
             # In a source, "$10.00" or "GPA 3.00" outside a time context is also an amount.
             if source and "." in match.group() and not _time_context(folded, match.start(), match.end()):
                 token = text[match.start() : match.end()]
                 facts.numbers.append(frozenset({Decimal(f"{match[1]}.{match[2]}").normalize(), ("raw", token)}))
+                source_day_month(token)
     for match in _RUN_RE.finditer(folded):
         digits = re.findall(r"\d+", match.group())
         if len(digits) == 2 and "-" in match.group():
@@ -423,6 +445,8 @@ def extract_facts(text: str, *, convention: str = "tr", us_dates: bool = False, 
     for match in _NUMBER_RE.finditer(folded):
         if claim(match.start(), match.end()):
             facts.numbers.append(_number_values(text[match.start() : match.end()], convention))
+            if source and not _UNIT_RE.match(folded, match.end()):
+                source_day_month(text[match.start() : match.end()])  # "24.10 tarihinde"
     return facts
 
 
@@ -475,8 +499,9 @@ class _Pool:
 
     def _add_day_month(self, day: int, month: int) -> None:
         if (reading := _day_month(day, month)) is not None:
+            # A "12.10" or a time may be read as a day and month, but only against another such
+            # token: a written date ("12 Ekim") holds only against a real source date.
             self.numbers.add(reading)
-            self.day_months.add((day, month))  # a day and month only: never a dated fact with a year
 
     def _holds_date(self, date: DateFact) -> bool:
         if (date.day, date.month) not in self.day_months:
@@ -850,7 +875,7 @@ class AnswerVerifier:
         # "according to S9". A bare "S101 dersligi" in prose stays a room.
         for form in _BARE_CITATION_RES:
             mentioned += [f"S{int(m)}" for m in _BARE_ID_RE.findall(" ".join(form.findall(sentence)))]
-        if _LONG_ID_RE.search(sentence):
+        if any(_LONG_ID_RE.match(b) for b in _BRACKET_RE.findall(sentence)):
             return SentenceCheck(False, tuple(ids), "unknown_source")  # "[S1000]": no prompt has that many
         if any(sid not in self._by_id for sid in [*ids, *mentioned]):
             return SentenceCheck(False, tuple(ids), "unknown_source")

@@ -206,3 +206,15 @@ Model çıktısı kullanıcıya gösterilmeden önce cümle cümle doğrulanmal�
 - **Ay önce yazılan aralık** ("October 1-5, 2026", "Oct. 1-5") ve sözlü aralık ("1 ile 5 Ekim") iki tarih.
 - **Sözlü saat aralığı** ("saat 9'dan 17'ye", "saat 9-17", "saat 9 ile 17") iki tam saat.
 - **Model metni NFC'ye çevriliyor** (kaynaklar gibi). Ayrışık harfli "Ağustos" tanınıyor; gösterilen metin de NFC.
+
+## Ek (inceleme 16)
+
+- **Gevşek okuma daraltıldı:**
+  - Küçük harfli "aralık" yalnız aralık biçiminde ("1-5 aralıkta") gevşek; tek gün ("15 aralıkta") kesin tarih.
+  - "May" yalnız cümle başında gevşek; "is May 5" kesin tarih.
+- **Kaynaktaki saat ya da tutar** ("saat 12.10'da", "15.08 TL") yazılı bir tarihi ("12 Ekim") doğrulamıyor. Yalnız saat ya da tutar bağlamı dışındaki "24.10" gerçek gün-ay sayılıyor.
+- **Cevaptaki kısa yıl aralığı** ("2026-27") 2026 ve 2027 olarak denetleniyor; 27 olarak değil.
+- **Birimden önceki "10.00 TL"** saat değil, tutar.
+- **Etiketten sonraki sözlü aralık** ("Madde 4 ve 5 Ekim") aralık değil: madde numarası ve tarih.
+- **Markdown bağlantı metni** ("[S205 dersliği](...)") atıf değil; içindeki sayı olgu.
+- **Reddedilen bulgu (kısmen):** "saat" sözcüğü olmadan yazılan çıplak saat ("9-17 arası") kaynaktaki "09:00-17:00" ile doğrulanmıyor. Tam saatin çıplak sayı olarak havuza girmesi "9 gün" gibi bir sayıyı da doğrulardı; saat ile sayıyı ayrı tutma kararı korunuyor. "saat 9-17" kabul ediliyor.

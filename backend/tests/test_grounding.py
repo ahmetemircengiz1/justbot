@@ -1018,3 +1018,43 @@ def test_decomposed_letters_are_read_as_composed() -> None:
     nfd = unicodedata.normalize("NFD", "Başvurular 10 Ağustos 2026 tarihine kadar yapılır [S1].")
     done = verdict(nfd, kapanis)
     assert isinstance(done, Completed) and done.text == unicodedata.normalize("NFC", nfd)
+
+
+# --- review round 16 ----------------------------------------------------------------------------
+
+
+def test_may_mid_sentence_and_a_single_aralik_are_strict_dates() -> None:
+    deadline = source("The deadline is 20 May. Article 5 applies.")
+    assert isinstance(verdict("The deadline is May 5 [S1].", deadline, lang="en"), Replace)
+    on_beş = source("Kontenjan 15 kişidir.")
+    assert isinstance(verdict("Kayıt 15 aralıkta biter [S1].", on_beş), Replace)
+
+
+def test_a_time_or_amount_is_no_written_date() -> None:
+    ders = source("Ders saat 12.10'da başlar, ücret 15.08 TL.")
+    assert isinstance(verdict("Kayıt 12 Ekim'de başlar [S1].", ders), Replace)
+    assert isinstance(verdict("Kayıt 15 Ağustos'ta başlar [S1].", ders), Replace)
+
+
+def test_a_short_year_range_in_the_answer_states_both_years() -> None:
+    yil = source("2026-2027 akademik yılı kayıtları başladı.")
+    assert isinstance(verdict("2026-27 akademik yılında kayıtlar başladı [S1].", yil), Completed)
+    assert isinstance(verdict("2027-28 akademik yılında kayıtlar başladı [S1].", yil), Replace)
+
+
+def test_an_amount_written_like_a_time_in_the_answer_is_an_amount() -> None:
+    fee = source("Başvuru ücreti 10,00 TL'dir.")
+    assert isinstance(verdict("The application fee is 10.00 TL [S1].", fee, lang="en"), Completed)
+    assert isinstance(verdict("The application fee is 11.00 TL [S1].", fee, lang="en"), Replace)
+
+
+def test_an_article_number_before_a_date_is_no_range() -> None:
+    madde = source("Madde 4 kapsamındaki değişiklik 5 Ekim'de yürürlüğe girdi.")
+    assert isinstance(verdict("Madde 4 ve 5 Ekim'de yürürlüğe giren değişiklik [S1].", madde), Completed)
+    assert isinstance(verdict("Değişiklik 4 ve 5 Ekim'de yürürlüğe girdi [S1].", madde), Replace)
+
+
+def test_a_link_text_is_no_citation() -> None:
+    salon = source("Sınav S205 dersliğinde yapılır.")
+    assert isinstance(verdict("Sınav [S205 dersliği](https://example.org/salon) salonunda yapılır [S1].", salon), Completed)
+    assert isinstance(verdict("Sınav [S207 dersliği](https://example.org/x) salonunda yapılır [S1].", salon), Replace)
