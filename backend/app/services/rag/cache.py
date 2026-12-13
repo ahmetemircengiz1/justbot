@@ -19,6 +19,7 @@ similarity is at least the threshold (0.95, calibrated in Spec 06).
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import logging
 import math
 import uuid
@@ -139,14 +140,28 @@ async def store(
     citations: list[dict[str, Any]],
     now: datetime,
     settings: CacheSettings,
+    *,
+    not_after: datetime | None = None,
 ) -> bool:
-    """Keep one answer; False (nothing written) if it does not fit the table. The caller checks
-    `may_cache` first. `session` is a tenant session."""
+    """Keep one answer; False (nothing written) if it does not fit the table, would outlive
+    `not_after` at once, or a close enough answer is already kept. The caller checks `may_cache`
+    first, and passes as `not_after` the earliest expiry of a cited announcement: the answer
+    leaves the cache when its source leaves search. `session` is a tenant session.
+
+    Stores of one scope take a transaction lock first, so a burst of the same question keeps
+    one row, not one per request."""
     values = usable_vector(vector)
     if values is None or not question_masked.strip() or not answer_text.strip():
         return False
     if len(question_masked) > MAX_QUESTION_CHARS or len(answer_text) > MAX_ANSWER_CHARS:
         logger.info("answer_cache_skipped reason=too_long bot_id=%s", scope.bot_id)
+        return False
+    expires_at = now + settings.ttl if not_after is None else min(now + settings.ttl, not_after)
+    if expires_at <= now:
+        return False
+    await session.execute(text("SELECT pg_advisory_xact_lock(:key)"), {"key": _scope_lock_key(scope)})
+    if await lookup(session, scope, values, now, settings) is not None:
+        logger.info("answer_cache_skipped reason=duplicate bot_id=%s", scope.bot_id)
         return False
     await session.execute(
         insert(AnswerCache).values(
@@ -163,10 +178,18 @@ async def store(
             answer_text=answer_text,
             citations=citations,
             created_at=now,
-            expires_at=now + settings.ttl,
+            expires_at=expires_at,
         )
     )
     return True
+
+
+def _scope_lock_key(scope: CacheScope) -> int:
+    """A signed 64-bit advisory lock key for one cache scope."""
+    parts = (scope.institution_id, scope.bot_id, scope.content_version, scope.prompt_version, scope.model_id,
+             scope.embedding_model, scope.lang)
+    digest = hashlib.blake2b("\x1f".join(map(str, parts)).encode(), digest_size=8).digest()
+    return int.from_bytes(digest, "big", signed=True)
 
 
 async def purge_expired(db: Database, *, limit: int = PURGE_BATCH) -> int:

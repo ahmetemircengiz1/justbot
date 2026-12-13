@@ -41,3 +41,11 @@ Aynı ya da çok yakın bir soru ikinci kez sorulduğunda LLM'e yeniden gitmek g
 
 - Orkestratör (#68): bağımsız soru embedding'iyle arama → isabette LLM yok, iz `cache_hit=true`. Uygun cevap akış bitince yazılıyor.
 - Eşik ve isabet oranı M8'de dev setiyle ölçülecek.
+
+## Ek (inceleme 1)
+
+- **Bağlantı #68'de:** `lookup`, `store`, `may_cache` henüz cevap yolundan çağrılmıyor; RAG-070…073'ü orkestratör (#68) karşılayacak. RAG-073 (isabet kullanım limitinden düşer, token bütçesinden düşmez) de orada. Şimdilik yalnız temizlik döngüsü çalışıyor.
+- **Cevabı şekillendiren bot ayarları önbelleği emekliye ayırıyor:** konu profili, diller ya da duyuru ömrü değişince `content_version` artıyor (`content_changed`). Ad, açıklama ve iletişim bilgisi cevabı değiştirmiyor; artırmıyor.
+- **Duyurular:** #68, atıf yaptığı duyurulardan en erken bitenin bitiş anını `not_after` olarak veriyor. Cevap, kaynağı aramadan çıktığında önbellekten de çıkıyor; hiçbir zaman TTL'yi aşmıyor.
+- **Tekrarlı satır yok:** aynı kapsamdaki kayıtlar işlem kilidiyle (`pg_advisory_xact_lock`, kapsam anahtarından) sıraya giriyor. Eşik üstünde yakın bir cevap zaten varsa yenisi yazılmıyor; aynı sorunun eşzamanlı patlaması tek satır bırakıyor.
+- **Platform koleksiyonları (M10, ING-111):** koleksiyon değişince onu açan her botun `content_version`'ı artmalı. Bu, M10'un yükümlülüğü. O zamana kadar arama kümesi botun kendi chunk'ları.

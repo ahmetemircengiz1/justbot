@@ -34,6 +34,7 @@ from app.security.cursor import CursorCodec, Position
 from app.services.audit.chain import record as audit_record
 from app.services.identity.invites import Actor
 from app.services.content.storage import remove_objects
+from app.services.content.vocabulary import content_changed
 from app.services.identity.members import Page, TenantPrincipal, _paged
 
 EDITOR_UP = frozenset({"owner", "editor"})
@@ -301,8 +302,10 @@ class BotService:
         async with tenant_session(self._db, ctx.institution_id, user_id=ctx.user_id) as s:
             await self._lock(s, ctx, EDITOR_UP)
             row = await self._row(s, ctx.institution_id, bot_public_id, lock=True)
+            ttl_changed = False
             if ttl is not None or contact is not None:
                 current = BotSettings.from_json(row.settings or {})
+                ttl_changed = ttl is not None and ttl != current.announcement_ttl_days
                 updated = BotSettings(
                     ttl if ttl is not None else current.announcement_ttl_days,
                     contact if contact is not None else current.contact_info,
@@ -319,6 +322,10 @@ class BotService:
                     .where(Bot.id == row.id)
                     .values(**{k: values[k] for k in changed}, updated_at=self._clock())
                 )
+                # What decides whether and from what the bot answers (the topic judge, its
+                # languages, which announcements are searchable) retires its cached answers.
+                if {"topic_profile", "languages"} & set(changed) or ttl_changed:
+                    await content_changed(s, ctx.institution_id, row.id)
                 await self._audit(s, ctx, "bot.updated", bot_public_id, dict.fromkeys(changed, True), ip_hash)
             return _view(await self._row(s, ctx.institution_id, bot_public_id))
 

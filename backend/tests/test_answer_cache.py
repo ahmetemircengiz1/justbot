@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import dataclasses
 import math
 import uuid
@@ -187,5 +188,44 @@ async def test_a_bots_cache_goes_with_the_bot(superuser_conn, app_db, scopes) ->
     a, _, _ = scopes
     await put(app_db, a, unit(0))
     await superuser_conn.execute("DELETE FROM bots WHERE id = $1", a.bot_id)
-    assert await superuser_conn.fetchval("SELECT count(*) FROM answer_cache WHERE bot_id = $1", a.bot_id) == 0
+    assert await superuser_conn.fetchval("SELECT count(*) FROM answer_cache WHERE bot_id = $1 AND question_masked NOT LIKE '%canary%'", a.bot_id) == 0
     assert uuid.UUID(str(a.bot_id))
+
+
+# --- review round 1 -----------------------------------------------------------------------------
+
+
+async def test_a_close_answer_already_kept_is_not_stored_again(app_db, superuser_conn, scopes) -> None:
+    a, a2, _ = scopes
+    assert await put(app_db, a, unit(0))
+    assert not await put(app_db, a, unit(0), answer="Aynı soru, ikinci cevap [S1].")
+    assert not await put(app_db, a, toward(0.96))
+    assert await put(app_db, a, unit(5))  # a far question is new
+    assert await put(app_db, a2, unit(0))  # another scope is new
+    count = await superuser_conn.fetchval("SELECT count(*) FROM answer_cache WHERE bot_id = $1 AND question_masked NOT LIKE '%canary%'", a.bot_id)
+    assert count == 2
+
+
+async def test_a_burst_of_the_same_question_keeps_one_row(app_db, superuser_conn, scopes) -> None:
+    a, _, _ = scopes
+    results = await asyncio.gather(*(put(app_db, a, unit(0)) for _ in range(6)))
+    assert sorted(results) == [False] * 5 + [True]
+    count = await superuser_conn.fetchval("SELECT count(*) FROM answer_cache WHERE bot_id = $1 AND question_masked NOT LIKE '%canary%'", a.bot_id)
+    assert count == 1
+
+
+async def test_an_answer_leaves_with_its_announcement(app_db, superuser_conn, scopes) -> None:
+    a, _, _ = scopes
+    soon = NOW + timedelta(days=2)
+    async with tenant_session(app_db, a.institution_id) as s:
+        assert await store(s, a, "Duyuru ne zaman?", unit(0), "Yarın [S1].", CITES, NOW, SETTINGS, not_after=soon)
+        assert not await store(s, a, "Eski duyuru?", unit(3), "Dün [S1].", CITES, NOW, SETTINGS, not_after=NOW)
+        assert await store(s, a, "Uzak?", unit(4), "Uzak [S1].", CITES, NOW, SETTINGS, not_after=NOW + timedelta(days=30))
+    rows = await superuser_conn.fetch(
+        "SELECT question_masked, expires_at FROM answer_cache WHERE bot_id = $1 AND question_masked NOT LIKE '%canary%' ORDER BY expires_at", a.bot_id
+    )
+    assert [(r["question_masked"], r["expires_at"]) for r in rows] == [
+        ("Duyuru ne zaman?", soon),
+        ("Uzak?", NOW + SETTINGS.ttl),  # never past the TTL
+    ]
+    assert await get(app_db, a, unit(0), now=soon) is None

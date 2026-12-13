@@ -295,3 +295,24 @@ async def test_settings_a_service_did_not_write_read_as_defaults(panel_app, http
     listed = await req(http, "GET", f"/{pid}/bots", owner)
     assert listed.status_code == 200, listed.text
     assert listed.json()["items"][0]["settings"] == {"announcement_ttl_days": 180, "contact_info": ""}
+
+
+async def test_answer_shaping_changes_retire_the_cache(panel_app, http, clock, superuser_conn) -> None:
+    # covers: RAG-072
+    iid, pid = await new_institution(superuser_conn)
+    owner = await join(panel_app, http, clock, superuser_conn, iid, "owner")
+    bot = (await create(http, pid, owner)).json()
+
+    async def version() -> int:
+        return await superuser_conn.fetchval("SELECT content_version FROM bots WHERE public_id = $1", bot["id"])
+
+    start = await version()
+    for body in ({"name": "Yeni Ad"}, {"description": "Yeni açıklama"}, {"settings": {"contact_info": "x@uni.edu.tr"}}):
+        assert (await req(http, "PATCH", f"/{pid}/bots/{bot['id']}", owner, body)).status_code == 200
+    assert await version() == start  # wording and contact: answers stay
+    steps = [{"topic_profile": "Yalnız staj soruları."}, {"languages": ["tr", "en"]}, {"settings": {"announcement_ttl_days": 45}}]
+    for n, body in enumerate(steps, 1):
+        assert (await req(http, "PATCH", f"/{pid}/bots/{bot['id']}", owner, body)).status_code == 200
+        assert await version() == start + n, body
+    assert (await req(http, "PATCH", f"/{pid}/bots/{bot['id']}", owner, steps[-1])).status_code == 200
+    assert await version() == start + len(steps)  # the same value again: no change
