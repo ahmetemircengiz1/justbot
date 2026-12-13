@@ -40,6 +40,14 @@ PROBLEM_TITLES: dict[str, dict[Lang, str]] = {
         "tr": "Arama şu anda yapılamıyor; lütfen biraz sonra tekrar deneyin.",
         "en": "Search is unavailable right now; please try again shortly.",
     },
+    "conversation_busy": {
+        "tr": "Önceki sorunuz hâlâ cevaplanıyor; lütfen bitmesini bekleyin.",
+        "en": "Your previous question is still being answered; please wait for it to finish.",
+    },
+    "maintenance": {
+        "tr": "Hizmet kısa bir bakımda; lütfen biraz sonra tekrar deneyin.",
+        "en": "The service is in brief maintenance; please try again shortly.",
+    },
     "question_too_long": {
         "tr": "Soru çok uzun; en fazla 1000 karakter yazabilirsiniz.",
         "en": "The question is too long; the limit is 1000 characters.",
