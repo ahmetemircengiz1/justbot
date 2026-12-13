@@ -23,3 +23,13 @@ def test_the_relevant_passage_scores_highest_in_turkish_and_english() -> None:
         ],
     )
     assert max(range(3), key=scores.__getitem__) == 1 and all(0 <= s <= 1 for s in scores)
+
+
+def test_a_pair_scores_the_same_alone_and_among_others() -> None:
+    from app.scorer import OnnxScorer
+
+    scorer = OnnxScorer(MODEL_DIR, threads=2, max_tokens=512)
+    query, passage = "Staj defteri ne zaman teslim edilir?", "Staj defteri stajın bitiminden sonraki ilk ay içinde teslim edilir."
+    alone = scorer.score(query, [passage])[0]
+    among = scorer.score(query, ["Kısa.", passage, "Çok daha uzun bir başka pasaj " * 20])[1]
+    assert alone == among

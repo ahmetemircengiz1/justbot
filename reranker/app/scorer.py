@@ -33,7 +33,6 @@ class OnnxScorer:
         self._np = np
         self._tokenizer = Tokenizer.from_file(os.path.join(model_dir, "tokenizer.json"))
         self._tokenizer.enable_truncation(max_length=max_tokens, strategy="longest_first")
-        self._tokenizer.enable_padding()
         options = ort.SessionOptions()
         options.intra_op_num_threads = threads
         options.inter_op_num_threads = 1
@@ -43,13 +42,19 @@ class OnnxScorer:
         self._inputs = {i.name for i in self._session.get_inputs()}
 
     def score(self, query: str, passages: Sequence[str]) -> list[float]:
+        """One pair per model run, no padding. Dynamic int8 quantizes activations with one scale per
+        tensor, so in a batch a pair's score would depend on its batch-mates (and on padding); one
+        at a time, the same pair always gets the same score, as at conversion and self-check."""
+        return [self._one(query, passage) for passage in passages]
+
+    def _one(self, query: str, passage: str) -> float:
         np = self._np
-        encodings = self._tokenizer.encode_batch([(query, p) for p in passages])
+        encoding = self._tokenizer.encode(query, passage)
         feed = {
-            "input_ids": np.array([e.ids for e in encodings], dtype=np.int64),
-            "attention_mask": np.array([e.attention_mask for e in encodings], dtype=np.int64),
+            "input_ids": np.array([encoding.ids], dtype=np.int64),
+            "attention_mask": np.array([encoding.attention_mask], dtype=np.int64),
         }
         if "token_type_ids" in self._inputs:
-            feed["token_type_ids"] = np.array([e.type_ids for e in encodings], dtype=np.int64)
+            feed["token_type_ids"] = np.array([encoding.type_ids], dtype=np.int64)
         (logits,) = self._session.run(None, feed)
-        return [sigmoid(float(row[0])) for row in logits]
+        return sigmoid(float(logits[0][0]))

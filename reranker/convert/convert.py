@@ -92,17 +92,22 @@ def scores(model: Path, tokenizer_file: Path) -> list[float]:
     import onnxruntime as ort
     from tokenizers import Tokenizer
 
+    # One pair per run, no padding, exactly as the service scores (app/scorer.py): dynamic int8
+    # quantizes activations with one scale per tensor, so a batch would make a score depend on
+    # its batch-mates.
     tokenizer = Tokenizer.from_file(str(tokenizer_file))
-    tokenizer.enable_truncation(max_length=512)
-    tokenizer.enable_padding()
+    tokenizer.enable_truncation(max_length=512, strategy="longest_first")
     session = ort.InferenceSession(str(model), providers=["CPUExecutionProvider"])
-    encodings = tokenizer.encode_batch(PAIRS)
-    feed = {
-        "input_ids": np.array([e.ids for e in encodings], dtype=np.int64),
-        "attention_mask": np.array([e.attention_mask for e in encodings], dtype=np.int64),
-    }
-    (logits,) = session.run(None, feed)
-    return [1 / (1 + math.exp(-float(row[0]))) for row in logits]
+    found = []
+    for query, passage in PAIRS:
+        encoding = tokenizer.encode(query, passage)
+        feed = {
+            "input_ids": np.array([encoding.ids], dtype=np.int64),
+            "attention_mask": np.array([encoding.attention_mask], dtype=np.int64),
+        }
+        (logits,) = session.run(None, feed)
+        found.append(1 / (1 + math.exp(-float(logits[0][0]))))
+    return found
 
 
 def check(fp32_scores: list[float], int8_scores: list[float]) -> float:
