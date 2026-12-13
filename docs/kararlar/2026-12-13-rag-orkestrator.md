@@ -95,3 +95,9 @@ M4'ün parçaları ayrı ayrı yazıldı: takip sorusu (#66), önbellek (#67), h
 - **Yönlendirme takip sorusu yeniden yazımından önce yapılıyor:** j5 sorusu (saldırı, kapsam dışı) hiçbir LLM çağrısı olmadan reddediliyor.
 - **Akış son tarihine istemcinin okuma süresi sayılmıyor:** son tarih, her teslimde (yield) beklenen süre kadar ileri alınıyor. Yalnız sağlayıcıyı bekleme süresi sayılıyor; yavaş istemci ne cevabını kaybediyor ne devre kesiciyi açıyor.
 - **j3 birleştirmesi tek aramanınkiyle aynı:** aramanın RRF sabiti (`rrf_k`) ve aday sınırı (`fused_limit`) kullanılıyor; `HybridSearcher.config` dışa açıldı.
+
+## Ek (inceleme 4)
+
+- **İstemcinin okuma süresi sınırsız uzatmıyor:** bir deneme en çok akış bütçesinin iki katı sürebilir (`READER_CEILING = 2`), yavaş istemci dahil.
+- **Kilit ömrü bu tavana göre hesaplanıyor:** `ConversationLock(redis, settings)` ömrünü `conversation_lock_ttl_ms` ile ayarlardan alıyor. Hesap: iki deneme × 2 × akış süresi, artı iki yardımcı çağrı, artı 30 sn pay. Sabit ömürlü kurucu kaldırıldı.
+- **İz çağıranın elinde:** `answer(..., trace=Trace())` ile çağıran izi kendisi veriyor. İstemci akış ortasında ayrılırsa ya da LLM çağrısından sonra 503 gelirse kullanılan tokenlar yine izde kalıyor. İç üreteçler `aclosing` ile hemen kapanıyor. Erken kapanmada `usage_unknown` işaretleniyor, `total_ms` `finally` içinde yazılıyor.

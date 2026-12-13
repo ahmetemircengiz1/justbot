@@ -97,7 +97,8 @@ LOCK_MARGIN_S = 30.0
 def conversation_lock_ttl_ms(settings) -> int:
     """Longer than any one answer may take: two stream attempts, condensing and expansion, and
     a margin. The lock must never expire while its answer still streams."""
-    seconds = 2 * settings.llm_stream_timeout_seconds + 2 * settings.condense_timeout_ms / 1000 + LOCK_MARGIN_S
+    # Two attempts, each at most READER_CEILING (2) times the stream budget with a slow client.
+    seconds = 2 * 2 * settings.llm_stream_timeout_seconds + 2 * settings.condense_timeout_ms / 1000 + LOCK_MARGIN_S
     return max(LOCK_TTL_MS, int(seconds * 1000))
 _RELEASE = "if redis.call('get', KEYS[1]) == ARGV[1] then return redis.call('del', KEYS[1]) end return 0"
 
@@ -112,9 +113,9 @@ class ConversationLock:
     the one before it, and two answers must not interleave. Redis down fails closed (Spec 03
     section 13): the question is refused, never answered unserialised."""
 
-    def __init__(self, redis: Redis, *, ttl_ms: int = LOCK_TTL_MS) -> None:
+    def __init__(self, redis: Redis, settings) -> None:
         self._redis = redis
-        self._ttl_ms = ttl_ms
+        self._ttl_ms = conversation_lock_ttl_ms(settings)
 
     @asynccontextmanager
     async def hold(self, conversation_id: uuid.UUID) -> AsyncIterator[None]:

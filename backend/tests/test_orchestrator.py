@@ -341,7 +341,7 @@ async def test_the_trace_lists_overruns() -> None:
 async def test_one_question_at_a_time_per_conversation(redis_client) -> None:
     from app.services.rag.resilience import ConversationBusy, ConversationLock
 
-    lock = ConversationLock(redis_client)
+    lock = ConversationLock(redis_client, SETTINGS)
     conversation, other = uuid.uuid4(), uuid.uuid4()
     async with lock.hold(conversation):
         with pytest.raises(ConversationBusy):
@@ -363,7 +363,7 @@ async def test_a_redis_outage_refuses_the_question() -> None:
             raise RedisConnectionError("down")
 
     with pytest.raises(ProblemError) as raised:
-        async with ConversationLock(Down()).hold(uuid.uuid4()):
+        async with ConversationLock(Down(), SETTINGS).hold(uuid.uuid4()):
             pass
     assert (raised.value.status, raised.value.code) == (503, "maintenance")
 
@@ -387,7 +387,7 @@ async def test_a_lock_is_released_only_by_its_holder() -> None:
 
     store = Store()
     conversation = uuid.uuid4()
-    async with ConversationLock(store).hold(conversation):
+    async with ConversationLock(store, SETTINGS).hold(conversation):
         store.values[f"rag:conv:{conversation}"] = "someone-else"  # expired and taken by another
     assert store.values == {f"rag:conv:{conversation}": "someone-else"}
 
@@ -550,9 +550,9 @@ async def test_an_answer_closed_early_is_charged_at_the_estimate() -> None:
 def test_the_lock_outlives_any_answer() -> None:
     from app.services.rag.resilience import LOCK_TTL_MS, conversation_lock_ttl_ms
 
-    assert conversation_lock_ttl_ms(SETTINGS) == LOCK_TTL_MS
+    assert conversation_lock_ttl_ms(SETTINGS) == (2 * 2 * 30 + 2 * 2 + 30) * 1000 > LOCK_TTL_MS
     slow = Settings(_env_file=None, llm_stream_timeout_seconds=90, condense_timeout_ms=5000)
-    assert conversation_lock_ttl_ms(slow) == (2 * 90 + 2 * 5 + 30) * 1000
+    assert conversation_lock_ttl_ms(slow) == (2 * 2 * 90 + 2 * 5 + 30) * 1000
 
 
 async def test_chunks_found_only_by_alternatives_cannot_open_the_gate() -> None:
@@ -586,11 +586,11 @@ async def test_the_clients_reading_time_is_not_the_providers() -> None:
     text = GOOD + " Yurt başvurusu Eylül'de yapılır [S2]. Daha fazla bilgi duyurularda [S1]."
     breaker = CircuitBreaker()
     quick = OrchestratorSettings(cache_enabled=False, ttft_timeout_s=0.5, stream_timeout_s=0.3)
-    orch = orchestrator(FakeLLM([FakeResponse(text, chunk_chars=8, chunk_delay_s=0.01)]), config=quick, breaker=breaker)
+    orch = orchestrator(FakeLLM([FakeResponse(text, chunk_chars=8, chunk_delay_s=0.001)]), config=quick, breaker=breaker)
     events = []
     async for event in orch.answer(BOT, Ask("Harç ücreti ne kadar?"), now=NOW):
         events.append(event)
-        await asyncio.sleep(0.2)  # slower than the whole stream budget, in total
+        await asyncio.sleep(0.1)  # slower than the stream budget in total, under the ceiling
     assert isinstance(events[-2], Completed) and "llm_timeout" not in events[-1].trace.flags
     assert all(ok for _, ok in breaker._samples)
 
@@ -620,3 +620,53 @@ async def test_j3_fuses_like_one_search() -> None:
     )
     assert seen == [20] and len(trace.retrieved) == 20  # the cap, not 60 candidates
     assert trace.retrieved[0]["score"] == round(1 / 11, 6)  # rrf_k = 10
+
+
+# --- review round 4 ----------------------------------------------------------------------------------
+
+
+async def test_a_slow_client_cannot_stretch_an_attempt_past_the_ceiling() -> None:
+    import asyncio
+
+    text = " ".join(f"Harç ücreti 1500 TL'dir [S1]." for _ in range(8))
+    quick = OrchestratorSettings(cache_enabled=False, ttft_timeout_s=0.5, stream_timeout_s=0.2)
+    # Few chunks: the provider's own time stays well under the budget (Windows timers tick at ~16 ms).
+    orch = orchestrator(FakeLLM([FakeResponse(text, chunk_chars=60, chunk_delay_s=0.001)]), config=quick)
+    events = []
+    async for event in orch.answer(BOT, Ask("Harç ücreti ne kadar?"), now=NOW):
+        events.append(event)
+        await asyncio.sleep(0.15)
+    trace = events[-1].trace
+    assert "llm_timeout" in trace.flags  # past 2 x 0.2 s even with the client's time credited
+
+
+def test_the_lock_is_sized_from_the_settings() -> None:
+    from app.services.rag.resilience import ConversationLock, conversation_lock_ttl_ms
+
+    slow = Settings(_env_file=None, llm_stream_timeout_seconds=300)
+    assert ConversationLock(object(), slow)._ttl_ms == conversation_lock_ttl_ms(slow) > 1_200_000
+
+
+async def test_the_callers_trace_keeps_the_usage_when_the_client_leaves() -> None:
+    from app.services.rag.orchestrator import Trace
+
+    text = GOOD + " Yurt başvurusu Eylül'de yapılır [S2]. Daha fazla bilgi duyurularda [S1]."
+    trace = Trace()
+    stream = orchestrator(FakeLLM([FakeResponse(text, chunk_chars=10)])).answer(BOT, Ask("Harç ücreti ne kadar?"), now=NOW, trace=trace)
+    async for event in stream:
+        if isinstance(event, Delta):
+            break  # the client disconnects after the first sentence
+    await stream.aclose()
+    assert "usage_unknown" in trace.flags and trace.total_ms >= 0
+
+
+async def test_the_callers_trace_keeps_the_condense_usage_on_an_outage() -> None:
+    from app.services.rag.orchestrator import Trace
+
+    trace = Trace()
+    llm = condensing("Yüksek lisans harç ücreti ne kadar?")
+    searcher = FakeSearcher(fail=ProblemError(503, "search_unavailable"))
+    with pytest.raises(ProblemError):
+        async for _ in orchestrator(llm, searcher).answer(BOT, Ask("Peki ya yüksek lisans?", history=HISTORY), now=NOW, trace=trace):
+            pass
+    assert trace.tokens_in > 0 and "condensed" in trace.flags

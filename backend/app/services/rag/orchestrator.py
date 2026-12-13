@@ -47,6 +47,7 @@ logger = logging.getLogger(__name__)
 
 TTFT_TIMEOUT_S = 8.0  # Spec 03 section 13: no first token in 8 s is a failed call
 LLM_RETRIES = 1
+READER_CEILING = 2  # an attempt lasts at most twice the stream budget, a slow client included
 SHORT_TOP_K = 3  # j1
 EXPANDED_TOP_K = 8  # j3
 MODEL_NO_ANSWER = "model_no_answer"
@@ -190,17 +191,29 @@ class Orchestrator:
         self._policy = policy or RoutingPolicy()
         self._config = config or orchestrator_settings(settings)
 
-    async def answer(self, bot: BotProfile, ask: Ask, *, now: datetime) -> AsyncIterator[OrchestratorEvent]:
+    async def answer(
+        self, bot: BotProfile, ask: Ask, *, now: datetime, trace: Trace | None = None
+    ) -> AsyncIterator[OrchestratorEvent]:
         """Events in order, then exactly one `Done` with the trace. A store outage (Postgres)
-        raises ProblemError(503), as the search does."""
-        trace = Trace(policy_version=self._policy.version)
+        raises ProblemError(503), as the search does.
+
+        The caller passes its own `trace` to keep it however the answer ends: a client that
+        disconnects (the generator is closed) or an outage after an LLM call has been billed
+        still leaves the tokens used in it, for the ledger and the trace row."""
+        trace = trace if trace is not None else Trace()
+        trace.policy_version = self._policy.version
         started = time.perf_counter()
-        async for event in self._run(bot, ask, now, trace, started):
-            if isinstance(event, Refused | Replace):
-                trace.refusal_reason = event.reason
-            yield event
-        trace.total_ms = _ms(started)
-        trace.over_budget = over_budget(trace.timings_ms)
+        try:
+            # Closed explicitly: a client that leaves closes every inner generator at once,
+            # so the usage they hold is charged before the caller reads the trace.
+            async with aclosing(self._run(bot, ask, now, trace, started)) as events:
+                async for event in events:
+                    if isinstance(event, Refused | Replace):
+                        trace.refusal_reason = event.reason
+                    yield event
+        finally:
+            trace.total_ms = _ms(started)
+            trace.over_budget = over_budget(trace.timings_ms)
         yield Done(trace)
 
     # --- stages ----------------------------------------------------------------------------------
@@ -331,10 +344,11 @@ class Orchestrator:
 
         # [11]-[12] Generation, verified sentence by sentence; one retry, then search-only mode.
         completed: Completed | None = None
-        async for event in self._generate(bot, lang, prompt, reranked.candidates, trace, started):
-            if isinstance(event, Completed):
-                completed = event
-            yield event
+        async with aclosing(self._generate(bot, lang, prompt, reranked.candidates, trace, started)) as generated:
+            async for event in generated:
+                if isinstance(event, Completed):
+                    completed = event
+                yield event
 
         # [13] Cache a grounded answer any later asker may see as is.
         if completed is not None and vector is not None and scope is not None and self._config.cache_enabled:
@@ -361,6 +375,9 @@ class Orchestrator:
                 # a slow client must not cancel its own request from inside this generator.
                 loop = asyncio.get_running_loop()
                 deadline = loop.time() + self._config.stream_timeout_s
+                # The client's reading time extends the deadline, but never past this ceiling: an
+                # attempt is bounded, so the conversation lock outlives it (resilience.py).
+                ceiling = loop.time() + READER_CEILING * self._config.stream_timeout_s
                 first_deadline = min(deadline, loop.time() + self._config.ttft_timeout_s)
                 async with aclosing(self._llm.stream(prompt.request)) as stream:
                     iterator = aiter(stream)
@@ -387,7 +404,8 @@ class Orchestrator:
                                 trace.timings_ms["first_sentence"] = _ms(llm_started)
                             paused = loop.time()
                             yield item
-                            deadline += loop.time() - paused  # the client's reading time is not the provider's
+                            # The client's reading time is not the provider's, up to the ceiling.
+                            deadline = min(ceiling, deadline + loop.time() - paused)
                         if verifier.closed:
                             break
                 self.breaker.record(True)
@@ -417,6 +435,11 @@ class Orchestrator:
                     self.breaker.record(False)
                     failure = f"llm_{error.kind.value}"
                     retryable = error.retryable
+            except (GeneratorExit, asyncio.CancelledError):
+                # The client left mid-stream: the provider still bills what it generated.
+                if not charged:
+                    trace.charge(None, True)
+                raise
             except TimeoutError:
                 self.breaker.record(False)
                 trace.charge(None, True)
