@@ -25,7 +25,7 @@ soru ─▶ [1] limit + giriş muhafızı + maskeleme ─▶ [2] dil + normaliza
 ## 3. Takip sorusu bağımsızlaştırma (condensation)
 
 - **RAG-020 (MUST)** Konuşma hafızası: aynı konuşmanın son **3** soru-cevap çifti (maskeli). Konuşma 30 dk hareketsizlikte kapanır.
-- **RAG-021 (MUST)** Soru bağımlı ise ("peki ya yaz okulunda?", "bunun son günü ne?") LLM ile **tek, bağımsız soruya** dönüştürülür. Bağımlılık sezgiseli: geçmiş var **ve** (soru ≤ 6 kelime **veya** işaret zamiri/bağlaç başlangıcı içerir: "peki", "o", "bu", "bunun", "onun", "ya", "what about", "and", "it") **veya** soru embedding'i önceki soruyla kosinüs ≥ 0,6. Bağımsız sorularda LLM çağrısı yapılmaz.
+- **RAG-021 (MUST)** Soru bağımlı ise ("peki ya yaz okulunda?", "bunun son günü ne?") LLM ile **tek, bağımsız soruya** dönüştürülür. Bağımlılık sezgiseli: geçmiş var **ve** (soru ≤ 6 kelime **veya** işaret zamiri/bağlaç başlangıcı içerir: "peki", "o", "bu", "bunun", "onun", "ya", "what about", "and", "it") **veya** soru embedding'i önceki soruyla kosinüs ≥ 0,6. Bağımsız sorularda LLM çağrısı yapılmaz. 300 karakteri aşan soru bağımlı sayılmaz: kendi bağlamını taşır, yeniden yazım (≤ 300 karakter, RAG-022) onu ancak kısaltır (karar kaydı 2026-12-13-takip-sorusu-bagimsizlastirma).
 - **RAG-022 (MUST)** Bağımsızlaştırma prompt'u kısa, sürümlü, çıktısı yalnızca soru metni (≤ 300 karakter); başarısızsa orijinal soru kullanılır.
 
 ## 4. Hibrit arama
@@ -46,7 +46,7 @@ Arama kümesi: botun aktif chunk'ları ∪ botun açtığı platform koleksiyonl
 
 - **RAG-040 (MUST)** İlk 20 aday, `Reranker` portu ile (soru, bağlam başlığı + chunk metni) çiftleri üzerinden puanlanır; ilk **6** üretime gider (top_k bot ayarıyla 4–10 arası).
 - **RAG-041 (MUST)** Reranker zaman bütçesi **400 ms**; aşılırsa ya da servis düşükse RRF sırasıyla devam edilir ve iz `rerank_skipped` bayrağı taşır (kullanıcı hata görmez). Servis meşgulse (aynı anda tek istek; kuyruk yok), yapılandırılmamışsa ya da her aday için 0–1 arası tek bir skor dönmezse de aynısı olur (karar kaydı 2026-12-13-reranker).
-- **RAG-042 (SHOULD)** Reranker açık/kapalı DOE faktörüdür.
+- **RAG-042 (SHOULD)** Reranker açık/kapalı DOE faktörüdür. Canlıda varsayılan **kapalı** (`RERANKER_URL` boş): CPU'da 20 aday 12–23 s sürüyor, 400 ms bütçeye sığmıyor (`docs/perf/2026-12-13-reranker-gecikme.md`). Deneylerde bütçesiz açılır ve katkısı ölçülür; GPU ya da ayrı makine gelince (Spec 01 ölçekleme adımı 4) yeniden değerlendirilir.
 
 ## 6. Cevaplanabilirlik kapısı (LLM'siz ret)
 
