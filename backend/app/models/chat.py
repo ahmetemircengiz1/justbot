@@ -28,7 +28,9 @@ from sqlalchemy import text as sql
 from sqlalchemy.dialects.postgresql import ARRAY, JSONB, REAL, UUID
 from sqlalchemy.orm import Mapped, mapped_column
 
+from pgvector.sqlalchemy import Vector
 from app.models.base import Base
+from app.models.content import EMBEDDING_DIMENSIONS
 
 CHANNELS = ("widget", "hosted", "api")
 LANGUAGES = ("tr", "en")
@@ -193,3 +195,46 @@ class BotVocabulary(Base):
     bot_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True)
     term_folded: Mapped[str] = mapped_column(String(MAX_TERM_CHARS), primary_key=True)
     frequency: Mapped[int] = mapped_column(Integer)
+
+
+class AnswerCache(Base):
+    """One cached answer (migration 014; RAG-070...RAG-074). Masked text only."""
+
+    __tablename__ = "answer_cache"
+    __table_args__ = (
+        ForeignKeyConstraint(["bot_id", "institution_id"], ["bots.id", "bots.institution_id"], ondelete="CASCADE"),
+        CheckConstraint(_in("language", LANGUAGES), name="language"),
+        CheckConstraint("content_version >= 0", name="version"),
+        CheckConstraint(
+            "char_length(question_masked) <= 2000 AND char_length(answer_text) <= 8000", name="text"
+        ),
+        CheckConstraint("jsonb_typeof(citations) = 'array'", name="citations"),
+        CheckConstraint("expires_at > created_at", name="expiry"),
+        Index(
+            "ix_answer_cache_scope",
+            "bot_id",
+            "content_version",
+            "prompt_version",
+            "pipeline",
+            "model_id",
+            "embedding_model",
+            "language",
+        ),
+        Index("ix_answer_cache_expires_at", "expires_at"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True)
+    institution_id: Mapped[uuid.UUID] = _institution_fk()
+    bot_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True))
+    content_version: Mapped[int] = mapped_column(Integer)
+    prompt_version: Mapped[str] = mapped_column(String(40))
+    pipeline: Mapped[str] = mapped_column(String(16))  # the answer's length class: a short answer is no long one
+    model_id: Mapped[str] = mapped_column(String(80))
+    embedding_model: Mapped[str] = mapped_column(String(80))
+    language: Mapped[str] = mapped_column(String(8))
+    question_masked: Mapped[str] = mapped_column(Text)
+    embedding: Mapped[list[float]] = mapped_column(Vector(EMBEDDING_DIMENSIONS))
+    answer_text: Mapped[str] = mapped_column(Text)
+    citations: Mapped[list[Any]] = mapped_column(JSONB, server_default=sql("'[]'::jsonb"))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
