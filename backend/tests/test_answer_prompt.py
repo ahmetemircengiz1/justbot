@@ -229,6 +229,8 @@ def test_no_update_notice_without_an_older_source(others) -> None:
 def test_an_undated_announcement_or_a_plain_newer_document_gets_no_update_notice() -> None:
     undated_news = src(0, tier=3, is_announcement=True)
     assert "Announcement notice" not in build([undated_news, src(1, 2, "2020-01-01")]).request.system
+    # An undated announcement is not marked as one: the model is never asked for a date it lacks.
+    assert 'kind="announcement"' not in build([undated_news]).request.messages[0].text
     assert "Announcement notice" not in build([src(0, 2, "2026-08-10"), src(1, 2, "2020-01-01")]).request.system
 
 

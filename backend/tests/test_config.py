@@ -13,7 +13,7 @@ HTTPS = {
     "public_chat_origin": "https://chat.example.edu",
     "public_panel_origin": "https://panel.example.edu",
     "provider_mode": "real",
-    "llm_model_id": "test-llm-001",
+    "llm_model_id": "gemini-3-test-llm-001",
     "embedding_model_id": "test-embedding-001",
     "gemini_api_key": "test-key",
 }
