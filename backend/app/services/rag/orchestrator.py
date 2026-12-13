@@ -1,0 +1,536 @@
+"""RAG orchestrator (Spec 03 section 1): one masked question through every stage, streamed as
+verified events, with a trace of each stage's time and decision (RAG-001).
+
+The caller (the chat endpoints, M6) owns what comes before and after: the usage limit, the input
+guard and PII masking (SEC-030: `Ask.question_masked` and the history are masked already), the
+per-conversation lock (`resilience.ConversationLock`), storing the messages and the trace
+(`write_trace`). Nothing here writes unmasked text anywhere."""
+
+from __future__ import annotations
+
+import asyncio
+import dataclasses
+import logging
+import time
+import uuid
+from collections.abc import AsyncIterator, Callable, Mapping, Sequence
+from contextlib import aclosing
+from dataclasses import dataclass, field
+from datetime import datetime
+from typing import Any
+
+from sqlalchemy import insert
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.config import Settings
+from app.db import Database, tenant_session
+from app.models.chat import QueryTrace
+from app.providers.base import ProviderError, ProviderErrorKind
+from app.providers.embedding import EmbeddingProvider
+from app.providers.llm import Finished, LLMProvider, TextDelta, TokenUsage
+from app.providers.reranker import Reranker
+from app.services.content.embedding import embedding_label
+from app.services.rag import cache as answer_cache
+from app.services.rag.answerability import SEARCH_ONLY, Refusal, gate_settings, judge, refusal
+from app.services.rag.condense import Turn, condense, condense_settings
+from app.services.rag.expand import expand
+from app.services.rag.grounding import OUTPUT_BLOCKED, AnswerVerifier, Citation, Completed, Delta, Replace
+from app.services.rag.prompt import PROMPT_NAME, PROMPT_VERSION, build_answer_prompt, generation_settings
+from app.services.rag.query import Language, prepare_query
+from app.services.rag.rerank import RerankResult, rerank, rerank_settings, top_k_for
+from app.services.rag.resilience import CircuitBreaker, RoutingPolicy, over_budget
+from app.services.rag.retrieval import Candidate, HybridSearcher, SearchResult, rrf
+from app.prompts import load_prompt
+
+logger = logging.getLogger(__name__)
+
+TTFT_TIMEOUT_S = 8.0  # Spec 03 section 13: no first token in 8 s is a failed call
+LLM_RETRIES = 1
+SHORT_TOP_K = 3  # j1
+EXPANDED_TOP_K = 8  # j3
+MODEL_NO_ANSWER = "model_no_answer"
+INPUT_GUARD = "input_guard"
+OUT_OF_SCOPE = "out_of_scope"
+
+
+# --- inputs and events ----------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class BotProfile:
+    institution_id: uuid.UUID
+    bot_id: uuid.UUID
+    institution_name: str
+    bot_name: str
+    contact_info: str
+    content_version: int
+    settings: Mapping[str, Any]
+    default_language: Language = "tr"
+
+
+@dataclass(frozen=True)
+class Ask:
+    question_masked: str
+    pii_found: bool = False  # masking replaced something: the answer is never cached (RAG-071)
+    history: Sequence[Turn] = ()  # masked, oldest first (condense.load_history)
+    query_class: str | None = None  # i, from the classifier (M9) or the input guard's i6
+    confidence: float | None = None
+    # The input guard (M5) run again on a rewritten question: False keeps the original question.
+    guard: Callable[[str], bool] | None = None
+
+
+@dataclass(frozen=True)
+class Refused:
+    """An answer without the LLM's text: a refusal, or search-only mode."""
+
+    refusal: Refusal
+    reason: str
+
+
+@dataclass(frozen=True)
+class Cached:
+    text: str
+    citations: list[dict[str, Any]]
+
+
+@dataclass
+class Trace:
+    pipeline_j: str = "j2"
+    query_class_i: str | None = None
+    router_confidence: float | None = None
+    policy_version: str = ""
+    cache_hit: bool = False
+    retrieved: list[dict[str, Any]] = field(default_factory=list)
+    rerank_scores: list[dict[str, Any]] = field(default_factory=list)
+    prompt_version: str | None = None
+    model_id: str | None = None
+    model_params: dict[str, Any] = field(default_factory=dict)
+    tokens_in: int = 0
+    tokens_out: int = 0
+    timings_ms: dict[str, int] = field(default_factory=dict)
+    flags: list[str] = field(default_factory=list)
+    ttft_ms: int | None = None
+    total_ms: int = 0
+    refusal_reason: str | None = None
+    over_budget: list[str] = field(default_factory=list)
+
+    def flag(self, *names: str) -> None:
+        for name in names:
+            if name not in self.flags:
+                self.flags.append(name)
+
+    def charge(self, usage: TokenUsage | None, called: bool) -> None:
+        if usage is not None:
+            self.tokens_in += usage.input_tokens
+            self.tokens_out += usage.output_tokens
+        elif called:
+            self.flag("usage_unknown")  # the ledger charges its estimate (M5), never zero
+
+
+@dataclass(frozen=True)
+class Done:
+    trace: Trace
+
+
+OrchestratorEvent = Delta | Replace | Completed | Refused | Cached | Done
+
+
+# --- settings ------------------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class OrchestratorSettings:
+    timezone: str = "Europe/Istanbul"
+    ttft_timeout_s: float = TTFT_TIMEOUT_S
+    stream_timeout_s: float = 30.0
+    cache_enabled: bool = True
+
+
+def orchestrator_settings(settings: Settings) -> OrchestratorSettings:
+    return OrchestratorSettings(timezone=settings.content_timezone, stream_timeout_s=settings.llm_stream_timeout_seconds)
+
+
+def _ms(started: float) -> int:
+    return int((time.perf_counter() - started) * 1000)
+
+
+# --- the orchestrator ----------------------------------------------------------------------------
+
+
+class Orchestrator:
+    """One per process, in app state: the searcher's embedding budget and the circuit breaker
+    are shared by every question of the process."""
+
+    def __init__(
+        self,
+        *,
+        db: Database,
+        settings: Settings,
+        searcher: HybridSearcher,
+        llm: LLMProvider,
+        embedding: EmbeddingProvider | None,
+        reranker: Reranker | None = None,
+        breaker: CircuitBreaker | None = None,
+        policy: RoutingPolicy | None = None,
+        config: OrchestratorSettings | None = None,
+    ) -> None:
+        self._db = db
+        self._settings = settings
+        self._searcher = searcher
+        self._llm = llm
+        self._embedding = embedding
+        self._reranker = reranker
+        self.breaker = breaker or CircuitBreaker()
+        self._policy = policy or RoutingPolicy()
+        self._config = config or orchestrator_settings(settings)
+
+    async def answer(self, bot: BotProfile, ask: Ask, *, now: datetime) -> AsyncIterator[OrchestratorEvent]:
+        """Events in order, then exactly one `Done` with the trace. A store outage (Postgres)
+        raises ProblemError(503), as the search does."""
+        trace = Trace(policy_version=self._policy.version)
+        started = time.perf_counter()
+        async for event in self._run(bot, ask, now, trace, started):
+            if isinstance(event, Refused | Replace):
+                trace.refusal_reason = event.reason
+            yield event
+        trace.total_ms = _ms(started)
+        trace.over_budget = over_budget(trace.timings_ms)
+        yield Done(trace)
+
+    # --- stages ----------------------------------------------------------------------------------
+
+    async def _run(
+        self, bot: BotProfile, ask: Ask, now: datetime, trace: Trace, started: float
+    ) -> AsyncIterator[OrchestratorEvent]:
+        t = time.perf_counter()
+        query = prepare_query(ask.question_masked, default_language=bot.default_language)
+        lang = query.language
+        trace.timings_ms["prepare"] = _ms(t)
+
+        # [3] A follow-up becomes one standalone question; its answer is never cached (RAG-071).
+        depends_on_history = False
+        if ask.history:
+            if self.breaker.is_open():
+                trace.flag("condense_skipped")
+            else:
+                t = time.perf_counter()
+                condensed = await condense(
+                    self._llm, query.text, ask.history, lang, condense_settings(self._settings)
+                )
+                trace.timings_ms["condense"] = _ms(t)
+                trace.charge(condensed.usage, condensed.llm_called)
+                trace.flag(*condensed.flags)
+                if condensed.condensed:
+                    if ask.guard is not None and not ask.guard(condensed.question):
+                        trace.flag("rewrite_guarded")  # the rewrite is model output: guarded again
+                    else:
+                        query = prepare_query(condensed.question, default_language=lang)
+                        depends_on_history = True
+                        trace.flag("condensed")
+
+        # [5] Pipeline from the policy table (RAG-081..083).
+        pipeline = self._policy.choose(ask.query_class, ask.confidence)
+        trace.pipeline_j, trace.query_class_i, trace.router_confidence = pipeline, ask.query_class, ask.confidence
+        if pipeline == "j5":
+            reason = INPUT_GUARD if ask.query_class == "i6" else OUT_OF_SCOPE
+            yield Refused(refusal([], bot.contact_info, lang, reason), reason)
+            return
+
+        # One embedding for the cache and the search.
+        t = time.perf_counter()
+        vector, vector_flags = await self._searcher.question_vector(bot.bot_id, query)
+        trace.timings_ms["query_embedding"] = _ms(t)
+        trace.flag(*vector_flags)
+
+        # [6] Semantic cache (j0).
+        scope = self._cache_scope(bot, pipeline, lang)
+        if vector is not None and scope is not None and self._config.cache_enabled:
+            t = time.perf_counter()
+            hit = await self._cache_lookup(bot, scope, vector, now, trace)
+            trace.timings_ms["cache"] = _ms(t)
+            if hit is not None:
+                trace.cache_hit = True
+                trace.pipeline_j = "j0"
+                yield Cached(hit.answer_text, hit.citations)
+                return
+        elif vector is None:
+            trace.flag("cache_skipped")
+
+        # [7] Hybrid search; j3 searches two alternative phrasings beside it.
+        t = time.perf_counter()
+        found = await self._searcher.search(bot.institution_id, bot.bot_id, query, vector=vector)
+        candidates = found.candidates
+        trace.flag(*found.flags)
+        if pipeline == "j3":
+            candidates = await self._expanded(bot, query, lang, found, trace)
+        trace.timings_ms["search"] = _ms(t)
+        trace.retrieved = [
+            {"chunk_id": str(c.chunk_id), "score": round(c.score, 6), "similarity": c.similarity} for c in candidates
+        ]
+
+        # [8] Rerank (j2, j3); j1 keeps the fusion order.
+        t = time.perf_counter()
+        if pipeline == "j1":
+            reranked = RerankResult(candidates=list(candidates[:SHORT_TOP_K]), skipped=True)
+        else:
+            settings = rerank_settings(self._settings)
+            top_k = EXPANDED_TOP_K if pipeline == "j3" else top_k_for(bot.settings, settings.top_k)
+            reranked = await rerank(self._reranker, query, candidates, top_k=top_k, timeout_ms=settings.timeout_ms)
+            trace.flag(*reranked.flags)
+        trace.timings_ms["rerank"] = _ms(t)
+        trace.rerank_scores = [{"chunk_id": str(k), "score": v} for k, v in reranked.scores.items()]
+
+        # [9] Answerability gate: refused without the LLM.
+        verdict = judge(reranked, gate_settings(self._settings, bot.settings))
+        trace.flag(*verdict.flags)
+        if not verdict.answerable:
+            ranked = reranked.candidates or candidates
+            yield Refused(refusal(ranked, bot.contact_info, lang, verdict.reason or SEARCH_ONLY), verdict.reason or SEARCH_ONLY)
+            return
+        if self.breaker.is_open():
+            trace.flag("llm_circuit_open")  # straight to search-only mode (Spec 03 section 13)
+            yield Refused(refusal(reranked.candidates, bot.contact_info, lang, SEARCH_ONLY), SEARCH_ONLY)
+            return
+
+        # [10] Prompt.
+        t = time.perf_counter()
+        prompt = build_answer_prompt(
+            institution=bot.institution_name,
+            bot_name=bot.bot_name,
+            question_masked=query.text,
+            candidates=reranked.candidates,
+            lang=lang,
+            pipeline=pipeline,
+            generation=generation_settings(self._settings),
+        )
+        trace.timings_ms["prompt"] = _ms(t)
+        trace.prompt_version = prompt.request.prompt_version
+        trace.model_id = self._llm.model_id
+        trace.model_params = prompt.trace_params()
+
+        # [11]-[12] Generation, verified sentence by sentence; one retry, then search-only mode.
+        completed: Completed | None = None
+        async for event in self._generate(bot, lang, prompt, reranked.candidates, trace, started):
+            if isinstance(event, Completed):
+                completed = event
+            yield event
+
+        # [13] Cache a grounded answer any later asker may see as is.
+        if completed is not None and vector is not None and scope is not None and self._config.cache_enabled:
+            if answer_cache.may_cache(
+                refused=False,
+                grounded=True,
+                truncated=completed.truncated,
+                pii_found=ask.pii_found,
+                depends_on_history=depends_on_history,
+            ):
+                await self._cache_store(bot, scope, query.text, vector, completed, prompt.sources, now, trace)
+
+    async def _generate(self, bot, lang, prompt, ranked, trace: Trace, started: float) -> AsyncIterator[OrchestratorEvent]:
+        attempt = 0
+        llm_started = time.perf_counter()
+        while True:
+            verifier = AnswerVerifier(prompt, bot.contact_info, lang, self._config.timezone, ranked=ranked)
+            shown = False
+            failure: str | None = None
+            retryable = False
+            try:
+                async with asyncio.timeout(self._config.stream_timeout_s):
+                    async with aclosing(self._llm.stream(prompt.request)) as stream:
+                        iterator = aiter(stream)
+                        first = True
+                        while True:
+                            try:
+                                if first:
+                                    async with asyncio.timeout(self._config.ttft_timeout_s):
+                                        event = await anext(iterator)
+                                    first = False
+                                else:
+                                    event = await anext(iterator)
+                            except StopAsyncIteration:
+                                break
+                            if isinstance(event, TextDelta):
+                                out = verifier.feed(event.text)
+                            elif isinstance(event, Finished):
+                                trace.charge(event.usage, True)
+                                out = verifier.finish(event.finish_reason)
+                            else:
+                                continue
+                            for item in out:
+                                if isinstance(item, Delta) and not shown:
+                                    shown = True
+                                    trace.ttft_ms = _ms(started)
+                                    trace.timings_ms["first_sentence"] = _ms(llm_started)
+                                yield item
+                            if verifier.closed:
+                                break
+                self.breaker.record(True)
+                if not verifier.closed:  # the stream ended without a Finished event
+                    for item in verifier.finish("other"):
+                        yield item
+                return
+            except ProviderError as error:
+                trace.charge(error.usage if isinstance(error.usage, TokenUsage) else None, True)
+                if error.kind == ProviderErrorKind.QUOTA:
+                    failure = "token_budget"  # our own budget: no provider fault, no retry
+                elif error.kind == ProviderErrorKind.BLOCKED and not shown:
+                    self.breaker.record(True)  # the provider answered: a safety stop, no outage
+                    trace.flag("llm_blocked")
+                    yield Refused(refusal(ranked, bot.contact_info, lang, OUTPUT_BLOCKED), OUTPUT_BLOCKED)
+                    return
+                elif error.kind == ProviderErrorKind.EMPTY and not shown:
+                    self.breaker.record(True)
+                    trace.flag("llm_empty")
+                    yield Refused(refusal(ranked, bot.contact_info, lang, MODEL_NO_ANSWER), MODEL_NO_ANSWER)
+                    return
+                else:
+                    self.breaker.record(False)
+                    failure = f"llm_{error.kind.value}"
+                    retryable = error.retryable
+            except TimeoutError:
+                self.breaker.record(False)
+                trace.charge(None, True)
+                failure, retryable = "llm_timeout", True
+            trace.flag(failure)
+            if retryable and not shown and attempt < LLM_RETRIES and not self.breaker.is_open():
+                attempt += 1
+                trace.flag("llm_retried")
+                continue
+            # Search-only mode; what was shown is withdrawn (RAG-102).
+            fallback = refusal(ranked, bot.contact_info, lang, SEARCH_ONLY)
+            yield Replace(fallback, SEARCH_ONLY) if shown else Refused(fallback, SEARCH_ONLY)
+            return
+
+    async def _expanded(self, bot: BotProfile, query, lang, found: SearchResult, trace: Trace) -> list[Candidate]:
+        if self.breaker.is_open():
+            trace.flag("expand_skipped")
+            return found.candidates
+        t = time.perf_counter()
+        expansion = await expand(self._llm, query.text, lang, condense_settings(self._settings))
+        trace.timings_ms["expand"] = _ms(t)
+        trace.charge(expansion.usage, expansion.llm_called)
+        trace.flag(*expansion.flags)
+        lists = {"q0": found.candidates}
+        for n, alternative in enumerate(expansion.alternatives, 1):
+            try:
+                other = await self._searcher.search(
+                    bot.institution_id, bot.bot_id, prepare_query(alternative, default_language=lang)
+                )
+            except Exception as error:  # an alternative only widens the search
+                logger.warning("expand_search_failed error=%s", type(error).__name__)
+                trace.flag("expand_search_failed")
+                continue
+            lists[f"q{n}"] = other.candidates
+        by_id: dict[uuid.UUID, Candidate] = {}
+        for items in lists.values():
+            for candidate in items:
+                by_id.setdefault(candidate.chunk_id, candidate)
+        fused = rrf({name: [c.chunk_id for c in items] for name, items in lists.items()})
+        return [dataclasses.replace(by_id[chunk_id], score=score, ranks=ranks) for chunk_id, score, ranks in fused]
+
+    # --- cache -----------------------------------------------------------------------------------
+
+    def _cache_scope(self, bot: BotProfile, pipeline: str, lang: str) -> answer_cache.CacheScope | None:
+        if self._embedding is None:
+            return None
+        return answer_cache.CacheScope(
+            institution_id=bot.institution_id,
+            bot_id=bot.bot_id,
+            content_version=bot.content_version,
+            prompt_version=load_prompt(PROMPT_NAME, PROMPT_VERSION).label,
+            pipeline="j1" if pipeline == "j1" else "full",
+            model_id=self._llm.model_id,
+            embedding_model=embedding_label(self._embedding),
+            lang=lang,
+        )
+
+    async def _cache_lookup(self, bot, scope, vector, now, trace: Trace):
+        try:
+            async with tenant_session(self._db, bot.institution_id) as session:
+                return await answer_cache.lookup(
+                    session, scope, vector, now, answer_cache.cache_settings(self._settings)
+                )
+        except Exception as error:  # the cache is an optimisation: the question goes on without it
+            logger.warning("answer_cache_lookup_failed error=%s", type(error).__name__)
+            trace.flag("cache_unavailable")
+            return None
+
+    async def _cache_store(self, bot, scope, question, vector, completed: Completed, sources, now, trace: Trace) -> None:
+        cited = {c.id for c in completed.citations}
+        ends = [s.candidate.expires_at for s in sources if s.sid in cited and s.candidate.expires_at is not None]
+        try:
+            async with tenant_session(self._db, bot.institution_id) as session:
+                stored = await answer_cache.store(
+                    session,
+                    scope,
+                    question,
+                    vector,
+                    completed.text,
+                    [dataclasses.asdict(c) for c in completed.citations],
+                    now,
+                    answer_cache.cache_settings(self._settings),
+                    not_after=min(ends) if ends else None,
+                )
+        except Exception as error:
+            logger.warning("answer_cache_store_failed error=%s", type(error).__name__)
+            trace.flag("cache_store_failed")
+            return
+        if stored:
+            trace.flag("cache_stored")
+
+
+# --- trace -----------------------------------------------------------------------------------------
+
+
+async def write_trace(
+    session: AsyncSession,
+    trace: Trace,
+    *,
+    message_id: uuid.UUID,
+    institution_id: uuid.UUID,
+    bot_id: uuid.UUID,
+) -> uuid.UUID:
+    """RAG-001: the trace of the assistant message `message_id`. Holds no question or answer text:
+    ids, scores, versions, counts and timings only. `session` is a tenant session."""
+    trace_id = uuid.uuid4()
+    flags = [*trace.flags, *(f"over_budget:{stage}" for stage in trace.over_budget)]
+    if trace.policy_version:
+        flags.append(f"policy:{trace.policy_version}")
+    await session.execute(
+        insert(QueryTrace).values(
+            id=trace_id,
+            message_id=message_id,
+            institution_id=institution_id,
+            bot_id=bot_id,
+            pipeline_j=trace.pipeline_j,
+            query_class_i=trace.query_class_i,
+            router_confidence=trace.router_confidence,
+            cache_hit=trace.cache_hit,
+            retrieved=trace.retrieved,
+            rerank_scores=trace.rerank_scores,
+            prompt_version=trace.prompt_version,
+            model_id=trace.model_id,
+            model_params=trace.model_params,
+            tokens_in=trace.tokens_in,
+            tokens_out=trace.tokens_out,
+            timings_ms=trace.timings_ms,
+            flags=flags,
+            ttft_ms=trace.ttft_ms,
+            total_ms=trace.total_ms,
+        )
+    )
+    return trace_id
+
+
+__all__ = [
+    "Ask",
+    "BotProfile",
+    "Cached",
+    "Citation",
+    "Done",
+    "Orchestrator",
+    "OrchestratorEvent",
+    "Refused",
+    "Trace",
+    "write_trace",
+]
