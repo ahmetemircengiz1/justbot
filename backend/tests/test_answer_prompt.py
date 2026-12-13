@@ -189,6 +189,16 @@ def test_dates_are_calendar_days_in_the_institution_zone() -> None:
     assert 'date="2026-08-09"' in user_text(build([one], generation=utc))
 
 
+def test_dates_with_and_without_a_zone_mix_and_a_bare_one_is_utc() -> None:
+    news = dataclasses.replace(src(0, 3, is_announcement=True), published_at=datetime(2026, 8, 10, 12, 0, tzinfo=UTC))
+    bare_older = dataclasses.replace(src(1, 3), published_at=datetime(2026, 8, 9, 22, 0))  # 2026-08-10 01:00 Istanbul
+    bare_newer = dataclasses.replace(src(2, 3), published_at=datetime(2026, 8, 10, 13, 0))
+    prompt = build([news, bare_older, bare_newer])
+    assert [s.candidate for s in prompt.sources] == [bare_newer, news, bare_older]
+    assert "announcements: S2." in prompt.request.system
+    assert user_text(prompt).count('date="2026-08-10"') == 3  # 22:00 bare = UTC = 01:00 next day in Istanbul
+
+
 def test_an_announcement_with_an_older_source_gets_the_update_notice() -> None:
     news = src(0, tier=3, date="2026-08-10", is_announcement=True)
     regulation = src(1, tier=2, date="2024-01-01")

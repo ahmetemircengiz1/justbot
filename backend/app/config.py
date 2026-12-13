@@ -305,6 +305,7 @@ class Settings(BaseSettings):
     llm_max_output_tokens: int = Field(default=700, ge=50, le=8192)
     llm_max_output_tokens_short: int = Field(default=300, ge=50, le=8192)  # pipeline j1
     llm_thinking_level: Literal["", "minimal", "low", "medium", "high"] = "minimal"
+    llm_stream_timeout_seconds: float = Field(default=30.0, ge=1.0, le=600.0)  # the whole answer stream
     # Dates shown to users and to the model (RAG-063) are calendar days in this zone.
     content_timezone: str = "Europe/Istanbul"
 

@@ -14,6 +14,7 @@ the caller can withdraw what it buffered.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import re
@@ -32,6 +33,9 @@ MAX_STREAM_BYTES = 1024 * 1024  # 700 output tokens are a few KB; events repeat 
 MAX_LINE_BYTES = 256 * 1024
 MAX_ERROR_BYTES = 64 * 1024
 MAX_RETRY_AFTER_S = 300.0
+DEFAULT_DEADLINE_S = 30.0
+_AUTH_REASONS = frozenset({"API_KEY_INVALID", "API_KEY_EXPIRED", "API_KEY_SERVICE_BLOCKED"})
+_AUTH_STATUSES = frozenset({"UNAUTHENTICATED", "PERMISSION_DENIED"})
 _MODEL_ID = re.compile(r"[a-z0-9][a-z0-9.-]{0,79}")
 
 _FINISH: dict[str, FinishReason] = {"STOP": "stop", "MAX_TOKENS": "max_tokens"}
@@ -69,6 +73,16 @@ async def _with_final_newline(response: httpx.Response) -> AsyncIterator[bytes]:
     yield b"\n"  # the last event may arrive without its newline
 
 
+def _is_auth_error(body: bytes) -> bool:
+    try:
+        error = json.loads(body)["error"]
+        if error.get("status") in _AUTH_STATUSES:
+            return True
+        return any(isinstance(d, dict) and d.get("reason") in _AUTH_REASONS for d in error.get("details") or [])
+    except (ValueError, KeyError, TypeError, AttributeError, RecursionError):
+        return False
+
+
 class _Malformed(ValueError):
     pass
 
@@ -76,14 +90,19 @@ class _Malformed(ValueError):
 class GeminiLLM(LLMProvider):
     name = "gemini-llm"
 
-    def __init__(self, api_key: str, model_id: str, client: Callable[[], httpx.AsyncClient]) -> None:
+    def __init__(
+        self, api_key: str, model_id: str, client: Callable[[], httpx.AsyncClient], *, deadline_s: float = DEFAULT_DEADLINE_S
+    ) -> None:
         if not api_key:
             raise ValueError("the LLM adapter needs an API key")
         check_model_id(model_id)
         if not _MODEL_ID.fullmatch(model_id):
             raise ValueError("model id has characters that cannot stand in a URL path")
+        if not 1.0 <= deadline_s <= 600.0:
+            raise ValueError("stream deadline out of range")
         self._key = api_key
         self._client = client
+        self._deadline_s = deadline_s
         self.model_id = model_id
 
     def __repr__(self) -> str:  # the key never shows up in a repr, a log or a traceback
@@ -136,50 +155,74 @@ class GeminiLLM(LLMProvider):
             await response.aclose()
 
     async def _raise_for_status(self, response: httpx.Response) -> None:
+        body = b""
         try:
-            await read_capped(response, MAX_ERROR_BYTES)  # drained for the connection, never logged
+            body = await read_capped(response, MAX_ERROR_BYTES)  # read for its error code only, never logged
         except (ResponseTooLarge, httpx.HTTPError):
             pass  # the status decides the error, not whether its body arrived
         kind = _kind_for(response.status_code)
+        if kind == ProviderErrorKind.BAD_REQUEST and _is_auth_error(body):
+            kind = ProviderErrorKind.AUTH  # Gemini answers a wrong or revoked key with 400
         logger.warning("llm_call_failed provider=%s status=%d kind=%s", self.name, response.status_code, kind.value)
         raise ProviderError(kind, self.name, f"status {response.status_code}", retry_after_s=_retry_after(response))
 
     async def _events(self, response: httpx.Response) -> AsyncIterator[LLMEvent]:
+        """Text as it comes; the finish only once the stream has ended, because the final usage
+        may arrive in an event after the finish reason. The whole stream has one deadline: a
+        peer that trickles bytes slower than the per-read timeout still ends in time."""
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + self._deadline_s
+        chunks = _with_final_newline(response)
         total = 0
         produced_text = False
+        ended: FinishReason | None = None
         usage = TokenUsage(0, 0)
         buffer = b""
-        async for chunk in _with_final_newline(response):
-            total += len(chunk)
-            if total > MAX_STREAM_BYTES:
-                raise ResponseTooLarge("stream too large")
-            buffer += chunk
-            while b"\n" in buffer:
-                line, buffer = buffer.split(b"\n", 1)
+        try:
+            while True:
+                remaining = deadline - loop.time()
+                if remaining <= 0:
+                    raise ProviderError(ProviderErrorKind.TIMEOUT, self.name, "stream deadline")
                 try:
-                    outcome = self._line(line.rstrip(b"\r"))
-                except (_Malformed, ValueError, KeyError, TypeError, RecursionError):
-                    raise ProviderError(ProviderErrorKind.UNAVAILABLE, self.name, "malformed event") from None
-                if outcome is None:
-                    continue
-                texts, finish, block, usage_now = outcome
-                usage = usage_now or usage
-                for text in texts:
-                    produced_text = True
-                    yield TextDelta(text)
-                if block:
-                    if not produced_text:
-                        raise ProviderError(ProviderErrorKind.BLOCKED, self.name, "blocked")
-                    yield Finished("blocked", usage)
-                    return
-                if finish is not None:
-                    if not produced_text:  # e.g. the whole budget went to thinking: no answer at all
-                        raise ProviderError(ProviderErrorKind.EMPTY, self.name, f"no text, finish {finish}")
-                    yield Finished(finish, usage)
-                    return
-            if len(buffer) > MAX_LINE_BYTES:
-                raise ProviderError(ProviderErrorKind.UNAVAILABLE, self.name, "event too long")
-        raise ProviderError(ProviderErrorKind.UNAVAILABLE, self.name, "stream ended without a finish reason")
+                    chunk = await asyncio.wait_for(anext(chunks), remaining)
+                except StopAsyncIteration:
+                    break
+                except TimeoutError:
+                    raise ProviderError(ProviderErrorKind.TIMEOUT, self.name, "stream deadline") from None
+                total += len(chunk)
+                if total > MAX_STREAM_BYTES:
+                    raise ResponseTooLarge("stream too large")
+                buffer += chunk
+                while b"\n" in buffer:
+                    line, buffer = buffer.split(b"\n", 1)
+                    try:
+                        outcome = self._line(line.rstrip(b"\r"))
+                    except (_Malformed, ValueError, KeyError, TypeError, RecursionError):
+                        raise ProviderError(ProviderErrorKind.UNAVAILABLE, self.name, "malformed event") from None
+                    if outcome is None:
+                        continue
+                    texts, finish, block, usage_now = outcome
+                    usage = usage_now or usage
+                    if ended is not None:
+                        continue  # after the finish only the usage counts
+                    for text in texts:
+                        produced_text = True
+                        yield TextDelta(text)
+                    if block:
+                        if not produced_text:
+                            raise ProviderError(ProviderErrorKind.BLOCKED, self.name, "blocked")
+                        ended = "blocked"
+                    elif finish is not None:
+                        if not produced_text:  # e.g. the whole budget went to thinking: no answer at all
+                            raise ProviderError(ProviderErrorKind.EMPTY, self.name, f"no text, finish {finish}")
+                        ended = finish
+                if len(buffer) > MAX_LINE_BYTES:
+                    raise ProviderError(ProviderErrorKind.UNAVAILABLE, self.name, "event too long")
+        finally:
+            await chunks.aclose()
+        if ended is None:
+            raise ProviderError(ProviderErrorKind.UNAVAILABLE, self.name, "stream ended without a finish reason")
+        yield Finished(ended, usage)
 
     def _line(self, line: bytes) -> tuple[list[str], FinishReason | None, bool, TokenUsage | None] | None:
         """One SSE line: None for blank lines and comments, else (texts, finish, blocked, usage)."""

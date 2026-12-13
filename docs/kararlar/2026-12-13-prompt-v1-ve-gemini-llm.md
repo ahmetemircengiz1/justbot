@@ -45,6 +45,10 @@ Kapıyı (#63) geçen soru LLM'e gidecek. Prompt'un kaynakları önceliğe göre
   - Hepsi config'den geliyor, değerlendirmeyle sabitlenecek (AÇIK-kalibrasyon).
   - Hiç metin üretmeden biten akış (bütçe düşünmeye gittiyse) `empty` hatası sayılıyor; boş cevap gösterilmiyor. Aynı çağrı aynı biçimde biteceği için `empty` yeniden denenmiyor.
   - Hata durum kodundan geliyor: gövdesi gelmese ya da yarıda kesilse de tür ve `Retry-After` korunuyor.
+  - Gemini yanlış ya da iptal edilmiş anahtara 400 dönüyor. Gövdedeki hata kodu (`API_KEY_INVALID`, `UNAUTHENTICATED`, `PERMISSION_DENIED`) `auth` sayılıyor; gövde yalnızca bu kod için okunuyor, loglanmıyor.
+  - Bütün akışın tek bir süre sınırı var (`LLM_STREAM_TIMEOUT_SECONDS`, 30 sn). İstemcinin okuma başına zaman aşımı, baytları yavaş yavaş gönderen bir karşı tarafı durduramaz.
+  - Bitiş, akış kapandıktan sonra bildiriliyor: son kullanım bilgisi bitiş sebebinden sonraki bir olayda gelebilir. Bitişten sonra gelen metin yok sayılıyor.
+- **Tarih karşılaştırması:** saklanan tarihler `timestamptz`. Bölgesi olmayan bir değer UTC sayılıyor, sunucunun saati değil; bölgeli ve bölgesiz değerler birlikte sıralanabiliyor.
   - `zoneinfo`'nun Windows'ta sistem bölge veritabanı yok; `tzdata` bağımlılığı eklendi (Apache-2.0).
   - `GenerationConfig.trace_params()` izde saklanacak değerleri veriyor.
   - `query_traces`'te bunlar için bir kolon yok: izi yazan orkestratör (#68), kolonu migration'la birlikte ekleyecek.

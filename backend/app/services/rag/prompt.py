@@ -22,7 +22,7 @@ import unicodedata
 import uuid
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import UTC, datetime
 from zoneinfo import ZoneInfo
 
 from app.config import Settings
@@ -140,15 +140,20 @@ def order_sources(candidates: Sequence[Candidate]) -> list[Candidate]:
     def key(item: tuple[int, Candidate]) -> tuple[int, int, float, int]:
         index, candidate = item
         dated = candidate.published_at is not None
-        stamp = -candidate.published_at.timestamp() if candidate.published_at is not None else 0.0
+        stamp = -_aware(candidate.published_at).timestamp() if candidate.published_at is not None else 0.0
         return (candidate.tier, 0 if dated else 1, stamp, index)
 
     return [candidate for _, candidate in sorted(enumerate(candidates), key=key)]
 
 
+def _aware(value: datetime) -> datetime:
+    """Stored dates are timestamptz; a value without a zone is read as UTC, never as server time."""
+    return value if value.tzinfo is not None else value.replace(tzinfo=UTC)
+
+
 def _date(value: datetime, zone: ZoneInfo) -> str:
     """The calendar day in the institution's zone: 00:00 in Istanbul is 21:00 UTC the day before."""
-    return (value.astimezone(zone) if value.tzinfo is not None else value).date().isoformat()
+    return _aware(value).astimezone(zone).date().isoformat()
 
 
 def render_source(sid: str, candidate: Candidate, zone: ZoneInfo | None = None) -> str:
@@ -195,7 +200,8 @@ def _announcements_with_older_sources(numbered: Sequence[PromptSource]) -> list[
         if not source.candidate.is_announcement or announced is None:
             continue
         if any(
-            other is not source and (other.candidate.published_at is None or other.candidate.published_at < announced)
+            other is not source
+            and (other.candidate.published_at is None or _aware(other.candidate.published_at) < _aware(announced))
             for other in numbered
         ):
             found.append(source.sid)

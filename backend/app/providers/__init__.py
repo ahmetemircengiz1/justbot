@@ -68,7 +68,12 @@ def build_llm(settings: Settings, providers: Providers | None) -> LLMProvider | 
         from app.providers.gemini_llm import GeminiLLM
         from app.services.http import shared_client
 
-        return GeminiLLM(settings.gemini_api_key.get_secret_value(), settings.llm_model_id, shared_client)
+        return GeminiLLM(
+            settings.gemini_api_key.get_secret_value(),
+            settings.llm_model_id,
+            shared_client,
+            deadline_s=settings.llm_stream_timeout_seconds,
+        )
     return providers.llm if providers is not None else None
 
 

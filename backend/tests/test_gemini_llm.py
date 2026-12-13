@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import os
@@ -211,6 +212,68 @@ async def test_a_finish_without_any_text_is_an_error(reason) -> None:
     assert caught.value.detail.startswith("no text")
 
 
+async def test_usage_sent_after_the_finish_is_the_one_reported() -> None:
+    final = {"promptTokenCount": 120, "candidatesTokenCount": 30, "thoughtsTokenCount": 8}
+    handler, _ = sse(event("Cevap.", finish="STOP", usage={"promptTokenCount": 120}), event(usage=final),
+                     event("sonradan gelen metin"))
+    llm, client = adapter(handler)
+    async with client:
+        events = await collect(llm)
+    assert events == [TextDelta("Cevap."), Finished("stop", TokenUsage(120, 38))]
+
+
+async def test_a_trickling_stream_ends_at_the_deadline() -> None:
+    class Trickle(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            yield event("başlangıç ")
+            while True:
+                await asyncio.sleep(0.2)
+                yield b": still here\n"
+
+    client = build_client([HOST], 5, 32 * 1024 * 1024, transport=httpx.MockTransport(lambda r: httpx.Response(200, stream=Trickle())))
+    llm = GeminiLLM(KEY, MODEL, lambda: client, deadline_s=1.0)
+    started = asyncio.get_running_loop().time()
+    async with client:
+        seen = []
+        with pytest.raises(ProviderError) as caught:
+            async for e in llm.stream(REQUEST):
+                seen.append(e)
+    assert seen == [TextDelta("başlangıç ")] and caught.value.kind == ProviderErrorKind.TIMEOUT
+    assert asyncio.get_running_loop().time() - started < 3.0
+
+
+async def test_one_stalled_read_ends_at_the_deadline() -> None:
+    class Stalls(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            yield event("ilk ")
+            await asyncio.sleep(30)  # one read that outlasts the whole deadline
+            yield event(finish="STOP")
+
+    client = build_client([HOST], 60, 32 * 1024 * 1024, transport=httpx.MockTransport(lambda r: httpx.Response(200, stream=Stalls())))
+    llm = GeminiLLM(KEY, MODEL, lambda: client, deadline_s=1.0)
+    started = asyncio.get_running_loop().time()
+    async with client:
+        with pytest.raises(ProviderError) as caught:
+            await collect(llm)
+    assert caught.value.kind == ProviderErrorKind.TIMEOUT and asyncio.get_running_loop().time() - started < 3.0
+
+
+@pytest.mark.parametrize(("body", "kind"), [
+    ({"error": {"code": 400, "status": "INVALID_ARGUMENT", "details": [{"reason": "API_KEY_INVALID"}]}}, ProviderErrorKind.AUTH),
+    ({"error": {"code": 400, "status": "UNAUTHENTICATED"}}, ProviderErrorKind.AUTH),
+    ({"error": {"code": 400, "status": "INVALID_ARGUMENT", "details": [{"reason": "OTHER"}, "x"]}}, ProviderErrorKind.BAD_REQUEST),
+    ({"error": "text"}, ProviderErrorKind.BAD_REQUEST),
+    ([1, 2], ProviderErrorKind.BAD_REQUEST),
+])
+async def test_a_bad_key_answered_with_400_is_an_auth_error(body, kind) -> None:
+    handler, _ = sse(json.dumps(body).encode(), status=400)
+    llm, client = adapter(handler)
+    async with client:
+        with pytest.raises(ProviderError) as caught:
+            await collect(llm)
+    assert caught.value.kind == kind
+
+
 async def test_comments_and_event_fields_are_ignored() -> None:
     handler, _ = sse(b": keepalive\n", b"event: message\n", event("x", finish="STOP"))
     llm, client = adapter(handler)
@@ -290,6 +353,12 @@ def test_key_never_shows_in_repr() -> None:
     assert KEY not in repr(llm)
 
 
+@pytest.mark.parametrize("deadline", [0.5, 601.0])
+def test_the_stream_deadline_is_bounded(deadline) -> None:
+    with pytest.raises(ValueError):
+        GeminiLLM(KEY, MODEL, lambda: None, deadline_s=deadline)  # type: ignore[arg-type,return-value]
+
+
 @pytest.mark.parametrize(("key", "model"), [
     ("", MODEL), (KEY, "gemini-flash-latest"), (KEY, "gemini-3.1-flash-lite"), (KEY, "../x-001"), (KEY, "m-001?alt=json"),
 ])
@@ -304,8 +373,8 @@ def test_real_mode_builds_the_gemini_adapter() -> None:
     from tests.test_config import HTTPS
 
     settings = Settings(_env_file=None, **(HTTPS | {"llm_model_id": MODEL, "gemini_api_key": KEY}))
-    built = build_llm(settings, None)
-    assert isinstance(built, GeminiLLM) and built.model_id == MODEL
+    built = build_llm(settings.model_copy(update={"llm_stream_timeout_seconds": 12.0}), None)
+    assert isinstance(built, GeminiLLM) and built.model_id == MODEL and built._deadline_s == 12.0
 
 
 @pytest.mark.live
