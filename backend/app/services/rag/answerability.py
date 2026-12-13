@@ -166,7 +166,7 @@ def safe_url(url: str | None) -> str | None:
     if "\\" in url or "%" in parts.netloc:
         return None
     # A public answer links to public sites: no IP literal, no single-label or local host.
-    host = parts.hostname
+    host = parts.hostname.rstrip(".")  # "localhost." and "intranet." are the same hosts
     if host == "localhost" or host.endswith(".localhost") or "." not in host or _is_ip(host):
         return None
     return url

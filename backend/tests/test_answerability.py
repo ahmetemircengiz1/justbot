@@ -168,7 +168,8 @@ def test_search_only_mode_shows_the_best_three_chunks_with_excerpts() -> None:
     ("https://x.edu.tr/a%20b", True), ("http://127.0.0.1/", False), ("http://10.0.0.5/admin", False),
     ("http://[::1]/", False), ("http://127.1/", False), ("http://intranet/", False), ("http://localhost:8000/", False),
     ("http://a.localhost/", False), ("http://0x7f.0.0.1/", False), ("http://2130706433/", False),
-    ("http://x.0x10/", False), ("http://127.0.0.1./", False), ("https://www.yildiz.edu.tr/", True), ("https://x.edu.tr/\u202efdp.exe", False), ("https://x.edu.tr/\u200bkayit", False),
+    ("http://x.0x10/", False), ("http://localhost.:8000/admin", False), ("http://intranet./", False),
+    ("http://a.localhost./", False), ("http://.", False), ("https://www.yildiz.edu.tr./", True), ("http://127.0.0.1./", False), ("https://www.yildiz.edu.tr/", True), ("https://x.edu.tr/\u202efdp.exe", False), ("https://x.edu.tr/\u200bkayit", False),
     ("https://x.edu.tr/\ufeff", False), ("https://x.edu.tr/\u2066a", False), ("https://x.edu.tr/öğrenci", True), ("https://x.edu.tr/\x85a", False), ("https://x.edu.tr/\u1680a", False), ("https://x\u3000.edu.tr", False), ("\x00https://x.edu.tr", False),
 ])
 def test_only_http_links_reach_a_suggestion(url, kept) -> None:
