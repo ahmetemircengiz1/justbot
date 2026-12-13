@@ -84,7 +84,9 @@ _LONG_ID_RE = re.compile(r"\[[^\[\]\n]{0,120}?(?<![A-Za-z0-9])S\d{4,}")  # "s120
 _ENDED_RE = re.compile(r"(?:\][.!?\u2026:;]?|\n)[\s*_`\"']*\Z")
 _BRACKET_RE = re.compile(r"\[[^\[\]\n]{0,120}\](?!\()")  # a Markdown link's text ("[S205](...)") is no citation
 _ID_RE = re.compile(r"S(\d{1,3})(?:\s*[-\u2013]\s*S(\d{1,3}))?", re.IGNORECASE)
-_SID_RE = re.compile(r"(?<![A-Za-z0-9])S\d{1,3}(?![0-9])", re.IGNORECASE)  # a source id outside a bracket is no fact either
+# An id named in a note or a plain bracket: up to two digits ("[S1 ve S3]", "[bkz. S2]"); "S205" there
+# is a room or a course code, a fact.
+_SID_RE = re.compile(r"(?<![A-Za-z0-9])S\d{1,2}(?![0-9])", re.IGNORECASE)
 MAX_ID_RANGE = 20
 _ABBREVIATIONS = frozenset(
     "prof dr doc doç ogr öğr gor gör yrd ars arş vb vs md bkz orn örn no nr tel mah cad sok sk st "
@@ -592,7 +594,6 @@ def _source_text(source: PromptSource, zone: ZoneInfo) -> str:
         attribute(candidate.document_title),
         attribute(candidate.context_header),
         attribute(candidate.article_no, 40),
-        attribute(safe_url(candidate.external_url), 500),
     ]
     if candidate.published_at is not None:
         parts.append(source_day(candidate.published_at, zone))
@@ -763,6 +764,10 @@ def cited_ids(sentence: str) -> list[str]:
     return ids
 
 
+# A link is no fact: "/duyuru/1500" is a page id. Sources leave their URL out of the fact text too.
+_URL_RE = re.compile(r"(?i)(?:https?://|www\.)[^\s<>()\[\]]+")
+
+
 def _cut_ids(m: re.Match[str]) -> str:
     """A citation's inside with its id list cut out by position: "[S1, form PS1500]" keeps "PS1500"."""
     whole = m.group()
@@ -781,6 +786,7 @@ def _without_citation_ids(
     """The ids are not facts; a note inside the bracket ("duyuru 10.08.2026") still is. A list
     marker is no fact either, but only where a line starts: a sentence in mid-line that begins
     with "45." states the number."""
+    sentence = _URL_RE.sub(" ", sentence)
     stripped = _CITATION_RE.sub(
         lambda m: " " + _without_pages(_SID_RE.sub(" ", _cut_ids(m))) + " ", sentence
     )
@@ -839,6 +845,17 @@ class Completed:
 
 
 AnswerEvent = Delta | Replace | Completed
+
+
+def _forced(raw: str) -> bool:
+    """A piece released for length, not at an end mark, a citation or a line break."""
+    tail = raw.rstrip(" \t")
+    return len(raw) >= MAX_SENTENCE_CHARS and not tail.endswith(("\n", "]")) and tail.rstrip(_CLOSERS)[-1:] not in _ENDERS
+
+
+def _squeezed_marker(text: str) -> bool:
+    """The marker with emphasis, escapes or line breaks inside ("<<**NO_ANSWER**>>", "<<NO_\nANSWER>>")."""
+    return "<<NOANSWER>>" in re.sub(r"[\s\\_*`]", "", text).upper()
 
 
 def _marker_start(raw: str) -> bool:
@@ -965,10 +982,16 @@ class AnswerVerifier:
             seen = _visible(raw)
             if not "".join(self._raw).strip() and seen.strip() and is_no_answer(seen):
                 return self._replace(MODEL_NO_ANSWER)
-            if has_no_answer_marker(seen):
+            if has_no_answer_marker(seen) or _squeezed_marker(seen):
                 return self._replace(MODEL_NO_ANSWER)  # mid-reply: never shown as answer text
             if _marker_start(seen) and not (last and index == len(sentences) - 1):
                 # "<<NO" may be the marker split over lines, or "cout << no": decided with the next line.
+                self._held = raw
+                continue
+            if _forced(raw) and not (last and index == len(sentences) - 1):
+                # A piece cut for length, before its citation: checked with the rest of its sentence.
+                if len(raw) > 4 * MAX_SENTENCE_CHARS:
+                    return self._replace(GROUNDING_FAILED)  # no end in sight: never shown unchecked
                 self._held = raw
                 continue
             at_line_start = not self._raw or self._raw[-1].rstrip(" \t").endswith("\n")
@@ -1010,20 +1033,19 @@ class AnswerVerifier:
             return []
         if finish_reason == "blocked":
             return self._replace(OUTPUT_BLOCKED)
-        if is_no_answer(_visible("".join(self._raw) + self._held + self._buffer)):
+        rest = _visible("".join(self._raw) + self._held + self._buffer)
+        if is_no_answer(rest) or _squeezed_marker(rest):
             return self._replace(MODEL_NO_ANSWER)  # also withdraws a half answer that ends in the marker
         sentences, _ = split_sentences(self._buffer, final=True, at_line_start=self._at_line_start())
         self._buffer = ""
         if finish_reason in ("max_tokens", "other"):
+            self._held = ""  # a held marker start or a cut long piece: never shown after a cut
             while sentences and not sentences[-1].strip():
                 sentences.pop()  # trailing blanks hide the cut piece before them
             if sentences and not _ENDED_RE.search(sentences[-1]):
                 sentences.pop()  # cut off mid-sentence ("Harc ucreti 1.5"): not shown, not checked
         if self._held and not sentences:
-            if finish_reason in ("max_tokens", "other"):
-                self._held = ""  # "<<NO" before a cut: maybe the marker, never shown
-            else:
-                sentences = [""]  # a held line with nothing after it is released on its own
+            sentences = [""]  # a held line with nothing after it is released on its own
         events = self._release(sentences, last=True)
         if self.closed:
             return events

@@ -238,3 +238,12 @@ Model çıktısı kullanıcıya gösterilmeden önce cümle cümle doğrulanmal�
 - **Türkçe harfsiz kaynak:** Türkçe sözcüklerden ("olarak", "ucreti", "belirlenmistir") Türkçe olduğu anlaşılırsa Türkçe gelenekle okunuyor. "1.500" yalnız 1500, "04/03/2026" yalnız 4 Mart.
 - **Atıf notunda yalnız atıf kimliği** konumuyla siliniyor; "form PS1500" bozulmuyor.
 - **Kesilmiş cevapta bekletilen işaretçi başlangıcı** ("<<NO") gösterilmiyor.
+
+## Ek (inceleme 19)
+
+- **İçinde vurgu, kaçış ya da satır sonu olan işaretçi** ("<<**NO_ANSWER**>>", "<<NO_\nANSWER>>") da işaretçi; gösterilmiyor.
+- **Uzunluk yüzünden kesilen parça** (bitiş işareti, atıf ya da satır sonu yok) bekletiliyor ve cümlenin geri kalanıyla, atıfıyla birlikte denetleniyor. 4 × MAX_SENTENCE_CHARS'ı aşan bitişsiz metin reddediliyor.
+- **Bağlantıdaki rakamlar olgu değil:** kaynak URL'si olgu metnine girmiyor. Cevaptaki bağlantı da olgu sayılmıyor.
+- **Not ve düz parantezde kimlik** yalnız iki haneli ("[S1 ve S3]"). "[S1, salon S205]" içindeki S205 bir derslik kodu, yani olgu.
+- **Kesilmiş cevapta bekletilen her şey** (işaretçi başlangıcı ya da uzun parça) atılıyor.
+- Mutasyon: finish()'teki sıkıştırılmış işaretçi denetimi eşdeğer (son cümle _release'te aynı denetimden geçiyor); savunma olarak korunuyor.

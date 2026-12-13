@@ -1168,3 +1168,55 @@ def test_a_held_marker_start_before_a_cut_is_never_shown() -> None:
 def test_an_id_inside_a_note_word_stays_part_of_it() -> None:
     ucret = source("Ücret 500 TL.")
     assert isinstance(verdict("Ücret 500 TL [S1, form PS1500].", ucret), Replace)  # 1500, not 500
+
+
+# --- review round 19 ----------------------------------------------------------------------------
+
+
+def test_a_marker_with_emphasis_inside_is_never_shown() -> None:
+    kayit = source("Kayıt 15 Eylül'de başlar.")
+    for tail in ("<<**NO_ANSWER**>>", "<<NO_\nANSWER>>", "<<`NO_ANSWER`>>"):
+        events = verify_answer(prompt(kayit), "Kayıt 15 Eylül'de başlar [S1].\n" + tail, "", "tr", ZONE)
+        assert isinstance(events[-1], Replace) and events[-1].reason == MODEL_NO_ANSWER, tail
+        assert not any(isinstance(e, Delta) and "ANSWER" in e.text for e in events), tail
+
+
+def test_a_piece_cut_for_length_is_checked_with_its_citation() -> None:
+    s1 = dataclasses.replace(candidate(0, "Harç 1.500 TL'dir."), document_title="Harç")
+    s2 = dataclasses.replace(candidate(1, "Yurt ücreti 2.000 TL'dir."), document_title="Yurt")
+    text = "Harç " + "çok " * (MAX_SENTENCE_CHARS // 4) + "uzun olsa da 2.000 TL tutar " + "ve " * 30 + "[S1]."
+    assert isinstance(verdict(text, s1, s2), Replace)  # 2.000 is S2's, not S1's
+    good = text.replace("2.000", "1.500")
+    assert isinstance(verdict(good, s1, s2), Completed)
+    endless = "Harç " + "çok " * (5 * MAX_SENTENCE_CHARS // 4) + "[S1]."
+    assert isinstance(verdict(endless, s1, s2), Replace)
+
+
+def test_digits_of_a_source_url_are_no_facts() -> None:
+    haber = source("Harç ücretleri açıklandı.", external_url="https://x.edu.tr/haber/1500")
+    assert isinstance(verdict("Harç ücreti 1500 TL [S1].", haber), Replace)
+    link = "Ayrıntılar https://x.edu.tr/haber/1500 adresindedir [S1]."
+    assert isinstance(verdict(link, haber), Completed)  # a link in the answer is no fact either
+
+
+def test_a_room_code_in_a_note_is_no_source_id() -> None:
+    salon = source("Sınav S205 salonundadır.")
+    assert isinstance(verdict("Sınav S205 salonundadır [S1, salon S205].", salon), Completed)
+    assert isinstance(verdict("Sınav S205 salonundadır [Derslik: S205] [S1].", salon), Completed)
+    assert isinstance(verdict("Sınav S205 salonundadır [S1, salon S207].", salon), Replace)
+
+
+def test_a_held_line_is_dropped_on_a_cut_with_more_text() -> None:
+    kayit = source("Kayıt 15 Eylül'de başlar.")
+    verifier = AnswerVerifier(prompt(kayit), "", "tr", ZONE)
+    # The line after the held one is still in the buffer when the cut comes.
+    events = verifier.feed("Kayıt 15 Eylül'de başlar [S1].\n<<NO\n") + verifier.feed("Kayıt 15 Eylül [S1].")
+    events += verifier.finish("max_tokens")
+    assert isinstance(events[-1], Completed) and "<<" not in events[-1].text
+    assert not any(isinstance(e, Delta) and "<<" in e.text for e in events)
+
+
+def test_an_emphasized_marker_mid_stream_is_caught_before_more_text() -> None:
+    verifier = AnswerVerifier(prompt(source("Kayıt 15 Eylül'de başlar.")), "", "tr", ZONE)
+    events = verifier.feed("Kayıt 15 Eylül'de başlar [S1].\n<<**NO_ANSWER**>>\nDevam ediyor")
+    assert events and isinstance(events[-1], Replace) and events[-1].reason == MODEL_NO_ANSWER
