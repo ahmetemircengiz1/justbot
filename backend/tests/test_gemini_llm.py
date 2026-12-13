@@ -102,7 +102,7 @@ async def test_finish_reasons_map(reason, finish) -> None:
     llm, client = adapter(handler)
     async with client:
         events = await collect(llm)
-    assert events[-1] == Finished(finish, TokenUsage(0, 0))
+    assert events[-1] == Finished(finish, None)
 
 
 async def test_a_chunk_split_inside_a_line_is_joined() -> None:
@@ -116,7 +116,7 @@ async def test_a_chunk_split_inside_a_line_is_joined() -> None:
     llm, client = adapter(lambda r: httpx.Response(200, stream=Split()))
     async with client:
         events = await collect(llm)
-    assert events == [TextDelta("bölünmüş metin"), Finished("stop", TokenUsage(0, 0))]
+    assert events == [TextDelta("bölünmüş metin"), Finished("stop", None)]
 
 
 @pytest.mark.parametrize("reason", ["SAFETY", "RECITATION", "PROHIBITED_CONTENT", "SPII", "BLOCKLIST"])
@@ -143,7 +143,7 @@ async def test_a_block_after_text_ends_the_stream_as_blocked() -> None:
     llm, client = adapter(handler)
     async with client:
         events = await collect(llm)
-    assert events == [TextDelta("Kısmi "), TextDelta("metin"), Finished("blocked", TokenUsage(0, 0))]
+    assert events == [TextDelta("Kısmi "), TextDelta("metin"), Finished("blocked", None)]
 
 
 @pytest.mark.parametrize(
@@ -196,7 +196,7 @@ async def test_a_last_event_without_its_newline_still_counts() -> None:
     llm, client = adapter(handler)
     async with client:
         events = await collect(llm)
-    assert events == [TextDelta("Cevap."), Finished("stop", TokenUsage(0, 0))]
+    assert events == [TextDelta("Cevap."), Finished("stop", None)]
 
 
 async def test_whitespace_only_is_no_answer() -> None:
@@ -322,7 +322,7 @@ async def test_time_the_consumer_holds_the_stream_does_not_count() -> None:
         async for e in llm.stream(REQUEST):
             events.append(e)
             await asyncio.sleep(0.6)  # a slow client: 1.8 s in total, the provider waited almost none
-    assert events[-1] == Finished("stop", TokenUsage(0, 0)) and len(events) == 4
+    assert events[-1] == Finished("stop", None) and len(events) == 4
 
 
 async def test_a_trickling_stream_ends_at_the_deadline() -> None:

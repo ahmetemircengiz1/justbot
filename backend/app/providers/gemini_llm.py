@@ -251,7 +251,7 @@ class GeminiLLM(LLMProvider):
             await chunks.aclose()
         if ended is None:
             raise self._with_usage(ProviderErrorKind.UNAVAILABLE, "stream ended without a finish reason", usage, produced_text)
-        yield Finished(ended, usage or TokenUsage(0, 0))
+        yield Finished(ended, usage)  # None when the provider never reported a count
 
     def _with_usage(self, kind: ProviderErrorKind, detail: str, usage: TokenUsage | None, partial: bool) -> ProviderError:
         error = ProviderError(kind, self.name, detail)
