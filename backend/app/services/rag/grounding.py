@@ -180,6 +180,14 @@ _YEAR_RANGE_RE = re.compile(rf"{_YEAR}\s*[-\u2013/]\s*{_YEAR}")
 # to the same value.
 _EXACT = Context(prec=400)
 _TAIL_CHARS = 2000  # a link or a marker spans far less; a list's intro line too
+
+
+def _from_word(tail: str) -> str:
+    """A full window starts at its first whitespace: never mid-link ("ttps://..." is no scheme)."""
+    if len(tail) < _TAIL_CHARS:
+        return tail
+    cut = re.search(r"\s", tail)
+    return tail[cut.end() :] if cut else ""
 _DIGIT_MARKUP_RE = re.compile(r"(?<=[\d.,])[*_`\\]+(?=[\d.,])")
 _SHORT_YEAR_RANGE_RE = re.compile(r"(?<!\d)((?:19|20)\d{2})\s*[-\u2013/]\s*(\d{2})(?!\d|[-/.]\d)")  # "2026-27", never "2011-12-05"
 _YEAR_WORD_RE = re.compile(
@@ -541,7 +549,13 @@ def extract_facts(
             # In a source, "$10.00" or "GPA 3.00" outside a time context is also an amount.
             if source and "." in match.group() and not _time_context(folded, match.start(), match.end()):
                 token = text[match.start() : match.end()]
-                facts.numbers.append(frozenset({Decimal(f"{match[1]}.{match[2]}").normalize(_EXACT), ("raw", token)}))
+                # "Sinav 14.00": "14.00" or "14,00", never a bare 14. An amount with a unit
+                # ("$10.00", "10.00 TL") is read as a plain number, not here.
+                if match[2] == "00":
+                    facts.zero_decimals.add(Decimal(match[1]))
+                    facts.numbers.append(frozenset({("raw", token)}))
+                else:
+                    facts.numbers.append(frozenset({Decimal(f"{match[1]}.{match[2]}").normalize(_EXACT), ("raw", token)}))
                 source_day_month(token)
     for match in _RUN_RE.finditer(folded):
         digits = re.findall(r"\d+", match.group())
@@ -565,8 +579,13 @@ def extract_facts(
     if source:
         facts.zero_decimals |= {Decimal(m[1]) for m in re.finditer(r"(?<![\d.,:])(\d{1,6})[.,]00(?![\d.,:])", folded)}
     # English words lowercase the English way: "FIVE" is "five", never "f\u0131ve".
-    lowered = text.replace("\u0130", "i").lower() if words == "en" else lower_tr(text)  # "Istanbul" keeps its length
-    if words and len(lowered) == len(text):
+    english = text.replace("\u0130", "i").lower()  # "Istanbul", "THIRTY" keep their length and letters
+    passes = [(english if words == "en" else lower_tr(text), words)]
+    if words == "both" and english != passes[0][0]:
+        passes.append((english, "en"))  # an English source in capitals: "THIRTY DAYS", never "th\u0131rty"
+    for lowered, words in passes:
+        if not words or len(lowered) != len(text):
+            continue
         for match in _NUMBER_WORDS_RE.finditer(lowered):
             values = _number_word_values(match.group(), words)
             # A lone word that is also a common word counts only before a unit ("yedi gun",
@@ -949,7 +968,7 @@ _URL_RE = re.compile(
     # Any other host ("basvuru.university.academy", "KAYIT-UNI.ACADEMY", "kay\u0131t-uni.academy"):
     # labels of any letters, a top label of two or more ASCII letters in one case. "e.g", "i.e"
     # (one letter), "Prof.Dr" (a title), "yap\u0131l\u0131r.Ayr\u0131ca" (mixed case, non-ASCII) stay text.
-    r"|(?<![\w@./'\u2019-])(?!(?:prof|dr|do[c\u00e7]|yrd|ar[s\u015f]|[o\u00f6][g\u011f]r|g[o\u00f6]r|vb|vs|bkz|[o\u00f6]rn)\.)"
+    r"|(?<![\w@./'\u2019-])(?!(?:no|nr|prof|dr|do[c\u00e7]|yrd|ar[s\u015f]|[o\u00f6][g\u011f]r|g[o\u00f6]r|vb|vs|bkz|[o\u00f6]rn)\.)"
     r"(?=[\w-]*[^\W\d_])[\w-]{1,63}(?:\.[\w-]+)*\.(?-i:[a-z]{2,24}|[A-Z]{2,24})(?![\w-]|\.\w)"
 )
 
@@ -1235,7 +1254,9 @@ class AnswerVerifier:
         if _OTHER_SCHEME_RE.search(visible):
             return "ungrounded_link"  # "ftp://uni.edu.tr/x" in the text
         for link in _links(visible) | targets:
-            if not any(link == k or k.startswith(link + "/") for k in known):
+            # The same link, or a bare host of a known link ("uni.edu.tr"); never a shortened
+            # path ("uni.edu.tr/duyuru" of ".../duyuru/2026/takvim"), a page no source gives.
+            if not any(link == k or ("/" not in link and k.startswith(link + "/")) for k in known):
                 return "ungrounded_link"
         # "http://" holds only where a source gives the link without "https:".
         insecure = {link for raw in re.findall(r"(?i)\bhttp://\S+", visible) for link in _links(raw)}
@@ -1336,7 +1357,7 @@ class AnswerVerifier:
                 return self._replace(GROUNDING_FAILED)
             # A link may span sentences ("[x](\njavascript:...)", "[a. b]: ..."): the shown text
             # as a whole is checked too.
-            if self._link_problem(self._shown_tail + self._spacing + text):
+            if self._link_problem(_from_word(self._shown_tail) + self._spacing + text):
                 return self._replace(GROUNDING_FAILED)
             self._cited.extend(sid for sid in verdict.cited if sid not in self._cited)
             text, self._spacing = self._spacing + text, ""

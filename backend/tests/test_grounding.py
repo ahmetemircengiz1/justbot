@@ -749,7 +749,8 @@ def test_a_cut_phone_number_is_not_grounded() -> None:
 
 def test_an_amount_written_like_a_time_in_a_source_is_an_amount() -> None:
     fee = source("The application fee is $10.00 and the GPA must be 3.00.")
-    assert isinstance(verdict("The fee is $10 and the GPA 3 [S1].", fee, lang="en"), Completed)
+    assert isinstance(verdict("The fee is $10 and the GPA 3.00 [S1].", fee, lang="en"), Completed)
+    assert isinstance(verdict("The GPA must be 3 [S1].", fee, lang="en"), Replace)  # no unit: may be a time
     saat = source("Sınav saat 10.00'da başlar.")
     assert isinstance(verdict("Sınav 10 gün sürer [S1].", saat), Replace)  # a time context: no amount
 
@@ -1833,3 +1834,45 @@ def test_lowercase_titles_and_mixed_case_known_tlds() -> None:
     basvuru = source("Başvurular öğrenci işleri sayfasından yapılır.")
     assert isinstance(verdict("Başvuruyu prof.dr. ayşe kaya onaylar [S1].", basvuru), Completed)
     assert isinstance(verdict("Başvuru kayıt-üniversite.Com adresinden yapılır [S1].", basvuru), Replace)
+
+
+# --- review round 38 ----------------------------------------------------------------------------
+
+
+def test_a_link_cut_by_the_window_edge_is_no_problem() -> None:
+    duyuru = source("Duyuru: https://www.uni.edu.tr/duyuru/123 Kayıt yapılır.")
+    text = "Duyuru: https://www.uni.edu.tr/duyuru/123 [S1].\n" + "Kayıt yapılır [S1].\n" * 120
+    assert isinstance(verify_answer(prompt(duyuru), text, "", "tr", ZONE)[-1], Completed)
+
+
+def test_a_source_hour_is_no_bare_count() -> None:
+    sinav = source("Sınav 14.00 başlar.")
+    assert isinstance(verdict("Sınava 14 öğrenci katılabilir [S1].", sinav), Replace)
+    assert isinstance(verdict("Sınav 14.00'te başlar [S1].", sinav), Completed)
+
+
+def test_numbered_room_abbreviation_is_no_link() -> None:
+    amfi = source("Sınav 1 Nolu Amfi'de yapılır.")
+    assert isinstance(verdict("Sınav 1 No.lu Amfi'de yapılır [S1].", amfi), Completed)
+
+
+def test_a_shortened_path_of_a_known_link_is_unknown() -> None:
+    takvim = source("Takvim: https://uni.edu.tr/duyuru/2026/kayit-takvimi")
+    assert isinstance(verdict("[başvuru](https://uni.edu.tr/duyuru) [S1].", takvim), Replace)
+    assert isinstance(verdict("Ayrıntı uni.edu.tr sitesinde [S1].", takvim), Completed)
+
+
+def test_capital_english_number_words_in_a_source() -> None:
+    kapanis = source("Applications close within THIRTY DAYS.")
+    assert isinstance(verdict("Applications close within 30 days [S1].", kapanis, lang="en"), Completed)
+
+
+def test_the_window_never_starts_inside_a_link() -> None:
+    from app.services.rag import grounding
+
+    assert grounding._from_word("ttps://uni.edu.tr/x " + "a" * grounding._TAIL_CHARS)[:5] == "aaaaa"
+    duyuru = source("Duyuru: https://www.uni.edu.tr/duyuru/123 Kayıt yapılır.")
+    for pad in range(20):  # one of them puts the window's edge right after the "h" of "https"
+        shift = "Kayıt yapılır [S1]." + " " * pad + "\n"  # moves the edge, not the link
+        text = "Duyuru: https://www.uni.edu.tr/duyuru/123 [S1].\n" + shift + "Kayıt yapılır [S1].\n" * 100
+        assert isinstance(verify_answer(prompt(duyuru), text, "", "tr", ZONE)[-1], Completed), pad

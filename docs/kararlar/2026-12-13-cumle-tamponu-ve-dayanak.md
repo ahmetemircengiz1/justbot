@@ -365,3 +365,11 @@ Model çıktısı kullanıcıya gösterilmeden önce cümle cümle doğrulanmal�
 - **Büyük harfli ve Türkçe harfli alan adları** ("KAYIT-UNI.ACADEMY", "kayıt-üniversite.com") bağlantı sayılıyor. Üst etiket tek hâlde (tümü küçük ya da tümü büyük) ASCII harf olmalı. "Prof.Dr", "prof.dr" (unvan), "yapılır.Ayrıca" (karışık hâl, Türkçe harf) metin olarak kalıyor.
 - **Uzunluk için kesilen parça** artık `_split`'in kendisi tarafından işaretleniyor (`_Cut`); son karaktere bakarak tahmin edilmiyor. "... Dr. " noktasında kesilen parça da atfıyla birlikte denetleniyor.
 - **Doğrusal iş:** her parça cevabın tamamıyla değil, son 2000 karakterlik pencereyle denetleniyor (işaret, bağlantı, liste girişi). 3000 kısa satırlık cevap testte doğrusal sürede bitiyor.
+
+## Ek (inceleme 38)
+
+- **Pencere kenarı:** dolu 2000 karakterlik pencere ilk boşluktan başlıyor; bağlantının ortasından ("ttps://...") başlayıp geçerli bağlantıyı reddetmiyor.
+- **Kaynaktaki tam saat** ("Sınav 14.00 başlar") çıplak 14'ü dayanaklandırmıyor; yalnız "14.00" ya da "14,00" yazımını. Birimli tutar ("$10.00", "10.00 TL") düz sayı olarak okunmaya devam ediyor. Birimsiz "GPA 3.00" artık yalnız "3.00"ı dayanaklandırıyor; "3" reddedilebilir (güvenli taraf).
+- **"No.lu", "Nr."** bağlantı değil.
+- **Bilinen bağlantının kısaltılmış yolu** ("uni.edu.tr/duyuru", kaynak ".../duyuru/2026/takvim") bilinmiyor sayılıyor. Yalnız aynı bağlantı ya da çıplak ana makine ("uni.edu.tr") geçiyor.
+- **Kaynakta büyük harfli İngilizce sayı sözcükleri** ("THIRTY DAYS") İngilizce kurallarla küçültülerek ayrı bir geçişte okunuyor.
