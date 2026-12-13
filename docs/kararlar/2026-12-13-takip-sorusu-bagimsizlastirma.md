@@ -1,0 +1,39 @@
+# Takip sorusu bağımsızlaştırma
+
+- **Tarih:** 2026-12-13
+- **Durum:** kabul edildi
+- **İlgili:** Spec 03 §3; RAG-020, RAG-021, RAG-022; SEC-030; issue #66
+
+## Bağlam
+
+"Peki ya yaz okulunda?" gibi bir takip sorusu kendi başına aranamaz. Konuşmaya dayanan soru, aramadan önce tek ve bağımsız bir soruya çevrilmeli. Bağımsız sorular ise LLM maliyeti ve gecikmesi taşımamalı.
+
+## Karar
+
+- **Hafıza (RAG-020):**
+  - Aynı konuşmanın son 3 soru-cevap çifti, eskiden yeniye, saklandığı gibi maskeli (`text_masked`).
+  - Cevaplanmamış (bekleyen) soru çift sayılmıyor.
+  - Konuşma son etkinlikten 30 dk sonra (ya da `expires_at`'te) kapalı sayılıyor; kapalı konuşma hafıza getirmiyor.
+  - Sorgu tenant oturumunda; RLS'e ek olarak `institution_id` + `bot_id` açık filtre.
+- **Bağımlılık sezgiseli (RAG-021):** geçmiş varsa ve şunlardan biri doğruysa soru bağımlı:
+  - (katlanmış metinde) ≤ 6 kelime;
+  - `peki`, `ya`, `and`, `what about`, `how about` ile başlıyor (tam kelime; "yapay" eşleşmiyor);
+  - işaret zamiri içeriyor (o/bu/şu ve çekimleri, `orası/burası`, `it/this/that/they/them` …);
+  - ya da önceki soruyla embedding kosinüsü ≥ 0,6. Benzerliği orkestratör (#68) verir.
+
+  Bağımsız soruda LLM çağrılmıyor.
+- **Prompt (RAG-022):**
+  - `condense.v1.md`, kısa ve İngilizce. Konuşma ve soru veri etiketleri içinde, kaçışlı; her öğe en çok 600 karakter.
+  - Çıktı yalnız soru metni.
+  - Kabul şartı: `stop` ile bitmiş, tek satır, ≤ 300 karakter, `<`/`>` yok.
+  - Aksi halde, ya da sağlayıcı hatası veya `CONDENSE_TIMEOUT_MS` (vars. 2000 ms) aşımında orijinal soru kullanılıyor; izde `condense_failed` bayrağı.
+- **Maskeleme:** girdi zaten maskeli (SEC-030); bu modül maskesiz metin görmüyor. Kullanım ve prompt sürümü sonuçla dönüyor; deftere ve ize #68 yazacak.
+
+## Alternatifler
+
+- **Her soruyu yeniden yazmak:** bağımsız sorularda gereksiz gecikme ve maliyet; RAG-021 açıkça yasaklıyor.
+- **Geçmişi doğrudan cevap prompt'una koymak:** arama yine bağlamsız soruyla yapılır; erişim kalitesi düşer.
+
+## Sonuçlar
+
+- Sezgiselin yanlış pozitifleri (kısa ama bağımsız sorular) yalnız bir ek LLM çağrısına mal oluyor. M8'de dev setiyle ölçülecek.
