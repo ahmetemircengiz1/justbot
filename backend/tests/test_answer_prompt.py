@@ -222,7 +222,9 @@ def test_a_prompt_needs_sources() -> None:
 
 @pytest.mark.parametrize(("text", "no_answer"), [
     ("<<NO_ANSWER>>", True), ("  <<NO_ANSWER>>\n", True), ("<<no_answer>>.", True), ("Staj 20 gündür [S1]. <<NO_ANSWER>>", True),
-    ("<< NO ANSWER >>", True), ("Staj 20 iş günüdür [S1].", False), ("NO_ANSWER", False), ("", False),
+    ("<< NO ANSWER >>", True), ("&lt;&lt;NO_ANSWER&gt;&gt;", True), ("<<NO\\_ANSWER>>", True),
+    ("&lt;&lt;NO\\_ANSWER&gt;&gt;", True), ("**<<NO_ANSWER>>**", True),
+    ("Staj 20 iş günüdür [S1].", False), ("NO_ANSWER", False), ("<NO_ANSWER>", False), ("", False),
 ])
 def test_no_answer_marker(text, no_answer) -> None:
     assert is_no_answer(text) is no_answer

@@ -74,7 +74,9 @@ def _angle_lookalikes() -> dict[str, str]:
 
 _ESCAPES = _angle_lookalikes()
 _ESCAPE_RE = re.compile("[" + re.escape("".join(_ESCAPES)) + "]")
-_NO_ANSWER_RE = re.compile(r"<<\s*NO[_ ]ANSWER\s*>>", re.IGNORECASE)
+# The marker as written, as an entity copy (`&lt;&lt;`), with a markdown-escaped underscore
+# (`NO\_ANSWER`) or with a space; case and inner spacing do not matter.
+_NO_ANSWER_RE = re.compile(r"(?:<|&lt;){2}\s*NO(?:\\?_|\s+)ANSWER\s*(?:>|&gt;){2}", re.IGNORECASE)
 
 
 @dataclass(frozen=True)

@@ -36,7 +36,7 @@ Kapıyı (#63) geçen soru LLM'e gidecek. Prompt'un kaynakları önceliğe göre
   - **Duyuru ve daha eski kaynak:** tarihli bir duyuru, daha eski ya da tarihsiz bir kaynakla birlikte seçildiyse duyuru notu ekleniyor. Duyurunun eskisini değiştirip değiştirmediği iki metni okumadan bilinemiyor. Not bu yüzden koşullu: "değiştiriyorsa ikisini de tarihleriyle ver, değiştirmiyorsa bu nottan söz etme".
 - **Tarihler (RAG-063):** kaynak tarihi `CONTENT_TIMEZONE` (varsayılan `Europe/Istanbul`) takvim günü olarak veriliyor. İstanbul'da gece yarısı UTC'de önceki günün 21:00'i; UTC günü bir gün erken gösterirdi. Bilinmeyen bölge adı başlangıçta hata veriyor.
 - **`<<NO_ANSWER>>` (RAG-091):**
-  - İşaret cevabın **herhangi bir yerinde** geçerse (büyük/küçük harf ve boşluk farkı dahil) cevap verilmiyor; yarım bir cevap işaretle bitse bile gösterilmiyor (P2).
+  - İşaret cevabın **herhangi bir yerinde** geçerse cevap verilmiyor. Büyük/küçük harf, boşluk, entity kopyası (`&lt;&lt;`) ve Markdown kaçışlı alt çizgi (`NO\_ANSWER`) da sayılıyor; yarım bir cevap işaretle bitse bile gösterilmiyor (P2).
   - Yerine yerelleştirilmiş ret gidiyor, `refusal_reason = model_no_answer`.
 - **Model parametreleri (RAG-093):**
   - Sıcaklık sağlayıcının önerisi: 1.0.
