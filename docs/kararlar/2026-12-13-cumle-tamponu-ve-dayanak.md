@@ -172,3 +172,11 @@ Model çıktısı kullanıcıya gösterilmeden önce cümle cümle doğrulanmal�
 - **Kabul edilen, düzeltilmeyen iki bulgu:**
   - **Boşluksuz virgüllü liste** ("1,2 ve 3. maddeler"): ondalık sayı olarak okunmaya devam ediyor. Parçaları ayrı sayı saymak, ondalık bir cevabın ilgisiz tam sayılarla doğrulanmasına yol açardı (P2). Bedeli nadir bir yanlış ret.
   - **Sayfa numarası:** prompt sayfa numarasını göstermiyor (`render_source`). Cevaptaki sayfa numarası modelin uydurmasıdır ve reddedilmesi doğru. Atıf notundaki sayfa notu (inceleme 6) yine olgu değil.
+
+## Ek (inceleme 12)
+
+- **Yalnız işaretçi başlangıcı** cevabı çekiyor: satır sonunda kalan "<<", "<<NO", "<<NO_ANS" gibi. "cout << x" sıradan metin.
+- **Kesilmiş cevabın sonundaki boşluklar** atılıyor; arkalarındaki kesik parça gizlenemiyor.
+- **Kısaltmanın noktasından hemen sonra atıf** geliyorsa ("2 p.m. [S1]", "vb. [S1]") cümle orada bitiyor. Böylece iki cümlenin kaynakları birleşmiyor.
+- **Yılsız tarih**, kaynağın belirsiz eğik çizgili tarihinin yılını da alıyor.
+- **Zorla bölme** açık bir atıf parantezinin içinde yapılmıyor ("[S1, madde 4]" bütün kalıyor). 3 kat sınırında ise her durumda bölünüyor.

@@ -838,3 +838,36 @@ def test_an_all_digit_blob_is_released_at_three_times_the_bound() -> None:
     blob = "7" * (3 * MAX_SENTENCE_CHARS + 50)
     sentences, rest = split_sentences(blob, final=False)
     assert sentences and len(sentences[0]) <= 3 * MAX_SENTENCE_CHARS + 1 and "".join(sentences) + rest == blob
+
+
+# --- review round 12 ----------------------------------------------------------------------------
+
+
+def test_a_shift_operator_is_not_the_marker() -> None:
+    cpp = source("Çıktı için cout << x kullanılır.")
+    assert isinstance(verdict("Çıktı için `cout << x` kullanılır [S1].", cpp), Completed)
+    for half in ("Bilgi yok.\n<<", "Bilgi yok.\n<<NO", "Bilgi yok.\n<< no_ans"):
+        assert isinstance(verdict(half + "\nDevamı [S1].", cpp), Replace), half
+
+
+def test_trailing_blanks_do_not_hide_a_cut_piece() -> None:
+    cut = streamed("Staj 20 iş günüdür [S1]. Kayıt 3. \n ", 3, finish="max_tokens")
+    assert isinstance(cut[-1], Completed) and cut[-1].text.rstrip() == "Staj 20 iş günüdür [S1]."
+
+
+def test_a_citation_after_an_abbreviation_ends_the_sentence() -> None:
+    sentences, _ = split_sentences("Ofis 2 p.m. [S1] Harç 9000 TL'dir [S2].", final=True)
+    assert len(sentences) == 2
+    sentences, _ = split_sentences("Yurt, burs vb. [S1] Harç 9000 TL'dir [S2].", final=True)
+    assert len(sentences) == 2
+
+
+def test_a_yearless_date_takes_the_year_of_an_ambiguous_slash_date() -> None:
+    reg = source("Registration opens 04/03/2026; the deadline is March 15.")
+    assert isinstance(verdict("The deadline is March 15, 2026 [S1].", reg, lang="en"), Completed)
+
+
+def test_a_forced_split_never_cuts_a_citation() -> None:
+    long = "Liste " + "öğe " * (MAX_SENTENCE_CHARS // 4 - 3) + "son [S1, madde 4] devam eder"
+    sentences, rest = split_sentences(long, final=True)
+    assert any("[S1, madde 4]" in s for s in sentences + [rest])

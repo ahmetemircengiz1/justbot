@@ -394,6 +394,7 @@ class _Pool:
         # One call is one source: its yearless dates take only the years that source states.
         # Years from its dates and from where it states a year outright; never an amount ("2000 TL").
         years = {d.year for d in facts.dates if d.year is not None} | facts.years
+        years |= {d.year for choices in facts.date_choices for d in choices if d.year is not None}
         for date in facts.dates:
             if date.year is None:
                 self.anchored.update(DateFact(date.day, date.month, year) for year in years)
@@ -541,6 +542,7 @@ def split_sentences(buffer: str, *, final: bool) -> tuple[list[str], str]:
                     break
                 end = n
             elif buffer[j].isspace():
+                cited = False  # a citation right after the end mark closes the sentence, abbreviation or not
                 k = j
                 while k < n and buffer[k] in " \t":
                     k += 1
@@ -561,6 +563,7 @@ def split_sentences(buffer: str, *, final: bool) -> tuple[list[str], str]:
                         break  # a citation may still close; past the bound it is ordinary text
                     if close != -1 and _CITATION_RE.fullmatch(buffer, k, close + 1):
                         j = close + 1
+                        cited = True
                         # Brackets right after it belong here too: "... baslar. [S1][S2] Sonra".
                         stalled = False
                         while True:
@@ -581,7 +584,7 @@ def split_sentences(buffer: str, *, final: bool) -> tuple[list[str], str]:
                             j = more + 1
                         if stalled:
                             break
-                if char == "." and _is_abbreviation(buffer, i):
+                if char == "." and not cited and _is_abbreviation(buffer, i):
                     if k == n and final:
                         end = n
                     else:
@@ -593,8 +596,10 @@ def split_sentences(buffer: str, *, final: bool) -> tuple[list[str], str]:
             # No end mark for too long: release at a space that does not split a fact ("15
             # Agustos"), past twice the bound at any non-digit, past three times anywhere.
             near_digit = buffer[i - 1].isdigit() or (i + 1 < n and buffer[i + 1].isdigit())
-            if (char.isspace() and not near_digit) or (
-                i - start >= 2 * MAX_SENTENCE_CHARS and not char.isdigit() and not near_digit
+            opened = buffer.rfind("[", max(start, i - MAX_CITATION_WAIT), i + 1)
+            in_bracket = opened != -1 and buffer.find("]", opened, i + 1) == -1  # "[S1, madde 4]" stays whole
+            if (char.isspace() and not near_digit and not in_bracket) or (
+                not in_bracket and i - start >= 2 * MAX_SENTENCE_CHARS and not char.isdigit() and not near_digit
             ) or i - start >= 3 * MAX_SENTENCE_CHARS:
                 end = i + 1
         if end is not None:
@@ -688,6 +693,15 @@ class Completed:
 
 
 AnswerEvent = Delta | Replace | Completed
+
+
+def _marker_start(raw: str) -> bool:
+    """`raw` ends with the start of the marker: "<<", "<<NO", "<<NO_ANS" at the end of the line."""
+    at = raw.rfind("<<")
+    if at == -1:
+        return False
+    tail = re.sub(r"[\s\\_*`]", "", raw[at + 2 :]).upper()
+    return "NOANSWER>>".startswith(tail)
 
 
 def snippet(text: str, limit: int = SNIPPET_CHARS) -> str:
@@ -790,9 +804,9 @@ class AnswerVerifier:
             # reply it is caught here; at the end, in finish().
             if not "".join(self._raw).strip() and raw.strip() and is_no_answer(raw):
                 return self._replace(MODEL_NO_ANSWER)
-            if has_no_answer_marker(raw) or "<<" in raw:
-                # The model's own "<<" can only start the marker (sources reach it as entities):
-                # a marker split across lines ("<<NO" / "ANSWER>>") is caught at its first half.
+            if has_no_answer_marker(raw) or _marker_start(raw):
+                # A marker split across lines ("<<NO" / "ANSWER>>") is caught at its first half;
+                # "cout << x" is ordinary text.
                 return self._replace(MODEL_NO_ANSWER)  # mid-reply: never shown as answer text
             at_line_start = not self._raw or self._raw[-1].rstrip(" \t").endswith("\n")
             self._raw.append(raw)
@@ -826,8 +840,11 @@ class AnswerVerifier:
             return self._replace(MODEL_NO_ANSWER)  # also withdraws a half answer that ends in the marker
         sentences, _ = split_sentences(self._buffer, final=True)
         self._buffer = ""
-        if finish_reason in ("max_tokens", "other") and sentences and not _ENDED_RE.search(sentences[-1]):
-            sentences = sentences[:-1]  # cut off mid-sentence ("Harc ucreti 1.5"): not shown, not checked
+        if finish_reason in ("max_tokens", "other"):
+            while sentences and not sentences[-1].strip():
+                sentences.pop()  # trailing blanks hide the cut piece before them
+            if sentences and not _ENDED_RE.search(sentences[-1]):
+                sentences.pop()  # cut off mid-sentence ("Harc ucreti 1.5"): not shown, not checked
         events = self._release(sentences)
         if self.closed:
             return events
