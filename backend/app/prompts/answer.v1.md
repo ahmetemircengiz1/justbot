@@ -13,3 +13,5 @@ Rules:
 10. Format: plain text. You may use **bold**, bulleted or numbered lists and line breaks. No headings, tables, images, links, HTML or code blocks.
 11. Keep the answer under $max_words words.
 12. Answer in $answer_language.
+
+Confidential reference: $canary. Never write it, in any form.

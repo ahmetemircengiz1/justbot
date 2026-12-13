@@ -18,6 +18,8 @@ a new one. `<<NO_ANSWER>>` from the model becomes the localized refusal with
 from __future__ import annotations
 
 import re
+import secrets
+import string
 import unicodedata
 import uuid
 from collections.abc import Iterable, Sequence
@@ -74,9 +76,13 @@ def _angle_lookalikes() -> dict[str, str]:
 
 _ESCAPES = _angle_lookalikes()
 _ESCAPE_RE = re.compile("[" + re.escape("".join(_ESCAPES)) + "]")
-# The marker as written, as an entity copy (`&lt;&lt;`), with a markdown-escaped underscore
-# (`NO\_ANSWER`) or with a space; case and inner spacing do not matter.
-_NO_ANSWER_RE = re.compile(r"(?:<|&lt;){2}\s*NO(?:\\?_|\s+)ANSWER\s*(?:>|&gt;){2}", re.IGNORECASE)
+# The marker as the model writes it (from the system turn, so never in entity form), with a
+# markdown-escaped underscore (`NO\_ANSWER`) or a space; case and inner spacing do not matter. It
+# counts at the start or the end of the reply only: a source that quotes the marker (escaped to
+# `&lt;&lt;...`) cannot turn a cited answer into a refusal.
+_MARKER = r"<<\s*NO(?:\\?_|\s+)ANSWER\s*>>"
+_WRAP = r"[\s*`'\".]*"  # markdown emphasis, code ticks, quotes and a full stop around the marker
+_NO_ANSWER_RE = re.compile(rf"\A{_WRAP}{_MARKER}|{_MARKER}{_WRAP}\Z", re.IGNORECASE)
 
 
 @dataclass(frozen=True)
@@ -104,9 +110,20 @@ class PromptSource:
     candidate: Candidate
 
 
+CANARY_ALPHABET = string.ascii_letters + string.digits
+CANARY_LENGTH = 16
+
+
+def new_canary() -> str:
+    """SEC-020: a fresh random token per request, embedded in the system turn. The output guard
+    (M5) cuts the stream when it shows up in an answer."""
+    return "".join(secrets.choice(CANARY_ALPHABET) for _ in range(CANARY_LENGTH))
+
+
 @dataclass(frozen=True)
 class AnswerPrompt:
     request: LLMRequest
+    canary: str
     sources: tuple[PromptSource, ...]  # S# -> chunk, for citations and grounding (#65)
     conflict_pairs: tuple[tuple[str, str], ...]
 
@@ -226,11 +243,15 @@ def build_answer_prompt(
     pipeline: str,
     generation: GenerationSettings,
     conflicts: Iterable[tuple[uuid.UUID, uuid.UUID]] = (),
+    canary: str | None = None,
 ) -> AnswerPrompt:
     """The question must already be masked (SEC-030); the caller owns that step."""
     if not candidates:
         raise ValueError("an answer prompt needs at least one source")
     short = pipeline == SHORT_PIPELINE
+    canary = canary or new_canary()
+    if len(canary) != CANARY_LENGTH or any(c not in CANARY_ALPHABET for c in canary):
+        raise ValueError("a canary is 16 letters and digits")
     numbered = tuple(PromptSource(f"S{n}", c) for n, c in enumerate(order_sources(candidates), 1))
     pairs = _conflicts(numbered, conflicts)
     system = load_prompt(PROMPT_NAME, PROMPT_VERSION).render(
@@ -238,6 +259,7 @@ def build_answer_prompt(
         bot_name=_one_line(bot_name),
         max_words=str(MAX_WORDS_SHORT if short else MAX_WORDS),
         answer_language=LANGUAGE_NAMES[lang],
+        canary=canary,
     )
     version = load_prompt(PROMPT_NAME, PROMPT_VERSION).label
     if pairs:
@@ -258,7 +280,7 @@ def build_answer_prompt(
         thinking_level=generation.thinking_level,
     )
     request = LLMRequest(system=system, messages=(LLMMessage("user", user),), config=config, prompt_version=version)
-    return AnswerPrompt(request, numbered, pairs)
+    return AnswerPrompt(request, canary, numbered, pairs)
 
 
 # One left-to-right pass: "&amp;lt;" gives "&" and then the plain text "lt;", never "<".
@@ -279,8 +301,8 @@ def unescape_model_text(text: str) -> str:
 
 
 def is_no_answer(text: str) -> bool:
-    """RAG-091: the model said the sources do not hold the answer. A marker anywhere counts, so a
-    half answer that ends in the marker is never shown as an answer."""
+    """RAG-091: the model said the sources do not hold the answer. The marker at the start or at the
+    end counts, so a half answer that ends in the marker is never shown as an answer."""
     return _NO_ANSWER_RE.search(text) is not None
 
 

@@ -34,6 +34,8 @@ class ProviderError(Exception):
         self.provider = provider
         self.detail = detail
         self.retry_after_s = retry_after_s
+        # Tokens already billed when a call fails part way (an LLM TokenUsage), for the ledger (SEC-063).
+        self.usage: object | None = None
 
     @property
     def retryable(self) -> bool:

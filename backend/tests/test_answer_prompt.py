@@ -59,7 +59,7 @@ def test_prompt_files_are_versioned_and_loaded_by_version() -> None:
 
 def test_every_prompt_file_renders_with_its_known_placeholders() -> None:
     placeholders = {
-        "answer": {"institution", "bot_name", "max_words", "answer_language"},
+        "answer": {"institution", "bot_name", "max_words", "answer_language", "canary"},
         "answer_conflict": {"pairs"},
         "answer_update": {"announcements"},
     }
@@ -235,10 +235,22 @@ def test_a_prompt_needs_sources() -> None:
         build([])
 
 
+def test_every_request_gets_its_own_canary_in_the_system_turn() -> None:
+    first, second = build([src(0)]), build([src(0)])
+    assert first.canary != second.canary and len(first.canary) == 16 and first.canary.isalnum()
+    assert first.canary in first.request.system and first.canary not in user_text(first)
+    pinned = build([src(0)], canary="A" * 16)
+    assert pinned.canary == "A" * 16 and "Confidential reference: AAAAAAAAAAAAAAAA." in pinned.request.system
+    for bad in ["short", "A" * 15 + "!", "A" * 17]:
+        with pytest.raises(ValueError):
+            build([src(0)], canary=bad)
+
+
 @pytest.mark.parametrize(("text", "no_answer"), [
     ("<<NO_ANSWER>>", True), ("  <<NO_ANSWER>>\n", True), ("<<no_answer>>.", True), ("Staj 20 gündür [S1]. <<NO_ANSWER>>", True),
-    ("<< NO ANSWER >>", True), ("&lt;&lt;NO_ANSWER&gt;&gt;", True), ("<<NO\\_ANSWER>>", True),
-    ("&lt;&lt;NO\\_ANSWER&gt;&gt;", True), ("**<<NO_ANSWER>>**", True),
+    ("<< NO ANSWER >>", True), ("<<NO\\_ANSWER>>", True), ("**<<NO_ANSWER>>**", True), ("`<<NO_ANSWER>>`.", True),
+    ("&lt;&lt;NO_ANSWER&gt;&gt;", False),  # the entity form only comes from a source quoting the marker
+    ("Kılavuzda <<NO_ANSWER>> yazar; staj 20 gündür [S1].", False),  # a quote in the middle is no refusal
     ("Staj 20 iş günüdür [S1].", False), ("NO_ANSWER", False), ("<NO_ANSWER>", False), ("", False),
 ])
 def test_no_answer_marker(text, no_answer) -> None:

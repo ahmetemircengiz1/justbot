@@ -19,6 +19,7 @@ Kapıyı (#63) geçen soru LLM'e gidecek. Prompt'un kaynakları önceliğe göre
   - tek kullanıcı turu `<sources>` ve `<question>` taşıyor;
   - konuşma geçmişi bağımsızlaştırmayla (#66) geliyor;
   - canary M5'te.
+- **Canary (SEC-020):** her istekte rastgele 16 harf/rakamlık bir belirteç sistem turuna "gizli referans" olarak gömülüyor ve `AnswerPrompt.canary` ile taşınıyor. Çıktıda görülürse akışı kesen muhafız M5'te; yeri şimdiden v1'de, böylece muhafız eklenince prompt sürümü değişmiyor.
 - **Kaynak sırası (RAG-061):** önce kademe (1 → 4); aynı kademede tarihli olan yeniden eskiye, sonra tarihsizler; eşitlikte arama sırası. Numara `[S#]` bu sıraya göre veriliyor. Öncelik kuralı talimatta da yazıyor.
 - **Kaçış:**
   - Kaynak metni, soru ve öznitelik değerlerinde `<`, `>` adlı entity'ye (`&lt;`) çevriliyor. Tek başına `&` ve metindeki tırnaklar olduğu gibi kalıyor; "Ar-Ge & Ofis" modele de cevaba da yazıldığı gibi gidiyor. Entity başlangıcı gibi okunan bir `&` (`&lt;`, `&#xab;`) ise `&amp;` oluyor; böylece kaynakta düz metin olarak yazılmış `&lt;` dönüşte `<`'ye çevrilmiyor. Özniteliklerde ve kurum/bot adında `"` de kaçışlı; ad, şablondaki tırnağını kapatıp talimat ekleyemiyor.
@@ -36,7 +37,9 @@ Kapıyı (#63) geçen soru LLM'e gidecek. Prompt'un kaynakları önceliğe göre
   - **Duyuru ve daha eski kaynak:** tarihli bir duyuru, daha eski ya da tarihsiz bir kaynakla birlikte seçildiyse duyuru notu ekleniyor. Duyurunun eskisini değiştirip değiştirmediği iki metni okumadan bilinemiyor. Not bu yüzden koşullu: "değiştiriyorsa ikisini de tarihleriyle ver, değiştirmiyorsa bu nottan söz etme".
 - **Tarihler (RAG-063):** kaynak tarihi `CONTENT_TIMEZONE` (varsayılan `Europe/Istanbul`) takvim günü olarak veriliyor. İstanbul'da gece yarısı UTC'de önceki günün 21:00'i; UTC günü bir gün erken gösterirdi. Bilinmeyen bölge adı başlangıçta hata veriyor.
 - **`<<NO_ANSWER>>` (RAG-091):**
-  - İşaret cevabın **herhangi bir yerinde** geçerse cevap verilmiyor. Büyük/küçük harf, boşluk, entity kopyası (`&lt;&lt;`) ve Markdown kaçışlı alt çizgi (`NO\_ANSWER`) da sayılıyor; yarım bir cevap işaretle bitse bile gösterilmiyor (P2).
+  - İşaret cevabın **başında ya da sonunda** geçerse cevap verilmiyor; yarım bir cevap işaretle bitse bile gösterilmiyor (P2).
+  - Büyük/küçük harf, iç boşluk, Markdown vurgusu, kod tırnağı ve Markdown kaçışlı alt çizgi (`NO\_ANSWER`) da sayılıyor.
+  - Ortada geçen işaret ve entity biçimi (`&lt;&lt;…`) sayılmıyor. Modelin işareti sistem turundan, kaçışsız öğreniyor; entity biçimi ancak işareti alıntılayan bir kaynaktan gelir. Böyle bir kaynak doğru, atıflı bir cevabı rete çeviremiyor.
   - Yerine yerelleştirilmiş ret gidiyor, `refusal_reason = model_no_answer`.
 - **Model parametreleri (RAG-093):**
   - Sıcaklık sağlayıcının önerisi: 1.0.
@@ -46,7 +49,8 @@ Kapıyı (#63) geçen soru LLM'e gidecek. Prompt'un kaynakları önceliğe göre
   - Hiç metin üretmeden biten akış (bütçe düşünmeye gittiyse) `empty` hatası sayılıyor; boş cevap gösterilmiyor. Aynı çağrı aynı biçimde biteceği için `empty` yeniden denenmiyor.
   - Hata durum kodundan geliyor: gövdesi gelmese ya da yarıda kesilse de tür ve `Retry-After` korunuyor.
   - Gemini yanlış ya da iptal edilmiş anahtara 400 dönüyor. Gövdedeki hata kodu (`API_KEY_INVALID`, `UNAUTHENTICATED`, `PERMISSION_DENIED`) `auth` sayılıyor; gövde yalnızca bu kod için okunuyor, loglanmıyor.
-  - Bütün akışın tek bir süre sınırı var (`LLM_STREAM_TIMEOUT_SECONDS`, 30 sn). İstemcinin okuma başına zaman aşımı, baytları yavaş yavaş gönderen bir karşı tarafı durduramaz.
+  - Bütün akışın tek bir süre sınırı var (`LLM_STREAM_TIMEOUT_SECONDS`, 30 sn). Süre istekten önce başlıyor: başlıkların beklenmesi ve hata gövdesinin okunması da içinde. İstemcinin okuma başına zaman aşımı, baytları yavaş yavaş gönderen bir karşı tarafı durduramaz.
+  - Yarıda biten çağrının (boş cevap, engel, bağlantı kopması) o ana kadar faturalanan token'ları hatayla birlikte (`ProviderError.usage`) dönüyor; bütçe defteri (SEC-063) onları da yazabiliyor.
   - Bitiş, akış kapandıktan sonra bildiriliyor: son kullanım bilgisi bitiş sebebinden sonraki bir olayda gelebilir. Bitişten sonra gelen metin yok sayılıyor.
 - **Tarih karşılaştırması:** saklanan tarihler `timestamptz`. Bölgesi olmayan bir değer UTC sayılıyor, sunucunun saati değil; bölgeli ve bölgesiz değerler birlikte sıralanabiliyor.
   - `zoneinfo`'nun Windows'ta sistem bölge veritabanı yok; `tzdata` bağımlılığı eklendi (Apache-2.0).

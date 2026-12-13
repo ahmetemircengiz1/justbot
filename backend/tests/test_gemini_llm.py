@@ -209,6 +209,7 @@ async def test_a_finish_without_any_text_is_an_error(reason) -> None:
         with pytest.raises(ProviderError) as caught:
             await collect(llm)
     assert caught.value.kind == ProviderErrorKind.EMPTY and not caught.value.retryable
+    assert caught.value.usage == TokenUsage(10, 300)  # billed thinking still reaches the ledger
     assert caught.value.detail.startswith("no text")
 
 
@@ -220,6 +221,49 @@ async def test_usage_sent_after_the_finish_is_the_one_reported() -> None:
     async with client:
         events = await collect(llm)
     assert events == [TextDelta("Cevap."), Finished("stop", TokenUsage(120, 38))]
+
+
+async def test_slow_headers_count_against_the_deadline() -> None:
+    async def slow_headers(request: httpx.Request) -> httpx.Response:
+        await asyncio.sleep(30)
+        return httpx.Response(200, stream=httpx.ByteStream(event("x", finish="STOP")))
+
+    client = build_client([HOST], 60, 32 * 1024 * 1024, transport=httpx.MockTransport(slow_headers))
+    llm = GeminiLLM(KEY, MODEL, lambda: client, deadline_s=1.0)
+    started = asyncio.get_running_loop().time()
+    async with client:
+        with pytest.raises(ProviderError) as caught:
+            await collect(llm)
+    assert caught.value.kind == ProviderErrorKind.TIMEOUT and asyncio.get_running_loop().time() - started < 3.0
+
+
+async def test_a_slow_error_body_is_cut_at_the_deadline_and_keeps_its_status_kind() -> None:
+    class Trickle(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            while True:
+                await asyncio.sleep(0.3)
+                yield b" "
+
+    client = build_client([HOST], 60, 32 * 1024 * 1024, transport=httpx.MockTransport(lambda r: httpx.Response(503, stream=Trickle())))
+    llm = GeminiLLM(KEY, MODEL, lambda: client, deadline_s=1.0)
+    started = asyncio.get_running_loop().time()
+    async with client:
+        with pytest.raises(ProviderError) as caught:
+            await collect(llm)
+    assert caught.value.kind == ProviderErrorKind.UNAVAILABLE and asyncio.get_running_loop().time() - started < 3.0
+
+
+async def test_a_failure_mid_stream_carries_the_usage_seen_so_far() -> None:
+    class Breaks(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            yield event("ilk", usage={"promptTokenCount": 50, "candidatesTokenCount": 3})
+            raise httpx.RemoteProtocolError("reset")
+
+    llm, client = adapter(lambda r: httpx.Response(200, stream=Breaks()))
+    async with client:
+        with pytest.raises(ProviderError) as caught:
+            await collect(llm)
+    assert caught.value.kind == ProviderErrorKind.UNAVAILABLE and caught.value.usage == TokenUsage(50, 3)
 
 
 async def test_a_trickling_stream_ends_at_the_deadline() -> None:
