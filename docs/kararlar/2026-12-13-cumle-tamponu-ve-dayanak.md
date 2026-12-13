@@ -252,3 +252,12 @@ Model çıktısı kullanıcıya gösterilmeden önce cümle cümle doğrulanmal�
 
 - **Çıplak atıf kimliği** en çok üç haneyle okunuyor. Çok uzun bir rakam dizisi int() sınırını aşıp doğrulayıcıyı çökertemiyor.
 - **Kesilmiş cevapta bekletilen parça varsa** tampondaki devamı da atılıyor. Uzun bir cümlenin yalnız ikinci yarısı gösterilemiyor.
+
+## Ek (inceleme 21)
+
+- **Gün olmadan anılan ay** ("Eylül 2026'da", "eylül ayında", "in September") olgu; kaynaklarda o ay geçmeli. Ay adı büyük harfle ya da "ay" sözcüğünden önce yazılmış olmalı. "may" ve "ekim" (ekin) gibi sözcükler ay sayılmıyor.
+- **Sözle yazılan sayılar olgu.** Türkçe cevapta Türkçe sözcükler ("on beş", "iki bin"), İngilizce cevapta İngilizce sözcükler ("seven", "twenty-five") okunuyor; kaynaklarda ikisi de. Tek başına "bir" ve "one" artikel olarak da kullanıldığı için sayılmıyor.
+- **Bağlantı ve e-posta adresi** cevapta bir kaynakta (metninde ya da URL'sinde) veya iletişim bilgisinde geçmeli; uydurma bağlantı "ungrounded_link" ile reddediliyor. Kaynaktaki bağlantının baştan kısaltılmış hâli (yalnız alan adı) kabul. Şemasız yazılan bağlantılar ("uni.edu.tr/duyuru/1500") da bağlantı; rakamları olgu sayılmıyor.
+- **Kaynakta belirsiz eğik çizgili tarih** ("04/03/2026", İngilizce ya da belirsiz kaynak) iki okumadan hiçbirini doğrulamıyor; yalnız aynı yazılış ("04/03/2026") geçiyor. Bu, inceleme 10'daki "iki okumayı da tut" kararının yerini alıyor: o karar yanlış okumanın da geçmesine izin veriyordu.
+- **Kaynakta boşlukla ayrılmış sayı çifti** ("Madde 5 120 gün") parçalarını da tutuyor. Cevapta ise yalnız birleşik okuma geçerli (inceleme 17).
+- Havuz birleştirme genel bir `absorb` yöntemine taşındı; yeni alan unutulamıyor.

@@ -23,7 +23,7 @@ from __future__ import annotations
 import re
 import unicodedata
 from collections.abc import Collection, Iterable, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, fields
 from decimal import Decimal, InvalidOperation
 from zoneinfo import ZoneInfo
 
@@ -41,7 +41,7 @@ from app.services.rag.prompt import (
     is_no_answer,
     unescape_model_text,
 )
-from app.services.text.normalize import fold
+from app.services.text.normalize import fold, lower_tr
 
 GROUNDING_FAILED = "grounding_failed"
 OUTPUT_BLOCKED = "output_guard"  # the provider's own safety filter stopped the answer part way
@@ -179,6 +179,47 @@ MAX_CITATION_WAIT = 100  # characters to wait for a "]" after an end mark before
 _TIME_RE = re.compile(r"(?<![\d.,])([01]?\d|2[0-3])[:.]([0-5]\d)(?![\d])")
 _NUMBER_RE = re.compile(r"(?<![\d])\d+(?:[.,]\d+)*")
 # Digit groups of a phone or reference number, regrouped freely by writers: "(0312) 210 50 00".
+# A month named alone, with a Turkish case suffix ("Eylul'de", "Ekimden") or before "ay".
+_MONTH_ONLY_RE = re.compile(rf"(?<![a-z])({_MONTH_ALT}){_MONTH_SUFFIX}")
+# Numbers written as words: Turkish in a Turkish answer, English in an English one, both in sources.
+# "bir" and "one" alone are articles as often as numbers and are left out.
+_TR_NUMBER_WORDS = {
+    "bir": 1, "iki": 2, "\u00fc\u00e7": 3, "d\u00f6rt": 4, "be\u015f": 5, "alt\u0131": 6, "yedi": 7, "sekiz": 8,
+    "dokuz": 9, "on": 10, "yirmi": 20, "otuz": 30, "k\u0131rk": 40, "elli": 50, "altm\u0131\u015f": 60,
+    "yetmi\u015f": 70, "seksen": 80, "doksan": 90, "y\u00fcz": 100, "bin": 1000,
+}
+_EN_NUMBER_WORDS = {
+    "one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6, "seven": 7, "eight": 8, "nine": 9, "ten": 10,
+    "eleven": 11, "twelve": 12, "thirteen": 13, "fourteen": 14, "fifteen": 15, "sixteen": 16, "seventeen": 17,
+    "eighteen": 18, "nineteen": 19, "twenty": 20, "thirty": 30, "forty": 40, "fifty": 50, "sixty": 60,
+    "seventy": 70, "eighty": 80, "ninety": 90, "hundred": 100, "thousand": 1000,
+}
+_NUMBER_WORD_ALT = "|".join(sorted({*_TR_NUMBER_WORDS, *_EN_NUMBER_WORDS}, key=len, reverse=True))
+_NUMBER_WORDS_RE = re.compile(rf"(?<!\w)(?:{_NUMBER_WORD_ALT})(?:(?:\s+|-)(?:{_NUMBER_WORD_ALT}))*(?!\w)")
+
+
+def _number_word_value(phrase: str, words: str) -> int | None:
+    """"on bes" 15, "iki bin" 2000, "twenty-five" 25; None for a lone "bir"/"one" or another
+    language's words."""
+    tokens = re.split(r"[\s-]+", phrase)
+    tables = {"tr": (_TR_NUMBER_WORDS,), "en": (_EN_NUMBER_WORDS,), "both": (_TR_NUMBER_WORDS, _EN_NUMBER_WORDS)}
+    for table in tables.get(words, ()):
+        if not all(token in table for token in tokens) or tokens in (["bir"], ["one"]):
+            continue
+        total = current = 0
+        for token in tokens:
+            value = table[token]
+            if value == 100:
+                current = (current or 1) * 100
+            elif value == 1000:
+                total += (current or 1) * 1000
+                current = 0
+            else:
+                current += value
+        return total + current
+    return None
+
+
 _GROUPED_RE = re.compile(r"(?<![\d.,])\d{1,3}(?:[ \u00a0\u202f\u2009]\d{3})+(?!\d|[.,]\d)")
 _RUN_RE = re.compile(r"(?<![\d.,])(?:\(\d{3,4}\)|\d{3,4})(?:[ -]\d{2,8}){1,3}(?!\d|[.,]\d)")  # a sentence's end mark may follow
 MIN_RUN_DIGITS = 7
@@ -209,7 +250,10 @@ class Facts:
     dates: set[DateFact] = field(default_factory=set)
     times: set[tuple[int, int]] = field(default_factory=set)
     numbers: list[frozenset[Reading]] = field(default_factory=list)  # each: what the token can mean
-    date_choices: list[frozenset[DateFact]] = field(default_factory=list)  # "04/03/2026": 4 March or April 3
+    # Each numeric date with its readings and its written form (day-or-month, month-or-day, year):
+    # "04/03/2026" may be 4 March or April 3. A source's ambiguous one grounds only the same form.
+    date_choices: list[tuple[frozenset[DateFact], tuple[int, int, int | None]]] = field(default_factory=list)
+    months: set[int] = field(default_factory=set)  # a month named without a day: "Eylul 2026'da"
     # (all digits, each group, each group as written: leading zeros kept)
     runs: list[tuple[Decimal, tuple[Decimal, ...], tuple[str, ...]]] = field(default_factory=list)
     years: set[int] = field(default_factory=set)  # years stated outright (ranges, "2026 yili"), not amounts
@@ -229,6 +273,7 @@ class Facts:
         self.numbers.extend(other.numbers)
         self.runs.extend(other.runs)
         self.date_choices.extend(other.date_choices)
+        self.months |= other.months
         self.years |= other.years
         self.loose.extend(other.loose)
 
@@ -314,7 +359,9 @@ def _time_context(folded: str, start: int, end: int) -> bool:
     return bool(_TIME_WORD_RE.search(before)) or after[:1] in ("'", "\u2019") or bool(re.match(r"\s*[ap]\.?m\b", after))
 
 
-def extract_facts(text: str, *, convention: str = "tr", us_dates: bool = False, source: bool = False) -> Facts:
+def extract_facts(
+    text: str, *, convention: str = "tr", us_dates: bool = False, source: bool = False, words: str = ""
+) -> Facts:
     """Dates, times and numbers, each span read once: a date is not also three numbers. Numbers
     are read in the writer's `convention`; a slash date may be month first only with `us_dates`
     (an English answer), and a source's slash date is read day first unless that is impossible."""
@@ -406,10 +453,7 @@ def extract_facts(text: str, *, convention: str = "tr", us_dates: bool = False, 
             readings.add(_date(b, a, year))
         readings.discard(None)
         if readings and claim(match.start(), match.end()):
-            if len(readings) == 1:
-                facts.dates |= readings
-            else:
-                facts.date_choices.append(frozenset(readings))
+            facts.date_choices.append((frozenset(readings), (a, b, year)))
     for match in _DAY_MONTH_RE.finditer(folded):
         if lowercase_english(match, 2):
             continue
@@ -464,10 +508,26 @@ def extract_facts(text: str, *, convention: str = "tr", us_dates: bool = False, 
             continue  # "150 2026-2027": numbers next to a year, read one by one
         if len("".join(digits)) >= MIN_RUN_DIGITS and claim(match.start(), match.end()):
             facts.runs.append((Decimal("".join(digits)).normalize(), tuple(Decimal(g) for g in digits), tuple(digits)))
+    for match in _MONTH_ONLY_RE.finditer(folded):  # "Eylul 2026'da", "eylul ayinda": the month is a fact
+        word = match[1]
+        named = text[match.start(1)].isupper() or bool(re.match(r"\s+ay", folded[match.end() :]))
+        if word == "may" or not named or (word == "aralik" and not re.match(r"\s+ay", folded[match.end() :])):
+            continue
+        if claim(match.start(), match.end()):
+            facts.months.add(_MONTHS[word])
+    lowered = lower_tr(text)
+    if words and len(lowered) == len(text):
+        for match in _NUMBER_WORDS_RE.finditer(lowered):
+            value = _number_word_value(match.group(), words)
+            if value is not None and claim(match.start(), match.end()):
+                facts.numbers.append(frozenset({Decimal(value)}))
     for match in _GROUPED_RE.finditer(folded):  # "1 500", "25\u00a0000": one number, never "1" and "500"
         if claim(match.start(), match.end()):
-            joined = Decimal(re.sub(r"\D", "", match.group()))
+            groups = re.findall(r"\d+", match.group())
+            joined = Decimal("".join(groups))
             facts.numbers.append(frozenset({joined, ("raw", match.group())}))
+            if source:  # "Madde 5 120 gun" in a source may be two numbers
+                facts.numbers += [frozenset({Decimal(group)}) for group in groups]
     for match in _NUMBER_RE.finditer(folded):
         if claim(match.start(), match.end()):
             facts.numbers.append(_number_values(text[match.start() : match.end()], convention))
@@ -486,18 +546,22 @@ class _Pool:
     numbers: set[Reading] = field(default_factory=set)
     anchored: set[DateFact] = field(default_factory=set)  # a yearless date with a year of its own source
     run_groups: set[tuple[str, ...]] = field(default_factory=set)  # each phone/reference number's groups
+    date_forms: set[tuple[int, int, int | None]] = field(default_factory=set)  # numeric dates as written
+    months: set[int] = field(default_factory=set)
 
     def add(self, facts: Facts) -> None:
         # One call is one source: its yearless dates take only the years that source states.
         # Years from its dates and from where it states a year outright; never an amount ("2000 TL").
         years = {d.year for d in facts.dates if d.year is not None} | facts.years
-        years |= {d.year for choices in facts.date_choices for d in choices if d.year is not None}
+        years |= {d.year for choices, _ in facts.date_choices for d in choices if d.year is not None}
         anchor_years = years | facts.anchor_years
         for date in facts.dates:
             if date.year is None:
                 self.anchored.update(DateFact(date.day, date.month, year) for year in anchor_years)
+        self.months |= facts.months
         for date in facts.dates:
             self.dates.add(date)
+            self.months.add(date.month)
             self.day_months.add((date.day, date.month))
             self.numbers.add(("dm", date.day, date.month))
             if date.year is not None:
@@ -517,11 +581,22 @@ class _Pool:
             # Its groups are no facts on their own: "210" of "(0312) 210 50 00" is no amount.
             self.run_groups.add(raw)
         self.numbers.update(Decimal(year) for year in facts.years)  # "2026-27" states 2027
-        for choices in facts.date_choices:  # yearless readings take this source's years too
-            self.add(Facts(dates=set(choices), years=set(years), anchor_years=facts.anchor_years))
+        for choices, form in facts.date_choices:
+            self.date_forms.add(form)
+            self.months |= {date.month for date in choices}
+            if len(choices) == 1:  # yearless readings take this source's years too
+                self.add(Facts(dates=set(choices), years=set(years), anchor_years=facts.anchor_years))
+            # "04/03/2026" in a source that may be US English: neither reading is a date it states,
+            # only the same written form holds.
         for dates, days in facts.loose:  # a source's "1-5 aralikta": both readings are there
+            self.months |= {date.month for date in dates}
             self.add(Facts(dates=set(dates), years=set(years), anchor_years=facts.anchor_years))
             self.numbers.update(days)
+
+    def absorb(self, other: _Pool) -> None:
+        """Every fact of another pool (already anchored there): each field is a set."""
+        for name in (f.name for f in fields(self)):
+            getattr(self, name).update(getattr(other, name))
 
     def _add_day_month(self, day: int, month: int) -> None:
         if (reading := _day_month(day, month)) is not None:
@@ -542,8 +617,11 @@ class _Pool:
     def holds(self, facts: Facts) -> bool:
         if not all(self._holds_date(date) for date in facts.dates):
             return False
-        if not all(any(self._holds_date(date) for date in choices) for choices in facts.date_choices):
-            return False
+        for choices, form in facts.date_choices:
+            if form not in self.date_forms and not any(self._holds_date(date) for date in choices):
+                return False
+        if not facts.months <= self.months:
+            return False  # "Eylul 2026'da" against a source's "Agustos 2026"
         for dates, days in facts.loose:
             if not (all(self._holds_date(d) for d in dates) or all(day in self.numbers for day in days)):
                 return False
@@ -576,7 +654,9 @@ def _source_facts(source: PromptSource, zone: ZoneInfo) -> Facts:
     # The chunk's own text tells its number convention; titles and headers may be in another language.
     convention = source_convention(source.candidate.text)
     # A slash date in a source that is not clearly Turkish may be month first (US English).
-    facts = extract_facts(_source_text(source, zone), convention=convention, us_dates=convention != "tr", source=True)
+    facts = extract_facts(
+        _source_text(source, zone), convention=convention, us_dates=convention != "tr", source=True, words="both"
+    )
     if source.candidate.published_at is not None:
         facts.anchor_years.add(int(source_day(source.candidate.published_at, zone)[:4]) + 1)
     return facts
@@ -765,7 +845,21 @@ def cited_ids(sentence: str) -> list[str]:
 
 
 # A link is no fact: "/duyuru/1500" is a page id. Sources leave their URL out of the fact text too.
-_URL_RE = re.compile(r"(?i)(?:https?://|www\.)[^\s<>()\[\]]+")
+_URL_RE = re.compile(
+    r"(?i)(?:https?://|www\.)[^\s<>()\[\]]+"
+    r"|[\w.+-]+@[\w-]+(?:\.[\w-]+)+"
+    r"|(?<![\w@./-])(?:[a-z0-9-]+\.)+(?:com|org|net|edu|gov|tr|info|io|eu|uk|de)(?![\w-])(?:/[^\s<>()\[\]]*)?"
+)
+
+
+def _links(text: str) -> set[str]:
+    """Links and e-mail addresses, normalized: no scheme, no "www.", no trailing slash or mark."""
+    found = set()
+    for raw in _URL_RE.findall(text):
+        link = re.sub(r"^(?:https?://)?(?:www\.)?", "", raw.lower()).rstrip(".,;:!?'\")*_`/")
+        if link:
+            found.add(link)
+    return found
 
 
 def _cut_ids(m: re.Match[str]) -> str:
@@ -905,6 +999,7 @@ class AnswerVerifier:
         self._by_id = {source.sid: source for source in prompt.sources}
         self._pools: dict[str, _Pool] = {}
         self._all_pool: _Pool | None = None
+        self._links: set[str] | None = None
         self._buffer = ""
         self._raw: list[str] = []  # the model's own text of what was released, before unescaping
         self._shown: list[str] = []
@@ -947,22 +1042,28 @@ class AnswerVerifier:
             return SentenceCheck(False, tuple(ids), "unknown_source")
         # "(S2)", "S2'ye gore", "[kaynak: S2]" cite S2 as much as "[S2]": the sentence is held to it.
         ids = list(dict.fromkeys([*ids, *mentioned]))
-        facts = extract_facts(_without_citation_ids(_visible(sentence), at_line_start=at_line_start, markers=markers), convention=self._lang, us_dates=self._lang == "en")
+        facts = extract_facts(_without_citation_ids(_visible(sentence), at_line_start=at_line_start, markers=markers), convention=self._lang, us_dates=self._lang == "en", words=self._lang)
         if ids:
             pool = _Pool()
             for sid in dict.fromkeys(ids):
-                own = self._pool(sid)
-                pool.dates |= own.dates
-                pool.day_months |= own.day_months
-                pool.times |= own.times
-                pool.numbers |= own.numbers
-                pool.anchored |= own.anchored
-                pool.run_groups |= own.run_groups
+                pool.absorb(self._pool(sid))
         else:
             pool = self._pool(None)
         if not pool.holds(facts):
             return SentenceCheck(False, tuple(ids), "ungrounded_fact")
+        # A link or an e-mail address must come from a source or the contact details: never made up.
+        known = self._known_links()
+        for link in _links(_visible(sentence)):
+            if not any(link == k or k.startswith(link + "/") for k in known):
+                return SentenceCheck(False, tuple(ids), "ungrounded_link")
         return SentenceCheck(True, tuple(ids))
+
+    def _known_links(self) -> set[str]:
+        if self._links is None:
+            self._links = _links(self._contact)
+            for source in self._prompt.sources:
+                self._links |= _links(source.candidate.text) | _links(safe_url(source.candidate.external_url) or "")
+        return self._links
 
     def _replace(self, reason: str) -> list[AnswerEvent]:
         self.closed = True

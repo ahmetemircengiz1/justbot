@@ -242,7 +242,7 @@ def test_a_sentence_without_an_end_mark_is_released_when_too_long() -> None:
 
 def test_facts_are_read_once() -> None:
     facts = extract_facts("10.08.2026 tarihinde saat 14:30'da, 1.500 TL ve %20; Madde 3")
-    assert {(d.day, d.month, d.year) for d in facts.dates} == {(10, 8, 2026)}
+    assert [{(d.day, d.month, d.year) for d in choices} for choices, _ in facts.date_choices] == [{(10, 8, 2026)}]
     assert facts.times == {(14, 30)}
     assert len(facts.numbers) == 3  # 1.500, 20, 3: the date and time are not also numbers
 
@@ -767,10 +767,14 @@ def test_a_line_start_ordinal_is_a_fact() -> None:
     assert isinstance(verdict("Belgeler:\n1. Kimlik fotokopisi [S1].", source("Kimlik fotokopisi gerekir.")), Completed)
 
 
-def test_an_english_source_slash_date_may_be_month_first() -> None:
+def test_an_ambiguous_source_slash_date_grounds_only_its_written_form() -> None:
+    # Review round 21: "04/03/2026" in an English source may be 4 March or April 3; neither
+    # reading is a date it states, so only the same written form holds.
     deadline = source("Deadline: 04/03/2026 for all applicants.")
-    assert isinstance(verdict("The deadline is April 3, 2026 [S1].", deadline, lang="en"), Completed)
-    assert isinstance(verdict("The deadline is March 4, 2026 [S1].", deadline, lang="en"), Completed)
+    assert isinstance(verdict("The deadline is April 3, 2026 [S1].", deadline, lang="en"), Replace)
+    assert isinstance(verdict("The deadline is March 4, 2026 [S1].", deadline, lang="en"), Replace)
+    assert isinstance(verdict("The deadline is 04/03/2026 [S1].", deadline, lang="en"), Completed)
+    assert isinstance(verdict("Son gün 04/03/2026 [S1].", deadline), Completed)
     kayit = source("Kayıt tarihi 04/03/2026 olarak belirlendi.")
     assert isinstance(verdict("Registration is on April 3, 2026 [S1].", kayit, lang="en"), Replace)  # Turkish: day first
 
@@ -1058,7 +1062,7 @@ def test_an_article_number_before_a_date_is_no_range() -> None:
 
 
 def test_a_link_text_is_no_citation() -> None:
-    salon = source("Sınav S205 dersliğinde yapılır.")
+    salon = source("Sınav S205 dersliğinde yapılır.", external_url="https://example.org/salon")
     assert isinstance(verdict("Sınav [S205 dersliği](https://example.org/salon) salonunda yapılır [S1].", salon), Completed)
     assert isinstance(verdict("Sınav [S207 dersliği](https://example.org/x) salonunda yapılır [S1].", salon), Replace)
 
@@ -1237,3 +1241,54 @@ def test_a_cut_long_sentence_shows_no_tail_half() -> None:
     events = verify_answer(prompt(harc), "Ücret yoktur [S1].\n" + text, "", "tr", ZONE, "max_tokens")
     shown = "".join(e.text for e in events if isinstance(e, Delta))
     assert "1500 TL [S1]." not in shown
+
+
+# --- review round 21 ----------------------------------------------------------------------------
+
+
+def test_a_month_named_without_a_day_is_a_fact() -> None:
+    kayit = source("Kayıtlar Ağustos 2026'da başlar.")
+    assert isinstance(verdict("Kayıtlar Eylül 2026'da başlar [S1].", kayit), Replace)
+    assert isinstance(verdict("Kayıtlar Ağustos 2026'da başlar [S1].", kayit), Completed)
+    assert isinstance(verdict("Kayıtlar eylül ayında başlar [S1].", kayit), Replace)
+    assert isinstance(verdict("Registration opens in September [S1].", kayit, lang="en"), Replace)
+    assert isinstance(verdict("Registration opens in August [S1].", kayit, lang="en"), Completed)
+    assert isinstance(verdict("Students may apply [S1].", kayit, lang="en"), Completed)  # "may" is no month
+
+
+def test_numbers_written_as_words_are_facts() -> None:
+    itiraz = source("İtiraz süresi 7 gündür, ücret 20 TL.")
+    assert isinstance(verdict("İtiraz süresi on beş gündür [S1].", itiraz), Replace)
+    assert isinstance(verdict("İtiraz süresi yedi gündür [S1].", itiraz), Completed)
+    assert isinstance(verdict("The appeal period is seven days [S1].", itiraz, lang="en"), Completed)
+    assert isinstance(verdict("The appeal period is fifteen days [S1].", source("İtiraz 7 gün."), lang="en"), Replace)
+    assert isinstance(verdict("Bir dilekçe verilir [S1].", itiraz), Completed)  # "bir" alone is an article
+    words = source("İtiraz süresi on beş gündür.")
+    assert isinstance(verdict("İtiraz süresi 15 gündür [S1].", words), Completed)
+
+
+def test_a_link_must_come_from_a_source_or_the_contact() -> None:
+    staj = source("Başvurular https://staj.yildiz.edu.tr/basvuru adresinden yapılır.")
+    assert isinstance(verdict("Başvuru için https://uni-basvuru.example.com/login adresini kullanın [S1].", staj), Replace)
+    assert isinstance(verdict("Başvuru staj.yildiz.edu.tr/basvuru adresinden yapılır [S1].", staj), Completed)
+    assert isinstance(verdict("Başvuru https://staj.yildiz.edu.tr adresinden yapılır [S1].", staj), Completed)
+    contact = verify_answer(prompt(staj), "Sorular için oidb@yildiz.edu.tr yazın [S1].", "oidb@yildiz.edu.tr", "tr", ZONE)
+    assert isinstance(contact[-1], Completed)
+    assert isinstance(verdict("Sorular için sahte@example.com yazın [S1].", staj), Replace)
+
+
+def test_a_bare_link_copied_from_the_source_url_holds() -> None:
+    duyuru = source("Duyuru metni.", external_url="https://uni.edu.tr/duyuru/1500")
+    assert isinstance(verdict("Ayrıntılar uni.edu.tr/duyuru/1500 sayfasında [S1].", duyuru), Completed)
+    assert isinstance(verdict("Harç 1500 TL [S1].", duyuru), Replace)
+
+
+def test_a_source_spaced_pair_keeps_its_parts() -> None:
+    madde = source("Madde 5 120 gün içinde başvuru yapılır.")
+    assert isinstance(verdict("Başvuru 120 gün içinde yapılır [S1].", madde), Completed)
+
+
+def test_common_words_that_spell_a_month_are_no_month() -> None:
+    kayit = source("Kayıtlar Ağustos 2026'da başlar.")
+    assert isinstance(verdict("May students apply early [S1].", kayit, lang="en"), Completed)
+    assert isinstance(verdict("Bahçede ekim yapılır [S1].", kayit), Completed)  # "ekim": sowing
