@@ -52,7 +52,13 @@ RAG-050'ye göre en iyi rerank skoru `τ_answerable` altındaysa (reranker yoksa
     - ASCII olmayan host'lar (homograf). Punycode (`xn--`) adresler geçiyor;
     - görünmez biçim karakterleri (yön çevirme, sıfır genişlik) içeren adresler;
     - ters bölü (`\`) içeren ya da host'unda `%` olan adresler;
-    - iç adresler: IP adresi (tarayıcının IPv4 sandığı `127.1`, `0x7f.0.0.1` gibi biçimler dahil), noktasız host ve `localhost`. Tarayıcı ters bölüyü `/` gibi okuyor, `urlsplit` okumuyor; denetlenen host ile açılan host farklı olurdu.
+    - iç adresler: IP adresi (tarayıcının IPv4 sandığı `127.1`, `0x7f.0.0.1` gibi biçimler dahil), noktasız host ve `localhost` (sondaki nokta yok sayılarak).
+  - **Bilinen sınır:** denetim adresin yazılışına bakıyor, DNS çözmüyor. Genel bir DNS adı iç bir adrese çözülebilir (`127.0.0.1.nip.io` gibi). Bu kabul edildi, çünkü:
+    - bağlantıyı sunucu değil kullanıcının tarayıcısı açıyor; SSRF değil;
+    - `external_url`'yi kurumun kendi editörleri yazıyor;
+    - çözümleme yapmak ret yolunu yavaşlatır, sonucu da açılış anında değişebilir.
+
+    Kaynak URL'lerinin yazıldığı yerde (tarayıcı/kaynak ekleme, M5) aynı kurallar ve SEC-081 denetimi uygulanacak. Tarayıcı ters bölüyü `/` gibi okuyor, `urlsplit` okumuyor; denetlenen host ile açılan host farklı olurdu.
 - **Yalnız-arama cevabı** (`search_only`): "Şu anda cevap oluşturamıyorum; ilgili kaynaklar:", en iyi üç chunk'ın belge başlığı ve kısa alıntısı (240 karakter), ve botun iletişim bilgisi.
 
 ## Alternatifler
