@@ -17,6 +17,7 @@ with a decision record (EVL-020).
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
+import unicodedata
 from urllib.parse import urlsplit
 from dataclasses import dataclass, field
 from typing import Any, Literal
@@ -144,7 +145,8 @@ def safe_url(url: str | None) -> str | None:
     url = (url or "").strip()
     # urlsplit drops tabs and newlines before parsing: refuse them, so what was checked is
     # exactly what is passed on.
-    if not url or any(c.isspace() or ord(c) < 0x20 or 0x7F <= ord(c) <= 0x9F for c in url):
+    # Format characters (bidi overrides, zero-width) make a link read differently from where it goes.
+    if not url or any(c.isspace() or ord(c) < 0x20 or 0x7F <= ord(c) <= 0x9F or unicodedata.category(c) == "Cf" for c in url):
         return None
     try:
         parts = urlsplit(url)

@@ -5,6 +5,7 @@ refusal lists at most two distinct documents, all taken from the candidates."""
 from __future__ import annotations
 
 import dataclasses
+import unicodedata
 
 from hypothesis import example, given
 from hypothesis import strategies as st
@@ -51,6 +52,7 @@ def test_the_gate_and_the_refusal(rows, skipped, rerank_threshold, vector_thresh
 
 
 @example("HTTP://0")
+@example("https://x.edu.tr/\u202efdp.exe")
 @example("https://a.edu.tr@b.example/")
 @example("HTTP://\u16800")
 @example("https://x.edu.tr/a\nb")
@@ -65,4 +67,6 @@ def test_safe_url_passes_only_http_links(url) -> None:
     assert kept is None or (urlsplit(kept).scheme in ("http", "https") and urlsplit(kept).hostname)
     assert kept is None or ("@" not in urlsplit(kept).netloc and urlsplit(kept).hostname.isascii())
     # Nothing urlsplit would silently drop: what was checked is what is passed on.
-    assert kept is None or not any(c.isspace() or ord(c) < 0x20 or 0x7F <= ord(c) <= 0x9F for c in kept)
+    assert kept is None or not any(
+        c.isspace() or ord(c) < 0x20 or 0x7F <= ord(c) <= 0x9F or unicodedata.category(c) == "Cf" for c in kept
+    )

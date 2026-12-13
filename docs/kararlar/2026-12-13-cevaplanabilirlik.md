@@ -19,7 +19,7 @@ RAG-050'ye göre en iyi rerank skoru `τ_answerable` altındaysa (reranker yoksa
   - Her iki durumda da yalnızca LLM'e gidecek adaylara (`top_k`) bakılıyor. Bağlama girmeyen yakın bir chunk, LLM'in bağlamdaki ilgisiz chunk'lardan cevap üretmesine izin vermemeli.
   - Soru vektörü varsa arama her füzyon adayının **tam** benzerliğini son okumada hesaplıyor; adayı hangi kolun bulduğu fark etmiyor (en çok 20 satır). Embedding çalışırken tam metin kollarının bulduğu chunk'lar bu yüzden yalnız-arama moduna düşmüyor.
     - Benzerlik `None` kalıyorsa iki sebep var:
-      - soru vektörü yok, ya da benzerlik ifadesi son okumada hata verdi (`similarity_unavailable`; satırlar yine geliyor);
+      - soru vektörü yok, ya da benzerlik ifadesi son okumada bir deyim hatası verdi (`similarity_unavailable`). Örneğin pgvector'ın reddettiği bir vektör: satırlar benzerliksiz yeniden okunuyor. Bağlantı, havuz ve zaman aşımı hatası yeniden denenmiyor, kesinti olarak tek seferde 503 dönüyor;
       - chunk başka bir embedding modeliyle gömülü (ING-052).
 
       İkinci durum ING-052'nin geçiş yöntemiyle oluşmuyor: önce arka planda yeniden embedding, sonra atomik geçiş, karışık modelli arama yok. Yöntem atlanırsa ve reranker da kapalıysa eski modeldeki chunk'lar yargılanamıyor, cevap yalnız-arama modunda geliyor. Bu güvenli tarafta kalıyor: uydurma yok, kaynaklar gösteriliyor.
@@ -43,6 +43,7 @@ RAG-050'ye göre en iyi rerank skoru `τ_answerable` altındaysa (reranker yoksa
     - boşluk ya da kontrol karakteri içeren adresler;
     - kullanıcı bilgili adresler (`https://uni.edu.tr@başka.example/`);
     - ASCII olmayan host'lar (homograf). Punycode (`xn--`) adresler geçiyor;
+    - görünmez biçim karakterleri (yön çevirme, sıfır genişlik) içeren adresler;
     - ters bölü (`\`) içeren ya da host'unda `%` olan adresler. Tarayıcı ters bölüyü `/` gibi okuyor, `urlsplit` okumuyor; denetlenen host ile açılan host farklı olurdu.
 - **Yalnız-arama cevabı** (`search_only`): "Şu anda cevap oluşturamıyorum; ilgili kaynaklar:", en iyi üç chunk'ın belge başlığı ve kısa alıntısı (240 karakter), ve botun iletişim bilgisi.
 

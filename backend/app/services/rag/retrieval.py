@@ -45,6 +45,7 @@ from datetime import datetime
 
 from sqlalchemy import and_, case, cast, func, literal, or_, select, text
 from sqlalchemy.dialects.postgresql import TSQUERY
+from sqlalchemy.exc import DataError, ProgrammingError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db import Database, tenant_session
@@ -251,11 +252,12 @@ class HybridSearcher:
         try:
             try:
                 details = await self._details(institution_id, bot_id, ids, query_vector[0] if query_vector else None)
-            except Exception as error:
+            except (DataError, ProgrammingError) as error:
                 if not query_vector:
                     raise
-                # The similarity expression may fail where the vector arm did (a vector pgvector
-                # refuses): the rows still answer, without similarities.
+                # A statement-level error from the similarity expression (a vector pgvector refuses,
+                # as the vector arm did): the rows still answer, without similarities. Connection,
+                # pool and timeout errors are not retried: they fail once, as an outage.
                 logger.warning("search_similarity_failed error=%s", type(error).__name__)
                 result.flags.append("similarity_unavailable")
                 details = await self._details(institution_id, bot_id, ids, None)

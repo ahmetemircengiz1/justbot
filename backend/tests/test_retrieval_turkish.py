@@ -11,6 +11,7 @@ import uuid
 from collections import Counter
 
 import pytest
+from sqlalchemy.exc import DataError
 from sqlalchemy import text
 
 from app.errors import ProblemError
@@ -394,7 +395,7 @@ async def test_every_candidate_gets_its_exact_similarity_whichever_arm_found_it(
 
     async def refuses_vectors(institution_id, bot_id, chunk_ids, vector):
         if vector is not None:
-            raise RuntimeError("different vector dimensions")
+            raise DataError("SELECT", {}, Exception("different vector dimensions"))
         return await real_details(institution_id, bot_id, chunk_ids, vector)
 
     flaky._details = refuses_vectors
@@ -402,6 +403,35 @@ async def test_every_candidate_gets_its_exact_similarity_whichever_arm_found_it(
     assert kept.candidates and "similarity_unavailable" in kept.flags and all(c.similarity is None for c in kept.candidates)
     without = await HybridSearcher(app_db, None).search(iid, bot, question)
     assert all(c.similarity is None for c in without.candidates)  # no question vector: no score
+
+
+async def test_a_vector_pgvector_refuses_costs_the_similarities_not_the_answer(app_db, corpus_bot) -> None:
+    """A real pgvector error (wrong dimension under the right label): the vector arm fails, the
+    final read retries without similarities, the text arms still answer."""
+    iid, bot, _ = corpus_bot
+
+    class Truncated(FakeEmbedding):
+        async def embed(self, texts, task):
+            return [vector[:3] for vector in await super().embed(texts, task)]
+
+    result = await HybridSearcher(app_db, Truncated()).search(iid, bot, prepare_query("zorunlu staj kaç iş günü"))
+    assert "vector_unavailable" in result.flags and "similarity_unavailable" in result.flags
+    assert result.candidates and all(c.similarity is None for c in result.candidates)
+
+
+async def test_a_lost_connection_in_the_final_read_is_one_503_not_a_retry(app_db, corpus_bot) -> None:
+    iid, bot, _ = corpus_bot
+    searcher = HybridSearcher(app_db, EMBEDDING)
+    calls = []
+
+    async def pool_exhausted(*args):
+        calls.append(args[-1] is not None)
+        raise TimeoutError("pool")
+
+    searcher._details = pool_exhausted
+    with pytest.raises(ProblemError) as raised:
+        await searcher.search(iid, bot, prepare_query("zorunlu staj kaç iş günü"))
+    assert raised.value.status == 503 and calls == [True]
 
 
 def test_every_lexeme_is_quoted_and_question_words_go_last() -> None:

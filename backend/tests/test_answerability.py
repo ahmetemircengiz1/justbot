@@ -155,7 +155,8 @@ def test_search_only_mode_shows_the_best_three_chunks_with_excerpts() -> None:
     ("https://x.edu.tr/a b", False), ("https://ogrenci.x.edu.tr@phish.example/login", False),
     ("https://user:pw@x.edu.tr/", False), ("https://уни.edu.tr/", False), ("https://xn--80a1acn.edu.tr/", True),
     ("https://phish.example\\ogrenci.uni.edu.tr/login", False), ("https://x.edu.tr/a\\b", False), ("https://x%2eedu.tr/", False),
-    ("https://x.edu.tr/a%20b", True), ("https://x.edu.tr/\x85a", False), ("https://x.edu.tr/\u1680a", False), ("https://x\u3000.edu.tr", False), ("\x00https://x.edu.tr", False),
+    ("https://x.edu.tr/a%20b", True), ("https://x.edu.tr/\u202efdp.exe", False), ("https://x.edu.tr/\u200bkayit", False),
+    ("https://x.edu.tr/\ufeff", False), ("https://x.edu.tr/\u2066a", False), ("https://x.edu.tr/öğrenci", True), ("https://x.edu.tr/\x85a", False), ("https://x.edu.tr/\u1680a", False), ("https://x\u3000.edu.tr", False), ("\x00https://x.edu.tr", False),
 ])
 def test_only_http_links_reach_a_suggestion(url, kept) -> None:
     doc = with_similarity(0, 0.5, document_public_id="doc_a", document_title="A", external_url=url)
