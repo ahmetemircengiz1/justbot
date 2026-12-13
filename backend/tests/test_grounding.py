@@ -1943,3 +1943,44 @@ def test_an_angle_bracket_target_with_a_blank_is_unknown() -> None:
     assert isinstance(verdict("[Başvuru](<https://uni.edu.tr/x>) [S1].", sayfa), Completed)
     assert isinstance(verdict("[Başvuru](<https://uni.edu.tr/x evil/path>) [S1].", sayfa), Replace)
     assert isinstance(verdict("Bkz. [b].\n\n[b]: <https://uni.edu.tr/x evil> [S1]", sayfa), Replace)
+
+
+# --- review round 42 ----------------------------------------------------------------------------
+
+
+def test_a_scale_word_changes_the_number() -> None:
+    butce = source("Bütçe 2 milyon TL olarak belirlendi.")
+    assert isinstance(verdict("Bütçe 2 milyar TL'dir [S1].", butce), Replace)
+    assert isinstance(verdict("Bütçe 2 milyon TL'dir [S1].", butce), Completed)
+    assert isinstance(verdict("Bütçe iki milyar TL'dir [S1].", butce), Replace)
+    assert isinstance(verdict("Bütçe 2.000.000 TL'dir [S1].", butce), Completed)
+    fund = source("The fund is 1.5 million dollars.")
+    assert isinstance(verdict("The fund is 1.5 billion dollars [S1].", fund, lang="en"), Replace)
+    assert isinstance(verdict("The fund is 1.5 million dollars [S1].", fund, lang="en"), Completed)
+
+
+def test_a_digit_and_bin_are_one_amount() -> None:
+    harc = source("Harç ücreti 2.000 TL'dir.")
+    assert isinstance(verdict("Harç ücreti 2 bin TL'dir [S1].", harc), Completed)
+    assert isinstance(verdict("Harç ücreti 3 bin TL'dir [S1].", harc), Replace)
+    bin_tl = source("Harç ücreti 2 bin TL'dir.")
+    assert isinstance(verdict("Harç ücreti 2.000 TL'dir [S1].", bin_tl), Completed)
+    assert isinstance(verdict("Harç ücreti 2 TL'dir [S1].", bin_tl), Replace)
+
+
+def test_a_three_digit_id_in_a_citation_list_must_exist() -> None:
+    kontenjan = source("Kontenjan 100 kişidir.")
+    assert isinstance(verdict("Kontenjan 100 kişidir [S1, S100].", kontenjan), Replace)
+    assert isinstance(verdict("Kontenjan 100 kişidir [bkz. S100].", kontenjan), Replace)
+    derslik = source("Sınav S205 nolu derslikte yapılır.")
+    assert isinstance(verdict("Sınav S205 dersliğinde yapılır [S1, S205 nolu derslik].", derslik), Completed)
+
+
+def test_scale_words_read_with_the_number_before_them() -> None:
+    butce = source("Bütçe 2 milyon TL, süre 2 yıl.")
+    assert isinstance(verdict("Bütçe iki milyar TL'dir [S1].", butce), Replace)  # never a bare 2
+    assert isinstance(verdict("Bütçe iki milyon TL'dir [S1].", butce), Completed)
+    fon = source("Fon 1,5 milyon TL'dir.")
+    assert isinstance(verdict("Fon 1.500.000 TL'dir [S1].", fon), Completed)
+    kontenjan = source("Kontenjan 100 kişidir.")
+    assert isinstance(verdict("Kontenjan 100 kişidir [S1] [bkz. S100].", kontenjan), Replace)

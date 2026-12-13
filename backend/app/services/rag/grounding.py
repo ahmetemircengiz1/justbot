@@ -81,6 +81,13 @@ _BARE_CITATION_RES = (
 _ID_BRACKET_RE = re.compile(
     r"(?i)\[\s*(?:(?:bkz|bak\u0131n\u0131z|kaynak|kaynaklar|see|source|sources|ref|cf)\.?\s*:?\s*)?S\d"
 )
+# The leading id of such a bracket with up to three digits ("[bkz. S100]"), and a three-digit id
+# standing as a list item ("[S1, S100]", "[S1; S100-S101]"): source ids, never rooms. A room
+# carries words ("[S1, S205 nolu derslik]").
+_LEAD_ID_RE = re.compile(
+    r"(?i)\[\s*(?:(?:bkz|bak\u0131n\u0131z|kaynak|kaynaklar|see|source|sources|ref|cf)\.?\s*:?\s*)?S(\d{1,3})(?!\d)"
+)
+_ITEM_ID_RE = re.compile(r"[,;\-\u2013]\s*(?-i:S)(\d{3})(?!\d)(?=\s*[\],;\-\u2013])")  # "[S1, salon S205]" is a room
 _LONG_ID_RE = re.compile(r"\[[^\[\]\n]{0,120}?(?<![A-Za-z0-9])S\d{4,}")  # "s1200" in a note is a page
 # A cut reply keeps its last piece only if it closes with a citation ("... [S1]." ) or a line
 # break: "Harc ucreti 1." may be "1.500" cut at the dot.
@@ -215,6 +222,15 @@ _EN_NUMBER_WORDS = {
     "eighteen": 18, "nineteen": 19, "twenty": 20, "thirty": 30, "forty": 40, "fifty": 50, "sixty": 60,
     "seventy": 70, "eighty": 80, "ninety": 90, "hundred": 100, "thousand": 1000,
 }
+# Magnitudes: "2 milyon", "iki milyar", "1,5 million". Never left out: "2 milyar" for a source's
+# "2 milyon" must fail, so the word scales the number before it.
+_SCALES = {"milyon": 10**6, "milyar": 10**9, "trilyon": 10**12, "million": 10**6, "billion": 10**9, "trillion": 10**12}
+_TR_NUMBER_WORDS.update({"milyon": 10**6, "milyar": 10**9, "trilyon": 10**12})
+_EN_NUMBER_WORDS.update({"million": 10**6, "billion": 10**9, "trillion": 10**12})
+# A digit number with a scale word: "2 bin" is 2000, "2,5 milyon" 2500000; never 2 and 1000.
+_SCALED_RE = re.compile(
+    r"(?<![\d.,])(\d{1,3}(?:[.,]\d{1,3})?)\s+(bin|thousand|milyon|milyar|trilyon|million|billion|trillion)(?!\w)"
+)
 _TR_UNIT_WORD_RE = re.compile(
     r"\s+(?:i\u015f\s+g\u00fcn|is\s+gun|g\u00fcn|gun|hafta|ay|y\u0131l|yil|saat|dakika|kez|defa|kere|ki\u015fi|kisi|\u00f6\u011frenci|ogrenci|"
     r"kredi|akts|ders|d\u00f6nem|donem|yar\u0131y\u0131l|yariyil|tl|lira|sayfa|adet|madde|kat|puan)"
@@ -261,8 +277,8 @@ def _spoken_values(tokens: list[str], table: dict[str, int]) -> list[int]:
         if value == 100:
             current = (current or 1) * 100
             last = None
-        elif value == 1000:
-            total += (current or 1) * 1000
+        elif value >= 1000:  # bin, milyon, milyar: "iki milyon bes yuz bin" 2500000
+            total += (current or 1) * value
             current, last = 0, None
         else:
             if last is not None and value >= last:
@@ -578,6 +594,16 @@ def extract_facts(
             facts.months.add(_MONTHS[word])
     if source:
         facts.zero_decimals |= {Decimal(m[1]) for m in re.finditer(r"(?<![\d.,:])(\d{1,6})[.,]00(?![\d.,:])", folded)}
+    for match in _SCALED_RE.finditer(folded):
+        if claim(match.start(), match.end()):
+            scale = _SCALES.get(match[2], 1000)
+            digits = match[1]
+            # "2,5 milyon" or "2.5 million": a separator before at most two digits is a decimal
+            # point either way; "1.500 bin" is read both ways.
+            readings = {Decimal(digits.replace(",", "").replace(".", ""))}
+            if re.search(r"[.,]\d{1,3}$", digits):
+                readings.add(Decimal(digits.replace(",", ".")))
+            facts.numbers.append(frozenset((reading * scale).normalize(_EXACT) for reading in readings))
     # English words lowercase the English way: "FIVE" is "five", never "f\u0131ve".
     english = text.replace("\u0130", "i").lower()  # "Istanbul", "THIRTY" keep their length and letters
     passes = [(english if words == "en" else lower_tr(text), words, False)]
@@ -1232,6 +1258,7 @@ class AnswerVerifier:
         # "[Form S1200]", "[Ek-S5 formu]" are text.
         id_brackets = [b for b in _BRACKET_RE.findall(sentence) if _ID_BRACKET_RE.match(b)]
         mentioned = [f"S{int(m[1:])}" for b in id_brackets for m in _SID_RE.findall(_bracket_ids(b))]
+        mentioned += [f"S{int(n)}" for b in id_brackets for n in (*_LEAD_ID_RE.findall(b), *_ITEM_ID_RE.findall(b))]
         # Citation-like forms outside brackets count too: "(S9)", "(S1, S2)", "S9'a gore",
         # "according to S9". A bare "S101 dersligi" in prose stays a room.
         for form in _BARE_CITATION_RES:
