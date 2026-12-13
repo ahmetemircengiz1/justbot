@@ -266,3 +266,8 @@ Model çıktısı kullanıcıya gösterilmeden önce cümle cümle doğrulanmal�
 
 - **Tek sözcüklü sayı** yalnız kendi dilinden bir birimden önce sayılıyor ("yedi gün", "seven days"). "yüz yüze", "yemek yedi", İngilizce "on Monday" ve "on time" sayı değil. Çok sözcüklü bileşikler ("on beş") her zaman sayı.
 - **Protokolsüz ya da göreli bağlantı hedefleri** ("//phish.com/login", "(/basvuru/login)", "\\\\host") da denetleniyor. Her Markdown bağlantı hedefi bilinen bağlantılardan biri olmalı.
+
+## Ek (inceleme 23)
+
+- **Dil karıştıran sayı öbeği** ("twenty-five on") tek dilli parçalarıyla okunuyor: 25 denetleniyor, öbek atlanmıyor.
+- **Yayım tarihinden sonraki yıl** yalnız yayım ayından önceki aylar için bağlanıyor: Aralık duyurusundaki "15 Ocak" sonraki yıl olabilir; Ocak duyurusundaki "15 Ağustos" olamaz. Bu, inceleme 14'teki kuralı daraltıyor.

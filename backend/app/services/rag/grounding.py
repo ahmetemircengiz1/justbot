@@ -206,26 +206,37 @@ _NUMBER_WORD_ALT = "|".join(sorted({*_TR_NUMBER_WORDS, *_EN_NUMBER_WORDS}, key=l
 _NUMBER_WORDS_RE = re.compile(rf"(?<!\w)(?:{_NUMBER_WORD_ALT})(?:(?:\s+|-)(?:{_NUMBER_WORD_ALT}))*(?!\w)")
 
 
-def _number_word_value(phrase: str, words: str) -> int | None:
-    """"on bes" 15, "iki bin" 2000, "twenty-five" 25; None for a lone "bir"/"one" or another
-    language's words."""
+def _number_word_values(phrase: str, words: str) -> list[int]:
+    """"on bes" [15], "iki bin" [2000], "twenty-five" [25]. A phrase that mixes languages
+    ("twenty-five on") is read as its runs of one language's words: [25]. A lone "bir"/"one" is
+    no number."""
     tokens = re.split(r"[\s-]+", phrase)
     tables = {"tr": (_TR_NUMBER_WORDS,), "en": (_EN_NUMBER_WORDS,), "both": (_TR_NUMBER_WORDS, _EN_NUMBER_WORDS)}
+    values: list[int] = []
     for table in tables.get(words, ()):
-        if not all(token in table for token in tokens) or tokens in (["bir"], ["one"]):
-            continue
-        total = current = 0
-        for token in tokens:
-            value = table[token]
-            if value == 100:
-                current = (current or 1) * 100
-            elif value == 1000:
-                total += (current or 1) * 1000
-                current = 0
-            else:
-                current += value
-        return total + current
-    return None
+        run: list[str] = []
+        for token in [*tokens, ""]:
+            if token in table:
+                run.append(token)
+                continue
+            if run and run not in (["bir"], ["one"]):
+                values.append(_spoken_value(run, table))
+            run = []
+    return values
+
+
+def _spoken_value(tokens: list[str], table: dict[str, int]) -> int:
+    total = current = 0
+    for token in tokens:
+        value = table[token]
+        if value == 100:
+            current = (current or 1) * 100
+        elif value == 1000:
+            total += (current or 1) * 1000
+            current = 0
+        else:
+            current += value
+    return total + current
 
 
 _GROUPED_RE = re.compile(r"(?<![\d.,])\d{1,3}(?:[ \u00a0\u202f\u2009]\d{3})+(?!\d|[.,]\d)")
@@ -271,9 +282,9 @@ class Facts:
     # A month word that is also a common word ("1-5 aralikta": interval; "May 5 students"): held
     # as the dates, or as the plain day numbers.
     loose: list[tuple[frozenset[DateFact], tuple[Decimal, ...]]] = field(default_factory=list)
-    # Years a yearless date may also take, never facts themselves: a source published in December
-    # writes "15 Ocak" about the next year.
-    anchor_years: set[int] = field(default_factory=set)
+    # The source's publication (year, month): a yearless date in a month before it may be the next
+    # year's ("15 Ocak" in a December notice). Never a fact itself.
+    published: tuple[int, int] | None = None
 
     def merge(self, other: Facts) -> None:
         self.dates |= other.dates
@@ -526,7 +537,7 @@ def extract_facts(
     lowered = lower_tr(text)
     if words and len(lowered) == len(text):
         for match in _NUMBER_WORDS_RE.finditer(lowered):
-            value = _number_word_value(match.group(), words)
+            values = _number_word_values(match.group(), words)
             # A lone word counts only before a unit ("yedi gun", "seven days"): "yuz yuze", "on
             # Monday", "yemek yedi" are no numbers. "on bes" (two words) is one either way.
             word = match.group()
@@ -534,8 +545,8 @@ def extract_facts(
                 unit = _TR_UNIT_WORD_RE if word in _TR_NUMBER_WORDS else _EN_UNIT_WORD_RE
                 if not unit.match(lowered, match.end()):
                     continue  # "on time" is no ten: a Turkish word needs a Turkish unit
-            if value is not None and claim(match.start(), match.end()):
-                facts.numbers.append(frozenset({Decimal(value)}))
+            if values and claim(match.start(), match.end()):
+                facts.numbers += [frozenset({Decimal(value)}) for value in values]
     for match in _GROUPED_RE.finditer(folded):  # "1 500", "25\u00a0000": one number, never "1" and "500"
         if claim(match.start(), match.end()):
             groups = re.findall(r"\d+", match.group())
@@ -569,9 +580,11 @@ class _Pool:
         # Years from its dates and from where it states a year outright; never an amount ("2000 TL").
         years = {d.year for d in facts.dates if d.year is not None} | facts.years
         years |= {d.year for choices, _ in facts.date_choices for d in choices if d.year is not None}
-        anchor_years = years | facts.anchor_years
         for date in facts.dates:
             if date.year is None:
+                anchor_years = set(years)
+                if facts.published and date.month < facts.published[1]:
+                    anchor_years.add(facts.published[0] + 1)
                 self.anchored.update(DateFact(date.day, date.month, year) for year in anchor_years)
         self.months |= facts.months
         for date in facts.dates:
@@ -600,12 +613,12 @@ class _Pool:
             self.date_forms.add(form)
             self.months |= {date.month for date in choices}
             if len(choices) == 1:  # yearless readings take this source's years too
-                self.add(Facts(dates=set(choices), years=set(years), anchor_years=facts.anchor_years))
+                self.add(Facts(dates=set(choices), years=set(years), published=facts.published))
             # "04/03/2026" in a source that may be US English: neither reading is a date it states,
             # only the same written form holds.
         for dates, days in facts.loose:  # a source's "1-5 aralikta": both readings are there
             self.months |= {date.month for date in dates}
-            self.add(Facts(dates=set(dates), years=set(years), anchor_years=facts.anchor_years))
+            self.add(Facts(dates=set(dates), years=set(years), published=facts.published))
             self.numbers.update(days)
 
     def absorb(self, other: _Pool) -> None:
@@ -674,7 +687,8 @@ def _source_facts(source: PromptSource, zone: ZoneInfo) -> Facts:
         _source_text(source, zone), convention=convention, us_dates=convention != "tr", source=True, words="both"
     )
     if source.candidate.published_at is not None:
-        facts.anchor_years.add(int(source_day(source.candidate.published_at, zone)[:4]) + 1)
+        day = source_day(source.candidate.published_at, zone)  # "2025-12-20"
+        facts.published = (int(day[:4]), int(day[5:7]))
     return facts
 
 

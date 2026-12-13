@@ -1317,3 +1317,19 @@ def test_a_protocol_relative_or_unknown_link_target_is_refused() -> None:
                  "Başvuru için \\\\phish.com\\login adresini kullanın [S1]."):
         assert isinstance(verdict(text, staj), Replace), text
     assert isinstance(verdict("Başvuru için [sayfa](https://staj.yildiz.edu.tr/basvuru) [S1].", staj), Completed)
+
+
+# --- review round 23 ----------------------------------------------------------------------------
+
+
+def test_a_number_phrase_mixing_languages_is_read_by_its_runs() -> None:
+    liste = source("The waiting list has 12 names.")
+    assert isinstance(verdict("There are twenty-five on the waiting list [S1].", liste, lang="en"), Replace)
+    assert isinstance(verdict("There are ten on the waiting list [S1].", liste, lang="en"), Replace)
+    assert isinstance(verdict("There are twelve on the waiting list [S1].", liste, lang="en"), Completed)
+
+
+def test_the_next_year_anchors_only_months_before_publication() -> None:
+    agustos = source("Son başvuru 15 Ağustos.", published_at=datetime(2026, 1, 10, 12, tzinfo=UTC))
+    assert isinstance(verdict("Son başvuru 15 Ağustos 2027 [S1].", agustos), Replace)
+    assert isinstance(verdict("Son başvuru 15 Ağustos 2026 [S1].", agustos), Completed)
