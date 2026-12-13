@@ -148,7 +148,15 @@ class FakeLLM(LLMProvider):
         response = self._next(request)
         if response.first_token_delay_s:
             await asyncio.sleep(response.first_token_delay_s)
-        error = response.error or ProviderError(ProviderErrorKind.UNAVAILABLE, self.name, "injected failure")
+        # A fresh copy per call: the scripted error is shared by every repeat of the response.
+        scripted = response.error
+        error = (
+            ProviderError(scripted.kind, scripted.provider, scripted.detail, scripted.retry_after_s)
+            if scripted is not None
+            else ProviderError(ProviderErrorKind.UNAVAILABLE, self.name, "injected failure")
+        )
+        if scripted is not None:
+            error.usage, error.partial = scripted.usage, scripted.partial
         if response.fail_after_chunks == 0:
             raise error
         size = max(1, response.chunk_chars)
@@ -160,10 +168,10 @@ class FakeLLM(LLMProvider):
             if response.fail_after_chunks is not None and n >= response.fail_after_chunks:
                 error.partial = produced_text  # the same contract as the real adapter: not retried
                 raise error
-        if not produced_text:
-            raise ProviderError(ProviderErrorKind.EMPTY, self.name, f"no text, finish {response.finish_reason}")
             if response.chunk_delay_s:
                 await asyncio.sleep(response.chunk_delay_s)
+        if not produced_text:
+            raise ProviderError(ProviderErrorKind.EMPTY, self.name, f"no text, finish {response.finish_reason}")
         prompt_text = request.system + "".join(m.text for m in request.messages)
         yield Finished(response.finish_reason, TokenUsage(_count_tokens(prompt_text), _count_tokens(response.text)))
 

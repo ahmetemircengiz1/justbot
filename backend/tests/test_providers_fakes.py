@@ -201,3 +201,20 @@ async def test_fake_llm_follows_the_real_error_contract() -> None:
     with pytest.raises(ProviderError) as exc:
         await blank.generate(request())
     assert exc.value.kind is ProviderErrorKind.EMPTY and not exc.value.retryable
+
+
+async def test_fake_llm_errors_do_not_leak_between_calls_and_delays_apply() -> None:
+    shared = ProviderError(ProviderErrorKind.TIMEOUT, "fake-llm")
+    llm = FakeLLM(responses=[
+        FakeResponse(text="abcd", chunk_chars=2, fail_after_chunks=1, error=shared),
+        FakeResponse(text="abcd", chunk_chars=2, fail_after_chunks=0, error=shared),
+    ])
+    with pytest.raises(ProviderError) as first:
+        await llm.generate(request())
+    with pytest.raises(ProviderError) as second:
+        await llm.generate(request())
+    assert first.value.partial and not shared.partial and second.value.retryable
+    slow = FakeLLM(responses=[FakeResponse(text="abcdef", chunk_chars=2, chunk_delay_s=0.2)])
+    with pytest.raises(TimeoutError):
+        async with asyncio.timeout(0.3):
+            await slow.generate(request())

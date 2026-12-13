@@ -502,3 +502,28 @@ async def test_live_a_short_grounded_answer() -> None:
         events = await collect(llm, prompt.request)
     text = "".join(e.text for e in events if isinstance(e, TextDelta))
     assert events[-1].finish_reason == "stop" and "20" in text and "[S1]" in text
+
+
+async def test_a_usage_report_without_an_output_count_is_unknown_not_zero() -> None:
+    class Breaks(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            yield event("ilk", usage={"promptTokenCount": 40, "candidatesTokenCount": 2})
+            yield event(" ikinci", usage={"promptTokenCount": 50})  # output count missing
+            raise httpx.RemoteProtocolError("reset")
+
+    llm, client = adapter(lambda r: httpx.Response(200, stream=Breaks()))
+    async with client:
+        with pytest.raises(ProviderError) as caught:
+            await collect(llm)
+    assert caught.value.usage == TokenUsage(40, 2)  # the last complete report, never (50, 0)
+
+    class PromptOnly(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            yield event("ilk", usage={"promptTokenCount": 50, "candidatesTokenCount": "x"})
+            raise httpx.RemoteProtocolError("reset")
+
+    llm, client = adapter(lambda r: httpx.Response(200, stream=PromptOnly()))
+    async with client:
+        with pytest.raises(ProviderError) as caught:
+            await collect(llm)
+    assert caught.value.usage is None

@@ -63,10 +63,10 @@ def _kind_for(status: int) -> ProviderErrorKind:
     return ProviderErrorKind.BAD_REQUEST
 
 
-def _count(value: object) -> int:
+def _count(value: object) -> int | None:
     if isinstance(value, int) and not isinstance(value, bool) and 0 <= value < 2**31:
         return value
-    return 0
+    return None
 
 
 async def _with_final_newline(response: httpx.Response) -> AsyncIterator[bytes]:
@@ -274,8 +274,13 @@ class GeminiLLM(LLMProvider):
         usage = None
         meta = payload.get("usageMetadata")
         if isinstance(meta, dict):
-            output = _count(meta.get("candidatesTokenCount")) + _count(meta.get("thoughtsTokenCount"))
-            usage = TokenUsage(_count(meta.get("promptTokenCount")), output)
+            # Known only when the prompt count and an output count are reported: early chunks may
+            # carry the prompt count alone, which is unknown output, never zero (the last known
+            # pair stays). A reply of thoughts only reports thoughtsTokenCount without candidates.
+            prompt_tokens = _count(meta.get("promptTokenCount"))
+            outputs = [_count(meta.get(key)) for key in ("candidatesTokenCount", "thoughtsTokenCount")]
+            if prompt_tokens is not None and any(n is not None for n in outputs):
+                usage = TokenUsage(prompt_tokens, sum(n or 0 for n in outputs))
         if feedback.get("blockReason"):
             return [], None, True, usage
         candidates = payload.get("candidates") or []
