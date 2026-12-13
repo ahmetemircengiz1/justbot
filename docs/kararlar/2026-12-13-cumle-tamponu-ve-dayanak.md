@@ -188,3 +188,12 @@ Model çıktısı kullanıcıya gösterilmeden önce cümle cümle doğrulanmal�
 - **İşaretçi başlangıcı daha sıkı:** kuyruk en az "NO" ile başlamalı. Yalın "<<" ancak kendi satırında tek başınaysa sayılıyor. "x << n" ya da satır sonundaki "x <<" metin.
 - **İki anlamlı ay sözcükleri:** küçük harfli "aralık" ("1-5 aralıkta") ve İngilizce "May" ya tarih ya da düz gün sayıları olarak doğrulanabiliyor. Büyük harfli "Aralık" tarih olarak kalıyor.
 - **Reddedilen bulgu:** entity biçimli işaretçi ("&lt;&lt;NO_ANSWER&gt;&gt;"). Entity'ler modele yalnız kaynak metni içinde ulaşıyor; bu biçim bir alıntı. Bir belgenin cevapları zorla geri çektirebilmesi (inceleme 9 kararı) daha büyük risk. Bu nedenle kaynağın metni olarak gösteriliyor.
+
+## Ek (inceleme 14)
+
+- **İki anlamlı ay sözcüğü yılla yazılmışsa** ("May 5, 2027", "5 aralık 2027") kesin tarih; düz sayıya düşmüyor.
+- **Bir yıl grubu içeren dizi** ("150 2026-2027") telefon numarası değil; sayılar tek tek okunuyor.
+- **Kaynağın iki anlamlı ve belirsiz tarihleri** kaynağın yıllarını alıyor.
+- **Türkçe hâl ekli birimler** ("2000 kişiye", "30 kredilik") tutar; tarihin yılı sayılmıyor.
+- **Aralıkta yayımlanan kaynakta** yılsız "15 Ocak" sonraki yılı da alabiliyor. Bu ek yıl yalnız bağlama için; olgu sayılmıyor.
+- **Atıf notundaki sayfa** ("[S1, s12]", "[S1, S. 12]") kaynak kimliği değil. İlk kimlikten sonra yalnız büyük "S" yeni kimlik başlatıyor.

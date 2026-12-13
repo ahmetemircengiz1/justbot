@@ -17,6 +17,7 @@ from app.services.rag.grounding import (
     SNIPPET_CHARS,
     AnswerVerifier,
     Completed,
+    DateFact,
     cited_ids,
     Delta,
     Replace,
@@ -925,3 +926,43 @@ def test_a_common_word_that_names_a_month_may_be_plain_numbers() -> None:
 def test_a_source_common_word_month_also_states_its_numbers() -> None:
     puan = source("Puanlar 1-5 aralıkta verilir.")
     assert isinstance(verdict("Puanlar 1 ile 5 arasında verilir [S1].", puan), Completed)
+
+
+# --- review round 14 ----------------------------------------------------------------------------
+
+
+def test_a_may_date_with_a_year_is_a_date() -> None:
+    reg = source("Registration opens June 5, 2026. Fee is 5 USD.")
+    assert isinstance(verdict("Registration opens May 5, 2027 [S1].", reg, lang="en"), Replace)
+    assert isinstance(verdict("Kayıt 5 aralık 2027'de açılır [S1].", source("Ücret 5 TL.")), Replace)
+
+
+def test_numbers_next_to_a_year_are_not_a_phone_number() -> None:
+    kont = source("Kontenjan 150 kişidir. 2026-2027 güz dönemi için geçerlidir.")
+    assert isinstance(verdict("Kontenjan 150 2026-2027 döneminde geçerlidir [S1].", kont), Completed)
+
+
+def test_a_loose_source_date_takes_its_sources_years() -> None:
+    sinav = source("2026 yılı ara sınavları 1-5 aralıkta yapılır.")
+    assert isinstance(verdict("Ara sınavlar 1-5 Aralık 2026 tarihlerindedir [S1].", sinav), Completed)
+    assert isinstance(verdict("Ara sınavlar 1-5 Aralık 2027 tarihlerindedir [S1].", sinav), Replace)
+
+
+def test_a_suffixed_unit_after_a_date_is_an_amount() -> None:
+    basvuru = source("Başvurular 15 Ağustos 2026'da açılır; kontenjan 2000 kişi.")
+    assert isinstance(verdict("Başvurular 15 Ağustos'ta 2000 kişiye açılır [S1].", basvuru), Completed)
+    assert extract_facts("15 Ağustos 30 kredilik").dates == {DateFact(15, 8, None)}
+
+
+def test_a_december_source_dates_january_in_the_next_year() -> None:
+    ocak = source("Kayıtlar 15 Ocak'ta başlar.", published_at=datetime(2025, 12, 20, 12, tzinfo=UTC))
+    assert isinstance(verdict("Kayıtlar 15 Ocak 2026'da başlar [S1].", ocak), Completed)
+    assert isinstance(verdict("Kayıtlar 15 Ocak 2027'de başlar [S1].", ocak), Replace)
+
+
+def test_a_page_note_is_no_source_id() -> None:
+    staj = source("Staj 20 gündür.")
+    for text in ("Staj 20 gündür [S1, s12].", "Staj 20 gündür [S1 s12].", "Staj 20 gündür [S1, S. 12]."):
+        events = verify_answer(prompt(staj), text, "", "tr", ZONE)
+        assert isinstance(events[-1], Completed) and [c.id for c in events[-1].citations] == ["S1"], text
+    assert isinstance(verdict("Staj 20 gündür [S1, S12].", staj), Replace)  # a capital S12 is an id

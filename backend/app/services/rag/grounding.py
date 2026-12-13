@@ -58,12 +58,19 @@ _ID_ITEM = r"S\d{1,3}(?:\s*[-\u2013]\s*S\d{1,3})?"
 # "[S1]", "[S1, S3]", "[S1 S2]", "[S1-S3]", and a note after a comma or a space: "[S1, madde 4]", "[S1 s. 3]".
 # Separators are unambiguous (a comma or semicolon, or spaces alone): a run of ids cannot be split
 # in many ways, so matching stays linear on model output ("[S1 S1 S1 ... [x").
+# After the first id, only a capital "S" starts another: "[S1, s12]" is S1 and page 12.
+_NEXT_ID_ITEM = r"(?-i:S)\d{1,3}(?:\s*[-\u2013]\s*(?-i:S)\d{1,3})?"
 _CITATION_RE = re.compile(
-    rf"\[\s*({_ID_ITEM}(?:(?:\s*[,;]\s*|\s+){_ID_ITEM})*)(?:(?:\s*,|\s+)[^\[\]\n]{{0,80}})?\s*\]", re.IGNORECASE
+    rf"\[\s*({_ID_ITEM}(?:(?:\s*[,;]\s*|\s+){_NEXT_ID_ITEM})*)(?:(?:\s*,|\s+)[^\[\]\n]{{0,80}})?\s*\]", re.IGNORECASE
 )
 # A page in a citation note ("[S1, s. 3]", "[S1 p. 3-4]") points into the document; the citation
 # shows the chunk's own pages, so it is no fact to ground.
 _PAGE_NOTE_RE = re.compile(r"(?i)\b(?:s|sf|sayfa|p|pp|page|pages)\.?\s*\d+(?:\s*[-\u2013]\s*\d+)?")
+# Inside a note, a page ("s12", "s. 12", "S. 12", "sayfa 12") is no source id: a lowercase "s"
+# with digits, or any "s" with a dot. "S12" stays an id.
+_NOTE_PAGE_RE = re.compile(
+    r"(?<![A-Za-z0-9])(?:(?i:sf|sayfa|pp|p|pages|page)\.?\s*|(?i:s)\.\s*|s(?=\d))\d+(?:\s*[-\u2013]\s*\d+)?"
+)
 _BARE_ID_RE = re.compile(r"(?i)(?<![A-Za-z0-9])S(\d+)")
 _BARE_CITATION_RES = (
     # Up to two digits: a prompt holds a few sources; "S205'e gore" is a room or a course.
@@ -71,7 +78,7 @@ _BARE_CITATION_RES = (
     re.compile(r"(?i)(?<![A-Za-z0-9])S\d{1,2}(?!\d)['\u2019]?\w*\s+(?:g\u00f6re|gore)\b"),
     re.compile(r"(?i)according\s+to\s+S\d{1,2}(?!\d)"),
 )
-_LONG_ID_RE = re.compile(r"(?i)\[[^\[\]\n]{0,120}?(?<![A-Za-z0-9])S\d{4,}")
+_LONG_ID_RE = re.compile(r"\[[^\[\]\n]{0,120}?(?<![A-Za-z0-9])S\d{4,}")  # "s1200" in a note is a page
 # A cut reply keeps its last piece only if it closes with a citation ("... [S1]." ) or a line
 # break: "Harc ucreti 1." may be "1.500" cut at the dot.
 _ENDED_RE = re.compile(r"(?:\][.!?\u2026:;]?|\n)[\s*_`\"']*\Z")
@@ -140,7 +147,8 @@ _MONTH_DAY_RE = re.compile(rf"(?<![a-z])({_MONTH_ALT})\s+(\d{{1,2}}){_ORDINAL}(?
 # "2 p.m.", "10:30 am": English answers may convert the source's 24-hour times.
 _AMPM_RE = re.compile(r"(?<![\d.,:])(1[0-2]|0?[1-9])(?:[:.]([0-5]\d))?\s*([ap])\.?\s?m\b\.?")
 # A 4-digit number right after a date is its year unless a unit follows: "2100 TL" is an amount.
-_UNIT_RE = re.compile(r"\s*(?:(?:tl|try|lira|usd|eur|gbp|kisi|ogrenci|adet|kredi|akts|sayfa)\b|[$\u20ba\u20ac])")
+# Turkish units take case suffixes: "2000 kisiye", "30 kredilik", "5 adette".
+_UNIT_RE = re.compile(r"\s*(?:(?:tl|try|lira|usd|eur|gbp|akts)\b|(?:kisi|ogrenci|adet|kredi|sayfa)[a-z]*|[$\u20ba\u20ac])")
 # Where a source states a year outright: "2026-2027", "2026 yili", "2026 Guz", "academic year 2026".
 _YEAR = r"(?<!\d)(19\d{2}|2[01]\d{2})(?!\d)"
 _YEAR_RANGE_RE = re.compile(rf"{_YEAR}\s*[-\u2013/]\s*{_YEAR}")
@@ -189,6 +197,9 @@ class Facts:
     # A month word that is also a common word ("1-5 aralikta": interval; "May 5 students"): held
     # as the dates, or as the plain day numbers.
     loose: list[tuple[frozenset[DateFact], tuple[Decimal, ...]]] = field(default_factory=list)
+    # Years a yearless date may also take, never facts themselves: a source published in December
+    # writes "15 Ocak" about the next year.
+    anchor_years: set[int] = field(default_factory=set)
 
     def merge(self, other: Facts) -> None:
         self.dates |= other.dates
@@ -319,7 +330,7 @@ def extract_facts(text: str, *, convention: str = "tr", us_dates: bool = False, 
         return word == "may" or (word == "aralik" and not text[match.start(group)].isupper())
 
     def add_dates(match: re.Match[str], group: int, found: set[DateFact], days: tuple[int, ...]) -> None:
-        if ambiguous(match, group):
+        if ambiguous(match, group) and all(date.year is None for date in found):  # "May 5, 2027" is a date
             facts.loose.append((frozenset(found), tuple(Decimal(day) for day in days)))
         else:
             facts.dates |= found
@@ -385,6 +396,8 @@ def extract_facts(text: str, *, convention: str = "tr", us_dates: bool = False, 
         digits = re.findall(r"\d+", match.group())
         if len(digits) == 2 and "-" in match.group():
             continue  # "1500-2000": a range of two numbers, not a phone number
+        if any(len(g) == 4 and 1950 <= int(g) <= 2099 for g in digits[1:]):
+            continue  # "150 2026-2027": numbers next to a year, read one by one
         if len("".join(digits)) >= MIN_RUN_DIGITS and claim(match.start(), match.end()):
             facts.runs.append((Decimal("".join(digits)).normalize(), tuple(Decimal(g) for g in digits), tuple(digits)))
     for match in _NUMBER_RE.finditer(folded):
@@ -409,9 +422,10 @@ class _Pool:
         # Years from its dates and from where it states a year outright; never an amount ("2000 TL").
         years = {d.year for d in facts.dates if d.year is not None} | facts.years
         years |= {d.year for choices in facts.date_choices for d in choices if d.year is not None}
+        anchor_years = years | facts.anchor_years
         for date in facts.dates:
             if date.year is None:
-                self.anchored.update(DateFact(date.day, date.month, year) for year in years)
+                self.anchored.update(DateFact(date.day, date.month, year) for year in anchor_years)
         for date in facts.dates:
             self.dates.add(date)
             self.day_months.add((date.day, date.month))
@@ -433,10 +447,10 @@ class _Pool:
             self.numbers.update(groups)
             self.run_groups.add(raw)
         self.numbers.update(Decimal(year) for year in facts.years)  # "2026-27" states 2027
-        for choices in facts.date_choices:
-            self.add(Facts(dates=set(choices)))
+        for choices in facts.date_choices:  # yearless readings take this source's years too
+            self.add(Facts(dates=set(choices), years=set(years), anchor_years=facts.anchor_years))
         for dates, days in facts.loose:  # a source's "1-5 aralikta": both readings are there
-            self.add(Facts(dates=set(dates)))
+            self.add(Facts(dates=set(dates), years=set(years), anchor_years=facts.anchor_years))
             self.numbers.update(days)
 
     def _add_day_month(self, day: int, month: int) -> None:
@@ -489,7 +503,10 @@ def _source_facts(source: PromptSource, zone: ZoneInfo) -> Facts:
     # The chunk's own text tells its number convention; titles and headers may be in another language.
     convention = source_convention(source.candidate.text)
     # A slash date in a source that is not clearly Turkish may be month first (US English).
-    return extract_facts(_source_text(source, zone), convention=convention, us_dates=convention != "tr", source=True)
+    facts = extract_facts(_source_text(source, zone), convention=convention, us_dates=convention != "tr", source=True)
+    if source.candidate.published_at is not None:
+        facts.anchor_years.add(int(source_day(source.candidate.published_at, zone)[:4]) + 1)
+    return facts
 
 
 def _source_text(source: PromptSource, zone: ZoneInfo) -> str:
@@ -641,6 +658,14 @@ def split_sentences(buffer: str, *, final: bool) -> tuple[list[str], str]:
 # ------------------------------------------------------------------ verdicts and events
 
 
+def _bracket_ids(bracket: str) -> str:
+    """The bracket with page notes taken out of its note: "[S1, s12]" names S1 and page 12."""
+    match = _CITATION_RE.fullmatch(bracket)
+    if match:
+        return match[1] + " " + _NOTE_PAGE_RE.sub(" ", bracket[match.end(1) :])
+    return _NOTE_PAGE_RE.sub(" ", bracket)
+
+
 def cited_ids(sentence: str) -> list[str]:
     ids: list[str] = []
     for match in _CITATION_RE.finditer(sentence):
@@ -652,7 +677,7 @@ def cited_ids(sentence: str) -> list[str]:
             else:
                 ids.extend(f"S{n}" for n in (low, high))  # a reversed or huge range: its ends only
         # An id named in the note counts too: "[S1 ve S2]", "[S1 and S2]".
-        note = match.group()[match.end(1) - match.start() :]
+        note = _NOTE_PAGE_RE.sub(" ", match.group()[match.end(1) - match.start() :])
         ids.extend(f"S{int(m[1:])}" for m in _SID_RE.findall(note))
     return ids
 
@@ -792,7 +817,7 @@ class AnswerVerifier:
         ids = cited_ids(sentence)
         # Every source id inside brackets ("[S9 madde 4]", "[bkz. S9]") must exist; "S101 dersligi"
         # in prose is a room, not a source.
-        mentioned = [f"S{int(m[1:])}" for b in _BRACKET_RE.findall(sentence) for m in _SID_RE.findall(b)]
+        mentioned = [f"S{int(m[1:])}" for b in _BRACKET_RE.findall(sentence) for m in _SID_RE.findall(_bracket_ids(b))]
         # Citation-like forms outside brackets count too: "(S9)", "(S1, S2)", "S9'a gore",
         # "according to S9". A bare "S101 dersligi" in prose stays a room.
         for form in _BARE_CITATION_RES:
