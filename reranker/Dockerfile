@@ -23,8 +23,11 @@ FROM python:3.12-slim-bookworm@sha256:44cf1793efa7c7a476bb0f2cff81443f4a072c90c1
 ENV PIP_NO_CACHE_DIR=1 PIP_DISABLE_PIP_VERSION_CHECK=1 HF_HUB_DISABLE_TELEMETRY=1
 WORKDIR /build
 COPY requirements-convert.txt .
+# torch "+cpu" wheels live only on the PyTorch index; every file is still pinned by its hash.
 RUN python -m venv /opt/convert \
-    && /opt/convert/bin/pip install --require-hashes --no-deps --only-binary=:all: -r requirements-convert.txt
+    && /opt/convert/bin/pip install --require-hashes --no-deps --only-binary=:all: \
+        --index-url https://download.pytorch.org/whl/cpu --extra-index-url https://pypi.org/simple \
+        -r requirements-convert.txt
 COPY convert/convert.py .
 # Downloads the pinned revision, verifies the hashes, exports, quantizes and checks int8 vs fp32.
 RUN /opt/convert/bin/python convert.py /build/out

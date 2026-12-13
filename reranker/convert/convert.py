@@ -15,6 +15,7 @@ import hashlib
 import json
 import math
 import shutil
+import subprocess
 import sys
 from pathlib import Path
 
@@ -83,7 +84,9 @@ def quantize(fp32: Path, out: Path) -> Path:
     from onnxruntime.quantization import QuantType, quantize_dynamic
 
     int8 = out / "model_int8.onnx"
-    quantize_dynamic(str(fp32), str(int8), weight_type=QuantType.QInt8)
+    # Only the weight MatMuls are quantized (their B input is a constant); this keeps the peak
+    # memory of the pass within a laptop's Docker limit.
+    quantize_dynamic(str(fp32), str(int8), weight_type=QuantType.QInt8, extra_options={"MatMulConstBOnly": True})
     return int8
 
 
@@ -121,16 +124,35 @@ def check(fp32_scores: list[float], int8_scores: list[float]) -> float:
     return diff
 
 
+def step(name: str, out: Path) -> None:
+    """One heavy step in its own process: the memory torch and onnx keep after a step goes back
+    to the system before the next one starts (the fp32 model alone is about 2.3 GB)."""
+    subprocess.run([sys.executable, __file__, "--step", name, str(out)], check=True)
+
+
+def run_step(name: str, out: Path) -> None:
+    source, fp32 = out / "source", out / "fp32" / "model.onnx"
+    if name == "export":
+        export(source, out)
+    elif name == "quantize":
+        quantize(fp32, out)
+    elif name == "fp32-scores":
+        found = scores(fp32, source / "tokenizer.json")
+        (out / "fp32_scores.json").write_text(json.dumps(found), encoding="utf-8")
+    else:
+        raise SystemExit(f"unknown step {name}")
+
+
 def main(out_dir: str) -> None:
     out = Path(out_dir)
     source = fetch(out / "source")
-    fp32 = export(source, out)
-    int8 = quantize(fp32, out)
+    for name in ("export", "quantize", "fp32-scores"):
+        step(name, out)
     final = out / "model"
     final.mkdir(exist_ok=True)
-    shutil.copy(int8, final / "model_int8.onnx")
+    shutil.copy(out / "model_int8.onnx", final / "model_int8.onnx")
     shutil.copy(source / "tokenizer.json", final / "tokenizer.json")
-    fp32_scores = scores(fp32, final / "tokenizer.json")
+    fp32_scores = json.loads((out / "fp32_scores.json").read_text(encoding="utf-8"))
     int8_scores = scores(final / "model_int8.onnx", final / "tokenizer.json")
     diff = check(fp32_scores, int8_scores)
     manifest = {
@@ -147,4 +169,7 @@ def main(out_dir: str) -> None:
 
 
 if __name__ == "__main__":
-    main(sys.argv[1] if len(sys.argv) > 1 else "/build")
+    if len(sys.argv) == 4 and sys.argv[1] == "--step":
+        run_step(sys.argv[2], Path(sys.argv[3]))
+    else:
+        main(sys.argv[1] if len(sys.argv) > 1 else "/build")

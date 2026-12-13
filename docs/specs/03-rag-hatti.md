@@ -46,7 +46,7 @@ Arama kümesi: botun aktif chunk'ları ∪ botun açtığı platform koleksiyonl
 
 - **RAG-040 (MUST)** İlk 20 aday, `Reranker` portu ile (soru, bağlam başlığı + chunk metni) çiftleri üzerinden puanlanır; ilk **6** üretime gider (top_k bot ayarıyla 4–10 arası).
 - **RAG-041 (MUST)** Reranker zaman bütçesi **400 ms**; aşılırsa ya da servis düşükse RRF sırasıyla devam edilir ve iz `rerank_skipped` bayrağı taşır (kullanıcı hata görmez). Servis meşgulse (aynı anda tek istek; kuyruk yok), yapılandırılmamışsa ya da her aday için 0–1 arası tek bir skor dönmezse de aynısı olur (karar kaydı 2026-12-13-reranker).
-- **RAG-042 (SHOULD)** Reranker açık/kapalı DOE faktörüdür.
+- **RAG-042 (SHOULD)** Reranker açık/kapalı DOE faktörüdür. Canlıda varsayılan **kapalı** (`RERANKER_URL` boş): CPU'da 20 aday 12–23 s sürüyor, 400 ms bütçeye sığmıyor (`docs/perf/2026-12-13-reranker-gecikme.md`). Deneylerde bütçesiz açılır ve katkısı ölçülür; GPU ya da ayrı makine gelince (Spec 01 ölçekleme adımı 4) yeniden değerlendirilir.
 
 ## 6. Cevaplanabilirlik kapısı (LLM'siz ret)
 
