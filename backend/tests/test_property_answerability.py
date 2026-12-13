@@ -35,7 +35,7 @@ def test_the_gate_and_the_refusal(rows, skipped, rerank_threshold, vector_thresh
     elif similarities:
         assert verdict.basis == "vector" and verdict.answerable == (max(similarities) >= vector_threshold)
     else:
-        assert verdict.answerable and verdict.flags == ("answerability_unknown",)
+        assert not verdict.answerable and verdict.reason == "relevance_unknown"
     assert verdict.answerable == (verdict.reason is None)
 
     answer = refusal(fused, "", "tr")

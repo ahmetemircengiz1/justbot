@@ -50,23 +50,43 @@ def test_the_best_similarity_may_sit_outside_the_top_k() -> None:
     assert judge(skipped, fused, GATE).answerable
 
 
-def test_no_score_at_all_goes_on_flagged_and_no_candidate_is_refused() -> None:
+def test_no_score_at_all_is_search_only_and_no_candidate_is_refused() -> None:
+    """Exhausting the embedding budget with no reranker must not switch the gate off."""
     fused = [with_similarity(i, None) for i in range(3)]
     verdict = judge(RerankResult(candidates=fused, skipped=True), fused, GATE)
-    assert verdict.answerable and verdict.basis == "none" and verdict.flags == ("answerability_unknown",)
+    assert not verdict.answerable and verdict.basis == "none"
+    assert verdict.reason == "relevance_unknown" and verdict.flags == ("answerability_unknown",)
     empty = judge(RerankResult(candidates=[]), [], GATE)
     assert not empty.answerable and empty.reason == "low_relevance"
 
 
-def test_thresholds_come_from_the_config_and_a_bot_may_override_them() -> None:
+def test_thresholds_come_from_the_config_and_a_bot_may_only_make_them_stricter() -> None:
     settings = Settings(_env_file=None, answerable_rerank_threshold=0.25, answerable_vector_threshold=0.7)
     assert gate_settings(settings) == GateSettings(0.25, 0.7)
-    assert gate_settings(settings, {"answerable_rerank_threshold": 0.4, "answerable_vector_threshold": 0}) == GateSettings(0.4, 0.0)
+    assert gate_settings(settings, {"answerable_rerank_threshold": 0.4, "answerable_vector_threshold": 1}) == GateSettings(0.4, 1.0)
+    assert gate_settings(settings, {"answerable_rerank_threshold": 0.25}).rerank_threshold == 0.25
+    for looser in (0, 0.0, 0.24):  # a bot cannot loosen the gate (EVL-020)
+        assert gate_settings(settings, {"answerable_rerank_threshold": looser, "answerable_vector_threshold": looser}) == GateSettings(0.25, 0.7)
     for bad in (1.5, -0.1, True, "0.3", None, float("nan")):
         assert gate_settings(settings, {"answerable_rerank_threshold": bad}).rerank_threshold == 0.25
     for bad in ({"answerable_rerank_threshold": 1.01}, {"answerable_vector_threshold": -0.01}):
         with pytest.raises(ValueError):
             Settings(_env_file=None, **bad)
+
+
+async def test_with_fake_providers_a_question_found_in_a_long_passage_passes_the_gate() -> None:
+    from app.providers.fakes import FakeReranker
+    from app.services.rag.query import prepare_query
+    from app.services.rag.rerank import rerank
+
+    filler = " ".join(f"madde{i} kural{i * 7} hüküm{i * 13}" for i in range(100))  # ~300 distinct words
+    long = candidate(0, filler + " Bütünleme sınavına dönem sonu sınavında başarısız olan öğrenciler girebilir.")
+    unrelated = candidate(1, "Yemekhane menüsü haftalık olarak yayımlanır.")
+    result = await rerank(FakeReranker(), prepare_query("Bütünleme sınavına kimler girebilir?"), [long, unrelated], top_k=4, timeout_ms=400)
+    verdict = judge(result, [long, unrelated], GATE)
+    assert verdict.answerable and verdict.basis == "rerank" and result.candidates[0].chunk_id == long.chunk_id
+    off_topic = await rerank(FakeReranker(), prepare_query("Kampüste otopark ücreti ne kadar?"), [unrelated], top_k=4, timeout_ms=400)
+    assert not judge(off_topic, [unrelated], GATE).answerable
 
 
 def test_the_refusal_names_the_contact_and_two_distinct_closest_documents() -> None:

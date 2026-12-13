@@ -186,7 +186,10 @@ class FakeEmbedding(EmbeddingProvider):
 
 @dataclass
 class FakeReranker(Reranker):
-    """Scores by overlap of folded words and trigrams with the query (0..1)."""
+    """Scores by the share of the query's folded words and trigrams found in the passage (0..1).
+
+    Coverage, not Jaccard: a long passage that contains the question scores high, as a real
+    cross-encoder would, so the answerability threshold (RAG-050) means the same in fake mode."""
 
     name: str = "fake-reranker"
     injection: _Injection = field(default_factory=_Injection)
@@ -199,7 +202,7 @@ class FakeReranker(Reranker):
         scores = []
         for c in candidates:
             p = set(_features(c.text))
-            scores.append(RerankScore(c.id, len(q & p) / len(q | p) if q | p else 0.0))
+            scores.append(RerankScore(c.id, len(q & p) / len(q) if q else 0.0))
         order = sorted(range(len(scores)), key=lambda i: (-scores[i].score, i))
         return [scores[i] for i in order]
 

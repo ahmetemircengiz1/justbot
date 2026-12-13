@@ -16,9 +16,11 @@ RAG-050'ye göre en iyi rerank skoru `τ_answerable` altındaysa (reranker yoksa
 - **Hangi skor karar veriyor:**
   - Reranker cevap verdiyse en iyi rerank skoru karar veriyor. Vektör benzerliği yüksek olsa bile düşük rerank skorunu kurtarmıyor; rerank daha isabetli ölçü.
   - Reranker atlandıysa, füzyondaki **tüm** adaylar arasındaki en iyi vektör benzerliği karar veriyor. Bu aday `top_k`'nin dışında da kalabilir.
-  - Hiç skor yoksa (embedding ve reranker ikisi de düşük, ama tam metin kolları aday bulmuş) soru `answerability_unknown` bayrağıyla devam ediyor. Uydurmaya karşı koruma üretim aşamasında: model ya kaynak etiketli cevap ya da `<<NO_ANSWER>>` üretmek zorunda (RAG-091), dayanak kontrolü de çalışıyor (RAG-100). Kesinti sırasında her soruyu reddetmek, çalışan tam metin aramasını boşa çıkarırdı.
+  - Hiç skor yoksa LLM yine **çağrılmıyor**. Bu durum, tam metin kolları aday bulmuş ama embedding düşük ya da bütçesi dolmuş, reranker da kapalı ya da düşükken oluşuyor. Cevap Spec 03 §13'teki yalnız-arama modunda veriliyor: "Şu anda cevap oluşturamıyorum; ilgili kaynaklar:" ve kaynaklar. `refusal_reason = relevance_unknown`, bayrak `answerability_unknown`.
+    - Gerekçe: reranker isteğe bağlı ve varsayılan kurulumda kapalı. Soruyu geçirseydik, embedding bütçesini dolduran herkes RAG-050'yi kapatabilir ve LLM maliyetini istediği gibi harcatabilirdi.
   - Hiç aday yoksa soru reddediliyor (`low_relevance`).
-- **Bot bazında ayar:** bot ayarındaki `answerable_rerank_threshold` ve `answerable_vector_threshold` (0–1) platform değerinin yerine geçiyor (ARC-042). Geçersiz değer (aralık dışı, bool, metin, NaN) yok sayılıyor.
+- **Bot bazında ayar:** bot ayarındaki `answerable_rerank_threshold` ve `answerable_vector_threshold` yalnızca **daha sıkıysa** (platform değeri ile 1 arası) platform değerinin yerine geçiyor (ARC-042). Bir bot kapıyı gevşetemiyor; gevşetmek, platform değerini karar kaydıyla değiştirmek demek (EVL-020). Geçersiz değer (aralık dışı, bool, metin, NaN) yok sayılıyor.
+- **Sahte reranker:** skoru, sorunun özelliklerinden pasajda bulunanların oranı (0–1). Jaccard, uzun pasajlarda eşiğin çok altında kalıp yerel ve test akışında her soruyu reddettirirdi.
 - **Ret cevabı (RAG-051):**
   - yerelleştirilmiş ret metni (TR/EN);
   - botun iletişim bilgisi, boş değilse;
@@ -28,7 +30,8 @@ RAG-050'ye göre en iyi rerank skoru `τ_answerable` altındaysa (reranker yoksa
 
 ## Alternatifler
 
-- **Skor yokken reddetmek (fail-closed):** uydurmaya karşı ek koruma sağlamıyor, çünkü üretim aşamasının denetimleri zaten var; kesinti boyunca da bütün soruları cevapsız bırakıyor. Reddedildi.
+- **Skor yokken soruyu LLM'e geçirmek (fail-open):** embedding bütçesini tüketen bir saldırgan kapıyı kapatabilirdi. Reddedildi; yerine yalnız-arama modu var.
+- **Skor yokken düz ret:** kullanıcıya hiçbir şey vermiyor. Yalnız-arama modu ilgili kaynakları yine gösteriyor. Reddedildi.
 - **Rerank ve vektör skorlarının ağırlıklı birleşimi:** iki ölçeği birlikte kalibre etmek gerekirdi ve spec'te yok. Reddedildi; M12 DOE'de faktör olabilir.
 
 ## Sonuçlar

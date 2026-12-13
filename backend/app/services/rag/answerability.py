@@ -5,10 +5,13 @@ skipped, the best vector similarity is below `tau_vec`), the question is refused
 `refusal_reason = low_relevance`. The refusal always helps: the bot's contact info (when set) and
 the titles of the two closest documents.
 
-When neither score exists (no reranker answer and no vector arm, e.g. embedding and reranker both
-down), the gate cannot judge relevance: with candidates the question goes on, flagged
-`answerability_unknown`, and generation's own no-answer contract and grounding checks (RAG-091,
-RAG-100) still apply; with no candidates it is refused.
+When neither score exists (no reranker answer and no vector similarity: embedding down or over
+its budget, reranker off or down), relevance cannot be judged, so the LLM is not called either:
+the answer is search-only mode (Spec 03 section 13), `refusal_reason = relevance_unknown`. Letting
+it through would let anyone who exhausts the embedding budget switch RAG-050 off.
+
+A bot may only raise a threshold above the platform value; lowering one is a platform change
+with a decision record (EVL-020).
 """
 
 from __future__ import annotations
@@ -22,6 +25,7 @@ from app.services.rag.rerank import RerankResult
 from app.services.rag.retrieval import Candidate
 
 LOW_RELEVANCE = "low_relevance"
+RELEVANCE_UNKNOWN = "relevance_unknown"  # answered in search-only mode
 MAX_SUGGESTIONS = 2
 
 
@@ -32,19 +36,20 @@ class GateSettings:
 
 
 def gate_settings(settings, bot_settings: Mapping[str, Any] | None = None) -> GateSettings:
-    """Platform values from the config; a bot's own `answerable_rerank_threshold` /
-    `answerable_vector_threshold` (0..1) win (ARC-042). Anything else in the bot row is ignored."""
+    """Platform values from the config. A bot's own `answerable_rerank_threshold` /
+    `answerable_vector_threshold` win only when stricter (platform value..1, ARC-042); anything
+    else in the bot row is ignored."""
     bot = bot_settings or {}
     return GateSettings(
-        rerank_threshold=_unit(bot.get("answerable_rerank_threshold"), settings.answerable_rerank_threshold),
-        vector_threshold=_unit(bot.get("answerable_vector_threshold"), settings.answerable_vector_threshold),
+        rerank_threshold=_stricter(bot.get("answerable_rerank_threshold"), settings.answerable_rerank_threshold),
+        vector_threshold=_stricter(bot.get("answerable_vector_threshold"), settings.answerable_vector_threshold),
     )
 
 
-def _unit(value: Any, default: float) -> float:
-    if isinstance(value, int | float) and not isinstance(value, bool) and 0.0 <= value <= 1.0:
+def _stricter(value: Any, platform: float) -> float:
+    if isinstance(value, int | float) and not isinstance(value, bool) and platform <= value <= 1.0:
         return float(value)
-    return default
+    return platform
 
 
 @dataclass(frozen=True)
@@ -68,7 +73,7 @@ def judge(reranked: RerankResult, fused: Sequence[Candidate], config: GateSettin
     similarities = [c.similarity for c in fused if c.similarity is not None]
     if similarities:
         return _compare("vector", max(similarities), config.vector_threshold)
-    return Verdict(True, "none", None, None, flags=("answerability_unknown",))
+    return Verdict(False, "none", None, None, RELEVANCE_UNKNOWN, flags=("answerability_unknown",))
 
 
 def _compare(basis: Literal["rerank", "vector"], best: float, threshold: float) -> Verdict:
