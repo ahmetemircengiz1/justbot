@@ -1768,3 +1768,20 @@ def test_long_numbers_are_compared_exactly() -> None:
     ref = source("Referans 1234567890123456789012345678999")
     assert isinstance(verdict("Referans numaranız 1234567890123456789012345678901 [S1].", ref), Replace)
     assert isinstance(verdict("Referans numaranız 1234567890123456789012345678999 [S1].", ref), Completed)
+
+
+# --- review round 36 ----------------------------------------------------------------------------
+
+
+def test_emphasis_between_digits_joins_them() -> None:
+    form = source("1 adet form ve 500 kişilik salon.")
+    for text in ("Harç ücreti **1**500 TL [S1].", "Harç ücreti 1\\.500 TL [S1].", "Harç ücreti 1`500` TL [S1]."):
+        assert isinstance(verdict(text, form), Replace), text
+
+
+def test_a_list_ends_at_a_blank_line_for_lowercase_items() -> None:
+    staj = source("Başvuru formu ve kimlik istenir. Öğrenciler staj yapar.")
+    text = "1. Başvuru formu [S1]\n2. Kimlik [S1]\n\n3. dönem öğrencileri staj yapar [S1]."
+    assert isinstance(streamed_with(staj, text, 4)[-1], Replace)
+    listed = "Gerekli belgeler:\n1. başvuru formu [S1]\n2. kimlik [S1]"
+    assert isinstance(streamed_with(staj, listed, 4)[-1], Completed)

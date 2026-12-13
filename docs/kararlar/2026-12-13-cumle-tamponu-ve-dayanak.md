@@ -354,3 +354,8 @@ Model çıktısı kullanıcıya gösterilmeden önce cümle cümle doğrulanmal�
 - **Cevaptaki tutar gün-ay okunmuyor:** "12.10 TL" kaynaktaki "12 Ekim"le eşleşmiyor. Mutasyonda "gün-ay okuması hiç yok" değişikliği eşdeğer çıktı: birimsiz noktalı belirteç cevapta zaten saat olarak okunuyor. Savunma olarak korunuyor.
 - **Kaynaktaki saat ondalık tutar sayılmıyor:** yalnız zaman bağlamı dışındaki noktalı yazım ("not ortalaması 2.50") sayılıyor; "saat 14:30" "14,30 TL"yi dayanaklandırmıyor.
 - **Uzun sayılar tam karşılaştırılıyor:** 28 basamaklı varsayılan duyarlık iki farklı referans numarasını aynı değere yuvarlıyordu; artık 400 basamak.
+
+## Ek (inceleme 36)
+
+- **Rakamlar arasındaki biçim işaretleri** ("**1**500", "1\.500", "1`500`") olgu okunmadan önce siliniyor; okurun gördüğü tek sayı tek sayı olarak denetleniyor.
+- **Küçük harfli sonraki madde** yalnız bir önceki madde satırının hemen altındaysa madde sayılıyor. Boş satır ya da paragraf listeyi bitiriyor; "\n\n3. dönem öğrencileri" 3'ü belirtiyor. Boş satırlı ("gevşek") küçük harfli listeler bu yüzden reddedilebilir; güvenli taraf.

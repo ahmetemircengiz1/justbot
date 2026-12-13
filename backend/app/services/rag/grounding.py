@@ -179,6 +179,7 @@ _YEAR_RANGE_RE = re.compile(rf"{_YEAR}\s*[-\u2013/]\s*{_YEAR}")
 # Numbers are compared exactly: the default 28 digits would round two long reference numbers
 # to the same value.
 _EXACT = Context(prec=400)
+_DIGIT_MARKUP_RE = re.compile(r"(?<=[\d.,])[*_`\\]+(?=[\d.,])")
 _SHORT_YEAR_RANGE_RE = re.compile(r"(?<!\d)((?:19|20)\d{2})\s*[-\u2013/]\s*(\d{2})(?!\d|[-/.]\d)")  # "2026-27", never "2011-12-05"
 _YEAR_WORD_RE = re.compile(
     rf"{_YEAR}(?=\s*(?:yil|year|akademik|egitim|ogretim|guz|bahar|yaz|donem|fall|spring|summer|academic))"
@@ -1189,7 +1190,10 @@ class AnswerVerifier:
             return SentenceCheck(False, tuple(ids), "unknown_source")
         # "(S2)", "S2'ye gore", "[kaynak: S2]" cite S2 as much as "[S2]": the sentence is held to it.
         ids = list(dict.fromkeys([*ids, *mentioned]))
-        facts = extract_facts(_without_citation_ids(_visible(sentence), at_line_start=at_line_start, markers=markers), convention=self._lang, us_dates=self._lang == "en", words=self._lang)
+        fact_text = _without_citation_ids(_visible(sentence), at_line_start=at_line_start, markers=markers)
+        # "**1**500", "1\\.500", "1`500`": the reader sees one number, so it is read as one.
+        fact_text = _DIGIT_MARKUP_RE.sub("", fact_text)
+        facts = extract_facts(fact_text, convention=self._lang, us_dates=self._lang == "en", words=self._lang)
         if ids:
             pool = _Pool()
             for sid in dict.fromkeys(ids):
@@ -1304,8 +1308,14 @@ class AnswerVerifier:
                 if number not in (1, self._last_marker + 1):
                     continue
                 capital = _LIST_MARKER_RE.match(text, item.start()) is not None
-                before = ("".join(self._raw[:-1]) + text[: item.start()]).rstrip(" \t\n*_")
-                if capital or (number > 1 and number == self._last_marker + 1) or before.endswith(":"):
+                preceding = "".join(self._raw[:-1]) + text[: item.start()]
+                before = preceding.rstrip(" \t\n*_")
+                # A lowercase next item only right under the last one: a blank line or a
+                # paragraph ends the list ("...\n\n3. donem ogrencileri" states the 3).
+                lines = preceding.split("\n")
+                under_item = len(lines) >= 2 and _LIST_ITEM_RE.match(lines[-2]) is not None
+                continued = number > 1 and number == self._last_marker + 1 and under_item
+                if capital or continued or before.endswith(":"):
                     markers.add(number)
                     self._last_marker = number
             verdict = self.check(text, at_line_start=at_line_start, markers=markers)
