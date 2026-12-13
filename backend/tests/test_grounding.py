@@ -1197,8 +1197,11 @@ def test_a_piece_cut_for_length_is_checked_with_its_citation() -> None:
     assert isinstance(verdict(text, s1, s2), Replace)  # 2.000 is S2's, not S1's
     good = text.replace("2.000", "1.500")
     assert isinstance(verdict(good, s1, s2), Completed)
+    # A piece with no end in sight is checked as it stands (review round 46): grounded words pass,
+    # an uncited or ungrounded number still fails.
     endless = "Harç " + "çok " * (5 * MAX_SENTENCE_CHARS // 4) + "[S1]."
-    assert isinstance(verdict(endless, s1, s2), Replace)
+    assert isinstance(verdict(endless, s1, s2), Completed)
+    assert isinstance(verdict("Harç 9.999 TL " + endless, s1, s2), Replace)
 
 
 def test_digits_of_a_source_url_are_no_facts() -> None:
@@ -2037,3 +2040,50 @@ def test_a_held_marker_lookalike_keeps_the_sentence_after_it() -> None:
     events = verifier.feed("Hesap: a << No\nKayıt 15 Eylül'de başlar [S1].") + verifier.finish("stop")
     assert isinstance(events[-1], Completed)
     assert "Kayıt 15 Eylül'de başlar" in events[-1].text
+
+
+# --- review round 46 ----------------------------------------------------------------------------
+
+
+def test_a_scaled_number_is_read_in_the_writers_convention() -> None:
+    butce = source("Bütçe 25 milyon TL'dir.")
+    assert isinstance(verdict("Bütçe 2,5 milyon TL'dir [S1].", butce), Replace)
+    assert isinstance(verdict("Bütçe 25 milyon TL'dir [S1].", butce), Completed)
+    harc = source("Harç 1.500 TL'dir.")
+    assert isinstance(verdict("Harç 1.500 bin TL'dir [S1].", harc), Replace)
+    fon = source("Fon 2,5 milyon TL'dir.")
+    assert isinstance(verdict("Fon 2,5 milyon TL'dir [S1].", fon), Completed)
+
+
+def test_an_english_source_reads_commas_as_thousands() -> None:
+    cap = source("Capacity is 1,500 students for the program and the fee is paid in full.")
+    assert isinstance(verdict("Capacity is 1.5 students [S1].", cap, lang="en"), Replace)
+    assert isinstance(verdict("Capacity is 1,500 students [S1].", cap, lang="en"), Completed)
+    from app.services.rag.grounding import source_convention
+
+    assert source_convention("Capacity is 1,500 students for the program and the fee is paid.") == "en"
+    assert source_convention("Capacity: 1,500 students") == "any"  # too few words to tell
+
+
+def test_adjacent_scale_words_are_separate_numbers() -> None:
+    aralik = source("Katılım 2000 ile 3000 kişi arasındadır.")
+    assert isinstance(verdict("Katılım iki bin üç bin kişi arasındadır [S1].", aralik), Completed)
+    toplam = source("Katılım 5000 kişidir.")
+    assert isinstance(verdict("Katılım iki bin üç bin kişidir [S1].", toplam), Replace)
+    assert isinstance(verdict("Katılım iki milyon beş yüz bin kişidir [S1].", source("Katılım 2.500.000 kişidir.")), Completed)
+
+
+def test_a_plain_decimal_is_no_date() -> None:
+    kayit = source("Kayıtlar 12 Ekim'de başlar.")
+    assert isinstance(verdict("Ortalama not 12.10 olmalıdır [S1].", kayit), Replace)
+    assert isinstance(verdict("Kayıtlar 12.10 tarihinde başlar [S1].", kayit), Completed)
+
+
+def test_source_convention_with_turkish_names_and_day_months_past_hours() -> None:
+    from app.services.rag.grounding import source_convention
+
+    assert source_convention("Capacity at Boğaziçi is 1,500 students for the program and the fee.") == "en"
+    assert source_convention("Boğaziçi capacity: 1,500 students in the hall") == "any"
+    kayit = source("Kayıtlar 25 Ekim'de başlar.")
+    assert isinstance(verdict("Ortalama 25.10 olmalıdır [S1].", kayit), Replace)
+    assert isinstance(verdict("Kayıtlar 25.10 tarihinde başlar [S1].", kayit), Completed)

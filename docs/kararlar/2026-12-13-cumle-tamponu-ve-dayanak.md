@@ -408,3 +408,11 @@ Model çıktısı kullanıcıya gösterilmeden önce cümle cümle doğrulanmal�
 ## Ek (inceleme 45)
 
 - **Tutulan satırdaki işaret kesimi** yalnız tutulan satır ile kalan metin birlikte işaret oluşturuyorsa yapılıyor. "a << No" gibi işarete benzeyen bir satırdan sonraki tam ve atıflı cümle artık düşmüyor.
+
+## Ek (inceleme 46)
+
+- **Ölçekli sayı yazanın kuralıyla okunuyor:** Türkçe cevapta "2,5 milyon" 2,5 milyondur, 25 milyon değil; "1.500 bin" 1,5 milyondur.
+- **Açıkça İngilizce kaynak** (en az 3 İngilizce işlev sözcüğü ve Türkçenin iki katından fazla) "en" kuralıyla okunuyor: "1,500" 1500'dür, 1,5 değil. Az sözcüklü metin "any" kalıyor.
+- **Art arda ölçek sözcükleri** ayrı sayı: "iki bin üç bin" 2000 ve 3000; "iki milyon beş yüz bin" tek sayı.
+- **Bitiş işareti olmayan çok uzun parça** (4800 karakterden uzun) reddedilmiyor, olduğu gibi denetleniyor. Dayanaksız ya da atıfsız sayı yine düşüyor.
+- **Cevaptaki düz ondalık** ("12.10", "25.10") yalnız tarih bağlamında ("12.10'da", "25.10 tarihinde") gün-ay okunuyor; kaynağın "12 Ekim"i düz ondalığı dayanaklandırmıyor.

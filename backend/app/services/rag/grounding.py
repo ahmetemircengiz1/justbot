@@ -272,14 +272,18 @@ def _spoken_values(tokens: list[str], table: dict[str, int]) -> list[int]:
     found: list[int] = []
     total = current = 0
     last = None  # the last added word since a multiplier
+    scale = None  # the last scale word since the number began
     for token in tokens:
         value = table[token]
         if value == 100:
             current = (current or 1) * 100
             last = None
         elif value >= 1000:  # bin, milyon, milyar: "iki milyon bes yuz bin" 2500000
+            if scale is not None and value >= scale:
+                found.append(total)  # "iki bin uc bin": 2000 and 3000, never 5000
+                total = 0
             total += (current or 1) * value
-            current, last = 0, None
+            current, last, scale = 0, None, value
         else:
             if last is not None and value >= last:
                 found.append(total + current)
@@ -335,6 +339,9 @@ class Facts:
     # Times written "14.30" outside a time context: they may be a decimal or a day and month too.
     # "14:30" or "saat 14.30" is a time only.
     dotted: set[tuple[int, int]] = field(default_factory=set)
+    # Of those, the ones that may be a day and month: in a source any, in an answer only where a
+    # date stands ("12.10'da", "12.10 tarihinde"); a plain "12.10" is a decimal.
+    dated: set[tuple[int, int]] = field(default_factory=set)
     # A month word that is also a common word ("1-5 aralikta": interval; "May 5 students"): held
     # as the dates, or as the plain day numbers.
     loose: list[tuple[frozenset[DateFact], tuple[Decimal, ...]]] = field(default_factory=list)
@@ -378,10 +385,14 @@ def source_convention(text: str) -> str:
         folded = _WORD_RE.findall(fold(text))
         ascii_turkish = sum(word in _FOLDED_TURKISH_WORDS for word in folded)
         ascii_english = sum(word in _ENGLISH_WORDS for word in folded)
+        if ascii_english >= 3 and ascii_english > 2 * ascii_turkish:
+            return "en"  # clearly English: "1,500 students" is 1500, never 1.5
         return "tr" if ascii_turkish >= 2 and ascii_turkish > ascii_english else "any"
     words = _WORD_RE.findall(text.lower())
     english = sum(word in _ENGLISH_WORDS for word in words)
     turkish = sum(word in _TURKISH_WORDS for word in words)
+    if english >= 3 and english > 2 * turkish:
+        return "en"
     return "any" if english > turkish else "tr"
 
 
@@ -562,6 +573,8 @@ def extract_facts(
                 or re.match(r"\s*[ap]\.?m\b", folded[match.end() : match.end() + 4])
             ):
                 facts.dotted.add((int(match[1]), int(match[2])))
+                if source or re.match(r"['\u2019]|\s+tarih", folded[match.end() :]):
+                    facts.dated.add((int(match[1]), int(match[2])))
             # In a source, "$10.00" or "GPA 3.00" outside a time context is also an amount.
             if source and "." in match.group() and not _time_context(folded, match.start(), match.end()):
                 token = text[match.start() : match.end()]
@@ -598,11 +611,9 @@ def extract_facts(
         if claim(match.start(), match.end()):
             scale = _SCALES.get(match[2], 1000)
             digits = match[1]
-            # "2,5 milyon" or "2.5 million": a separator before at most two digits is a decimal
-            # point either way; "1.500 bin" is read both ways.
-            readings = {Decimal(digits.replace(",", "").replace(".", ""))}
-            if re.search(r"[.,]\d{1,3}$", digits):
-                readings.add(Decimal(digits.replace(",", ".")))
+            # In the writer's convention: Turkish "2,5 milyon" is 2.5 and "1.500 bin" 1500 of them;
+            # an unknown one keeps both readings.
+            readings = {r for r in _number_values(digits, convention, day_month=False) if isinstance(r, Decimal)}
             facts.numbers.append(frozenset((reading * scale).normalize(_EXACT) for reading in readings))
     # English words lowercase the English way: "FIVE" is "five", never "f\u0131ve".
     english = text.replace("\u0130", "i").lower()  # "Istanbul", "THIRTY" keep their length and letters
@@ -649,7 +660,10 @@ def extract_facts(
     for match in _NUMBER_RE.finditer(folded):
         if claim(match.start(), match.end()):
             amount = bool(_UNIT_RE.match(folded, match.end()) or _CURRENCY_BEFORE_RE.search(folded, 0, match.start()))
-            facts.numbers.append(_number_values(text[match.start() : match.end()], convention, day_month=not amount))
+            # An answer's "12.10" is a day and month only where a date stands ("12.10'da", "12.10
+            # tarihinde"); a plain "12.10" is a decimal, never grounded by a source's 12 Ekim.
+            dated = source or bool(re.match(r"['\u2019]|\s+tarih", folded[match.end() :]))
+            facts.numbers.append(_number_values(text[match.start() : match.end()], convention, day_month=not amount and dated))
             if source and not amount:  # "24.10 tarihinde"; "$12.10", "12.10 TL" never a date
                 source_day_month(text[match.start() : match.end()])
     return facts
@@ -766,7 +780,8 @@ class _Pool:
                 decimal = None
             if time in self.times:
                 continue
-            if time not in facts.dotted or (_day_month(*time) not in self.numbers and decimal not in self.numbers):
+            as_date = time in facts.dated and _day_month(*time) in self.numbers
+            if time not in facts.dotted or not (as_date or decimal in self.numbers):
                 return False
         # A phone or reference number holds only as a whole (regrouped freely), or as its local
         # part: the source's groups from a group boundary to the end ("210 50 00" of
@@ -1379,10 +1394,10 @@ class AnswerVerifier:
                 continue
             if cut and not (last and index == len(sentences) - 1):
                 # A piece cut for length, before its citation: checked with the rest of its sentence.
-                if len(raw) > 4 * MAX_SENTENCE_CHARS:
-                    return self._replace(GROUNDING_FAILED)  # no end in sight: never shown unchecked
-                self._held = raw
-                continue
+                if len(raw) <= 4 * MAX_SENTENCE_CHARS:
+                    self._held = raw
+                    continue
+                # No end in sight: checked as it stands, never shown unchecked.
             at_line_start = not self._raw or self._raw[-1].rstrip(" \t").endswith("\n")
             prev_tail = self._raw_tail
             self._raw.append(raw)
