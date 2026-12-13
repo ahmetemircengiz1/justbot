@@ -33,13 +33,16 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import Settings
 from app.db import Database, unscoped_session
-from app.models.chat import AnswerCache
+from app.models.chat import LANGUAGES, AnswerCache
 from app.models.content import EMBEDDING_DIMENSIONS
 
 logger = logging.getLogger(__name__)
 
 MAX_QUESTION_CHARS = 2000
 MAX_ANSWER_CHARS = 8000
+# Column widths of the scope (migration 014): a scope that does not fit is skipped, never an
+# error inside the caller's transaction.
+_SCOPE_LIMITS = {"prompt_version": 40, "pipeline": 16, "model_id": 80, "embedding_model": 80}
 PURGE_BATCH = 1000
 PURGE_EVERY = timedelta(hours=1)
 
@@ -158,6 +161,9 @@ async def store(
     if len(question_masked) > MAX_QUESTION_CHARS or len(answer_text) > MAX_ANSWER_CHARS:
         logger.info("answer_cache_skipped reason=too_long bot_id=%s", scope.bot_id)
         return False
+    if not _scope_fits(scope) or "\x00" in question_masked + answer_text:
+        logger.info("answer_cache_skipped reason=unfit_scope bot_id=%s", scope.bot_id)
+        return False
     expires_at = now + settings.ttl if not_after is None else min(now + settings.ttl, not_after)
     if expires_at <= now:
         return False
@@ -185,6 +191,15 @@ async def store(
         )
     )
     return True
+
+
+def _scope_fits(scope: CacheScope) -> bool:
+    if scope.lang not in LANGUAGES or scope.content_version < 0:
+        return False
+    return all(
+        0 < len(getattr(scope, name)) <= limit and "\x00" not in getattr(scope, name)
+        for name, limit in _SCOPE_LIMITS.items()
+    )
 
 
 def _scope_lock_key(scope: CacheScope) -> int:

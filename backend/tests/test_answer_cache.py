@@ -229,3 +229,27 @@ async def test_an_answer_leaves_with_its_announcement(app_db, superuser_conn, sc
         ("Uzak?", NOW + SETTINGS.ttl),  # never past the TTL
     ]
     assert await get(app_db, a, unit(0), now=soon) is None
+
+
+@pytest.mark.parametrize(
+    "change",
+    [{"lang": "de"}, {"model_id": "m" * 81}, {"prompt_version": "p" * 41}, {"pipeline": "x" * 17},
+     {"embedding_model": ""}, {"content_version": -1}, {"model_id": "a\x00b"}],
+)
+async def test_a_scope_that_does_not_fit_is_skipped_not_raised(app_db, scopes, change) -> None:
+    a, _, _ = scopes
+    assert not await put(app_db, dataclasses.replace(a, **change), unit(0))
+    assert await put(app_db, a, unit(0))  # the transaction was not aborted; the table still takes rows
+
+
+async def test_a_nul_byte_in_the_text_is_skipped(app_db, scopes) -> None:
+    a, _, _ = scopes
+    assert not await put(app_db, a, unit(0), answer="Cevap\x00 [S1].")
+
+
+
+async def test_a_scope_exactly_at_the_column_widths_is_stored(app_db, scopes) -> None:
+    a, _, _ = scopes
+    wide = dataclasses.replace(a, model_id="m" * 80, prompt_version="p" * 40, pipeline="x" * 16, embedding_model="e" * 80)
+    assert await put(app_db, wide, unit(0))
+    assert await get(app_db, wide, unit(0)) is not None

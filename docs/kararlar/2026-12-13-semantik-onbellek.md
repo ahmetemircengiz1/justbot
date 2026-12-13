@@ -55,3 +55,7 @@ Aynı ya da çok yakın bir soru ikinci kez sorulduğunda LLM'e yeniden gitmek g
 - **Hat (pipeline) anahtarda:** kısa hat (j1, 80 kelime) ile tam hat aynı soruya farklı uzunlukta cevap veriyor. Kapsama `pipeline` eklendi (migration 014 henüz yayımlanmadığı için yerinde değiştirildi; kapsam indeksinde de var).
 - **Ad değişikliği önbelleği emekliye ayırıyor:** cevap prompt'u botun adını gösteriyor, bu yüzden bot adı değişince `content_version` artıyor (inceleme 1'deki "ad cevabı değiştirmiyor" yanlıştı).
 - **Kurum adı** da prompt'ta var. Bugün kurum adını değiştiren bir uç yok; eklendiğinde kurumun bütün botlarının `content_version`'ını artırmak zorunda.
+
+## Ek (inceleme 3)
+
+- **Sığmayan kapsam hata değil:** `store` kapsamı kilitten önce denetliyor ve sığmayanı yazmadan atlıyor (`False` + log satırı). Denetlenenler: dil, negatif sürüm, kolon genişliğini aşan ya da boş alan, NUL baytı. Önbellek yazımı, çağıranın işlemini (mesaj ve iz satırları) asla düşürmüyor.
