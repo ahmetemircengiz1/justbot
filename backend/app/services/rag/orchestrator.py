@@ -152,6 +152,11 @@ def orchestrator_settings(settings: Settings) -> OrchestratorSettings:
     return OrchestratorSettings(timezone=settings.content_timezone, stream_timeout_s=settings.llm_stream_timeout_seconds)
 
 
+class _StreamFailed(Exception):
+    """A provider read failed outside the port's error mapping. Errors of our own code (the
+    verifier, the prompt) are not this: they propagate and never count as an outage."""
+
+
 def _finite(value: float | None) -> float | None:
     """NaN (a zero-norm vector's similarity) or infinity is no JSON number: stored as None."""
     return value if value is not None and math.isfinite(value) else None
@@ -370,6 +375,7 @@ class Orchestrator:
             failure: str | None = None
             retryable = False
             charged = False
+            clipped = False  # the client's reading reached the ceiling: a timeout is then its own
             try:
                 # Deadlines bound each read from the provider only, never a yield to the caller:
                 # a slow client must not cancel its own request from inside this generator.
@@ -389,6 +395,10 @@ class Orchestrator:
                             first = False
                         except StopAsyncIteration:
                             break
+                        except (ProviderError, TimeoutError, asyncio.CancelledError):
+                            raise
+                        except Exception as error:  # transport or adapter: the provider's side only
+                            raise _StreamFailed(type(error).__name__) from error
                         if isinstance(event, TextDelta):
                             out = verifier.feed(event.text)
                         elif isinstance(event, Finished):
@@ -405,7 +415,9 @@ class Orchestrator:
                             paused = loop.time()
                             yield item
                             # The client's reading time is not the provider's, up to the ceiling.
-                            deadline = min(ceiling, deadline + loop.time() - paused)
+                            extended = deadline + loop.time() - paused
+                            clipped = clipped or extended > ceiling
+                            deadline = min(ceiling, extended)
                         if verifier.closed:
                             break
                 self.breaker.record(True)
@@ -426,10 +438,11 @@ class Orchestrator:
                     blocked = refusal(ranked, bot.contact_info, lang, OUTPUT_BLOCKED)
                     yield Replace(blocked, OUTPUT_BLOCKED) if shown else Refused(blocked, OUTPUT_BLOCKED)
                     return
-                elif error.kind == ProviderErrorKind.EMPTY and not shown:
-                    self.breaker.record(True)
+                elif error.kind == ProviderErrorKind.EMPTY:
+                    self.breaker.record(True)  # the provider answered, with nothing (more)
                     trace.flag("llm_empty")
-                    yield Refused(refusal(ranked, bot.contact_info, lang, MODEL_NO_ANSWER), MODEL_NO_ANSWER)
+                    empty = refusal(ranked, bot.contact_info, lang, MODEL_NO_ANSWER)
+                    yield Replace(empty, MODEL_NO_ANSWER) if shown else Refused(empty, MODEL_NO_ANSWER)
                     return
                 else:
                     self.breaker.record(False)
@@ -441,11 +454,14 @@ class Orchestrator:
                     trace.charge(None, True)
                 raise
             except TimeoutError:
-                self.breaker.record(False)
                 trace.charge(None, True)
-                failure, retryable = "llm_timeout", True
-            except Exception as error:  # a transport or adapter error outside the port's mapping
-                logger.warning("llm_stream_failed error=%s", type(error).__name__)
+                if clipped:  # the client read too slowly, not the provider: no outage sample
+                    failure, retryable = "reader_timeout", False
+                else:
+                    self.breaker.record(False)
+                    failure, retryable = "llm_timeout", True
+            except _StreamFailed as error:  # a transport or adapter error outside the port's mapping
+                logger.warning("llm_stream_failed error=%s", error)
                 self.breaker.record(False)
                 trace.charge(None, True)
                 failure, retryable = "llm_error", True

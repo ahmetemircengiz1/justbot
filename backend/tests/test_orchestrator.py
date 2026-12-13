@@ -623,13 +623,16 @@ async def test_a_slow_client_cannot_stretch_an_attempt_past_the_ceiling() -> Non
     text = " ".join(f"Harç ücreti 1500 TL'dir [S1]." for _ in range(8))
     quick = OrchestratorSettings(cache_enabled=False, ttft_timeout_s=0.5, stream_timeout_s=0.2)
     # Few chunks: the provider's own time stays well under the budget (Windows timers tick at ~16 ms).
-    orch = orchestrator(FakeLLM([FakeResponse(text, chunk_chars=60, chunk_delay_s=0.001)]), config=quick)
+    breaker = CircuitBreaker()
+    orch = orchestrator(FakeLLM([FakeResponse(text, chunk_chars=60, chunk_delay_s=0.001)]), config=quick, breaker=breaker)
     events = []
     async for event in orch.answer(BOT, Ask("Harç ücreti ne kadar?"), now=NOW):
         events.append(event)
         await asyncio.sleep(0.15)
     trace = events[-1].trace
-    assert "llm_timeout" in trace.flags  # past 2 x 0.2 s even with the client's time credited
+    # Past 2 x 0.2 s with the client's time credited: the client's timeout, not an outage.
+    assert "reader_timeout" in trace.flags and "llm_timeout" not in trace.flags
+    assert isinstance(events[-2], Replace) and not breaker._samples
 
 
 async def test_the_callers_trace_keeps_the_usage_when_the_client_leaves() -> None:
@@ -674,10 +677,13 @@ async def test_the_lock_is_renewed_while_held_and_only_by_its_holder(redis_clien
         with pytest.raises(ConversationBusy):
             async with lock.hold(conversation):
                 pass
-        await redis_client.set(key, "someone-else", px=5000)
-        await asyncio.sleep(0.25)  # a renewal tick: never extends a lock it lost
-        assert await redis_client.pttl(key) > 1000
-    assert await redis_client.get(key) == b"someone-else" or await redis_client.get(key) == "someone-else"
+    # A lock taken over: never extended, and its holder is stopped (fail closed).
+    with pytest.raises(ProblemError) as stopped:
+        async with lock.hold(conversation):
+            await redis_client.set(key, "someone-else", px=5000)
+            await asyncio.sleep(1.0)
+    assert stopped.value.status == 503 and await redis_client.pttl(key) > 1000
+    assert await redis_client.get(key) in (b"someone-else", "someone-else")
     await redis_client.delete(key)
     caplog.clear()
     async with lock.hold(conversation):
@@ -685,3 +691,71 @@ async def test_the_lock_is_renewed_while_held_and_only_by_its_holder(redis_clien
     await asyncio.sleep(0.15)
     assert not await redis_client.exists(key)
     assert "conversation_lock_lost" not in caplog.text  # the renewer stopped with the hold
+
+
+# --- review round 6 ----------------------------------------------------------------------------------
+
+
+async def test_a_lock_redis_cannot_renew_stops_its_holder(redis_client) -> None:
+    import asyncio
+
+    from redis.exceptions import ConnectionError as RedisConnectionError
+
+    from app.services.rag.resilience import ConversationLock
+
+    class Flaky:
+        def __init__(self) -> None:
+            self.set = redis_client.set
+
+        async def eval(self, script, *args):
+            if "pexpire" in script:
+                raise RedisConnectionError("down")
+            return await redis_client.eval(script, *args)
+
+    lock = ConversationLock(Flaky(), ttl_ms=300)
+    loop = asyncio.get_running_loop()
+    started = loop.time()
+    with pytest.raises(ProblemError):
+        async with lock.hold(uuid.uuid4()):
+            await asyncio.sleep(2)
+    assert loop.time() - started < 0.35  # stopped before the TTL could lapse
+
+
+async def test_an_outside_cancel_is_not_turned_into_a_503(redis_client) -> None:
+    import asyncio
+
+    from app.services.rag.resilience import ConversationLock
+
+    async def holder():
+        async with ConversationLock(redis_client, ttl_ms=300).hold(uuid.uuid4()):
+            await asyncio.sleep(2)
+
+    task = asyncio.create_task(holder())
+    await asyncio.sleep(0.05)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+
+
+async def test_an_empty_end_after_text_is_no_outage() -> None:
+    text = GOOD + " Yurt başvurusu Eylül'de yapılır [S2]. Daha fazla bilgi duyurularda [S1]."
+    breaker = CircuitBreaker()
+    empty = ProviderError(ProviderErrorKind.EMPTY, "f")
+    llm = FakeLLM([FakeResponse(text, chunk_chars=40, fail_after_chunks=2, error=empty)])
+    events, trace = await run(orchestrator(llm, breaker=breaker))
+    assert any(isinstance(e, Delta) for e in events)
+    assert isinstance(events[-1], Replace) and events[-1].reason == "model_no_answer"
+    assert breaker._samples and all(ok for _, ok in breaker._samples)
+
+
+async def test_a_bug_of_our_own_is_no_outage(monkeypatch) -> None:
+    from app.services.rag import orchestrator as module
+
+    def broken(self, text):
+        raise KeyError("bug")
+
+    monkeypatch.setattr(module.AnswerVerifier, "feed", broken)
+    breaker, llm = CircuitBreaker(), FakeLLM()
+    with pytest.raises(KeyError):
+        await run(orchestrator(llm, breaker=breaker))
+    assert len(llm.calls) == 1 and not any(not ok for _, ok in breaker._samples)

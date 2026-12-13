@@ -117,15 +117,27 @@ class ConversationLock:
         self._redis = redis
         self._ttl_ms = ttl_ms
 
-    async def _renew(self, key: str, token: str) -> None:
+    async def _renew(self, key: str, token: str, holder: asyncio.Task, lost: list[bool]) -> None:
+        """Renews until cancelled. A lock that is gone, or that may lapse before the next tick,
+        cancels its holder: the answer stops rather than run unserialised (fail closed)."""
+        loop = asyncio.get_running_loop()
+        tick = self._ttl_ms / 1000 / LOCK_RENEW_EVERY
+        renewed = loop.time()
         while True:
-            await asyncio.sleep(self._ttl_ms / 1000 / LOCK_RENEW_EVERY)
+            await asyncio.sleep(tick)
             try:
-                if not await self._redis.eval(_RENEW, 1, key, token, self._ttl_ms):
-                    logger.warning("conversation_lock_lost")
-                    return
-            except RedisError as error:  # retried at the next tick, before the TTL runs out
+                if await self._redis.eval(_RENEW, 1, key, token, self._ttl_ms):
+                    renewed = loop.time()
+                    continue
+                logger.warning("conversation_lock_lost")
+            except RedisError as error:
                 logger.warning("conversation_lock_renew_failed error=%s", type(error).__name__)
+                if loop.time() + tick - renewed < self._ttl_ms / 1000:
+                    continue  # retried at the next tick, still before the TTL runs out
+                logger.warning("conversation_lock_lost")
+            lost.append(True)
+            holder.cancel()
+            return
 
     @asynccontextmanager
     async def hold(self, conversation_id: uuid.UUID) -> AsyncIterator[None]:
@@ -138,9 +150,15 @@ class ConversationLock:
             raise ProblemError(503, "maintenance") from error
         if not taken:
             raise ConversationBusy()
-        renewer = asyncio.create_task(self._renew(key, token))
+        holder = asyncio.current_task()
+        lost: list[bool] = []
+        renewer = asyncio.create_task(self._renew(key, token, holder, lost))
         try:
             yield
+        except asyncio.CancelledError:
+            if lost and holder.uncancel() == 0:  # our own cancel only: an outside one goes on
+                raise ProblemError(503, "maintenance") from None
+            raise
         finally:
             renewer.cancel()
             try:

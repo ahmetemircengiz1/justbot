@@ -106,3 +106,10 @@ M4'ün parçaları ayrı ayrı yazıldı: takip sorusu (#66), önbellek (#67), h
 
 - **Konuşma kilidi tutulduğu sürece yenileniyor:** ömür artık süre tahminine dayanmıyor; inceleme 2 ve 4'teki hesap (`conversation_lock_ttl_ms`) kaldırıldı. Kilit 60 sn ömürle alınıyor ve ömrünün üçte birinde bir yenileniyor. Yenileme Lua ile yapılıyor ve yalnız sahibi uzatabiliyor; kilidi başkası almışsa yenileme durup kaydediliyor. Yavaş istemci, uzun akış ya da art arda embedding çağrıları kilidi aşamıyor. Yalnız ölen bir süreç yenilemeyi bırakır; onun kilidi de bir ömür sonra düşüyor.
 - **Yavaş istemcinin sınırı** sohbet ucunun yazma zaman aşımı (SSE); orkestratör yalnız sağlayıcıyı bekleme süresini sınırlıyor (`READER_CEILING`).
+
+## Ek (inceleme 6)
+
+- **Okuma tavanına istemci yüzünden ulaşılırsa** zaman aşımı istemcinindir (`reader_timeout`). Bu durumda devre kesiciye örnek yazılmıyor, yeniden deneme yapılmıyor ve gösterilen metin geri çekiliyor. Yavaş istemciler devre kesiciyi açamıyor.
+- **Kaybedilen kilit tutanı durduruyor (kapalı başarısızlık):** kilit başkasına geçtiyse ya da yenilemeler TTL dolmadan başaramayacaksa tutan görev iptal ediliyor ve `ProblemError(503, "maintenance")` alıyor. Dışarıdan gelen iptal (`uncancel` ile ayırt ediliyor) olduğu gibi yukarı çıkıyor.
+- **Boş yanıt (EMPTY) her zaman sağlayıcının cevabı sayılıyor:** devre kesiciye başarı yazılıyor. Metin gösterilmişse `Replace(model_no_answer)`, gösterilmemişse `Refused` dönüyor.
+- **Kendi kodumuzun hatası kesinti sayılmıyor:** genel hata yakalama yalnız sağlayıcıdan okumayı (`anext`) kapsıyor (`_StreamFailed`). Doğrulayıcı ya da istem hatası yukarı çıkıyor; yeniden deneme yok, devre kesiciye örnek yok.
