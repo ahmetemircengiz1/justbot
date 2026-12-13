@@ -2026,3 +2026,14 @@ def test_phones_on_separate_lines_stay_apart() -> None:
     tarih = source("Telefon: 0312 210 50 00 15 Ağustos")
     assert isinstance(verdict("[Arayın](tel:+903122105000) [S1].", tarih), Completed)
     assert isinstance(verdict("[Arayın](tel:0312-210-50) [S1].", tarih), Replace)  # too short a part
+
+
+# --- review round 45 ----------------------------------------------------------------------------
+
+
+def test_a_held_marker_lookalike_keeps_the_sentence_after_it() -> None:
+    kayit = source("Kayıt 15 Eylül'de başlar.")
+    verifier = AnswerVerifier(prompt(kayit), "", "tr", ZONE)
+    events = verifier.feed("Hesap: a << No\nKayıt 15 Eylül'de başlar [S1].") + verifier.finish("stop")
+    assert isinstance(events[-1], Completed)
+    assert "Kayıt 15 Eylül'de başlar" in events[-1].text

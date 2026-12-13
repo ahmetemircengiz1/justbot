@@ -1476,7 +1476,7 @@ class AnswerVerifier:
         if self._held and not "".join(sentences).strip() and _marker_start(_visible(self._held)):
             shown = _visible(self._held)
             self._held = shown[: shown.rfind("<<")]
-        elif self._held and _marker_start(_visible(self._held)):
+        elif self._held and _marker_start(_visible(self._held + "".join(sentences))):
             # "Bilgi <<NO\n" held, then "_ANS": the rest continues the marker, never shown.
             shown = _visible(self._held)
             self._held, sentences = shown[: shown.rfind("<<")], []
