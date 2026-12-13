@@ -15,6 +15,7 @@ from app.i18n.messages import answer_text
 from app.models.chat import REFUSAL_REASONS
 from app.prompts import PROMPT_DIR, available, load_prompt
 from app.services.rag.prompt import (
+    ANGLE_SHAPES,
     MODEL_NO_ANSWER,
     NO_ANSWER,
     GenerationSettings,
@@ -264,7 +265,7 @@ def test_no_answer_becomes_the_localized_refusal_with_a_storable_reason() -> Non
     assert MODEL_NO_ANSWER in REFUSAL_REASONS
 
 
-@pytest.mark.parametrize("char", list("＜＞﹤﹥‹›«»〈〉⟨⟩⟪⟫〈〉《》˂˃❬❭❮❯❰❱⦑⦒⦓⦔⧼⧽ᐸᐳ⪡⪢"))
+@pytest.mark.parametrize("char", list("˱˲︽︾︿﹀＜＞﹤﹥‹›«»〈〉⟨⟩⟪⟫〈〉《》˂˃❬❭❮❯❰❱⦑⦒⦓⦔⧼⧽ᐸᐳ⪡⪢"))
 def test_every_angle_bracket_lookalike_becomes_a_numeric_reference(char) -> None:
     assert escape(char) == f"&#x{ord(char):x};"
 
@@ -273,7 +274,9 @@ def test_every_code_point_that_folds_to_an_angle_bracket_is_escaped() -> None:
     import sys
     import unicodedata
 
-    folding = [chr(c) for c in range(0x80, sys.maxunicode + 1) if unicodedata.normalize("NFKC", chr(c)) in "<>"]
+    shapes = set("<>") | set(ANGLE_SHAPES)
+    # Anything that folds to "<", ">" or to a listed bracket shape is itself listed.
+    folding = [chr(c) for c in range(0x80, sys.maxunicode + 1) if unicodedata.normalize("NFKC", chr(c)) in shapes]
     assert folding and all(escape(c) == f"&#x{ord(c):x};" for c in folding)
 
 

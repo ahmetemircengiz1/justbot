@@ -199,6 +199,15 @@ async def test_a_last_event_without_its_newline_still_counts() -> None:
     assert events == [TextDelta("Cevap."), Finished("stop", TokenUsage(0, 0))]
 
 
+async def test_whitespace_only_is_no_answer() -> None:
+    handler, _ = sse(event("\n"), event(" ", finish="MAX_TOKENS"))
+    llm, client = adapter(handler)
+    async with client:
+        with pytest.raises(ProviderError) as caught:
+            await collect(llm)
+    assert caught.value.kind == ProviderErrorKind.EMPTY and not caught.value.partial
+
+
 @pytest.mark.parametrize("reason", ["STOP", "MAX_TOKENS"])
 async def test_a_finish_without_any_text_is_an_error(reason) -> None:
     thinking_only = {"candidates": [{"content": {"parts": [{"text": "plan", "thought": True}]}, "finishReason": reason}],

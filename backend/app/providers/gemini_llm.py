@@ -225,7 +225,7 @@ class GeminiLLM(LLMProvider):
                     if ended is not None:
                         continue  # after the finish only the usage counts
                     for text in texts:
-                        produced_text = True
+                        produced_text = produced_text or bool(text.strip())  # whitespace is no answer
                         yield TextDelta(text)
                     if block:
                         if not produced_text:
