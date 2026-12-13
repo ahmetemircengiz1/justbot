@@ -87,3 +87,6 @@ Kapıyı (#63) geçen soru LLM'e gidecek. Prompt'un kaynakları önceliğe göre
 - Engelleme taşıyan olaydaki metin hiç iletilmiyor; daha önce iletilmiş metin varsa akış `blocked` ile bitiyor.
 - Gemini 3 Pro yalnız `low`/`high` alıyor. Düşünme düzeyi ile model uyumu ayarlar yüklenirken değil, LLM adaptörü kurulurken (`build_llm` → `check_thinking_level`) denetleniyor; LLM çağırmayan süreçler (ingestion worker'ı) uyumsuz bir çift yüzünden açılmaz hale gelmiyor.
 - Açılmış bir akışın içinde gelen hata olayı (`data: {"error": …}`) kodu üzerinden türe çevriliyor (429 → `rate_limited`, anahtar hatası → `auth`, …). Metinden sonra gelirse `partial`.
+- Model hiçbir şey üretmeden reddedilen çağrı (hata durum kodu, bağlantı kurulamaması, giden istek engeli) kullanımı **bilinen sıfır** (`TokenUsage(0, 0)`) taşıyor; faturalanmıyor. İstek gönderildikten sonraki ağ hatası "bilinmiyor" (`None`) olarak kalıyor.
+- Tarihsiz duyuru prompt'ta duyuru olarak işaretlenmiyor: model, elinde olmayan bir tarihi vermeye zorlanmıyor (RAG-063, P2).
+- Spec 03 RAG-062'nin son cümlesi bu kayda göre güncellendi: duyuru notu, çelişki *olabilecekken* ekleniyor.

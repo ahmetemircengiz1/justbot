@@ -75,6 +75,12 @@ def check_thinking_level(model_id: str, level: str) -> None:
         raise ValueError("LLM_THINKING_LEVEL for a Gemini 3 Pro model must be low, high or empty")
 
 
+def _not_billed(error: ProviderError) -> ProviderError:
+    """The call was refused before any generation: zero usage, known (not the unknown None)."""
+    error.usage = TokenUsage(0, 0)
+    return error
+
+
 def _count(value: object) -> int | None:
     if isinstance(value, int) and not isinstance(value, bool) and 0 <= value < 2**31:
         return value
@@ -169,9 +175,12 @@ class GeminiLLM(LLMProvider):
         except httpx.TimeoutException:
             raise ProviderError(ProviderErrorKind.TIMEOUT, self.name, "timeout") from None
         except OutboundBlocked:
-            raise ProviderError(ProviderErrorKind.UNAVAILABLE, self.name, "outbound blocked") from None
+            raise _not_billed(ProviderError(ProviderErrorKind.UNAVAILABLE, self.name, "outbound blocked")) from None
         except ResponseTooLarge:
             raise ProviderError(ProviderErrorKind.UNAVAILABLE, self.name, "response too large") from None
+        except httpx.ConnectError:
+            # Never reached the provider: nothing was generated, nothing billed.
+            raise _not_billed(ProviderError(ProviderErrorKind.UNAVAILABLE, self.name, "ConnectError")) from None
         except httpx.HTTPError as error:
             raise ProviderError(ProviderErrorKind.UNAVAILABLE, self.name, type(error).__name__) from None
         try:
@@ -199,7 +208,8 @@ class GeminiLLM(LLMProvider):
         if kind == ProviderErrorKind.BAD_REQUEST and _is_auth_error(body):
             kind = ProviderErrorKind.AUTH  # Gemini answers a wrong or revoked key with 400
         logger.warning("llm_call_failed provider=%s status=%d kind=%s", self.name, response.status_code, kind.value)
-        raise ProviderError(kind, self.name, f"status {response.status_code}", retry_after_s=_retry_after(response))
+        # Refused before generating (an error status instead of a stream): not billed.
+        raise _not_billed(ProviderError(kind, self.name, f"status {response.status_code}", retry_after_s=_retry_after(response)))
 
     async def _events(self, response: httpx.Response, budget: _WaitBudget) -> AsyncIterator[LLMEvent]:
         """Text as it comes; the finish only once the stream has ended, because the final usage

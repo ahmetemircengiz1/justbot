@@ -608,3 +608,31 @@ async def test_an_error_event_after_text_is_partial() -> None:
         with pytest.raises(ProviderError) as caught:
             await collect(llm)
     assert caught.value.kind == ProviderErrorKind.RATE_LIMITED and caught.value.partial and not caught.value.retryable
+
+
+async def test_a_call_refused_before_generation_has_zero_usage_not_unknown() -> None:
+    handler, _ = sse(status=429)
+    llm, client = adapter(handler)
+    async with client:
+        with pytest.raises(ProviderError) as caught:
+            await collect(llm)
+    assert caught.value.kind == ProviderErrorKind.RATE_LIMITED and caught.value.usage == TokenUsage(0, 0)
+
+    def refuses(request):
+        raise httpx.ConnectError("refused")
+
+    llm, client = adapter(refuses)
+    async with client:
+        with pytest.raises(ProviderError) as caught:
+            await collect(llm)
+    assert caught.value.usage == TokenUsage(0, 0)
+
+    def resets(request):
+        raise httpx.RemoteProtocolError("reset after sending")
+
+    llm, client = adapter(resets)
+    async with client:
+        with pytest.raises(ProviderError) as caught:
+            await collect(llm)
+    assert caught.value.usage is None  # the request may have been taken: unknown
+

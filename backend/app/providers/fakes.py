@@ -171,7 +171,8 @@ class FakeLLM(LLMProvider):
             if response.chunk_delay_s:
                 await asyncio.sleep(response.chunk_delay_s)
         if not produced_text:
-            raise ProviderError(ProviderErrorKind.EMPTY, self.name, f"no text, finish {response.finish_reason}")
+            kind = ProviderErrorKind.BLOCKED if response.finish_reason == "blocked" else ProviderErrorKind.EMPTY
+            raise ProviderError(kind, self.name, f"no text, finish {response.finish_reason}")
         prompt_text = request.system + "".join(m.text for m in request.messages)
         yield Finished(response.finish_reason, TokenUsage(_count_tokens(prompt_text), _count_tokens(response.text)))
 
