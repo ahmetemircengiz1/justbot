@@ -45,3 +45,13 @@
 - **Kullanım:** LLM çağrıldıysa sonuç `llm_called=True` taşıyor. Süre aşımında kullanım `None`, yani bilinmiyor; defter tahmini yazar (sıfır değil).
 - **Hafıza sırası:** aynı transaction'da yazılan soru ve cevap aynı `created_at`'i paylaşabilir. Eşitlikte cevap daha yeni sayılıyor, çift rastgele kimlikle bölünmüyor.
 - **Hafıza penceresi:** cevapsız kalan sorular çiftleri dışarı itmesin diye son 40 mesaj okunuyor.
+
+## Ek (inceleme 2)
+
+- **Eşleştirme:** mesajlar cevapladıkları soruya bağlı değil. Bir çift, yeniden eskiye okurken bir cevabın hemen ardından gelen soru. Art arda iki ya da daha fazla cevap, turların üst üste bindiğini gösteriyor; o bölüm (sonraki soruya kadar) yanlış eşlenmek yerine atlanıyor.
+  - **#68 için şart:** sohbet yolu bir konuşmada aynı anda tek soru işler. Böylece her soru, sıradakinden önce kendi cevabını (ya da retini) alır.
+  - Cevapsız bir sorunun ardından gelen cevap, bu kuralla ayırt edilemiyor (AÇIK). Kalıcı çözüm cevap satırına soru kimliği eklemek; gerekirse #68'de migration'la gelir.
+- **Muhafız retleri hafızaya girmiyor:** cevabı `input_guard` ya da `output_guard` olan tur atlanıyor; güvensiz bulunmuş soru bağımsızlaştırma prompt'una taşınmıyor.
+- **Uzun soru:** 300 karakteri geçen soru bağımsızlaştırılmıyor. Kendi bağlamını taşıyor; yeniden yazmak onu ancak kısaltır.
+- **Yeniden yazım:** herhangi bir satır sonu (`\r`, U+2028/2029, U+0085), kontrol ya da biçim karakteri (bidi, sıfır genişlik) içeriyorsa reddediliyor.
+- **Pro:** `low` düşünme düzeyinde çıktı sınırı 1024. Süre ve başarı oranı ölçülmedi (AÇIK).

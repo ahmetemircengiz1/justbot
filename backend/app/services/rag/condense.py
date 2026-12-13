@@ -14,6 +14,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import re
+import unicodedata
 import uuid
 from collections.abc import Sequence
 from dataclasses import dataclass, field
@@ -43,6 +44,8 @@ SIMILAR_TO_PREVIOUS = 0.6
 MAX_HISTORY_CHARS = 600  # each question and answer in the condense prompt
 HISTORY_ROWS = 40  # newest messages read to find three answered pairs past unanswered questions
 CONDENSE_FAILED = "condense_failed"
+# Turns whose answer was a guard refusal stay out of the memory: their question was judged unsafe.
+EXCLUDED_REFUSALS = frozenset({"input_guard", "output_guard"})
 
 # RAG-021: a question that starts with a conjunction or holds a pointing word leans on the
 # conversation. The words are compared folded (diacritics removed, lower case).
@@ -78,7 +81,13 @@ def condense_settings(settings: Settings) -> CondenseSettings:
         level = "low"
     else:
         level = "minimal"
-    return CondenseSettings(temperature=settings.llm_temperature, thinking_level=level, timeout_ms=settings.condense_timeout_ms)
+    tokens = 1024 if level == "low" else 512  # Pro's low level still thinks: room for it (OPEN: measure)
+    return CondenseSettings(
+        temperature=settings.llm_temperature,
+        thinking_level=level,
+        max_output_tokens=tokens,
+        timeout_ms=settings.condense_timeout_ms,
+    )
 
 
 @dataclass
@@ -118,7 +127,7 @@ async def load_history(
         return []
     rows = (
         await session.execute(
-            select(Message.role, Message.text_masked)
+            select(Message.role, Message.text_masked, Message.refusal_reason)
             .where(
                 Message.conversation_id == conversation_id,
                 Message.institution_id == institution_id,
@@ -130,14 +139,23 @@ async def load_history(
             .limit(HISTORY_ROWS)
         )
     ).all()
+    # Newest first, a pair is an answer directly followed by the question before it. Messages carry
+    # no link to the question they answer, so the chat path asks one question at a time per
+    # conversation (#68); two answers in a row mean turns overlapped anyway, and that stretch (up
+    # to the next answer) is dropped rather than paired wrongly.
     turns: list[Turn] = []
-    answer: str | None = None
-    for role, text in rows:  # newest first: an answer, then the question it answered
+    answer: tuple[str, str | None] | None = None
+    overlapped = False
+    for role, text, refusal_reason in rows:
         if role == "assistant":
-            answer = text
-        elif answer is not None:
-            turns.append(Turn(text, answer))
-            answer = None
+            if answer is not None or overlapped:
+                answer, overlapped = None, True  # answers in a row: none of them can be paired
+            else:
+                answer = (text, refusal_reason)
+            continue
+        if answer is not None and answer[1] not in EXCLUDED_REFUSALS:
+            turns.append(Turn(text, answer[0]))
+        answer, overlapped = None, False
         if len(turns) == HISTORY_TURNS:
             break
     return list(reversed(turns))
@@ -146,8 +164,8 @@ async def load_history(
 def needs_condensing(question: str, history: Sequence[Turn], similarity_to_previous: float | None = None) -> bool:
     """RAG-021: there is history, and the question is short, starts with a conjunction, holds a
     pointing word, or is close to the previous question."""
-    if not history:
-        return False
+    if not history or len(question) > MAX_CONDENSED_CHARS:
+        return False  # a long question carries its own context; a rewrite could only shorten it
     folded = fold(question)
     words = _WORD_RE.findall(folded)
     if len(words) <= SHORT_QUESTION_WORDS:
@@ -187,8 +205,10 @@ def build_condense_request(question: str, history: Sequence[Turn], lang: Lang, s
 def accept_rewrite(text: str) -> str | None:
     """The rewrite if it is one plain line of at most 300 characters; otherwise None."""
     candidate = unescape_model_text(text).strip().strip("\"'“”`")
-    if not candidate or "\n" in candidate or len(candidate) > MAX_CONDENSED_CHARS:
+    if not candidate or len(candidate) > MAX_CONDENSED_CHARS:
         return None
+    if any(unicodedata.category(c) in ("Cc", "Cf", "Zl", "Zp") for c in candidate):
+        return None  # a line break of any kind, a control or a format character (bidi, zero-width)
     if "<" in candidate or ">" in candidate:
         return None  # a tag or the answer marker: not a question
     return candidate
