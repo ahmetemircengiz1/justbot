@@ -271,3 +271,12 @@ Model çıktısı kullanıcıya gösterilmeden önce cümle cümle doğrulanmal�
 
 - **Dil karıştıran sayı öbeği** ("twenty-five on") tek dilli parçalarıyla okunuyor: 25 denetleniyor, öbek atlanmıyor.
 - **Yayım tarihinden sonraki yıl** yalnız yayım ayından önceki aylar için bağlanıyor: Aralık duyurusundaki "15 Ocak" sonraki yıl olabilir; Ocak duyurusundaki "15 Ağustos" olamaz. Bu, inceleme 14'teki kuralı daraltıyor.
+
+## Ek (inceleme 24)
+
+- **Bağlantı biçimleri:** Markdown referans tanımları ("[1]: javascript:...") ve otomatik bağlantılar ("<javascript:...>") de bilinen bağlantı olmalı. Bağlantı hedefleri, kısa referans etiketleri ve tanım satırları olgu metninden çıkarılıyor. Tanımsız "[x][999 TL]" metin olarak göründüğü için denetleniyor.
+- **"tel:" hedefi** bir kaynaktaki ya da iletişim bilgisindeki telefonla aynı numaraysa geçiyor.
+- **Bekletilen satırdan sonraki tampon** satır başı bilgisini bekletilen satırdan alıyor. Liste sayacı metindeki her satır başı maddesini sırayla okuyor. Mutasyonda iki değişiklik eşdeğer çıktı (cümleler her satır sonunda bölündüğü için); savunma olarak korunuyor.
+- **Köşeli parantezde kimlik** yalnız parantez bir kimlikle (ya da "bkz./kaynak/see ...") başlıyorsa okunuyor. "[Form S1200]", "[Ek-S5 formu]" metin ve içindeki sayı olgu.
+- **Cevapta birimsiz "5 120"** (düz boşluk) 5120 ya da 5 ile 120 olabilir. Birimle ("1 500 TL"), bölünmez ya da ince boşlukla yazılmışsa tek sayı (inceleme 17).
+- Kullanılmayan `Facts.merge` kaldırıldı.

@@ -78,6 +78,9 @@ _BARE_CITATION_RES = (
     re.compile(r"(?i)(?<![A-Za-z0-9])S\d{1,2}(?!\d)['\u2019]?\w*\s+(?:g\u00f6re|gore)\b"),
     re.compile(r"(?i)according\s+to\s+S\d{1,2}(?!\d)"),
 )
+_ID_BRACKET_RE = re.compile(
+    r"(?i)\[\s*(?:(?:bkz|bak\u0131n\u0131z|kaynak|kaynaklar|see|source|sources|ref|cf)\.?\s*:?\s*)?S\d"
+)
 _LONG_ID_RE = re.compile(r"\[[^\[\]\n]{0,120}?(?<![A-Za-z0-9])S\d{4,}")  # "s1200" in a note is a page
 # A cut reply keeps its last piece only if it closes with a citation ("... [S1]." ) or a line
 # break: "Harc ucreti 1." may be "1.500" cut at the dot.
@@ -285,16 +288,8 @@ class Facts:
     # The source's publication (year, month): a yearless date in a month before it may be the next
     # year's ("15 Ocak" in a December notice). Never a fact itself.
     published: tuple[int, int] | None = None
+    grouped: list[tuple[Decimal, tuple[Decimal, ...]]] = field(default_factory=list)  # "5 120": joined or parts
 
-    def merge(self, other: Facts) -> None:
-        self.dates |= other.dates
-        self.times |= other.times
-        self.numbers.extend(other.numbers)
-        self.runs.extend(other.runs)
-        self.date_choices.extend(other.date_choices)
-        self.months |= other.months
-        self.years |= other.years
-        self.loose.extend(other.loose)
 
 
 def _year(raw: str | None) -> int | None:
@@ -554,6 +549,13 @@ def extract_facts(
             facts.numbers.append(frozenset({joined, ("raw", match.group())}))
             if source:  # "Madde 5 120 gun" in a source may be two numbers
                 facts.numbers += [frozenset({Decimal(group)}) for group in groups]
+            elif " " in match.group() and not (
+                _UNIT_RE.match(folded, match.end()) or _CURRENCY_BEFORE_RE.search(folded, 0, match.start())
+            ):
+                # An answer's "5 120" with a plain space and no unit: 5120, or 5 and 120. With a
+                # unit ("1 500 TL"), a no-break space or a thin space it is one number only.
+                facts.numbers.pop()
+                facts.grouped.append((joined, tuple(Decimal(group) for group in groups)))
     for match in _NUMBER_RE.finditer(folded):
         if claim(match.start(), match.end()):
             facts.numbers.append(_number_values(text[match.start() : match.end()], convention))
@@ -647,6 +649,9 @@ class _Pool:
             return False
         for choices, form in facts.date_choices:
             if form not in self.date_forms and not any(self._holds_date(date) for date in choices):
+                return False
+        for joined, parts in facts.grouped:
+            if joined not in self.numbers and not all(part in self.numbers for part in parts):
                 return False
         if not facts.months <= self.months:
             return False  # "Eylul 2026'da" against a source's "Agustos 2026"
@@ -883,6 +888,17 @@ _URL_RE = re.compile(
 
 
 _MD_TARGET_RE = re.compile(r"\]\(\s*<?([^)\s>]+)")
+_REF_DEF_RE = re.compile(r"(?m)^\s{0,3}\[[^\]\n]+\]:\s*<?([^\s>]+)")  # "[1]: https://..."
+_REF_DEF_LINE_RE = re.compile(r"(?m)^\s{0,3}\[[^\]\n]+\]:\s*\S+")
+_AUTOLINK_RE = re.compile(r"<([a-zA-Z][a-zA-Z0-9+.-]{1,31}:[^>\s]+)>")  # "<https://...>", "<javascript:...>"
+_PHONE_RE = re.compile(r"\+?\d[\d\s().-]{5,}\d")
+
+
+def _phone_digits(text: str) -> str:
+    digits = re.sub(r"\D", "", text)
+    if digits.startswith("90") and len(digits) > 10:
+        digits = digits[2:]
+    return digits.lstrip("0")
 
 
 def _links(text: str) -> set[str]:
@@ -913,13 +929,20 @@ def _without_citation_ids(
     """The ids are not facts; a note inside the bracket ("duyuru 10.08.2026") still is. A list
     marker is no fact either, but only where a line starts: a sentence in mid-line that begins
     with "45." states the number."""
+    # Link targets, reference labels and definitions are checked as links, not as facts:
+    # "](tel:+90312...)", "[buraya][1]", "[1]: https://...", "<https://...>".
+    sentence = _REF_DEF_LINE_RE.sub(" ", sentence)
+    sentence = re.sub(r"\]\([^)\n]*\)", "] ", sentence)
+    # Only a short label: an undefined "[x][999 TL]" renders as text and is checked.
+    sentence = re.sub(r"\]\[(?:\d{1,2}|[^\W\d]{1,20})\]", "] ", sentence)
+    sentence = _AUTOLINK_RE.sub(" ", sentence)
     sentence = _URL_RE.sub(" ", sentence)
     stripped = _CITATION_RE.sub(
         lambda m: " " + _without_pages(_SID_RE.sub(" ", _cut_ids(m))) + " ", sentence
     )
     # Ids leave only where they cite (brackets, "(S9)", "S9'a gore"): "S205 salonunda" in prose
     # is a room number, a fact to ground.
-    stripped = _BRACKET_RE.sub(lambda m: _SID_RE.sub(" ", m.group()), stripped)
+    stripped = _BRACKET_RE.sub(lambda m: _SID_RE.sub(" ", m.group()) if _ID_BRACKET_RE.match(m.group()) else m.group(), stripped)
     for form in _BARE_CITATION_RES:
         stripped = form.sub(lambda m: _BARE_ID_RE.sub(" ", m.group()), stripped)
 
@@ -1064,12 +1087,15 @@ class AnswerVerifier:
         ids = cited_ids(sentence)
         # Every source id inside brackets ("[S9 madde 4]", "[bkz. S9]") must exist; "S101 dersligi"
         # in prose is a room, not a source.
-        mentioned = [f"S{int(m[1:])}" for b in _BRACKET_RE.findall(sentence) for m in _SID_RE.findall(_bracket_ids(b))]
+        # Only a bracket that starts with an id ("[S9 madde 4]", "[bkz. S9]") names sources;
+        # "[Form S1200]", "[Ek-S5 formu]" are text.
+        id_brackets = [b for b in _BRACKET_RE.findall(sentence) if _ID_BRACKET_RE.match(b)]
+        mentioned = [f"S{int(m[1:])}" for b in id_brackets for m in _SID_RE.findall(_bracket_ids(b))]
         # Citation-like forms outside brackets count too: "(S9)", "(S1, S2)", "S9'a gore",
         # "according to S9". A bare "S101 dersligi" in prose stays a room.
         for form in _BARE_CITATION_RES:
             mentioned += [f"S{int(m)}" for m in _BARE_ID_RE.findall(" ".join(form.findall(sentence)))]
-        if any(_LONG_ID_RE.match(b) for b in _BRACKET_RE.findall(sentence)):
+        if any(_LONG_ID_RE.match(b) for b in id_brackets):
             return SentenceCheck(False, tuple(ids), "unknown_source")  # "[S1000]": no prompt has that many
         if any(sid not in self._by_id for sid in [*ids, *mentioned]):
             return SentenceCheck(False, tuple(ids), "unknown_source")
@@ -1088,11 +1114,27 @@ class AnswerVerifier:
         known = self._known_links()
         visible = _visible(sentence)
         # Every Markdown link target too: a relative "(/basvuru)" or any target no source gives.
-        targets = {t.lower().strip("/") for t in _MD_TARGET_RE.findall(visible)}
-        for link in _links(visible) | {t for t in targets if t and not _links(t)}:
+        raw_targets = [*_MD_TARGET_RE.findall(visible), *_REF_DEF_RE.findall(visible), *_AUTOLINK_RE.findall(visible)]
+        targets = set()
+        for target in raw_targets:
+            if target.lower().startswith("tel:"):
+                if not self._known_phone(target):
+                    return SentenceCheck(False, tuple(ids), "ungrounded_link")
+                continue
+            if not _links(target) and target.strip("/"):
+                targets.add(target.lower().strip("/"))  # "javascript:...", "/login": never a known link
+        for link in _links(visible) | targets:
             if not any(link == k or k.startswith(link + "/") for k in known):
                 return SentenceCheck(False, tuple(ids), "ungrounded_link")
         return SentenceCheck(True, tuple(ids))
+
+    def _known_phone(self, target: str) -> bool:
+        """A "tel:" link holds when its number is a source's or the contact's phone number."""
+        wanted = _phone_digits(target)
+        if len(wanted) < 7:
+            return False
+        texts = [self._contact, *(source.candidate.text for source in self._prompt.sources)]
+        return any(_phone_digits(found) == wanted for text in texts for found in _PHONE_RE.findall(text))
 
     def _known_links(self) -> set[str]:
         if self._links is None:
@@ -1139,11 +1181,15 @@ class AnswerVerifier:
                 self._spacing += text
                 continue
             # A list item's number is no fact only in order: 1, or one past the last item.
-            markers = {1, self._last_marker + 1}
+            # Every line-start item number of the text, in order: 1, or one past the last.
+            markers: set[int] = set()
+            for item in _LIST_MARKER_RE.finditer(text):
+                if item.start() == 0 and not at_line_start:
+                    continue
+                if int(item[2]) in (1, self._last_marker + 1):
+                    markers.add(int(item[2]))
+                    self._last_marker = int(item[2])
             verdict = self.check(text, at_line_start=at_line_start, markers=markers)
-            item = _LIST_MARKER_RE.match(text) if at_line_start else None
-            if item and int(item[2]) in markers:
-                self._last_marker = int(item[2])
             if not verdict.ok:
                 return self._replace(GROUNDING_FAILED)
             self._cited.extend(sid for sid in verdict.cited if sid not in self._cited)
@@ -1153,7 +1199,8 @@ class AnswerVerifier:
         return events
 
     def _at_line_start(self) -> bool:
-        return not self._raw or self._raw[-1].rstrip(" \t").endswith("\n")
+        last = self._held or (self._raw[-1] if self._raw else "\n")  # a held line comes before the buffer
+        return last.rstrip(" \t").endswith("\n")
 
     def feed(self, delta: str) -> list[AnswerEvent]:
         if self.closed:

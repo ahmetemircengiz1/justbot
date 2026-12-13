@@ -1333,3 +1333,58 @@ def test_the_next_year_anchors_only_months_before_publication() -> None:
     agustos = source("Son başvuru 15 Ağustos.", published_at=datetime(2026, 1, 10, 12, tzinfo=UTC))
     assert isinstance(verdict("Son başvuru 15 Ağustos 2027 [S1].", agustos), Replace)
     assert isinstance(verdict("Son başvuru 15 Ağustos 2026 [S1].", agustos), Completed)
+
+
+# --- review round 24 ----------------------------------------------------------------------------
+
+
+def test_reference_definitions_and_autolinks_are_checked() -> None:
+    staj = source("Başvurular staj sayfasından yapılır.", external_url="https://staj.yildiz.edu.tr/basvuru")
+    for text in ("Başvuru için [buraya][1] bakın [S1].\n[1]: javascript:alert(1)",
+                 "Başvuru için [buraya][1] bakın [S1].\n[1]: /login",
+                 "Başvuru için <javascript:alert(1)> bakın [S1]."):
+        assert isinstance(verdict(text, staj), Replace), text
+    good = "Başvuru için [buraya][1] bakın [S1].\n[1]: https://staj.yildiz.edu.tr/basvuru"
+    assert isinstance(verdict(good, staj), Completed)
+
+
+def test_a_tel_link_holds_against_a_known_phone() -> None:
+    staj = source("Öğrenci işleri telefonu 0312 210 50 00.")
+    good = verify_answer(prompt(staj), "Öğrenci işleri: [0312 210 50 00](tel:+903122105000) [S1].", "", "tr", ZONE)
+    assert isinstance(good[-1], Completed)
+    bad = verify_answer(prompt(staj), "Öğrenci işleri: [0312 210 50 00](tel:+903129999999) [S1].", "", "tr", ZONE)
+    assert isinstance(bad[-1], Replace)
+
+
+def test_a_list_after_a_held_line_keeps_its_markers() -> None:
+    yurt = source("Yurt ücreti aylık 3000 TL'dir. Depozito 500 TL'dir.")
+    text = "Bilgi [S1]. <<\n1. Yurt ücreti aylık 3000 TL'dir [S1].\n2. Depozito 500 TL'dir [S1]."
+    events = verify_answer(prompt(yurt), text, "", "tr", ZONE)
+    assert isinstance(events[-1], Completed)
+    listed = "Adımlar:\n1. Yurt ücreti 3000 TL [S1].\n2. Depozito 500 TL [S1].\n3. Belge verilir [S1]."
+    assert isinstance(verdict(listed, yurt), Completed)
+
+
+def test_a_form_code_in_brackets_is_no_source_id() -> None:
+    form = source("Başvuru Form S1200 ile yapılır, Ek-S5 formu doldurulur.")
+    assert isinstance(verdict("Başvuru [Form S1200] ile yapılır [S1].", form), Completed)
+    assert isinstance(verdict("[Ek-S5 formu] doldurulur [S1].", form), Completed)
+    assert isinstance(verdict("Başvuru [bkz. S5] ile yapılır [S1].", form), Replace)  # names S5
+
+
+def test_an_answer_spaced_pair_without_a_unit_may_be_two_numbers() -> None:
+    madde = source("Madde 5 kapsamında başvuru 120 gün içinde yapılır.")
+    assert isinstance(verdict("Madde 5 120 gün içinde başvuru yapılır [S1].", madde), Completed)
+    ucret = source("Kayıt 1 yıl sürer, ücret 500 TL.")
+    assert isinstance(verdict("Ücret 1 500 TL'dir [S1].", ucret), Replace)  # a unit: one number
+
+
+def test_link_syntax_cannot_hide_a_fact() -> None:
+    harc = source("Harç 500 TL.")
+    assert isinstance(verdict("Harç 500 TL [buraya][999 TL ek] [S1].", harc), Replace)
+    assert isinstance(verdict("Harç 500 TL [S1](ücret 999 TL).", harc), Replace)
+
+
+def test_a_code_in_a_text_bracket_is_a_fact() -> None:
+    form = source("Ek-S7 formu doldurulur.")
+    assert isinstance(verdict("[Ek-S5 formu] doldurulur [S1].", form), Replace)
