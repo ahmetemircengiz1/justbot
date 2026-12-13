@@ -216,7 +216,7 @@ _EN_NUMBER_WORDS = {
     "seventy": 70, "eighty": 80, "ninety": 90, "hundred": 100, "thousand": 1000,
 }
 _TR_UNIT_WORD_RE = re.compile(
-    r"\s+(?:g\u00fcn|gun|hafta|ay|y\u0131l|yil|saat|dakika|kez|defa|kere|ki\u015fi|kisi|\u00f6\u011frenci|ogrenci|"
+    r"\s+(?:i\u015f\s+g\u00fcn|is\s+gun|g\u00fcn|gun|hafta|ay|y\u0131l|yil|saat|dakika|kez|defa|kere|ki\u015fi|kisi|\u00f6\u011frenci|ogrenci|"
     r"kredi|akts|ders|d\u00f6nem|donem|yar\u0131y\u0131l|yariyil|tl|lira|sayfa|adet|madde|kat|puan)"
 )
 _EN_UNIT_WORD_RE = re.compile(
@@ -580,10 +580,15 @@ def extract_facts(
         facts.zero_decimals |= {Decimal(m[1]) for m in re.finditer(r"(?<![\d.,:])(\d{1,6})[.,]00(?![\d.,:])", folded)}
     # English words lowercase the English way: "FIVE" is "five", never "f\u0131ve".
     english = text.replace("\u0130", "i").lower()  # "Istanbul", "THIRTY" keep their length and letters
-    passes = [(english if words == "en" else lower_tr(text), words)]
+    passes = [(english if words == "en" else lower_tr(text), words, False)]
     if words == "both" and english != passes[0][0]:
-        passes.append((english, "en"))  # an English source in capitals: "THIRTY DAYS", never "th\u0131rty"
-    for lowered, words in passes:
+        passes.append((english, "en", False))  # an English source in capitals: "THIRTY DAYS", never "th\u0131rty"
+    if words in ("tr", "en"):
+        # The other language's words too ("within otuz is gunu" in an English answer), but a lone
+        # one only before a unit of its own language: "ten rengi", "nine" are no numbers in Turkish.
+        other = "en" if words == "tr" else "tr"
+        passes.append((english if other == "en" else lower_tr(text), other, True))
+    for lowered, words, foreign in passes:
         if not words or len(lowered) != len(text):
             continue
         for match in _NUMBER_WORDS_RE.finditer(lowered):
@@ -594,7 +599,7 @@ def extract_facts(
             word = match.group()
             if word == "iki" and re.search(r"(?<!\w)her\s+$", lowered[: match.start()]):
                 continue  # "her iki belge": both, no count
-            if word in _AMBIGUOUS_NUMBER_WORDS:
+            if word in _AMBIGUOUS_NUMBER_WORDS or (foreign and not re.search(r"[\s-]", word)):
                 unit = _TR_UNIT_WORD_RE if word in _TR_NUMBER_WORDS else _EN_UNIT_WORD_RE
                 if not (unit.match(lowered, match.end()) or re.search(r"(?:y\u00fczde|yuzde|%)\s*$", lowered[: match.start()])):
                     continue  # "on time" is no ten: a Turkish word needs a Turkish unit
@@ -762,6 +767,14 @@ def _source_facts(source: PromptSource, zone: ZoneInfo) -> Facts:
         day = source_day(source.candidate.published_at, zone)  # "2025-12-20"
         facts.published = (int(day[:4]), int(day[5:7]))
     return facts
+
+
+def _link_text(source: PromptSource) -> str:
+    """Where a source's links and phones may stand: what the model saw of it (text, title,
+    header, article number), as `_source_text` reads it for facts."""
+    candidate = source.candidate
+    parts = [candidate.text, candidate.document_title, candidate.context_header, candidate.article_no]
+    return _visible("\n".join(part or "" for part in parts))
 
 
 def _source_text(source: PromptSource, zone: ZoneInfo) -> str:
@@ -972,8 +985,12 @@ _URL_RE = re.compile(
     # Any other host ("basvuru.university.academy", "KAYIT-UNI.ACADEMY", "kay\u0131t-uni.academy"):
     # labels of any letters, a top label of two or more ASCII letters in one case. "e.g", "i.e"
     # (one letter), "Prof.Dr" (a title), "yap\u0131l\u0131r.Ayr\u0131ca" (mixed case, non-ASCII) stay text.
-    r"|(?<![\w@./'\u2019-])(?!(?:no|nr|prof|dr|do[c\u00e7]|yrd|ar[s\u015f]|[o\u00f6][g\u011f]r|g[o\u00f6]r|vb|vs|bkz|[o\u00f6]rn)\.)"
-    r"(?=[\w-]*[^\W\d_])[\w-]{1,63}(?:\.[\w-]+)*\.(?-i:[a-z]{2,24}|[A-Z]{2,24})(?![\w-]|\.\w)"
+    r"|(?<![\w@./'\u2019-])(?!(?:no|nr|uzm|prof|dr|do[c\u00e7]|yrd|ar[s\u015f]|[o\u00f6][g\u011f]r|g[o\u00f6]r|vb|vs|bkz|[o\u00f6]rn)\.)"
+    # A top label that is a common word or a file type ("card.the office", "Node.js", "form.pdf")
+    # is no host; with a path it still is ("x.js/..." above).
+    r"(?=[\w-]*[^\W\d_])[\w-]{1,63}(?:\.[\w-]+)*\.(?!(?i:the|and|for|but|you|our|ve|ile|bu|da|de|ki|mi|of|or|an|"
+    r"js|ts|py|md|txt|pdf|docx?|xlsx?|pptx?|html?|jpe?g|png|gif|zip|rar|exe|csv|json|xml)(?![\w-]))"
+    r"(?-i:[a-z]{2,24}|[A-Z]{2,24})(?![\w-]|\.\w)"
 )
 
 
@@ -1273,18 +1290,18 @@ class AnswerVerifier:
         wanted = _phone_digits(target)
         if len(wanted) < 7:
             return False
-        texts = [self._contact, *(source.candidate.text for source in self._prompt.sources)]
+        texts = [self._contact, *(_link_text(source) for source in self._prompt.sources)]
         return any(_phone_digits(found) == wanted for text in texts for found in _PHONE_RE.findall(text))
 
     def _known_links(self, *, insecure: bool = False) -> set[str]:
         if insecure:
-            texts = [self._contact, *(s.candidate.text for s in self._prompt.sources)]
+            texts = [self._contact, *(_link_text(s) for s in self._prompt.sources)]
             texts += [safe_url(s.candidate.external_url) or "" for s in self._prompt.sources]
             return set().union(*(_links(text, insecure=True) for text in texts))
         if self._links is None:
             self._links = _links(self._contact)
             for source in self._prompt.sources:
-                self._links |= _links(source.candidate.text) | _links(safe_url(source.candidate.external_url) or "")
+                self._links |= _links(_link_text(source)) | _links(safe_url(source.candidate.external_url) or "")
         return self._links
 
     def _replace(self, reason: str) -> list[AnswerEvent]:

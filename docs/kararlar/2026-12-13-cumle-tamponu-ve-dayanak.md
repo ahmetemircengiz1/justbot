@@ -378,3 +378,9 @@ Model çıktısı kullanıcıya gösterilmeden önce cümle cümle doğrulanmal�
 
 - **Para birimli kaynak tutarı** ("$12.10", "₺24.10") gün-ay sayılmıyor; "12 Ekim"i dayanaklandırmıyor.
 - **Bitiş işaretinden sonra bekleme sınırlı:** 100 karakterden uzun boşluk dizisi ya da 400 karakterden uzun atıf zinciri gelince cümle bitiyor. Akış durmuyor, tampon büyümüyor, iş doğrusal kalıyor.
+
+## Ek (inceleme 40)
+
+- **Bilinen bağlantı ve telefonlar** artık modelin gördüğü kaynak metninin tamamından (metin, belge başlığı, bölüm başlığı, madde no) okunuyor; olgu havuzuyla aynı.
+- **Nokta sonrası sık sözcük ve dosya uzantısı** ("card.the", "Node.js", "form.pdf", "UZM.DR") alan adı sayılmıyor; yollu biçim ("x.js/...") hâlâ bağlantı.
+- **Diğer dilin sayı sözcükleri** de denetleniyor (İngilizce cevapta "otuz iş günü"). Tek sözcük yalnız kendi dilinin birimiyle sayı sayılıyor ("ten rengi" sayı değil). "iş günü" Türkçe birimlere eklendi.

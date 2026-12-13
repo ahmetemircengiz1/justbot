@@ -1899,3 +1899,37 @@ def test_a_long_run_after_an_end_mark_never_stalls_the_stream() -> None:
         assert any(isinstance(e, Delta) for e in events)  # released before the end
         assert len(verifier._buffer) < 5000
         assert time.perf_counter() - started < 10
+
+
+# --- review round 40 ----------------------------------------------------------------------------
+
+
+def test_links_in_a_source_header_are_known() -> None:
+    burs = dataclasses.replace(source("Burs başvuruları alınır."), context_header="bkz. www.uni.edu.tr/burs")
+    assert isinstance(verdict("Ayrıntı www.uni.edu.tr/burs adresinde [S1].", burs), Completed)
+    assert isinstance(verdict("Ayrıntı www.uni.edu.tr/kredi adresinde [S1].", burs), Replace)
+
+
+def test_words_and_file_types_after_a_dot_are_no_hosts() -> None:
+    kart = source("Bring your student ID card. The office opens at 9. Uzm. Dr. Kaya sees students.")
+    for text in ("Bring your student ID card.the office opens at 9 [S1].",
+                 "Forms are processed with Node.js tools [S1].",
+                 "UZM.DR Kaya sees students [S1].",
+                 "Fill in form.pdf at the office [S1]."):
+        assert isinstance(verdict(text, kart, lang="en"), Completed), text
+    assert isinstance(verdict("Apply at kart.academy today [S1].", kart, lang="en"), Replace)
+
+
+def test_number_words_of_the_other_language_are_checked() -> None:
+    itiraz = source("İtirazlar 15 iş günü içinde yapılır.")
+    assert isinstance(verdict("Objections are filed within otuz iş günü [S1].", itiraz, lang="en"), Replace)
+    assert isinstance(verdict("Objections are filed within on beş iş günü [S1].", itiraz, lang="en"), Completed)
+    ten = source("Kimlik kartı gerekir.")
+    assert isinstance(verdict("Ten rengi önemli değil, kimlik kartı gerekir [S1].", ten), Completed)
+    assert isinstance(verdict("Bring twenty five forms [S1].", ten, lang="tr"), Replace)
+
+
+def test_a_phone_in_a_source_header_is_known() -> None:
+    iletisim = dataclasses.replace(source("Burs başvuruları alınır."), context_header="İletişim 0212 383 70 00")
+    assert isinstance(verdict("Arayın: [telefon](tel:+902123837000) [S1].", iletisim), Completed)
+    assert isinstance(verdict("Arayın: [telefon](tel:+902123837001) [S1].", iletisim), Replace)
