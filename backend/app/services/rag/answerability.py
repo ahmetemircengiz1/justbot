@@ -156,6 +156,10 @@ def safe_url(url: str | None) -> str | None:
     # imitate a known one (punycode `xn--` stays visible as such).
     if "@" in parts.netloc or not parts.hostname.isascii():
         return None
+    # Browsers read "\\" as "/" in http(s) URLs, urlsplit does not: the host it checked would not be
+    # the host opened. A percent-escape in the host is refused for the same reason.
+    if "\\" in url or "%" in parts.netloc:
+        return None
     return url
 
 

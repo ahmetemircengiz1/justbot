@@ -17,7 +17,12 @@ RAG-050'ye göre en iyi rerank skoru `τ_answerable` altındaysa (reranker yoksa
   - Reranker cevap verdiyse en iyi rerank skoru karar veriyor. Vektör benzerliği yüksek olsa bile düşük rerank skorunu kurtarmıyor; rerank daha isabetli ölçü.
   - Reranker atlandıysa en iyi vektör benzerliği karar veriyor.
   - Her iki durumda da yalnızca LLM'e gidecek adaylara (`top_k`) bakılıyor. Bağlama girmeyen yakın bir chunk, LLM'in bağlamdaki ilgisiz chunk'lardan cevap üretmesine izin vermemeli.
-  - Soru vektörü varsa arama her füzyon adayının **tam** benzerliğini son okumada hesaplıyor; adayı hangi kolun bulduğu fark etmiyor (en çok 20 satır). Bu yüzden benzerliğin `None` olması yalnızca "soru vektörü yok" demek. Embedding çalışırken tam metin kollarının bulduğu chunk'lar yalnız-arama moduna düşmüyor.
+  - Soru vektörü varsa arama her füzyon adayının **tam** benzerliğini son okumada hesaplıyor; adayı hangi kolun bulduğu fark etmiyor (en çok 20 satır). Embedding çalışırken tam metin kollarının bulduğu chunk'lar bu yüzden yalnız-arama moduna düşmüyor.
+    - Benzerlik `None` kalıyorsa iki sebep var:
+      - soru vektörü yok, ya da benzerlik ifadesi son okumada hata verdi (`similarity_unavailable`; satırlar yine geliyor);
+      - chunk başka bir embedding modeliyle gömülü (ING-052).
+
+      İkinci durum ING-052'nin geçiş yöntemiyle oluşmuyor: önce arka planda yeniden embedding, sonra atomik geçiş, karışık modelli arama yok. Yöntem atlanırsa ve reranker da kapalıysa eski modeldeki chunk'lar yargılanamıyor, cevap yalnız-arama modunda geliyor. Bu güvenli tarafta kalıyor: uydurma yok, kaynaklar gösteriliyor.
   - Hiç skor yoksa LLM yine **çağrılmıyor**. Bu durum, tam metin kolları aday bulmuş ama embedding düşük ya da bütçesi dolmuş, reranker da kapalı ya da düşükken oluşuyor. Cevap Spec 03 §13'teki yalnız-arama modunda veriliyor: "Şu anda cevap oluşturamıyorum; ilgili kaynaklar:" ve kaynaklar. `refusal_reason = search_only`, bayrak `answerability_unknown`.
     - Gerekçe: reranker isteğe bağlı ve varsayılan kurulumda kapalı. Soruyu geçirseydik, embedding bütçesini dolduran herkes RAG-050'yi kapatabilir ve LLM maliyetini istediği gibi harcatabilirdi.
   - Hiç aday yoksa soru reddediliyor (`low_relevance`).
@@ -37,7 +42,8 @@ RAG-050'ye göre en iyi rerank skoru `τ_answerable` altındaysa (reranker yoksa
     - `javascript:` ve `data:` gibi şemalar;
     - boşluk ya da kontrol karakteri içeren adresler;
     - kullanıcı bilgili adresler (`https://uni.edu.tr@başka.example/`);
-    - ASCII olmayan host'lar (homograf). Punycode (`xn--`) adresler geçiyor.
+    - ASCII olmayan host'lar (homograf). Punycode (`xn--`) adresler geçiyor;
+    - ters bölü (`\`) içeren ya da host'unda `%` olan adresler. Tarayıcı ters bölüyü `/` gibi okuyor, `urlsplit` okumuyor; denetlenen host ile açılan host farklı olurdu.
 - **Yalnız-arama cevabı** (`search_only`): "Şu anda cevap oluşturamıyorum; ilgili kaynaklar:", en iyi üç chunk'ın belge başlığı ve kısa alıntısı (240 karakter), ve botun iletişim bilgisi.
 
 ## Alternatifler

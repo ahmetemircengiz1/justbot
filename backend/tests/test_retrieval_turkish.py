@@ -387,6 +387,19 @@ async def test_every_candidate_gets_its_exact_similarity_whichever_arm_found_it(
     searcher._vector = broken  # the embedding answered, only the vector arm's query failed
     degraded = await searcher.search(iid, bot, question)
     assert "vector_unavailable" in degraded.flags and all(c.similarity is not None for c in degraded.candidates)
+    # A similarity expression that fails in the final read (a vector pgvector refuses) costs the
+    # similarities, not the answer.
+    flaky = HybridSearcher(app_db, EMBEDDING)
+    real_details = flaky._details
+
+    async def refuses_vectors(institution_id, bot_id, chunk_ids, vector):
+        if vector is not None:
+            raise RuntimeError("different vector dimensions")
+        return await real_details(institution_id, bot_id, chunk_ids, vector)
+
+    flaky._details = refuses_vectors
+    kept = await flaky.search(iid, bot, question)
+    assert kept.candidates and "similarity_unavailable" in kept.flags and all(c.similarity is None for c in kept.candidates)
     without = await HybridSearcher(app_db, None).search(iid, bot, question)
     assert all(c.similarity is None for c in without.candidates)  # no question vector: no score
 

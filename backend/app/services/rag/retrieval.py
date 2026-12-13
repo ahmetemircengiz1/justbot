@@ -247,10 +247,18 @@ class HybridSearcher:
 
         fused = rrf(arms, k=config.rrf_k)[: config.fused_limit]
         started = time.perf_counter()
+        ids = [chunk_id for chunk_id, _, _ in fused]
         try:
-            details = await self._details(
-                institution_id, bot_id, [chunk_id for chunk_id, _, _ in fused], query_vector[0] if query_vector else None
-            )
+            try:
+                details = await self._details(institution_id, bot_id, ids, query_vector[0] if query_vector else None)
+            except Exception as error:
+                if not query_vector:
+                    raise
+                # The similarity expression may fail where the vector arm did (a vector pgvector
+                # refuses): the rows still answer, without similarities.
+                logger.warning("search_similarity_failed error=%s", type(error).__name__)
+                result.flags.append("similarity_unavailable")
+                details = await self._details(institution_id, bot_id, ids, None)
         except Exception as error:  # the final read is not optional: an outage
             logger.warning("search_hydrate_failed error=%s", type(error).__name__)
             raise ProblemError(503, "search_unavailable") from error
