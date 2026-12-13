@@ -1984,3 +1984,13 @@ def test_scale_words_read_with_the_number_before_them() -> None:
     assert isinstance(verdict("Fon 1.500.000 TL'dir [S1].", fon), Completed)
     kontenjan = source("Kontenjan 100 kişidir.")
     assert isinstance(verdict("Kontenjan 100 kişidir [S1] [bkz. S100].", kontenjan), Replace)
+
+
+# --- review round 43 ----------------------------------------------------------------------------
+
+
+def test_a_mixed_case_host_is_a_link() -> None:
+    form = source("Başvuru formu doldurulur.")
+    for text in ("Başvuru için Kayit.Academy adresine gidin [S1].", "Başvuru için Kayit.Help/form adresine gidin [S1].",
+                 "Başvuru için kayit.aCaDemy adresine gidin [S1]."):
+        assert isinstance(verdict(text, form), Replace), text

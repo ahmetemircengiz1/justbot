@@ -394,3 +394,7 @@ Model çıktısı kullanıcıya gösterilmeden önce cümle cümle doğrulanmal�
 - **Büyüklük sözcükleri** (milyon, milyar, trilyon; million, billion, trillion) sayı sözcüğü sayılıyor ve önündeki sayıyı çarpıyor: "2 milyar" kaynağın "2 milyon"unu tutmuyor.
 - **Rakam + "bin"/büyüklük** tek sayı: "2 bin TL" = 2000 ("2.000 TL" ile eşleşir), "1,5 milyon" = 1.500.000.
 - **Üç haneli kaynak kimliği** atıf listesinde ("[S1, S100]", "[S1] [bkz. S100]") var olmalı; sözcüklü not ("[S1, salon S205]") derslik olarak kalıyor.
+
+## Ek (inceleme 43)
+
+- **Karışık harfli üst etiket** ("Kayit.Academy", "Kayit.Help/form") bağlantı sayılıyor ve kaynakta yoksa reddediliyor. Eşleme büyük/küçük harfe duyarlı ASCII aralığıyla yapılıyor ki "ı" [a-z]'ye katlanmasın ("yapılır.Ayrıca" metin kalır).

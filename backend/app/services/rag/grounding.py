@@ -1016,7 +1016,9 @@ _URL_RE = re.compile(
     # is no host; with a path it still is ("x.js/..." above).
     r"(?=[\w-]*[^\W\d_])[\w-]{1,63}(?:\.[\w-]+)*\.(?!(?i:the|and|for|but|you|our|ve|ile|bu|da|de|ki|mi|of|or|an|"
     r"js|ts|py|md|txt|pdf|docx?|xlsx?|pptx?|html?|jpe?g|png|gif|zip|rar|exe|csv|json|xml)(?![\w-]))"
-    r"(?-i:[a-z]{2,24}|[A-Z]{2,24})(?![\w-]|\.\w)"
+    # Any ASCII case ("Kayit.Academy" is a link to a renderer); case-sensitive so that "\u0131"
+    # never folds into [a-z] ("yapilir.Ayr\u0131ca" stays text).
+    r"(?-i:[a-zA-Z]{2,24})(?![\w-]|\.\w)"
 )
 
 
