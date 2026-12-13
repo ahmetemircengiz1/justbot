@@ -33,7 +33,7 @@ def test_an_accepted_rewrite_is_one_short_plain_line(text) -> None:
     rewrite = accept_rewrite(text)
     if rewrite is not None:
         assert rewrite and "\n" not in rewrite and len(rewrite) <= MAX_CONDENSED_CHARS
-        assert "<" not in rewrite and ">" not in rewrite
+        assert not re.search(r"<\s*/?\s*[A-Za-z]", rewrite) and "<<" not in rewrite and ">>" not in rewrite
 
 
 @given(texts, turns, st.sampled_from(["tr", "en"]))

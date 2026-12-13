@@ -25,7 +25,7 @@ soru ─▶ [1] limit + giriş muhafızı + maskeleme ─▶ [2] dil + normaliza
 ## 3. Takip sorusu bağımsızlaştırma (condensation)
 
 - **RAG-020 (MUST)** Konuşma hafızası: aynı konuşmanın son **3** soru-cevap çifti (maskeli). Konuşma 30 dk hareketsizlikte kapanır.
-- **RAG-021 (MUST)** Soru bağımlı ise ("peki ya yaz okulunda?", "bunun son günü ne?") LLM ile **tek, bağımsız soruya** dönüştürülür. Bağımlılık sezgiseli: geçmiş var **ve** (soru ≤ 6 kelime **veya** işaret zamiri/bağlaç başlangıcı içerir: "peki", "o", "bu", "bunun", "onun", "ya", "what about", "and", "it") **veya** soru embedding'i önceki soruyla kosinüs ≥ 0,6. Bağımsız sorularda LLM çağrısı yapılmaz.
+- **RAG-021 (MUST)** Soru bağımlı ise ("peki ya yaz okulunda?", "bunun son günü ne?") LLM ile **tek, bağımsız soruya** dönüştürülür. Bağımlılık sezgiseli: geçmiş var **ve** (soru ≤ 6 kelime **veya** işaret zamiri/bağlaç başlangıcı içerir: "peki", "o", "bu", "bunun", "onun", "ya", "what about", "and", "it") **veya** soru embedding'i önceki soruyla kosinüs ≥ 0,6. Bağımsız sorularda LLM çağrısı yapılmaz. 300 karakteri aşan soru bağımlı sayılmaz: kendi bağlamını taşır, yeniden yazım (≤ 300 karakter, RAG-022) onu ancak kısaltır (karar kaydı 2026-12-13-takip-sorusu-bagimsizlastirma).
 - **RAG-022 (MUST)** Bağımsızlaştırma prompt'u kısa, sürümlü, çıktısı yalnızca soru metni (≤ 300 karakter); başarısızsa orijinal soru kullanılır.
 
 ## 4. Hibrit arama

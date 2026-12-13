@@ -62,3 +62,11 @@
 - **Yeniden yazım muhafızdan yeniden geçer:** yeniden yazılmış soru, önceki turlardan derlenmiş model çıktısı. #68 onu aramadan ve cevap prompt'una koymadan önce giriş muhafızından bir daha geçirir.
 - Geçmiş metni de kontrol ve biçim karakterlerinden arındırılıyor (gizli metin yeniden yazıma taşınmıyor).
 - Modelin varsayılan düşünme düzeyinde (boş ayar) çıktı sınırı da 1024.
+
+## Ek (inceleme 4)
+
+- **Hareketsizlik (RAG-020)** artık her iki rolün en yeni mesajından ölçülüyor; cevabı başarısız olan soru da etkinlik sayılıyor. Gelen soru henüz etkinlik değil: onu önce yazan çağıran `pending_message_id` verir; o soru ne kapalı konuşmayı açar ne de hafızaya girer. İnceleme 3'teki "son cevaptan ölçülür" kuralının yerini aldı.
+- **300 karakteri aşan soru** bağımlı sayılmıyor; Spec 03 RAG-021'e eklendi.
+- **Yeniden yazımda `<`:** yalnız etiket (`<harf`, `</`) ve `<<`/`>>` işaretçisi reddediliyor; "GANO < 2.00" geçiyor. Yeniden yazım prompt'a girerken yine kaçışlanır.
+- **İstek kurulamazsa** (eksik prompt dosyası, bilinmeyen dil) çağrı yapılmıyor ve özgün soruyla devam ediliyor (RAG-022).
+- **Kendi kotamızın reddi** (QUOTA) çağrı sayılmıyor (`llm_called=False`), defter tahmini ücret yazmıyor. Diğer sağlayıcı hataları çağrı sayılmaya devam ediyor.

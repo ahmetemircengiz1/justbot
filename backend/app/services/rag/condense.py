@@ -27,7 +27,7 @@ from app.config import Settings
 from app.i18n.messages import Lang
 from app.models.chat import Conversation, Message
 from app.prompts import load_prompt
-from app.providers.base import ProviderError
+from app.providers.base import ProviderError, ProviderErrorKind
 from app.providers.llm import GenerationConfig, LLMMessage, LLMProvider, LLMRequest, ThinkingLevel, TokenUsage
 from app.services.rag.prompt import LANGUAGE_NAMES, _visible, escape, unescape_model_text
 from app.services.text.normalize import fold
@@ -55,6 +55,7 @@ _POINTERS = frozenset(
     "bunlarin onlarin orasi burasi orada burada it its this that these those they them".split()
 )
 _WORD_RE = re.compile(r"\w+", re.UNICODE)
+_TAG_RE = re.compile(r"<\s*/?\s*[A-Za-z]")
 
 
 @dataclass(frozen=True)
@@ -112,13 +113,16 @@ async def load_history(
     bot_id: uuid.UUID,
     conversation_id: uuid.UUID,
     now: datetime,
+    *,
+    pending_message_id: uuid.UUID | None = None,
 ) -> list[Turn]:
     """The last three question-answer pairs of an open conversation, oldest first. The session
     must be a tenant session; institution and bot are filtered explicitly as well.
 
-    Idle time is measured from the newest answer, not from `last_activity_at`: the chat path may
-    store the incoming question (and touch the conversation) before or after reading the memory,
-    and either way a conversation quiet for 30 minutes brings no memory. `now` must be aware."""
+    RAG-020: the conversation is idle 30 minutes after its newest message of either role (a
+    question that failed is activity too). The incoming question is no activity yet: a caller
+    that stores it before reading the memory passes its id as `pending_message_id`, so it neither
+    keeps an idle conversation open nor enters the memory. `now` must be aware."""
     if now.tzinfo is None:
         raise ValueError("now must carry a time zone")
     conversation = (
@@ -139,6 +143,7 @@ async def load_history(
                 Message.conversation_id == conversation_id,
                 Message.institution_id == institution_id,
                 Message.bot_id == bot_id,
+                *([Message.id != pending_message_id] if pending_message_id is not None else []),
             )
             # A question and its answer may share created_at (one transaction): the answer sorts
             # as the newer one, so a pair is never split by the random id.
@@ -150,8 +155,7 @@ async def load_history(
     # no link to the question they answer, so the chat path asks one question at a time per
     # conversation (#68); two answers in a row mean turns overlapped anyway, and that stretch (up
     # to the next answer) is dropped rather than paired wrongly.
-    last_answer = next((row.created_at for row in rows if row.role == "assistant"), None)
-    if last_answer is None or not conversation_is_open(last_answer, conversation.expires_at, now):
+    if not rows or not conversation_is_open(rows[0].created_at, conversation.expires_at, now):
         return []
     turns: list[Turn] = []
     answer: tuple[str, str | None] | None = None
@@ -219,8 +223,8 @@ def accept_rewrite(text: str) -> str | None:
         return None
     if any(unicodedata.category(c) in ("Cc", "Cf", "Zl", "Zp") for c in candidate):
         return None  # a line break of any kind, a control or a format character (bidi, zero-width)
-    if "<" in candidate or ">" in candidate:
-        return None  # a tag or the answer marker: not a question
+    if _TAG_RE.search(candidate) or "<<" in candidate or ">>" in candidate:
+        return None  # a tag or the answer marker: not a question (a lone "<" in "GANO < 2.00" is fine)
     return candidate
 
 
@@ -238,13 +242,19 @@ async def condense(
     guard on it again before it is searched or put in the answer prompt."""
     if not needs_condensing(question, history, similarity_to_previous):
         return Condensed(question)
-    request = build_condense_request(question, history, lang, settings)
+    try:
+        request = build_condense_request(question, history, lang, settings)
+    except Exception as error:  # a missing prompt file or an unknown language: no call, the question
+        logger.warning("condense_failed reason=request_%s", type(error).__name__)
+        return Condensed(question, flags=[CONDENSE_FAILED])
     failed = Condensed(question, flags=[CONDENSE_FAILED], prompt_version=request.prompt_version, llm_called=True)
     try:
         async with asyncio.timeout(settings.timeout_ms / 1000):
             result = await llm.generate(request)
     except ProviderError as error:
         logger.warning("condense_failed reason=%s", error.kind.value)
+        if error.kind == ProviderErrorKind.QUOTA:
+            failed.llm_called = False  # our own budget refused it: nothing went out, nothing to charge
         failed.usage = error.usage if isinstance(error.usage, TokenUsage) else None
         return failed
     except TimeoutError:

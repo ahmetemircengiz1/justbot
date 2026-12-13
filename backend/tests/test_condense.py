@@ -189,10 +189,31 @@ async def test_a_question_stored_first_does_not_reopen_an_idle_conversation(app_
     await superuser_conn.execute(
         "UPDATE messages SET created_at = created_at - interval '2 hours' WHERE conversation_id = $1", content.conversation
     )
-    await _message(superuser_conn, content, a, "user", "geri döndüm", 0)  # the new question, written first
+    pending = uuid.uuid4()
+    await superuser_conn.execute(  # the new question, written first
+        "INSERT INTO messages (id, public_id, conversation_id, institution_id, bot_id, role, text_masked)"
+        " VALUES ($1, $2, $3, $4, $5, 'user', 'geri döndüm')", pending, public("msg"), content.conversation, a, content.bot,
+    )
     await superuser_conn.execute("UPDATE conversations SET last_activity_at = now() WHERE id = $1", content.conversation)
     async with tenant_session(app_db, a) as s:
-        assert await load_history(s, a, content.bot, content.conversation, datetime.now(UTC)) == []
+        assert await load_history(s, a, content.bot, content.conversation, datetime.now(UTC), pending_message_id=pending) == []
+
+
+async def test_a_failed_question_is_activity_and_the_pending_one_is_not_memory(app_db, superuser_conn, chat) -> None:
+    a, _, content, _ = chat
+    base = datetime.now(UTC) - timedelta(minutes=35)
+    rows = [("user", "q1", None, 0), ("assistant", "a1", None, 0), ("user", "q2 (hata)", None, 20)]
+    await superuser_conn.execute("DELETE FROM messages WHERE conversation_id = $1", content.conversation)
+    for role, text, reason, minute in rows:
+        await superuser_conn.execute(
+            "INSERT INTO messages (id, public_id, conversation_id, institution_id, bot_id, role, text_masked,"
+            " refusal_reason, created_at) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)",
+            uuid.uuid4(), public("msg"), content.conversation, a, content.bot, role, text, reason,
+            base + timedelta(minutes=minute),
+        )
+    async with tenant_session(app_db, a) as s:
+        turns = await load_history(s, a, content.bot, content.conversation, datetime.now(UTC))
+    assert turns == [Turn("q1", "a1")]  # q2 failed 15 minutes ago: still active
 
 
 async def test_memory_needs_an_aware_clock_and_a_live_conversation(app_db, superuser_conn, chat) -> None:
@@ -307,4 +328,26 @@ def test_a_model_default_thinking_level_gets_room_too() -> None:
 def test_pro_models_get_room_to_think() -> None:
     pro = condense_settings(Settings(_env_file=None, llm_thinking_level="high", llm_model_id="gemini-3-pro-001"))
     assert (pro.thinking_level, pro.max_output_tokens) == ("low", 1024)
+
+
+def test_a_comparison_sign_survives_but_tags_and_markers_do_not() -> None:
+    assert accept_rewrite("GANO &lt; 2.00 ise mezuniyet şartı nedir?") == "GANO < 2.00 ise mezuniyet şartı nedir?"
+    assert accept_rewrite("Not 50 > 40 mı?") == "Not 50 > 40 mı?"
+    for bad in ("<question>x</question>", "< /question>", "<<NO_ANSWER>>", "x >> y", "<b>Staj</b>?"):
+        assert accept_rewrite(bad) is None, bad
+
+
+async def test_a_request_that_cannot_be_built_falls_back_without_a_call() -> None:
+    llm = FakeLLM()
+    result = await condense(llm, "Peki ya yaz?", HISTORY, "xx", FAST)  # unknown language
+    assert result.flags == [CONDENSE_FAILED] and result.question == "Peki ya yaz?"
+    assert llm.calls == [] and not result.llm_called
+
+
+async def test_our_own_quota_refusal_is_no_call() -> None:
+    quota = FakeLLM(responses=[FakeResponse(fail_after_chunks=0, error=ProviderError(ProviderErrorKind.QUOTA, "ledger"))])
+    result = await condense(quota, "Peki ya yaz?", HISTORY, "tr", FAST)
+    assert result.flags == [CONDENSE_FAILED] and not result.llm_called
+    unavailable = FakeLLM(responses=[FakeResponse(fail_after_chunks=0, error=ProviderError(ProviderErrorKind.UNAVAILABLE, "x"))])
+    assert (await condense(unavailable, "Peki ya yaz?", HISTORY, "tr", FAST)).llm_called
 
