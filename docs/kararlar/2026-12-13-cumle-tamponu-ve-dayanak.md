@@ -348,3 +348,9 @@ Model çıktısı kullanıcıya gösterilmeden önce cümle cümle doğrulanmal�
 ## Ek (inceleme 34)
 
 - **Küçük harfle başlayan liste maddeleri** ("1. kimlik fotokopisi") akışta bir liste içinde madde sayılıyor: ya bir önceki maddenin devamı (2, 3, ...) ya da liste açan bir satırdan (":" ile biten) sonraki ilk madde. Tek başına satır başındaki "1. sınıf öğrencileri" sıra sayısı ve olgu olarak kalıyor.
+
+## Ek (inceleme 35)
+
+- **Cevaptaki tutar gün-ay okunmuyor:** "12.10 TL" kaynaktaki "12 Ekim"le eşleşmiyor. Mutasyonda "gün-ay okuması hiç yok" değişikliği eşdeğer çıktı: birimsiz noktalı belirteç cevapta zaten saat olarak okunuyor. Savunma olarak korunuyor.
+- **Kaynaktaki saat ondalık tutar sayılmıyor:** yalnız zaman bağlamı dışındaki noktalı yazım ("not ortalaması 2.50") sayılıyor; "saat 14:30" "14,30 TL"yi dayanaklandırmıyor.
+- **Uzun sayılar tam karşılaştırılıyor:** 28 basamaklı varsayılan duyarlık iki farklı referans numarasını aynı değere yuvarlıyordu; artık 400 basamak.

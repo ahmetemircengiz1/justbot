@@ -24,7 +24,7 @@ import re
 import unicodedata
 from collections.abc import Collection, Iterable, Sequence
 from dataclasses import dataclass, field, fields
-from decimal import Decimal, InvalidOperation
+from decimal import Context, Decimal, InvalidOperation
 from zoneinfo import ZoneInfo
 
 from app.i18n.messages import Lang
@@ -176,6 +176,9 @@ _UNIT_RE = re.compile(r"\s*(?:(?:tl|try|lira|usd|euros?|eur|gbp|akts|dolar|dolla
 # Where a source states a year outright: "2026-2027", "2026 yili", "2026 Guz", "academic year 2026".
 _YEAR = r"(?<!\d)(19\d{2}|2[01]\d{2})(?!\d)"
 _YEAR_RANGE_RE = re.compile(rf"{_YEAR}\s*[-\u2013/]\s*{_YEAR}")
+# Numbers are compared exactly: the default 28 digits would round two long reference numbers
+# to the same value.
+_EXACT = Context(prec=400)
 _SHORT_YEAR_RANGE_RE = re.compile(r"(?<!\d)((?:19|20)\d{2})\s*[-\u2013/]\s*(\d{2})(?!\d|[-/.]\d)")  # "2026-27", never "2011-12-05"
 _YEAR_WORD_RE = re.compile(
     rf"{_YEAR}(?=\s*(?:yil|year|akademik|egitim|ogretim|guz|bahar|yaz|donem|fall|spring|summer|academic))"
@@ -356,7 +359,7 @@ def source_convention(text: str) -> str:
     return "any" if english > turkish else "tr"
 
 
-def _number_values(token: str, convention: str = "tr") -> frozenset[Reading]:
+def _number_values(token: str, convention: str = "tr", *, day_month: bool = True) -> frozenset[Reading]:
     """What a written number means in the writer's convention: "1.500" is 1500 in Turkish and 1.5
     in English, never both. The token as written is a reading too, so a number copied verbatim
     from a source always matches it."""
@@ -380,11 +383,11 @@ def _number_values(token: str, convention: str = "tr") -> frozenset[Reading]:
         pass
     if not values:
         values.add(Decimal("".join(digits)))  # a phone or reference number: its digits
-    readings: set[Reading] = {v.normalize() for v in values}
+    readings: set[Reading] = {v.normalize(_EXACT) for v in values}
     readings.add(("raw", token))
     dotted = _DOTTED_RE.match(token)
-    if dotted and (day_month := _day_month(int(dotted[1]), int(dotted[2]))):
-        readings.add(day_month)
+    if day_month and dotted and (reading := _day_month(int(dotted[1]), int(dotted[2]))):
+        readings.add(reading)  # "12.10'da" may be 12 October; "12.10 TL" never
     return frozenset(readings)
 
 
@@ -536,7 +539,7 @@ def extract_facts(
             # In a source, "$10.00" or "GPA 3.00" outside a time context is also an amount.
             if source and "." in match.group() and not _time_context(folded, match.start(), match.end()):
                 token = text[match.start() : match.end()]
-                facts.numbers.append(frozenset({Decimal(f"{match[1]}.{match[2]}").normalize(), ("raw", token)}))
+                facts.numbers.append(frozenset({Decimal(f"{match[1]}.{match[2]}").normalize(_EXACT), ("raw", token)}))
                 source_day_month(token)
     for match in _RUN_RE.finditer(folded):
         digits = re.findall(r"\d+", match.group())
@@ -545,7 +548,7 @@ def extract_facts(
         if any(len(g) == 4 and 1950 <= int(g) <= 2099 for g in digits[1:]):
             continue  # "150 2026-2027": numbers next to a year, read one by one
         if len("".join(digits)) >= MIN_RUN_DIGITS and claim(match.start(), match.end()):
-            facts.runs.append((Decimal("".join(digits)).normalize(), tuple(Decimal(g) for g in digits), tuple(digits)))
+            facts.runs.append((Decimal("".join(digits)).normalize(_EXACT), tuple(Decimal(g) for g in digits), tuple(digits)))
     for match in _MONTH_ONLY_RE.finditer(folded):  # "Eylul 2026'da", "eylul ayinda": the month is a fact
         word = match[1]
         named = text[match.start(1)].isupper() or bool(re.match(r"\s+ay", folded[match.end() :]))
@@ -593,7 +596,8 @@ def extract_facts(
                 facts.grouped.append((joined, tuple(Decimal(group) for group in groups)))
     for match in _NUMBER_RE.finditer(folded):
         if claim(match.start(), match.end()):
-            facts.numbers.append(_number_values(text[match.start() : match.end()], convention))
+            amount = bool(_UNIT_RE.match(folded, match.end()) or _CURRENCY_BEFORE_RE.search(folded, 0, match.start()))
+            facts.numbers.append(_number_values(text[match.start() : match.end()], convention, day_month=not amount))
             if source and not _UNIT_RE.match(folded, match.end()):
                 source_day_month(text[match.start() : match.end()])  # "24.10 tarihinde"
     return facts
@@ -635,8 +639,10 @@ class _Pool:
                 self.numbers.add(Decimal(date.year))  # "2026" alone may come from a date; its day and month never a count
         for hour, minute in facts.times:
             self.times.add((hour, minute))
-            if minute:  # "2.50" written in a source may be a decimal; "10.00" is no bare 10, "10:30" no 30
-                self.numbers.add(Decimal(f"{hour}.{minute:02d}").normalize())
+            # "2.50" written outside a time context may be a decimal; "saat 14.30", "14:30"
+            # never an amount, "10.00" never a bare 10.
+            if minute and (hour, minute) in facts.dotted:
+                self.numbers.add(Decimal(f"{hour}.{minute:02d}").normalize(_EXACT))
             self._add_day_month(hour, minute)  # "12.10" may be 12 October
         for values in facts.numbers:
             self.numbers.update(values)
@@ -701,7 +707,7 @@ class _Pool:
             # A time like "12.10" may be a day and month the source gives.
             # "2.50" in an English answer may be a decimal the source gives ("2,50"), and "2.00"
             # outside a time context the source's "2,00".
-            decimal = Decimal(f"{time[0]}.{time[1]:02d}").normalize()
+            decimal = Decimal(f"{time[0]}.{time[1]:02d}").normalize(_EXACT)
             if not time[1] and decimal not in self.zero_decimals:
                 decimal = None
             if time in self.times:

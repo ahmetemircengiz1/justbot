@@ -1746,3 +1746,25 @@ def test_a_direct_check_keeps_a_lowercase_ordinal() -> None:
     verifier = AnswerVerifier(prompt(source("Dördüncü sınıf öğrencileri staj yapar.")), "", "tr", ZONE)
     assert verifier.check("1. sınıf öğrencileri staj yapar [S1].").problem == "ungrounded_fact"
     assert verifier.check("1. Dördüncü sınıf öğrencileri staj yapar [S1].").ok
+
+
+# --- review round 35 ----------------------------------------------------------------------------
+
+
+def test_an_answer_amount_never_reads_as_a_day_and_month() -> None:
+    kayit = source("Kayıtlar 12 Ekim'de başlar.")
+    assert isinstance(verdict("Harç ücreti 12.10 TL'dir [S1].", kayit), Replace)
+    assert isinstance(verdict("Kayıtlar 12.10'da başlar [S1].", kayit), Completed)
+
+
+def test_a_source_clock_time_is_no_amount() -> None:
+    ofis = source("Ofis saat 14:30'da açılır.")
+    assert isinstance(verdict("Ücret 14,30 TL'dir [S1].", ofis), Replace)
+    gpa = source("Not ortalaması en az 2.50 olmalıdır.")
+    assert isinstance(verdict("Not ortalaması en az 2,50 olmalıdır [S1].", gpa), Completed)
+
+
+def test_long_numbers_are_compared_exactly() -> None:
+    ref = source("Referans 1234567890123456789012345678999")
+    assert isinstance(verdict("Referans numaranız 1234567890123456789012345678901 [S1].", ref), Replace)
+    assert isinstance(verdict("Referans numaranız 1234567890123456789012345678999 [S1].", ref), Completed)
