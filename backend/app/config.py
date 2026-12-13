@@ -297,6 +297,14 @@ class Settings(BaseSettings):
     answerable_rerank_threshold: float = Field(default=0.1, ge=0.0, le=1.0)
     answerable_vector_threshold: float = Field(default=0.6, ge=0.0, le=1.0)
 
+    # Generation (RAG-092, RAG-093): starting values are the provider's recommendations for the
+    # model (temperature 1.0, its default thinking level); fixed by evaluation (OPEN-calibration).
+    # Stored with every answer's trace.
+    llm_temperature: float = Field(default=1.0, ge=0.0, le=2.0)
+    llm_max_output_tokens: int = Field(default=700, ge=50, le=8192)
+    llm_max_output_tokens_short: int = Field(default=300, ge=50, le=8192)  # pipeline j1
+    llm_thinking_level: Literal["", "minimal", "low", "medium", "high"] = ""
+
     @model_validator(mode="after")
     def _providers_match_environment(self) -> Settings:
         if self.provider_mode == "fake" and self.justbot_env not in (Environment.LOCAL, Environment.TEST):

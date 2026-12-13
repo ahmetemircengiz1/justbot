@@ -1,0 +1,219 @@
+"""The answer prompt (RAG-060...RAG-063, RAG-090...RAG-093).
+
+`build_answer_prompt` turns the gate-passed candidates and the masked question
+into one `LLMRequest`:
+
+- the system turn is the versioned `answer` prompt, plus the versioned
+  conflict notice only when two chosen sources are recorded as conflicting;
+- the user turn holds `<sources>` and `<question>`. Every source carries
+  `[S#]`, its tier, title, article, section, date and (checked) link.
+
+Sources are numbered in priority order: tier 1 before 4, then newer before
+older, then undated, then the search order. Every value that enters a tag or
+an attribute is escaped, so no source or question text can close a tag or open
+a new one. `<<NO_ANSWER>>` from the model becomes the localized refusal with
+`refusal_reason = model_no_answer`.
+"""
+
+from __future__ import annotations
+
+import re
+import unicodedata
+import uuid
+from collections.abc import Iterable, Sequence
+from dataclasses import dataclass
+from datetime import datetime
+
+from app.config import Settings
+from app.i18n.messages import Lang
+from app.prompts import load_prompt
+from app.providers.llm import GenerationConfig, LLMMessage, LLMRequest, ThinkingLevel
+from app.services.rag.answerability import Refusal, refusal, safe_url
+from app.services.rag.retrieval import Candidate
+
+PROMPT_NAME = "answer"
+PROMPT_VERSION = 1
+CONFLICT_PROMPT_NAME = "answer_conflict"
+CONFLICT_PROMPT_VERSION = 1
+NO_ANSWER = "<<NO_ANSWER>>"
+MODEL_NO_ANSWER = "model_no_answer"
+SHORT_PIPELINE = "j1"
+MAX_WORDS = 180
+MAX_WORDS_SHORT = 80
+MAX_NAME_CHARS = 120
+MAX_ATTRIBUTE_CHARS = 300
+
+TIER_LABELS = {1: "institution note", 2: "document", 3: "web page", 4: "regulation"}
+LANGUAGE_NAMES: dict[Lang, str] = {"tr": "Turkish", "en": "English"}
+
+# Characters a model may read as angle brackets: each becomes an entity, so neither the source
+# text nor the question can close <source>/<question> or forge a <source> of its own.
+_ESCAPES = {
+    "&": "&amp;",
+    "<": "&lt;",
+    ">": "&gt;",
+    "\uff1c": "&lt;",  # fullwidth
+    "\uff1e": "&gt;",
+    "\ufe64": "&lt;",  # small form
+    "\ufe65": "&gt;",
+    "\u2039": "&lt;",  # single angle quotation marks
+    "\u203a": "&gt;",
+    "\u3008": "&lt;",  # CJK angle brackets
+    "\u3009": "&gt;",
+}
+_ESCAPE_RE = re.compile("[" + re.escape("".join(_ESCAPES)) + "]")
+_NO_ANSWER_RE = re.compile(r"<<\s*NO[_ ]ANSWER\s*>>", re.IGNORECASE)
+
+
+@dataclass(frozen=True)
+class GenerationSettings:
+    temperature: float = 1.0
+    max_output_tokens: int = 700
+    max_output_tokens_short: int = 300
+    thinking_level: ThinkingLevel = ""
+
+
+def generation_settings(settings: Settings) -> GenerationSettings:
+    return GenerationSettings(
+        temperature=settings.llm_temperature,
+        max_output_tokens=settings.llm_max_output_tokens,
+        max_output_tokens_short=settings.llm_max_output_tokens_short,
+        thinking_level=settings.llm_thinking_level,
+    )
+
+
+@dataclass(frozen=True)
+class PromptSource:
+    sid: str  # "S1"...
+    candidate: Candidate
+
+
+@dataclass(frozen=True)
+class AnswerPrompt:
+    request: LLMRequest
+    sources: tuple[PromptSource, ...]  # S# -> chunk, for citations and grounding (#65)
+    conflict_pairs: tuple[tuple[str, str], ...]
+
+    def trace_params(self) -> dict[str, object]:
+        return self.request.config.trace_params()
+
+
+def escape(text: str) -> str:
+    """Text inside a tag: angle brackets and ampersands become entities."""
+    return _ESCAPE_RE.sub(lambda match: _ESCAPES[match.group()], text)
+
+
+def escape_attribute(text: str | None, limit: int = MAX_ATTRIBUTE_CHARS) -> str:
+    """A value inside a double-quoted attribute: one line, bounded, quotes escaped too."""
+    flat = " ".join(_visible(text or "").split())[:limit]
+    return escape(flat).replace('"', "&quot;")
+
+
+def _visible(text: str) -> str:
+    # Control and format characters (bidi overrides, zero-width) would hide what a value says.
+    return "".join(c for c in text if unicodedata.category(c) not in ("Cc", "Cf") or c in "\n\t")
+
+
+def _one_line(text: str, limit: int = MAX_NAME_CHARS) -> str:
+    return escape(" ".join(_visible(text).split())[:limit])
+
+
+def order_sources(candidates: Sequence[Candidate]) -> list[Candidate]:
+    """RAG-061: tier 1 first; within a tier, newer first, undated last; then the search order."""
+
+    def key(item: tuple[int, Candidate]) -> tuple[int, int, float, int]:
+        index, candidate = item
+        dated = candidate.published_at is not None
+        stamp = -candidate.published_at.timestamp() if candidate.published_at is not None else 0.0
+        return (candidate.tier, 0 if dated else 1, stamp, index)
+
+    return [candidate for _, candidate in sorted(enumerate(candidates), key=key)]
+
+
+def _date(value: datetime | None) -> str:
+    return value.date().isoformat() if value is not None else ""
+
+
+def render_source(sid: str, candidate: Candidate) -> str:
+    attributes = [
+        f'id="{sid}"',
+        f'tier="{candidate.tier} {TIER_LABELS.get(candidate.tier, "unknown")}"',
+        f'title="{escape_attribute(candidate.document_title)}"',
+    ]
+    if candidate.article_no:
+        attributes.append(f'article="{escape_attribute(candidate.article_no, 40)}"')
+    if candidate.context_header.strip():
+        attributes.append(f'section="{escape_attribute(candidate.context_header)}"')
+    if candidate.published_at is not None:
+        attributes.append(f'date="{_date(candidate.published_at)}"')
+    if candidate.is_announcement:
+        attributes.append('kind="announcement"')
+    url = safe_url(candidate.external_url)
+    if url:
+        attributes.append(f'url="{escape_attribute(url, 500)}"')
+    return f"<source {' '.join(attributes)}>\n{escape(_visible(candidate.text))}\n</source>"
+
+
+def _conflicts(
+    numbered: Sequence[PromptSource], conflicts: Iterable[tuple[uuid.UUID, uuid.UUID]]
+) -> tuple[tuple[str, str], ...]:
+    sid_of = {source.candidate.chunk_id: source.sid for source in numbered}
+    order = {source.sid: n for n, source in enumerate(numbered)}
+    pairs: set[tuple[str, str]] = set()
+    for a, b in conflicts:
+        if a in sid_of and b in sid_of and a != b:
+            first, second = sorted((sid_of[a], sid_of[b]), key=order.__getitem__)
+            pairs.add((first, second))
+    return tuple(sorted(pairs, key=lambda pair: (order[pair[0]], order[pair[1]])))
+
+
+def build_answer_prompt(
+    *,
+    institution: str,
+    bot_name: str,
+    question_masked: str,
+    candidates: Sequence[Candidate],
+    lang: Lang,
+    pipeline: str,
+    generation: GenerationSettings,
+    conflicts: Iterable[tuple[uuid.UUID, uuid.UUID]] = (),
+) -> AnswerPrompt:
+    """The question must already be masked (SEC-030); the caller owns that step."""
+    if not candidates:
+        raise ValueError("an answer prompt needs at least one source")
+    short = pipeline == SHORT_PIPELINE
+    numbered = tuple(PromptSource(f"S{n}", c) for n, c in enumerate(order_sources(candidates), 1))
+    pairs = _conflicts(numbered, conflicts)
+    system = load_prompt(PROMPT_NAME, PROMPT_VERSION).render(
+        institution=_one_line(institution),
+        bot_name=_one_line(bot_name),
+        max_words=str(MAX_WORDS_SHORT if short else MAX_WORDS),
+        answer_language=LANGUAGE_NAMES[lang],
+    )
+    if pairs:
+        system += load_prompt(CONFLICT_PROMPT_NAME, CONFLICT_PROMPT_VERSION).render(
+            pairs="; ".join(f"{a} and {b}" for a, b in pairs)
+        )
+    sources = "\n".join(render_source(s.sid, s.candidate) for s in numbered)
+    user = f"<sources>\n{sources}\n</sources>\n<question>\n{escape(_visible(question_masked))}\n</question>"
+    config = GenerationConfig(
+        temperature=generation.temperature,
+        max_output_tokens=generation.max_output_tokens_short if short else generation.max_output_tokens,
+        thinking_level=generation.thinking_level,
+    )
+    version = load_prompt(PROMPT_NAME, PROMPT_VERSION).label
+    if pairs:
+        version += "+" + load_prompt(CONFLICT_PROMPT_NAME, CONFLICT_PROMPT_VERSION).label
+    request = LLMRequest(system=system, messages=(LLMMessage("user", user),), config=config, prompt_version=version)
+    return AnswerPrompt(request, numbered, pairs)
+
+
+def is_no_answer(text: str) -> bool:
+    """RAG-091: the model said the sources do not hold the answer. A marker anywhere counts, so a
+    half answer that ends in the marker is never shown as an answer."""
+    return _NO_ANSWER_RE.search(text) is not None
+
+
+def no_answer_refusal(candidates: Sequence[Candidate], contact_info: str, lang: Lang) -> Refusal:
+    """The localized refusal (RAG-051) for a `<<NO_ANSWER>>` reply; stored as `model_no_answer`."""
+    return refusal(candidates, contact_info, lang, reason=MODEL_NO_ANSWER)

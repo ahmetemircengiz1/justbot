@@ -1,0 +1,298 @@
+# covers: RAG-090, RAG-093, SEC-080
+"""Gemini streaming adapter: request shape, SSE parsing, error mapping, size limits, no key leaks."""
+
+from __future__ import annotations
+
+import json
+import logging
+import os
+
+import httpx
+import pytest
+
+from app.providers.base import ProviderError, ProviderErrorKind
+from app.providers.gemini_llm import MAX_LINE_BYTES, MAX_STREAM_BYTES, GeminiLLM
+from app.providers.llm import Finished, GenerationConfig, LLMMessage, LLMRequest, TextDelta, TokenUsage
+from app.services.http import build_client
+
+HOST = "generativelanguage.googleapis.com"
+KEY = "test-secret-key-123"
+MODEL = "gemini-3.1-flash-lite-001"
+REQUEST = LLMRequest(
+    system="SYSTEM", messages=(LLMMessage("user", "<question>q</question>"),),
+    config=GenerationConfig(temperature=0.5, max_output_tokens=300, thinking_level="low"),
+)
+
+
+def event(text: str | None = None, finish: str | None = None, usage: dict | None = None, **extra) -> bytes:
+    candidate: dict = {}
+    if text is not None:
+        candidate["content"] = {"role": "model", "parts": [{"text": text}]}
+    if finish is not None:
+        candidate["finishReason"] = finish
+    payload: dict = {"candidates": [candidate]} if candidate else {}
+    if usage is not None:
+        payload["usageMetadata"] = usage
+    payload |= extra
+    return b"data: " + json.dumps(payload).encode() + b"\r\n\r\n"
+
+
+def sse(*events: bytes, status: int = 200, headers: dict | None = None):
+    seen: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        return httpx.Response(status, headers=headers or {}, stream=httpx.ByteStream(b"".join(events)))
+
+    return handler, seen
+
+
+def adapter(handler) -> tuple[GeminiLLM, httpx.AsyncClient]:
+    client = build_client([HOST], 5, 32 * 1024 * 1024, transport=httpx.MockTransport(handler))
+    return GeminiLLM(KEY, MODEL, lambda: client), client
+
+
+async def collect(llm: GeminiLLM, request: LLMRequest = REQUEST) -> list:
+    return [e async for e in llm.stream(request)]
+
+
+USAGE = {"promptTokenCount": 120, "candidatesTokenCount": 9, "thoughtsTokenCount": 4}
+
+
+async def test_request_shape_key_in_header_and_text_streamed() -> None:
+    handler, seen = sse(event("Staj "), event("20 iş günüdür [S1]."), event(finish="STOP", usage=USAGE))
+    llm, client = adapter(handler)
+    async with client:
+        events = await collect(llm)
+    assert events == [TextDelta("Staj "), TextDelta("20 iş günüdür [S1]."), Finished("stop", TokenUsage(120, 13))]
+    request = seen[0]
+    assert str(request.url) == f"https://{HOST}/v1beta/models/{MODEL}:streamGenerateContent?alt=sse"
+    assert request.headers["x-goog-api-key"] == KEY and KEY not in str(request.url)
+    body = json.loads(request.content)
+    assert body["systemInstruction"] == {"parts": [{"text": "SYSTEM"}]}
+    assert body["contents"] == [{"role": "user", "parts": [{"text": "<question>q</question>"}]}]
+    assert body["generationConfig"] == {
+        "temperature": 0.5, "maxOutputTokens": 300, "candidateCount": 1, "thinkingConfig": {"thinkingLevel": "low"},
+    }
+
+
+async def test_the_default_thinking_level_is_left_to_the_model() -> None:
+    handler, seen = sse(event("a", finish="STOP"))
+    llm, client = adapter(handler)
+    request = LLMRequest(system="s", messages=(LLMMessage("user", "u"),), config=GenerationConfig(stop_sequences=("X",)))
+    async with client:
+        await collect(llm, request)
+    generation = json.loads(seen[0].content)["generationConfig"]
+    assert "thinkingConfig" not in generation and generation["stopSequences"] == ["X"]
+
+
+async def test_thought_parts_are_never_passed_on() -> None:
+    thought = {"candidates": [{"content": {"parts": [{"text": "secret plan", "thought": True}, {"text": "Cevap."}]}}]}
+    handler, _ = sse(b"data: " + json.dumps(thought).encode() + b"\n\n", event(finish="STOP"))
+    llm, client = adapter(handler)
+    async with client:
+        events = await collect(llm)
+    assert [e.text for e in events if isinstance(e, TextDelta)] == ["Cevap."]
+
+
+@pytest.mark.parametrize(("reason", "finish"), [("STOP", "stop"), ("MAX_TOKENS", "max_tokens"), ("OTHER", "other"), ("LANGUAGE", "other")])
+async def test_finish_reasons_map(reason, finish) -> None:
+    handler, _ = sse(event("a"), event(finish=reason))
+    llm, client = adapter(handler)
+    async with client:
+        events = await collect(llm)
+    assert events[-1] == Finished(finish, TokenUsage(0, 0))
+
+
+async def test_a_chunk_split_inside_a_line_is_joined() -> None:
+    raw = event("bölünmüş metin", finish="STOP")
+
+    class Split(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            for i in range(0, len(raw), 7):
+                yield raw[i:i + 7]
+
+    llm, client = adapter(lambda r: httpx.Response(200, stream=Split()))
+    async with client:
+        events = await collect(llm)
+    assert events == [TextDelta("bölünmüş metin"), Finished("stop", TokenUsage(0, 0))]
+
+
+@pytest.mark.parametrize("reason", ["SAFETY", "RECITATION", "PROHIBITED_CONTENT", "SPII", "BLOCKLIST"])
+async def test_a_block_before_any_text_is_a_blocked_error(reason) -> None:
+    handler, _ = sse(event(finish=reason))
+    llm, client = adapter(handler)
+    async with client:
+        with pytest.raises(ProviderError) as caught:
+            await collect(llm)
+    assert caught.value.kind == ProviderErrorKind.BLOCKED and not caught.value.retryable
+
+
+async def test_a_prompt_block_is_a_blocked_error() -> None:
+    handler, _ = sse(event(promptFeedback={"blockReason": "SAFETY"}))
+    llm, client = adapter(handler)
+    async with client:
+        with pytest.raises(ProviderError) as caught:
+            await collect(llm)
+    assert caught.value.kind == ProviderErrorKind.BLOCKED
+
+
+async def test_a_block_after_text_ends_the_stream_as_blocked() -> None:
+    handler, _ = sse(event("Kısmi "), event("metin", finish="SAFETY"), event("asla", finish="STOP"))
+    llm, client = adapter(handler)
+    async with client:
+        events = await collect(llm)
+    assert events == [TextDelta("Kısmi "), TextDelta("metin"), Finished("blocked", TokenUsage(0, 0))]
+
+
+@pytest.mark.parametrize(
+    ("status", "kind"),
+    [(400, ProviderErrorKind.BAD_REQUEST), (401, ProviderErrorKind.AUTH), (403, ProviderErrorKind.AUTH),
+     (404, ProviderErrorKind.BAD_REQUEST), (429, ProviderErrorKind.RATE_LIMITED), (500, ProviderErrorKind.UNAVAILABLE),
+     (503, ProviderErrorKind.UNAVAILABLE), (504, ProviderErrorKind.TIMEOUT)],
+)
+async def test_status_maps_to_error_kind_without_the_body_or_key(status, kind, caplog) -> None:
+    handler, _ = sse(b'{"error": {"message": "API key ' + KEY.encode() + b' invalid"}}', status=status, headers={"retry-after": "7"})
+    llm, client = adapter(handler)
+    caplog.set_level(logging.DEBUG)
+    async with client:
+        with pytest.raises(ProviderError) as caught:
+            await collect(llm)
+    assert caught.value.kind == kind and caught.value.retry_after_s == 7.0
+    assert KEY not in str(caught.value) and KEY not in caught.value.detail and KEY not in caplog.text
+
+
+@pytest.mark.parametrize("payload", [
+    b"data: {not json}\n\n", b"data: []\n\n", b"data: {\"candidates\": \"x\"}\n\n",
+    b"data: {\"candidates\": [{}, {}]}\n\n", b"data: {\"candidates\": [{\"content\": {\"parts\": [{\"text\": 5}]}}]}\n\n",
+    b"data: {\"candidates\": [{\"finishReason\": 3}]}\n\n", b"garbage line\n\n",
+    b"data: " + b"[" * 100_000 + b"\n\n",
+])
+async def test_malformed_events_are_unavailable(payload) -> None:
+    handler, _ = sse(payload, event("ok", finish="STOP"))  # a valid end follows: the bad event alone must fail
+    llm, client = adapter(handler)
+    async with client:
+        with pytest.raises(ProviderError) as caught:
+            await collect(llm)
+    assert caught.value.kind == ProviderErrorKind.UNAVAILABLE and caught.value.retryable
+
+
+async def test_comments_and_event_fields_are_ignored() -> None:
+    handler, _ = sse(b": keepalive\n", b"event: message\n", event("x", finish="STOP"))
+    llm, client = adapter(handler)
+    async with client:
+        assert (await collect(llm))[-1].finish_reason == "stop"
+
+
+async def test_a_stream_without_a_finish_reason_is_an_error() -> None:
+    handler, _ = sse(event("yarım"))
+    llm, client = adapter(handler)
+    async with client:
+        with pytest.raises(ProviderError) as caught:
+            await collect(llm)
+    assert caught.value.kind == ProviderErrorKind.UNAVAILABLE
+
+
+async def test_an_oversize_stream_is_cut() -> None:
+    handler, _ = sse(*[event("x" * 1000)] * (MAX_STREAM_BYTES // 1000 + 2), event(finish="STOP"))
+    llm, client = adapter(handler)
+    async with client:
+        with pytest.raises(ProviderError) as caught:
+            await collect(llm)
+    assert caught.value.kind == ProviderErrorKind.UNAVAILABLE
+
+
+async def test_an_endless_line_is_cut() -> None:
+    handler, _ = sse(b"data: " + b"a" * (MAX_LINE_BYTES + 10))
+    llm, client = adapter(handler)
+    async with client:
+        with pytest.raises(ProviderError) as caught:
+            await collect(llm)
+    assert caught.value.kind == ProviderErrorKind.UNAVAILABLE and caught.value.detail == "event too long"
+
+
+@pytest.mark.parametrize(
+    ("error", "kind"),
+    [(httpx.ConnectTimeout("t"), ProviderErrorKind.TIMEOUT), (httpx.ReadTimeout("t"), ProviderErrorKind.TIMEOUT),
+     (httpx.ConnectError("c"), ProviderErrorKind.UNAVAILABLE), (httpx.RemoteProtocolError("p"), ProviderErrorKind.UNAVAILABLE)],
+)
+async def test_transport_errors_map_to_kinds(error, kind) -> None:
+    def handler(request):
+        raise error
+
+    llm, client = adapter(handler)
+    async with client:
+        with pytest.raises(ProviderError) as caught:
+            await collect(llm)
+    assert caught.value.kind == kind
+
+
+async def test_a_timeout_mid_stream_is_a_timeout() -> None:
+    class Stalls(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            yield event("ilk ")
+            raise httpx.ReadTimeout("stalled")
+
+    llm, client = adapter(lambda r: httpx.Response(200, stream=Stalls()))
+    async with client:
+        seen = []
+        with pytest.raises(ProviderError) as caught:
+            async for e in llm.stream(REQUEST):
+                seen.append(e)
+    assert seen == [TextDelta("ilk ")] and caught.value.kind == ProviderErrorKind.TIMEOUT
+
+
+async def test_host_outside_the_allowlist_is_blocked() -> None:
+    client = build_client(["other.example.com"], 5, 1000, transport=httpx.MockTransport(lambda r: httpx.Response(200)))
+    llm = GeminiLLM(KEY, MODEL, lambda: client)
+    async with client:
+        with pytest.raises(ProviderError) as caught:
+            await collect(llm)
+    assert caught.value.kind == ProviderErrorKind.UNAVAILABLE
+
+
+def test_key_never_shows_in_repr() -> None:
+    llm = GeminiLLM(KEY, MODEL, lambda: None)  # type: ignore[arg-type,return-value]
+    assert KEY not in repr(llm)
+
+
+@pytest.mark.parametrize(("key", "model"), [
+    ("", MODEL), (KEY, "gemini-flash-latest"), (KEY, "gemini-3.1-flash-lite"), (KEY, "../x-001"), (KEY, "m-001?alt=json"),
+])
+def test_construction_is_checked(key, model) -> None:
+    with pytest.raises(ValueError):
+        GeminiLLM(key, model, lambda: None)  # type: ignore[arg-type,return-value]
+
+
+def test_real_mode_builds_the_gemini_adapter() -> None:
+    from app.config import Settings
+    from app.providers import build_llm
+    from tests.test_config import HTTPS
+
+    settings = Settings(_env_file=None, **(HTTPS | {"llm_model_id": MODEL, "gemini_api_key": KEY}))
+    built = build_llm(settings, None)
+    assert isinstance(built, GeminiLLM) and built.model_id == MODEL
+
+
+@pytest.mark.live
+async def test_live_a_short_grounded_answer() -> None:
+    """Real model, only on the user's request (CON-040)."""
+    from app.config import Settings
+    from app.services.rag.prompt import build_answer_prompt, generation_settings
+    from tests.test_rerank import candidate
+
+    settings = Settings()
+    key = settings.gemini_api_key.get_secret_value() or os.environ.get("GEMINI_API_KEY", "")
+    if not key or not settings.llm_model_id:
+        pytest.skip("GEMINI_API_KEY or LLM_MODEL_ID is not set")
+    client = build_client([HOST], 30, 4 * 1024 * 1024)
+    llm = GeminiLLM(key, settings.llm_model_id, lambda: client)
+    prompt = build_answer_prompt(
+        institution="Yıldız Teknik Üniversitesi", bot_name="Öğrenci İşleri", question_masked="Zorunlu staj kaç iş günü?",
+        candidates=[candidate(0, "Zorunlu staj süresi 20 iş günüdür.")], lang="tr", pipeline="j2",
+        generation=generation_settings(settings),
+    )
+    async with client:
+        events = await collect(llm, prompt.request)
+    text = "".join(e.text for e in events if isinstance(e, TextDelta))
+    assert events[-1].finish_reason == "stop" and "20" in text and "[S1]" in text

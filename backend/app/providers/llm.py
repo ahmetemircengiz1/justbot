@@ -8,6 +8,7 @@ from dataclasses import dataclass, field
 from typing import Literal
 
 Role = Literal["user", "model"]
+ThinkingLevel = Literal["", "minimal", "low", "medium", "high"]  # "" = the provider's default
 FinishReason = Literal["stop", "max_tokens", "blocked", "other"]
 
 
@@ -22,12 +23,23 @@ class GenerationConfig:
     temperature: float = 0.1
     max_output_tokens: int = 1024
     stop_sequences: tuple[str, ...] = ()
+    thinking_level: ThinkingLevel = ""
 
     def __post_init__(self) -> None:
         if not 0.0 <= self.temperature <= 2.0:
             raise ValueError("temperature must be within [0, 2]")
         if not 1 <= self.max_output_tokens <= 8192:
             raise ValueError("max_output_tokens must be within [1, 8192]")
+        if self.thinking_level not in ("", "minimal", "low", "medium", "high"):
+            raise ValueError("unknown thinking level")
+
+    def trace_params(self) -> dict[str, object]:
+        """The model parameters stored with the answer's trace (RAG-093)."""
+        return {
+            "temperature": self.temperature,
+            "max_output_tokens": self.max_output_tokens,
+            "thinking_level": self.thinking_level or "default",
+        }
 
 
 @dataclass(frozen=True)
