@@ -143,7 +143,18 @@ async def test_a_block_after_text_ends_the_stream_as_blocked() -> None:
     llm, client = adapter(handler)
     async with client:
         events = await collect(llm)
-    assert events == [TextDelta("Kısmi "), TextDelta("metin"), Finished("blocked", None)]
+    assert events == [TextDelta("Kısmi "), Finished("blocked", None)]  # the blocked event's text is dropped
+
+
+async def test_text_carried_by_a_blocking_event_is_never_passed_on() -> None:
+    handler, _ = sse(event("alıntılanan metin", finish="RECITATION"))
+    llm, client = adapter(handler)
+    seen: list = []
+    async with client:
+        with pytest.raises(ProviderError) as caught:
+            async for item in llm.stream(REQUEST):
+                seen.append(item)
+    assert caught.value.kind == ProviderErrorKind.BLOCKED and seen == []
 
 
 @pytest.mark.parametrize(
@@ -564,3 +575,9 @@ def test_a_thinking_level_needs_a_gemini_3_model() -> None:
         Settings(_env_file=None, **(base | {"llm_model_id": "gemini-2.5-flash-lite-001"}))
     assert Settings(_env_file=None, **(base | {"llm_model_id": "gemini-2.5-flash-lite-001", "llm_thinking_level": ""}))
     assert Settings(_env_file=None, **(base | {"llm_model_id": MODEL})).llm_thinking_level == "minimal"
+    pro = base | {"llm_model_id": "gemini-3-pro-001"}
+    with pytest.raises(ValueError, match="Pro"):
+        Settings(_env_file=None, **pro)
+    with pytest.raises(ValueError, match="Pro"):
+        Settings(_env_file=None, **(pro | {"llm_thinking_level": "medium"}))
+    assert Settings(_env_file=None, **(pro | {"llm_thinking_level": "low"}))

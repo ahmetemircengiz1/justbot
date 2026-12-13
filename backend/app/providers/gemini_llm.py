@@ -224,9 +224,10 @@ class GeminiLLM(LLMProvider):
                     usage = usage_now or usage
                     if ended is not None:
                         continue  # after the finish only the usage counts
-                    for text in texts:
-                        produced_text = produced_text or bool(text.strip())  # whitespace is no answer
-                        yield TextDelta(text)
+                    if not block:  # the text of a blocked candidate is never passed on
+                        for text in texts:
+                            produced_text = produced_text or bool(text.strip())  # whitespace is no answer
+                            yield TextDelta(text)
                     if block:
                         if not produced_text:
                             raise ProviderError(ProviderErrorKind.BLOCKED, self.name, "blocked")

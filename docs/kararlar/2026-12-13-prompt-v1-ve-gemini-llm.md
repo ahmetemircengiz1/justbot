@@ -84,3 +84,5 @@ Kapıyı (#63) geçen soru LLM'e gidecek. Prompt'un kaynakları önceliğe göre
 - Bitiş olayından sonra yalnız son kullanım bildirimi için okunuyor. Bu sırada bağlantı hatası, süre aşımı ya da boyut aşımı olursa tamamlanmış cevap geri çekilmiyor; `Finished` bilinen kullanımla dönüyor, olay loglanıyor.
 - `LLM_THINKING_LEVEL` bir Gemini 3 parametresi. Model kimliği `gemini-3` ile başlamıyorsa ayarlar yüklenirken hata veriliyor. Boş bırakılırsa alan gönderilmiyor.
 - `FakeLLM` gerçek adaptörün hata sözleşmesine uyuyor: metinden sonraki hata `partial`, metinsiz cevap `EMPTY`; her çağrı kendi hata nesnesini alıyor.
+- Engelleme taşıyan olaydaki metin hiç iletilmiyor; daha önce iletilmiş metin varsa akış `blocked` ile bitiyor.
+- Gemini 3 Pro yalnız `low`/`high` alıyor: `-pro` içeren model kimliğinde `minimal`/`medium` ayar hatası.
