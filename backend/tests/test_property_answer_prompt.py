@@ -17,7 +17,8 @@ GEN = GenerationSettings()
 HEADER = re.compile(r'<source id="S[0-9]+"(?: [a-z]+="[^"<>\n]*")*>')
 STRUCTURE = {"<sources>", "</sources>", "</source>", "<question>", "</question>"}
 ANGLES = "<>&\"'\n\r\u2028\u202e\u200b\uff1c\uff1e\ufe64\ufe65" + ANGLE_SHAPES
-texts = st.text(alphabet=st.sampled_from(list(ANGLES) + list("ab /=Sid1çİ")) | st.characters(), max_size=60)
+pieces = st.sampled_from([*ANGLES, *"ab /=Sid1çİ;#x&", "&lt;", "&amp;", "&#xab;", "&quot;", "amp;"]) | st.characters()
+texts = st.lists(pieces, max_size=40).map("".join)
 dates = st.none() | st.datetimes(min_value=datetime(1990, 1, 1), max_value=datetime(2099, 1, 1))
 
 
@@ -65,8 +66,7 @@ def test_no_input_closes_or_forges_a_tag(chosen, question, institution, bot_name
 def test_unescape_reverses_escape(text) -> None:
     from app.services.rag.prompt import escape, unescape_model_text
 
-    if "&" not in text:  # a literal entity in a source is turned into its character, by design
-        assert unescape_model_text(escape(text)) == text
+    assert unescape_model_text(escape(text)) == text  # a copied source reads exactly as the source
 
 
 @given(sources())

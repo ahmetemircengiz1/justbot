@@ -114,9 +114,16 @@ class AnswerPrompt:
         return self.request.config.trace_params()
 
 
+# An "&" that starts what reads as an entity (`&lt;`, `&#xab;`, `&amp;`): escaped, so a source that
+# literally says "&lt;" is not turned into "<" on the way back. A lone "&" stays as written.
+_ENTITY_START = r"&(?=#?[A-Za-z0-9]+;)"
+_AMP_RE = re.compile(_ENTITY_START)
+
+
 def escape(text: str) -> str:
-    """Text inside a tag: angle brackets and their look-alikes become entities."""
-    return _ESCAPE_RE.sub(lambda match: _ESCAPES[match.group()], text)
+    """Text inside a tag: angle brackets and their look-alikes become entities, and so does an
+    "&" that would otherwise read as the start of one."""
+    return _ESCAPE_RE.sub(lambda match: _ESCAPES[match.group()], _AMP_RE.sub("&amp;", text))
 
 
 def escape_attribute(text: str | None, limit: int = MAX_ATTRIBUTE_CHARS) -> str:
@@ -131,7 +138,8 @@ def _visible(text: str) -> str:
 
 
 def _one_line(text: str, limit: int = MAX_NAME_CHARS) -> str:
-    return escape(" ".join(_visible(text).split())[:limit])
+    """A name inside the system turn: one line, and no quote that could end the quoted name."""
+    return escape(" ".join(_visible(text).split())[:limit]).replace('"', "&quot;")
 
 
 def order_sources(candidates: Sequence[Candidate]) -> list[Candidate]:
@@ -253,8 +261,11 @@ def build_answer_prompt(
     return AnswerPrompt(request, numbered, pairs)
 
 
-_ENTITY_RE = re.compile(r"&(?:lt|gt|quot|#x([0-9a-f]{2,5}));")
-_UNESCAPES = {"&lt;": "<", "&gt;": ">", "&quot;": '"'} | {ref: char for char, ref in _ESCAPES.items() if ref.startswith("&#x")}
+# One left-to-right pass: "&amp;lt;" gives "&" and then the plain text "lt;", never "<".
+_ENTITY_RE = re.compile(r"&(?:lt;|gt;|quot;|#x[0-9a-f]{2,5};|amp;(?=#?[A-Za-z0-9]+;))")
+_UNESCAPES = {"&lt;": "<", "&gt;": ">", "&quot;": '"', "&amp;": "&"} | {
+    ref: char for char, ref in _ESCAPES.items() if ref.startswith("&#x")
+}
 
 
 def unescape_model_text(text: str) -> str:
