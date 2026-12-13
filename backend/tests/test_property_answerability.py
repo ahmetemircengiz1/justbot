@@ -51,9 +51,10 @@ def test_the_gate_and_the_refusal(rows, skipped, rerank_threshold, vector_thresh
 
 
 @example("HTTP://0")
+@example("https://a.edu.tr@b.example/")
 @example("HTTP://\u16800")
 @example("https://x.edu.tr/a\nb")
-@given(st.one_of(st.none(), st.text(max_size=40), st.sampled_from(["javascript:", "data:", "http://", "https://", "vbscript:"]).flatmap(
+@given(st.one_of(st.none(), st.text(max_size=40), st.sampled_from(["javascript:", "data:", "http://", "https://", "vbscript:", "https://x.edu.tr@"]).flatmap(
     lambda scheme: st.text(max_size=20).map(lambda rest: scheme + rest))))
 def test_safe_url_passes_only_http_links(url) -> None:
     from urllib.parse import urlsplit
@@ -62,5 +63,6 @@ def test_safe_url_passes_only_http_links(url) -> None:
 
     kept = safe_url(url)
     assert kept is None or (urlsplit(kept).scheme in ("http", "https") and urlsplit(kept).hostname)
+    assert kept is None or ("@" not in urlsplit(kept).netloc and urlsplit(kept).hostname.isascii())
     # Nothing urlsplit would silently drop: what was checked is what is passed on.
     assert kept is None or not any(c.isspace() or ord(c) < 0x20 or 0x7F <= ord(c) <= 0x9F for c in kept)

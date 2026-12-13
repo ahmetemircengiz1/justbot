@@ -54,6 +54,19 @@ def test_a_close_chunk_outside_the_context_does_not_open_the_gate() -> None:
     assert judge(scored, GATE).best == 0.05  # a score for a chunk outside the context does not count
 
 
+def test_scores_only_for_chunks_outside_the_context_fall_back_to_similarity() -> None:
+    chosen = [with_similarity(0, 0.75)]
+    partial = RerankResult(candidates=chosen, scores={uuid_of(99): 0.9})
+    verdict = judge(partial, GATE)
+    assert verdict.basis == "vector" and verdict.answerable and verdict.best == 0.75
+
+
+def uuid_of(i: int):
+    import uuid
+
+    return uuid.UUID(int=10_000 + i)
+
+
 def test_every_reason_the_gate_gives_can_be_stored() -> None:
     from app.models.chat import REFUSAL_REASONS
     from app.services.rag.answerability import REASONS
@@ -98,9 +111,10 @@ async def test_with_fake_providers_a_question_found_in_a_long_passage_passes_the
     assert verdict.answerable and verdict.basis == "rerank" and result.candidates[0].chunk_id == long.chunk_id
     # A long unrelated passage shares common words ("kadar", trigrams) and must still be refused.
     regulation = candidate(2, filler + " Başvurular dönem sonuna kadar öğrenci işlerine yapılır; belgeler elden teslim edilir.")
-    for passage in (unrelated, regulation):
-        off_topic = await rerank(FakeReranker(), prepare_query("Kampüste otopark ücreti ne kadar?"), [passage], top_k=4, timeout_ms=400)
-        assert not judge(off_topic, GATE).answerable
+    for question in ("Kampüste otopark ücreti ne kadar?", "Otopark ne kadar?"):
+        for passage in (unrelated, regulation):
+            off_topic = await rerank(FakeReranker(), prepare_query(question), [passage], top_k=4, timeout_ms=400)
+            assert not judge(off_topic, GATE).answerable, (question, passage.chunk_id)
 
 
 def test_the_refusal_names_the_contact_and_two_distinct_closest_documents() -> None:
@@ -138,7 +152,8 @@ def test_search_only_mode_shows_the_best_three_chunks_with_excerpts() -> None:
     ("javascript:alert(1)", False), ("JavaScript:alert(1)", False), ("data:text/html,<b>x</b>", False),
     ("//x.edu.tr/a", False), ("https://", False), ("ftp://x.edu.tr/f", False), ("http://[::1", False), (None, False), ("", False),
     ("  https://x.edu.tr/a  ", True), ("https://x.edu.tr/a\nb", False), ("ht\ttps://x.edu.tr", False),
-    ("https://x.edu.tr/a b", False), ("https://x.edu.tr/\x85a", False), ("https://x.edu.tr/\u1680a", False), ("https://x\u3000.edu.tr", False), ("\x00https://x.edu.tr", False),
+    ("https://x.edu.tr/a b", False), ("https://ogrenci.x.edu.tr@phish.example/login", False),
+    ("https://user:pw@x.edu.tr/", False), ("https://уни.edu.tr/", False), ("https://xn--80a1acn.edu.tr/", True), ("https://x.edu.tr/\x85a", False), ("https://x.edu.tr/\u1680a", False), ("https://x\u3000.edu.tr", False), ("\x00https://x.edu.tr", False),
 ])
 def test_only_http_links_reach_a_suggestion(url, kept) -> None:
     doc = with_similarity(0, 0.5, document_public_id="doc_a", document_title="A", external_url=url)

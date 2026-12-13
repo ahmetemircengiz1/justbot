@@ -62,10 +62,18 @@ def _features(text: str) -> list[str]:
     return feats
 
 
+# Frequent Turkish and English function words: shared by almost any two passages, they say nothing
+# about relevance (folded forms).
+_COMMON = frozenset(
+    "kadar gibi olan olarak ile icin daha sonra once veya ancak her bir bu su o ise ayrica "
+    "uzere dair gore olup oldugu edilir yapilir and with for from that this are was were has have".split()
+)
+
+
 def _content_stems(text: str) -> set[str]:
     from app.services.rag.query import STOPWORDS
 
-    return {w[:5] for w in _WORD.findall(fold(text)) if len(w) >= 3 and w not in STOPWORDS}
+    return {w[:5] for w in _WORD.findall(fold(text)) if len(w) >= 3 and w not in STOPWORDS and w not in _COMMON}
 
 
 def _count_tokens(text: str) -> int:
@@ -195,7 +203,8 @@ class FakeReranker(Reranker):
     """Scores like a cross-encoder in shape: the share of the question's content words found in
     the passage, squared (0..1).
 
-    Content words: folded, 3+ letters, not a question/stop word; a word counts as found when a
+    Content words: folded, 3+ letters, not a question/stop word or a very common function word
+    ("kadar", "gibi", "olan"); a word counts as found when a
     passage word shares its first five letters (Turkish suffixes). Coverage, not Jaccard, so a long
     passage that holds the answer scores high; squared, so one common shared word ("kadar") in an
     unrelated passage stays near zero. The answerability threshold (RAG-050) then means roughly

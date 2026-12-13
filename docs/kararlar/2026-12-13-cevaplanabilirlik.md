@@ -17,11 +17,12 @@ RAG-050'ye göre en iyi rerank skoru `τ_answerable` altındaysa (reranker yoksa
   - Reranker cevap verdiyse en iyi rerank skoru karar veriyor. Vektör benzerliği yüksek olsa bile düşük rerank skorunu kurtarmıyor; rerank daha isabetli ölçü.
   - Reranker atlandıysa en iyi vektör benzerliği karar veriyor.
   - Her iki durumda da yalnızca LLM'e gidecek adaylara (`top_k`) bakılıyor. Bağlama girmeyen yakın bir chunk, LLM'in bağlamdaki ilgisiz chunk'lardan cevap üretmesine izin vermemeli.
+  - Soru vektörü varsa arama her füzyon adayının **tam** benzerliğini son okumada hesaplıyor; adayı hangi kolun bulduğu fark etmiyor (en çok 20 satır). Bu yüzden benzerliğin `None` olması yalnızca "soru vektörü yok" demek. Embedding çalışırken tam metin kollarının bulduğu chunk'lar yalnız-arama moduna düşmüyor.
   - Hiç skor yoksa LLM yine **çağrılmıyor**. Bu durum, tam metin kolları aday bulmuş ama embedding düşük ya da bütçesi dolmuş, reranker da kapalı ya da düşükken oluşuyor. Cevap Spec 03 §13'teki yalnız-arama modunda veriliyor: "Şu anda cevap oluşturamıyorum; ilgili kaynaklar:" ve kaynaklar. `refusal_reason = search_only`, bayrak `answerability_unknown`.
     - Gerekçe: reranker isteğe bağlı ve varsayılan kurulumda kapalı. Soruyu geçirseydik, embedding bütçesini dolduran herkes RAG-050'yi kapatabilir ve LLM maliyetini istediği gibi harcatabilirdi.
   - Hiç aday yoksa soru reddediliyor (`low_relevance`).
 - **Bot bazında ayar:** bot ayarındaki `answerable_rerank_threshold` ve `answerable_vector_threshold` yalnızca **daha sıkıysa** (platform değeri ile 1 arası) platform değerinin yerine geçiyor (ARC-042). Bir bot kapıyı gevşetemiyor; gevşetmek, platform değerini karar kaydıyla değiştirmek demek (EVL-020). Geçersiz değer (aralık dışı, bool, metin, NaN) yok sayılıyor.
-- **Sahte reranker:** skor, sorunun içerik kelimelerinden (katlanmış, en az 3 harf, soru ve durak kelimesi değil; ilk beş harf eşleşmesi, Türkçe ekler için) pasajda bulunanların oranının karesi (0–1). Bu, gerçek modelin davranışına kabaca benziyor: cevabı içeren uzun pasaj yüksek skor alıyor, yalnızca "kadar" gibi ortak bir kelimeyi paylaşan ilgisiz pasaj sıfıra yakın kalıyor. Böylece eşik sahte modda da aşağı yukarı aynı anlama geliyor.
+- **Sahte reranker:** skor, sorunun içerik kelimelerinden (katlanmış, en az 3 harf, soru ve durak kelimesi değil; ilk beş harf eşleşmesi, Türkçe ekler için) pasajda bulunanların oranının karesi (0–1). Bu, gerçek modelin davranışına kabaca benziyor: cevabı içeren uzun pasaj yüksek skor alıyor, ilgisiz pasaj sıfıra yakın kalıyor. "kadar", "gibi", "olan" gibi çok sık geçen işlev kelimeleri hiç sayılmıyor. Yine de bu bir yaklaşık model: eşiklerin anlamı gerçek modelle, M8'de kalibre ediliyor. Böylece eşik sahte modda da aşağı yukarı aynı anlama geliyor.
   - Önceki iki tasarım reddedildi:
     - Jaccard: uzun pasajlarda eşiğin çok altında kaldığı için her soruyu reddettiriyordu;
     - trigram kapsaması: ortak trigramlar yüzünden ilgisiz her soruyu geçiriyordu.
@@ -30,7 +31,13 @@ RAG-050'ye göre en iyi rerank skoru `τ_answerable` altındaysa (reranker yoksa
   - botun iletişim bilgisi, boş değilse;
   - en yakın iki **farklı** belgenin başlığı (ve varsa bağlantısı). Sırayı rerank belirliyor, reranker atlandıysa füzyon.
 
-  Bütün parçalar botun kendi kayıtlarından geliyor, sorudan ya da modelden değil. İstemci bunları düz metin olarak gösteriyor. Bağlantı yalnızca host'u olan `http(s)` adresiyse geçiyor; `javascript:`, `data:` gibi adresler düşürülüyor.
+  Bütün parçalar botun kendi kayıtlarından geliyor, sorudan ya da modelden değil. İstemci bunları düz metin olarak gösteriyor.
+  - Bağlantı yalnızca host'u olan bir `http(s)` adresiyse geçiyor.
+  - Şunlar düşürülüyor:
+    - `javascript:` ve `data:` gibi şemalar;
+    - boşluk ya da kontrol karakteri içeren adresler;
+    - kullanıcı bilgili adresler (`https://uni.edu.tr@başka.example/`);
+    - ASCII olmayan host'lar (homograf). Punycode (`xn--`) adresler geçiyor.
 - **Yalnız-arama cevabı** (`search_only`): "Şu anda cevap oluşturamıyorum; ilgili kaynaklar:", en iyi üç chunk'ın belge başlığı ve kısa alıntısı (240 karakter), ve botun iletişim bilgisi.
 
 ## Alternatifler

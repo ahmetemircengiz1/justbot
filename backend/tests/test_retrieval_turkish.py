@@ -252,9 +252,9 @@ async def test_a_chunk_that_stops_being_searchable_during_a_search_is_dropped(ap
     searcher = HybridSearcher(app_db, EMBEDDING)
     real_details = searcher._details
 
-    async def deactivate_then_read(institution_id, bot_id, chunk_ids):
+    async def deactivate_then_read(institution_id, bot_id, chunk_ids, vector):
         await superuser_conn.execute("UPDATE chunks SET is_active = false WHERE id = $1", ids["staj"])
-        return await real_details(institution_id, bot_id, chunk_ids)
+        return await real_details(institution_id, bot_id, chunk_ids, vector)
 
     searcher._details = deactivate_then_read
     result = await searcher.search(iid, bot, prepare_query("zorunlu staj defteri"))
@@ -356,6 +356,39 @@ async def test_vectors_of_another_embedding_model_are_never_compared(app_db, sup
     result = await HybridSearcher(app_db, EMBEDDING).search(iid, bot, prepare_query(f"Lisans Yönetmeliği > {heading}\n{body}"))
     staj = next(c for c in result.candidates if c.chunk_id == ids["staj"])  # the text arms still find it
     assert "vector" not in staj.ranks and staj.similarity is None
+
+
+async def test_every_candidate_gets_its_exact_similarity_whichever_arm_found_it(app_db, corpus_bot) -> None:
+    """The answerability gate judges the LLM's context by similarity: a chunk only the text arms
+    found must carry one too, and it is the same value the vector arm would have computed."""
+    iid, bot, _ = corpus_bot
+    question = prepare_query("zorunlu staj kaç iş günü")
+    narrow_searcher = HybridSearcher(app_db, EMBEDDING)
+
+    async def nothing_near(*_args, **_kwargs):
+        return []
+
+    narrow_searcher._vector = nothing_near  # the embedding answered; the vector arm found nothing
+    narrow = await narrow_searcher.search(iid, bot, question)
+    text_only = [c for c in narrow.candidates if "vector" not in c.ranks]
+    assert len(text_only) == len(narrow.candidates)
+    assert text_only and all(c.similarity is not None and -1 <= c.similarity <= 1 for c in text_only)
+    wide = await HybridSearcher(app_db, EMBEDDING).search(iid, bot, question)
+    exact = {c.chunk_id: c.similarity for c in wide.candidates}
+    for c in text_only:
+        if c.chunk_id in exact:
+            assert c.similarity == pytest.approx(exact[c.chunk_id], abs=1e-6)
+
+    searcher = HybridSearcher(app_db, EMBEDDING)
+
+    async def broken(*_args, **_kwargs):
+        raise RuntimeError("vector index")
+
+    searcher._vector = broken  # the embedding answered, only the vector arm's query failed
+    degraded = await searcher.search(iid, bot, question)
+    assert "vector_unavailable" in degraded.flags and all(c.similarity is not None for c in degraded.candidates)
+    without = await HybridSearcher(app_db, None).search(iid, bot, question)
+    assert all(c.similarity is None for c in without.candidates)  # no question vector: no score
 
 
 def test_every_lexeme_is_quoted_and_question_words_go_last() -> None:

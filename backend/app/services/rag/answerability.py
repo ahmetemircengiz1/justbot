@@ -72,9 +72,9 @@ def judge(reranked: RerankResult, config: GateSettings) -> Verdict:
     chosen = reranked.candidates
     if not chosen:
         return Verdict(False, "none", None, None, LOW_RELEVANCE)
-    if not reranked.skipped and reranked.scores:
-        best = max(reranked.scores[c.chunk_id] for c in chosen if c.chunk_id in reranked.scores)
-        return _compare("rerank", best, config.rerank_threshold)
+    scores = [reranked.scores[c.chunk_id] for c in chosen if c.chunk_id in reranked.scores]
+    if not reranked.skipped and scores:
+        return _compare("rerank", max(scores), config.rerank_threshold)
     similarities = [c.similarity for c in chosen if c.similarity is not None]
     if similarities:
         return _compare("vector", max(similarities), config.vector_threshold)
@@ -151,6 +151,10 @@ def safe_url(url: str | None) -> str | None:
     except ValueError:
         return None
     if parts.scheme not in ("http", "https") or not parts.hostname:  # urlsplit lowercases the scheme
+        return None
+    # "https://uni.edu.tr@phish.example/" shows one host and opens another; a non-ASCII host can
+    # imitate a known one (punycode `xn--` stays visible as such).
+    if "@" in parts.netloc or not parts.hostname.isascii():
         return None
     return url
 

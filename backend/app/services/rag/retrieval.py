@@ -43,7 +43,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
 
-from sqlalchemy import and_, cast, func, or_, select, text
+from sqlalchemy import and_, case, cast, func, literal, or_, select, text
 from sqlalchemy.dialects.postgresql import TSQUERY
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -195,7 +195,7 @@ class HybridSearcher:
         result = SearchResult(candidates=[])
         started = time.perf_counter()
         arms: dict[str, list[uuid.UUID]] = {}
-        similarities: dict[uuid.UUID, float] = {}
+        query_vector: list[list[float]] = []  # set once the embedding answered
 
         failures: list[BaseException] = []
 
@@ -211,13 +211,13 @@ class HybridSearcher:
             result.timings_ms["query_embedding"] = _ms(started)
             if vector is None:
                 return
+            query_vector.append(vector)
             try:
                 rows = await self._vector(institution_id, bot_id, vector)
             except Exception as error:
                 failed("vector", error)
                 return
             arms["vector"] = [row[0] for row in rows]
-            similarities.update({row[0]: 1.0 - float(row[1]) for row in rows})
 
         async def text_arms() -> None:
             # Both text arms on one connection, each behind a savepoint: a search holds at most
@@ -248,7 +248,9 @@ class HybridSearcher:
         fused = rrf(arms, k=config.rrf_k)[: config.fused_limit]
         started = time.perf_counter()
         try:
-            details = await self._details(institution_id, bot_id, [chunk_id for chunk_id, _, _ in fused])
+            details = await self._details(
+                institution_id, bot_id, [chunk_id for chunk_id, _, _ in fused], query_vector[0] if query_vector else None
+            )
         except Exception as error:  # the final read is not optional: an outage
             logger.warning("search_hydrate_failed error=%s", type(error).__name__)
             raise ProblemError(503, "search_unavailable") from error
@@ -262,7 +264,7 @@ class HybridSearcher:
                     chunk_id=chunk_id,
                     score=score,
                     ranks=ranks,
-                    similarity=similarities.get(chunk_id),
+                    similarity=float(row.similarity) if row.similarity is not None else None,
                     text=row.text,
                     context_header=row.context_header,
                     heading_path=tuple(row.heading_path or ()),
@@ -361,11 +363,22 @@ class HybridSearcher:
         )
         return list((await s.execute(statement)).scalars())
 
-    async def _details(self, institution_id: uuid.UUID, bot_id: uuid.UUID, ids: list[uuid.UUID]):
+    async def _details(
+        self, institution_id: uuid.UUID, bot_id: uuid.UUID, ids: list[uuid.UUID], vector: list[float] | None
+    ):
+        """The fused candidates' rows. With a question vector, every candidate's exact similarity
+        too, whichever arm found it (the answerability gate judges the LLM's context by it); None
+        only without a vector or for a chunk embedded by another model (ING-052)."""
         if not ids:
             return {}
+        if vector is None:
+            similarity = literal(None).label("similarity")
+        else:
+            same_space = and_(Chunk.embedding.is_not(None), Chunk.embedding_model == embedding_label(self._embedding))
+            similarity = case((same_space, 1.0 - Chunk.embedding.cosine_distance(vector)), else_=None).label("similarity")
         statement = (
             select(
+                similarity,
                 Chunk.id,
                 Chunk.text,
                 Chunk.context_header,
