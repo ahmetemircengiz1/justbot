@@ -6,7 +6,7 @@ from __future__ import annotations
 
 import dataclasses
 
-from hypothesis import given
+from hypothesis import example, given
 from hypothesis import strategies as st
 
 from app.services.rag.answerability import GateSettings, judge, refusal
@@ -48,6 +48,9 @@ def test_the_gate_and_the_refusal(rows, skipped, rerank_threshold, vector_thresh
     assert ids == expected
 
 
+@example("HTTP://0")
+@example("HTTP://\u16800")
+@example("https://x.edu.tr/a\nb")
 @given(st.one_of(st.none(), st.text(max_size=40), st.sampled_from(["javascript:", "data:", "http://", "https://", "vbscript:"]).flatmap(
     lambda scheme: st.text(max_size=20).map(lambda rest: scheme + rest))))
 def test_safe_url_passes_only_http_links(url) -> None:
@@ -56,4 +59,6 @@ def test_safe_url_passes_only_http_links(url) -> None:
     from app.services.rag.answerability import safe_url
 
     kept = safe_url(url)
-    assert kept is None or (urlsplit(kept).scheme.lower() in ("http", "https") and urlsplit(kept).hostname)
+    assert kept is None or (urlsplit(kept).scheme in ("http", "https") and urlsplit(kept).hostname)
+    # Nothing urlsplit would silently drop: what was checked is what is passed on.
+    assert kept is None or not any(c.isspace() or ord(c) < 0x20 or 0x7F <= ord(c) <= 0x9F for c in kept)

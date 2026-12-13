@@ -139,15 +139,18 @@ def refusal(candidates: Sequence[Candidate], contact_info: str, lang: Lang, reas
 def safe_url(url: str | None) -> str | None:
     """Only an absolute http(s) link with a host is passed on; `javascript:`, `data:` and anything
     unparsable become None, whatever the row holds."""
-    if not url:
+    url = (url or "").strip()
+    # urlsplit drops tabs and newlines before parsing: refuse them, so what was checked is
+    # exactly what is passed on.
+    if not url or any(c.isspace() or ord(c) < 0x20 or 0x7F <= ord(c) <= 0x9F for c in url):
         return None
     try:
-        parts = urlsplit(url.strip())
+        parts = urlsplit(url)
     except ValueError:
         return None
     if parts.scheme not in ("http", "https") or not parts.hostname:  # urlsplit lowercases the scheme
         return None
-    return url.strip()
+    return url
 
 
 def _excerpt(text: str) -> str:
