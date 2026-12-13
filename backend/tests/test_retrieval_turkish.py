@@ -444,12 +444,14 @@ async def test_only_pgvector_refusing_the_vector_is_retried(app_db, corpus_bot, 
     assert raised.value.status == 503 and calls == [True]
 
 
-async def test_one_flooded_bot_cannot_use_up_every_bots_question_embeddings(app_db, corpus_bot) -> None:
+async def test_a_busy_bot_uses_spare_budget_but_not_the_reserve_of_the_others(app_db, corpus_bot) -> None:
+    """Process budget 8 (reserve 4), share 2: the busy bot gets its 2, then 2 more from the spare
+    budget, then stops at the reserve; another bot within its share is still answered from it."""
     iid, bot, _ = corpus_bot
-    searcher = HybridSearcher(app_db, EMBEDDING, SearchSettings(query_embeddings_per_minute=100, query_embeddings_per_bot_per_minute=2))
-    flooded = uuid.uuid4()
-    flags = [(await searcher.search(iid, flooded, prepare_query("staj"))).flags for _ in range(3)]
-    assert flags == [[], [], ["embedding_rate_limited"]]
+    searcher = HybridSearcher(app_db, EMBEDDING, SearchSettings(query_embeddings_per_minute=8, query_embeddings_per_bot_per_minute=2))
+    busy = uuid.uuid4()
+    flags = [(await searcher.search(iid, busy, prepare_query("staj"))).flags for _ in range(6)]
+    assert flags == [[], [], [], [], ["embedding_rate_limited"], ["embedding_rate_limited"]]
     other = await searcher.search(iid, bot, prepare_query("zorunlu staj kaç iş günü"))
     assert other.flags == [] and "vector" in other.candidates[0].ranks
 
@@ -560,11 +562,14 @@ def test_search_settings_come_from_the_config() -> None:
     from app.services.rag.retrieval import search_settings
 
     settings = Settings(
-        _env_file=None, search_query_embeddings_per_minute=7, search_arm_limit=11, search_embedding_timeout_ms=333
+        _env_file=None, search_query_embeddings_per_minute=7, search_query_embeddings_per_bot_per_minute=7,
+        search_arm_limit=11, search_embedding_timeout_ms=333,
     )
     mapped = search_settings(settings)
     assert (mapped.query_embeddings_per_minute, mapped.arm_limit, mapped.embedding_timeout_ms) == (7, 11, 333)
     assert search_settings(Settings(_env_file=None, search_query_embeddings_per_bot_per_minute=5)).query_embeddings_per_bot_per_minute == 5
+    with pytest.raises(ValueError, match="PER_BOT"):
+        Settings(_env_file=None, search_query_embeddings_per_minute=10, search_query_embeddings_per_bot_per_minute=11)
 
 
 async def test_what_postgres_keeps_whole_is_found_whole_and_nothing_is_an_operator(app_db, superuser_conn) -> None:

@@ -25,8 +25,12 @@ RAG-050'ye göre en iyi rerank skoru `τ_answerable` altındaysa (reranker yoksa
       İkinci durum ING-052'nin geçiş yöntemiyle oluşmuyor: önce arka planda yeniden embedding, sonra atomik geçiş, karışık modelli arama yok. Yöntem atlanırsa ve reranker da kapalıysa eski modeldeki chunk'lar yargılanamıyor, cevap yalnız-arama modunda geliyor. Bu güvenli tarafta kalıyor: uydurma yok, kaynaklar gösteriliyor.
   - Hiç skor yoksa LLM yine **çağrılmıyor**. Bu durum, tam metin kolları aday bulmuş ama embedding düşük ya da bütçesi dolmuş, reranker da kapalı ya da düşükken oluşuyor. Cevap Spec 03 §13'teki yalnız-arama modunda veriliyor: "Şu anda cevap oluşturamıyorum; ilgili kaynaklar:" ve kaynaklar. `refusal_reason = search_only`, bayrak `answerability_unknown`.
     - Gerekçe: reranker isteğe bağlı ve varsayılan kurulumda kapalı. Soruyu geçirseydik, embedding bütçesini dolduran herkes RAG-050'yi kapatabilir ve LLM maliyetini istediği gibi harcatabilirdi.
-    - Bunun bedeli: bütçeyi dolduran biri başkalarını yalnız-arama moduna itebilir. Bunu sınırlamak için süreç bütçesinin (`SEARCH_QUERY_EMBEDDINGS_PER_MINUTE`, 120) yanında **bot başına pay** var (`SEARCH_QUERY_EMBEDDINGS_PER_BOT_PER_MINUTE`, 30). Bir botu boğmak diğer botların soru vektörlerini tüketmiyor.
-    - İstemci başına sınır hız sınırı katmanının işi (Spec 04). Süreçler arası ortak kota orkestratörde (#68) ele alınacak.
+    - Bunun bedeli: bütçeyi dolduran biri başkalarını yalnız-arama moduna itebilir.
+    - Bunu **sınırlamak** (tamamen önlemek değil) için süreç bütçesinin (`SEARCH_QUERY_EMBEDDINGS_PER_MINUTE`, 120) yanında bot başına bir pay var (`SEARCH_QUERY_EMBEDDINGS_PER_BOT_PER_MINUTE`, 30, süreç bütçesini aşamaz):
+      - payı içindeki bot süreç bütçesinden serbestçe alıyor;
+      - payını aşan bot yalnızca süreç bütçesi **yedeğin** (kapasitenin yarısı) üstündeyken alabiliyor.
+    - Sonuç: tek başına yoğun bir bot boştaki bütçeyi kullanabiliyor (örneğin kayıt haftası), ama yedeğe dokunamıyor; yedek, payı içindeki diğer botlara kalıyor.
+    - Birçok botu aynı anda boğan bir saldırı yine bütçeyi bitirebilir. Buna karşı asıl koruma istemci başına hız sınırı (Spec 04, hız sınırı katmanı). Süreçler arası ortak kota orkestratörde (#68) ele alınacak.
     - NaN benzerlik (pgvector'da sıfır normlu vektör) karşılaştırmaya girmiyor.
   - Hiç aday yoksa soru reddediliyor (`low_relevance`).
 - **Bot bazında ayar:** bot ayarındaki `answerable_rerank_threshold` ve `answerable_vector_threshold` yalnızca **daha sıkıysa** (platform değeri ile 1 arası) platform değerinin yerine geçiyor (ARC-042). Bir bot kapıyı gevşetemiyor; gevşetmek, platform değerini karar kaydıyla değiştirmek demek (EVL-020). Geçersiz değer (aralık dışı, bool, metin, NaN) yok sayılıyor.
@@ -47,7 +51,8 @@ RAG-050'ye göre en iyi rerank skoru `τ_answerable` altındaysa (reranker yoksa
     - kullanıcı bilgili adresler (`https://uni.edu.tr@başka.example/`);
     - ASCII olmayan host'lar (homograf). Punycode (`xn--`) adresler geçiyor;
     - görünmez biçim karakterleri (yön çevirme, sıfır genişlik) içeren adresler;
-    - ters bölü (`\`) içeren ya da host'unda `%` olan adresler. Tarayıcı ters bölüyü `/` gibi okuyor, `urlsplit` okumuyor; denetlenen host ile açılan host farklı olurdu.
+    - ters bölü (`\`) içeren ya da host'unda `%` olan adresler;
+    - iç adresler: IP adresi (tarayıcının IPv4 sandığı `127.1`, `0x7f.0.0.1` gibi biçimler dahil), noktasız host ve `localhost`. Tarayıcı ters bölüyü `/` gibi okuyor, `urlsplit` okumuyor; denetlenen host ile açılan host farklı olurdu.
 - **Yalnız-arama cevabı** (`search_only`): "Şu anda cevap oluşturamıyorum; ilgili kaynaklar:", en iyi üç chunk'ın belge başlığı ve kısa alıntısı (240 karakter), ve botun iletişim bilgisi.
 
 ## Alternatifler

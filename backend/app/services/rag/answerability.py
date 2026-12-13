@@ -17,6 +17,7 @@ with a decision record (EVL-020).
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
+import ipaddress
 import math
 import unicodedata
 from urllib.parse import urlsplit
@@ -164,7 +165,22 @@ def safe_url(url: str | None) -> str | None:
     # the host opened. A percent-escape in the host is refused for the same reason.
     if "\\" in url or "%" in parts.netloc:
         return None
+    # A public answer links to public sites: no IP literal, no single-label or local host.
+    host = parts.hostname
+    if host == "localhost" or host.endswith(".localhost") or "." not in host or _is_ip(host):
+        return None
     return url
+
+
+def _is_ip(host: str) -> bool:
+    """An IP literal, or what a browser would parse as IPv4 (WHATWG): a host whose last label is
+    a number, decimal or hex ("127.1", "0x7f.0.0.1", "2130706433"). A real TLD is never numeric."""
+    try:
+        ipaddress.ip_address(host)
+    except ValueError:
+        last = host.rstrip(".").rsplit(".", 1)[-1]
+        return last.isdigit() or last.startswith("0x")
+    return True
 
 
 def _excerpt(text: str) -> str:

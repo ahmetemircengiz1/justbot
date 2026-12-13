@@ -79,8 +79,9 @@ class SearchSettings:
     ef_search: int = 80
     typo_similarity: float = 0.45
     query_embeddings_per_minute: int = 120
-    # One bot's share of the budget: a flood on one bot cannot leave every other bot without
-    # question vectors (and so in search-only mode, RAG-050).
+    # A bot within this share takes from the process budget freely; past it, only while the
+    # process budget stays above its reserve (half). A lone busy bot can use the spare budget, and
+    # one flooded bot cannot drain the reserve the others answer from (RAG-050 search-only).
     query_embeddings_per_bot_per_minute: int = 30
     embedding_timeout_ms: int = 1000
 
@@ -193,6 +194,7 @@ class HybridSearcher:
         self._config = config or SearchSettings()
         per_minute = self._config.query_embeddings_per_minute
         self._budget = TokenBucket(per_minute / 60, per_minute)
+        self._reserve = per_minute / 2  # held back for bots still within their share
         self._bot_budgets: OrderedDict[uuid.UUID, TokenBucket] = OrderedDict()  # least recently used first
 
     async def search(
@@ -316,8 +318,10 @@ class HybridSearcher:
         if self._embedding is None:
             result.flags.append("embedding_unavailable")
             return None
-        # The bot's share first, then the process budget: over either, the text arms answer at once.
-        if not self._bot_budget(bot_id).try_take(1) or not self._budget.try_take(1):
+        # Within its share a bot takes from the process budget; past it, only above the reserve.
+        # Over budget, the text arms answer at once (no queue).
+        within_share = self._bot_budget(bot_id).try_take(1)
+        if not self._budget.try_take(1, keep=0.0 if within_share else self._reserve):
             logger.warning("query_embedding_rate_limited")
             result.flags.append("embedding_rate_limited")
             return None
