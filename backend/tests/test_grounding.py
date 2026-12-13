@@ -1724,3 +1724,25 @@ def test_a_marker_split_after_text_on_its_line_is_caught() -> None:
     events = streamed_with(source("Bilgi."), "Bilgi yok [S1] <\n<NO_ANSWER>>\nDevam [S1].", 4)
     assert not any(isinstance(e, Delta) and "NO_ANSWER" in e.text for e in events)
     assert isinstance(events[-1], Replace)
+
+
+# --- review round 34 ----------------------------------------------------------------------------
+
+
+def test_a_lowercase_list_after_an_intro_line_is_a_list() -> None:
+    belge = source("Kimlik fotokopisi ve öğrenci belgesi istenir.")
+    text = "Gerekli belgeler:\n1. kimlik fotokopisi [S1]\n2. öğrenci belgesi [S1]"
+    for size in (1, 5, 200):
+        assert isinstance(streamed_with(belge, text, size)[-1], Completed), size
+
+
+def test_a_lowercase_ordinal_alone_is_a_fact() -> None:
+    sinif = source("Dördüncü sınıf öğrencileri staj yapar.")
+    events = verify_answer(prompt(sinif), "Bilgi [S1].\n1. sınıf öğrencileri staj yapar [S1].", "", "tr", ZONE)
+    assert isinstance(events[-1], Replace)
+
+
+def test_a_direct_check_keeps_a_lowercase_ordinal() -> None:
+    verifier = AnswerVerifier(prompt(source("Dördüncü sınıf öğrencileri staj yapar.")), "", "tr", ZONE)
+    assert verifier.check("1. sınıf öğrencileri staj yapar [S1].").problem == "ungrounded_fact"
+    assert verifier.check("1. Dördüncü sınıf öğrencileri staj yapar [S1].").ok

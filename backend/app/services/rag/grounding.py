@@ -271,6 +271,9 @@ _DOTTED_RE = re.compile(r"^(\d{2})[.](\d{2})$")
 _LIST_MARKER_RE = re.compile(
     r"(?m)^(\s*(?:[#>]+\s*)?[*_]{0,2})(\d{1,2})[.)]([*_]{0,2})(?=\s+[^\sa-z\u00e7\u011f\u0131\u00f6\u015f\u00fc])"
 )
+# Any line-start "N." or "N)": an item before a lowercase word ("1. kimlik fotokopisi") only in a
+# list the stream has seen start (see AnswerVerifier._release); "1. sinif" alone is an ordinal.
+_LIST_ITEM_RE = re.compile(r"(?m)^(\s*(?:[#>]+\s*)?[*_]{0,2})(\d{1,2})[.)]([*_]{0,2})(?=\s+\S)")
 
 
 # ------------------------------------------------------------------ facts
@@ -1021,11 +1024,14 @@ def _without_citation_ids(
     def marker(m: re.Match[str]) -> str:
         if m.start() == 0 and not at_line_start:
             return m.group()
-        if markers is not None and int(m[2]) not in markers:
+        if markers is None:
+            if not _LIST_MARKER_RE.match(m.group() + m.string[m.end() : m.end() + 3]):
+                return m.group()  # without the stream's list order, only before a capital
+        elif int(m[2]) not in markers:
             return m.group()  # "25. Agustos" out of the list's order: a fact to ground
         return m[1] + " " + m[3]
 
-    return _LIST_MARKER_RE.sub(marker, stripped)
+    return _LIST_ITEM_RE.sub(marker, stripped)
 
 
 @dataclass(frozen=True)
@@ -1281,13 +1287,21 @@ class AnswerVerifier:
                 continue
             # A list item's number is no fact only in order: 1, or one past the last item.
             # Every line-start item number of the text, in order: 1, or one past the last.
+            # Before a lowercase word ("1. kimlik fotokopisi") an item counts only in a list: the
+            # next one after the last, or a first one after a line that introduces a list
+            # ("Gerekli belgeler:"). "1. sinif ogrencileri" alone states the 1.
             markers: set[int] = set()
-            for item in _LIST_MARKER_RE.finditer(text):
+            for item in _LIST_ITEM_RE.finditer(text):
                 if item.start() == 0 and not at_line_start:
                     continue
-                if int(item[2]) in (1, self._last_marker + 1):
-                    markers.add(int(item[2]))
-                    self._last_marker = int(item[2])
+                number = int(item[2])
+                if number not in (1, self._last_marker + 1):
+                    continue
+                capital = _LIST_MARKER_RE.match(text, item.start()) is not None
+                before = ("".join(self._raw[:-1]) + text[: item.start()]).rstrip(" \t\n*_")
+                if capital or (number > 1 and number == self._last_marker + 1) or before.endswith(":"):
+                    markers.add(number)
+                    self._last_marker = number
             verdict = self.check(text, at_line_start=at_line_start, markers=markers)
             if not verdict.ok:
                 return self._replace(GROUNDING_FAILED)

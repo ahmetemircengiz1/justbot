@@ -344,3 +344,7 @@ Model çıktısı kullanıcıya gösterilmeden önce cümle cümle doğrulanmal�
 ## Ek (inceleme 33)
 
 - **Satırlara bölünmüş işaret** ("<\n<NO_ANSWER>>", "<<N\nO_ANSWER>>") gösterilmiyor. Tek başına "<" ve "<<N" satırları işaret başlangıcı olarak bekletiliyor. Her parça, önceden bırakılan metnin sonuyla birlikte de işarete karşı denetleniyor.
+
+## Ek (inceleme 34)
+
+- **Küçük harfle başlayan liste maddeleri** ("1. kimlik fotokopisi") akışta bir liste içinde madde sayılıyor: ya bir önceki maddenin devamı (2, 3, ...) ya da liste açan bir satırdan (":" ile biten) sonraki ilk madde. Tek başına satır başındaki "1. sınıf öğrencileri" sıra sayısı ve olgu olarak kalıyor.
