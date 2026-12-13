@@ -107,3 +107,31 @@ async def test_the_trace_row_holds_timings_and_model_parameters(app_db, superuse
     assert "policy:default-v1" in row["flags"]
     stored = json.dumps([dict(row)[k] for k in ("retrieved", "rerank_scores", "timings_ms", "model_params")], default=str)
     assert "Harç" not in stored  # ids, scores and numbers only (SEC-031)
+
+
+async def test_a_masked_question_and_an_announcement_bound_the_cache(app_db, superuser_conn) -> None:
+    from datetime import timedelta
+
+    from tests.test_content_model import institution
+
+    iid = await institution(superuser_conn, "orch4")
+    seeded = await seed_content(superuser_conn, iid, "Orch4")
+    bot = BotProfile(iid, seeded.bot, "Örnek Üniversitesi", "Öğrenci İşleri", "", 1, {})
+
+    def make(candidates):
+        return Orchestrator(
+            db=app_db, settings=Settings(_env_file=None), searcher=FakeSearcher(candidates), llm=FakeLLM([FakeResponse(GOOD)]),
+            embedding=FakeEmbedding(), config=OrchestratorSettings(),
+        )
+
+    events = [e async for e in make([HARC, YURT]).answer(bot, Ask("Harç ücreti ne kadar?", pii_found=True), now=NOW)]
+    assert isinstance(events[-2], Completed) and "cache_stored" not in events[-1].trace.flags  # RAG-071
+    ends = NOW + timedelta(days=2)
+    duyuru = dataclasses.replace(HARC, is_announcement=True, expires_at=ends)
+    events = [e async for e in make([duyuru, YURT]).answer(bot, Ask("Harç ücreti ne kadar?"), now=NOW)]
+    assert "cache_stored" in events[-1].trace.flags
+    # The seeded canary row is the bot's other cache row; ours is the one written at NOW.
+    stored = await superuser_conn.fetchval(
+        "SELECT expires_at FROM answer_cache WHERE bot_id = $1 AND created_at = $2", seeded.bot, NOW
+    )
+    assert stored == ends  # leaves the cache when its source leaves search

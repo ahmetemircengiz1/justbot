@@ -53,6 +53,7 @@ class FakeSearcher:
         self.fail = fail
         self.by_text = by_text or {}
         self.searched: list[str] = []
+        self.vectors: list = []
         self.embedded = 0
 
     async def question_vector(self, bot_id, query):
@@ -61,6 +62,7 @@ class FakeSearcher:
 
     async def search(self, institution_id, bot_id, query, *, vector=...):
         self.searched.append(query.text)
+        self.vectors.append(vector)
         if self.fail is not None:
             raise self.fail
         return SearchResult(candidates=list(self.by_text.get(query.text, self.candidates)))
@@ -387,3 +389,30 @@ async def test_a_lock_is_released_only_by_its_holder() -> None:
     async with ConversationLock(store).hold(conversation):
         store.values[f"rag:conv:{conversation}"] = "someone-else"  # expired and taken by another
     assert store.values == {f"rag:conv:{conversation}": "someone-else"}
+
+
+# --- review of the mutation run ----------------------------------------------------------------------
+
+
+async def test_the_search_reuses_the_question_vector() -> None:
+    searcher = FakeSearcher(vector=[0.5] * 768)
+    await run(orchestrator(searcher=searcher))
+    assert searcher.embedded == 1 and searcher.vectors == [[0.5] * 768]
+
+
+async def test_a_timeout_after_text_was_shown_is_not_retried() -> None:
+    text = GOOD + " Yurt başvurusu Eylül'de yapılır [S2]."
+    llm = FakeLLM([FakeResponse(text, chunk_chars=len(GOOD) + 2, chunk_delay_s=1.0)])
+    quick = OrchestratorSettings(cache_enabled=False, ttft_timeout_s=0.5, stream_timeout_s=0.4)
+    events, trace = await run(orchestrator(llm, config=quick))
+    assert any(isinstance(e, Delta) for e in events) and len(llm.calls) == 1
+    assert isinstance(events[-1], Replace) and events[-1].reason == "search_only" and "llm_timeout" in trace.flags
+
+
+async def test_successful_answers_count_toward_the_breaker() -> None:
+    breaker = CircuitBreaker()
+    for _ in range(4):
+        await run(orchestrator(breaker=breaker))
+    for _ in range(4):
+        breaker.record(False)
+    assert not breaker.is_open()  # 4 of 8 failed: not more than half
