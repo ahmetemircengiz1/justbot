@@ -329,3 +329,80 @@ def test_sharper_cases_of_round_one() -> None:
     # The same groups in another order: every group is in the source.
     years = source("Program 2026 2027 2028 yıllarında açılır.")
     assert isinstance(verdict("Program 2028 2026 2027 yıllarında açılır [S1].", years), Completed)
+
+
+# --- review round 2 -----------------------------------------------------------------------------
+
+
+def test_a_number_after_a_date_is_checked_when_it_is_no_year() -> None:
+    temmuz = source("Son ödeme 15 Temmuz, ücret 1250 TL.")
+    assert isinstance(verdict("Son ödeme 15 Ağustos 1250 TL [S1].", temmuz), Replace)  # wrong month
+    assert isinstance(verdict("Son ödeme 15 Temmuz 1250 TL [S1].", temmuz), Completed)
+    agustos = source("Son ödeme 15 Ağustos.")
+    assert isinstance(verdict("15 Ağustos 2000 TL ödenir [S1].", agustos), Replace)  # 2000 TL is no year
+
+
+def test_a_time_or_decimal_never_vouches_for_a_dated_fact() -> None:
+    saat = source("Ders saat 14.05'te başlar.")
+    assert isinstance(verdict("Sınav 14 Mayıs 2027'de yapılacak [S1].", saat), Replace)
+    assert isinstance(verdict("Ders 14.05'te başlar [S1].", saat), Completed)
+
+
+def test_the_source_link_and_shown_title_ground_like_the_prompt() -> None:
+    linked = source("Duyuru metni.", external_url="https://oidb.yildiz.edu.tr/duyuru/4521")
+    assert isinstance(verdict("Ayrıntılar: https://oidb.yildiz.edu.tr/duyuru/4521 [S1].", linked), Completed)
+    long_title = dataclasses.replace(source("Metin."), document_title="Yönerge " + "x" * 300 + " 2031")
+    assert isinstance(verdict("Yönerge 2031 yılında yenilenir [S1].", long_title), Replace)  # not shown to the model
+
+
+def test_an_unclosed_bracket_does_not_stall_the_stream() -> None:
+    verifier = AnswerVerifier(prompt(), "", "tr", ZONE)
+    events = verifier.feed("Staj 20 iş günüdür [S1]. [Not: ayrıntılar aşağıda" + " metin" * 30 + ". Devam [S1].\n")
+    assert [e.text for e in events if isinstance(e, Delta)][0] == "Staj 20 iş günüdür [S1]."
+    assert len(events) >= 2
+    short = verifier.feed("Başvuru 10.08.2026 [S1]. [S")
+    assert not any("[S" in e.text for e in short if isinstance(e, Delta))  # a short tail may still close
+
+
+def test_format_characters_are_not_shown_and_cannot_reverse_digits() -> None:
+    events = streamed("Ücret ‮0051‬ TL [S1].", 3)
+    shown = "".join(e.text for e in events if isinstance(e, Delta))
+    assert "‮" not in shown and "‬" not in shown
+    assert isinstance(events[-1], Replace)  # 0051 is 51, not in the sources
+
+
+def test_numbers_written_in_two_groups_match_their_regrouping() -> None:
+    tel = source("Tel: 0312 2105000")
+    assert isinstance(verdict("Telefon: (0312) 210 50 00 [S1].", tel), Completed)
+    assert isinstance(verdict("Telefon: (0312) 210 50 01 [S1].", tel), Replace)
+    assert isinstance(verdict("Kontenjan 300 50 kişidir [S1].", source("Kontenjan 300 ve 50 kişidir.")), Completed)
+
+
+def test_us_dates_and_twelve_hour_times_match() -> None:
+    sinav = source("Sınav 03.04.2026 saat 14.00'te.")
+    assert isinstance(verdict("The exam is on 04/03/2026 at 2 p.m. [S1].", sinav), Completed)
+    assert isinstance(verdict("The exam is on 3/4/2026 at 2:00 PM [S1].", sinav), Completed)
+    assert isinstance(verdict("The exam is on 04/13/2026 [S1].", sinav), Replace)
+    assert isinstance(verdict("The exam is at 3 p.m. [S1].", sinav), Replace)
+    assert isinstance(verdict("Sınav 12 am değil [S1].", source("Sınav saat 00.00'da.")), Completed)
+
+
+def test_an_answer_stopped_for_another_reason_is_marked_cut() -> None:
+    done = verify_answer(prompt(), "Staj 20 iş günüdür [S1].", "", "tr", ZONE, "other")[-1]
+    assert isinstance(done, Completed) and done.truncated
+
+
+def test_sharper_cases_of_round_two() -> None:
+    kota = source("Son başvuru 15 Ağustos 2026; kota 1250.")
+    assert isinstance(verdict("Son başvuru 15 Ağustos 1250 kişilik kota için [S1].", kota), Completed)  # 1250 no year
+    shown = streamed("Staj 20 iş​ günüdür [S1].", 4)
+    assert isinstance(shown[-1], Completed) and "​" not in shown[-1].text
+    assert all("​" not in e.text for e in shown if isinstance(e, Delta))
+    assert isinstance(verdict("Kod 300 50 [S1].", source("Kod 30050.")), Replace)  # short groups are not a run
+    sinav = source("Sınav 03.04.2026 saat 14.00'te.")
+    assert isinstance(verdict("The exam is on 05/06/2026 at 2 p.m. [S1].", sinav), Replace)  # neither reading
+
+
+def test_an_out_of_range_year_still_leaves_the_month_checked() -> None:
+    kota = source("Son başvuru 15 Ağustos 2026; kota 1250.")
+    assert isinstance(verdict("Son başvuru 15 Eylül 1250 kişilik kota için [S1].", kota), Replace)

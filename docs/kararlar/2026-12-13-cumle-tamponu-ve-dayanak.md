@@ -69,3 +69,14 @@ Model çıktısı kullanıcıya gösterilmeden önce cümle cümle doğrulanmal�
   - Satır başında vurgulu işaretler (`**1.**`) de sayılmıyor ve cümle sınırı değil.
   - Satır içi numaralandırma ("Belgeler: 1. Kimlik 2. Diploma") cümle bölücü tarafından cümle sonu olarak okunuyor; numaralar kaynakta yoksa ret. Bilerek kabul edildi (yanlış ret, uydurma değil). Cümle sonundaki sayıyı atmak gerçek bir sayıyı denetimsiz bırakırdı.
 - **İşaret:** cevap boş satırla başlasa da `<<NO_ANSWER>>` hiç gösterilmiyor.
+
+## Ek (inceleme 2)
+
+- **Yıl mı, tutar mı:** ayın ardındaki dört haneli sayı ancak 1900–2200 arasındaysa ve ardından birim (`TL`, `₺`, `kişi`, `AKTS`…) gelmiyorsa yıl sayılıyor. Aksi halde tarih yılsız okunuyor (ay yine denetleniyor), sayı ayrıca sayı olarak denetleniyor.
+- **Saat ve ondalıktan gün.ay:** `14.05` kaynağı yalnız gün ve ayı (14 Mayıs) doğruluyor; yıllı bir tarihi (`14 Mayıs 2027`) doğrulamıyor.
+- **Modelin gördüğü kaynak:** başlık, bölüm ve madde prompt'taki gibi kısaltılmış; `url` özniteliği de kaynak metnine dahil (modelin kopyaladığı bağlantıdaki rakamlar).
+- **Kapanmayan `[`:** atıf için en çok 100 karakter ya da satır sonuna kadar bekleniyor; sonra sıradan metin.
+- **Gösterilen = denetlenen:** kontrol ve biçim karakterleri (bidi, sıfır genişlik) gösterilen metinden de atılıyor. Ters çevrilmiş rakamlar gösterilemiyor.
+- **Numara grupları:** ilk grup 3–4 hane, 1–3 grup daha, toplam en az 7 hane. Daha kısa gruplar (`300 50`) ayrı sayılar.
+- **İngilizce biçimler:** eğik çizgili tarih iki türlü okunabiliyor (gün/ay ya da ay/gün); okumalardan biri kaynaktaysa geçiyor. `2 p.m.`, `10:30 am` 24 saate çevriliyor.
+- **`other` bitişi:** sağlayıcı cevabı bilinmeyen bir nedenle durdurduysa cevap `truncated` işaretli.

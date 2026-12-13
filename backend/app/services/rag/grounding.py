@@ -33,6 +33,7 @@ from app.services.rag.prompt import (
     MODEL_NO_ANSWER,
     AnswerPrompt,
     PromptSource,
+    MAX_ATTRIBUTE_CHARS,
     _date as source_day,  # the day the prompt shows for a source
     _visible,
     is_no_answer,
@@ -89,10 +90,16 @@ _DAY_RANGE_RE = re.compile(
     rf"(?<!\d)(\d{{1,2}})\s*[-\u2013]\s*(\d{{1,2}})\s+({_MONTH_ALT})(?![a-z])(?:,?\s+(\d{{4}})(?!\d))?"
 )
 _MONTH_DAY_RE = re.compile(rf"(?<![a-z])({_MONTH_ALT})\s+(\d{{1,2}})(?!\d)(?:,?\s+(\d{{4}})(?!\d))?")
+# "2 p.m.", "10:30 am": English answers may convert the source's 24-hour times.
+_AMPM_RE = re.compile(r"(?<![\d.,:])(1[0-2]|0?[1-9])(?:[:.]([0-5]\d))?\s*([ap])\.?\s?m\b\.?")
+# A 4-digit number right after a date is its year unless a unit follows: "2100 TL" is an amount.
+_UNIT_RE = re.compile(r"\s*(?:tl|try|lira|usd|eur|gbp|\$|\u20ba|\u20ac|kisi|ogrenci|adet|kredi|akts|saat|gun|sayfa)\b")
+MAX_CITATION_WAIT = 100  # characters to wait for a "]" after an end mark before giving up on a citation
 _TIME_RE = re.compile(r"(?<![\d.,])([01]?\d|2[0-3])[:.]([0-5]\d)(?![\d])")
 _NUMBER_RE = re.compile(r"(?<![\d])\d+(?:[.,]\d+)*")
 # Digit groups of a phone or reference number, regrouped freely by writers: "(0312) 210 50 00".
-_RUN_RE = re.compile(r"(?<![\d.,])(?:\(\d{3,4}\)|\d{3,4})(?:[ -]\d{2,4}){2,3}(?![\d.,])")
+_RUN_RE = re.compile(r"(?<![\d.,])(?:\(\d{3,4}\)|\d{3,4})(?:[ -]\d{2,8}){1,3}(?![\d.,])")
+MIN_RUN_DIGITS = 7
 _DOTTED_RE = re.compile(r"^(\d{1,2})[.](\d{1,2})$")  # "12.10": a time, a decimal or a day.month
 # A list marker at the start of a line, bare or emphasized ("1.", "2)", "**3.**").
 _LIST_MARKER_RE = re.compile(r"(?m)^(\s*[*_]{0,2})\d{1,2}[.)]([*_]{0,2})(?=\s)")
@@ -115,6 +122,7 @@ class Facts:
     dates: set[DateFact] = field(default_factory=set)
     times: set[tuple[int, int]] = field(default_factory=set)
     numbers: list[frozenset[Decimal | tuple[str, int, int]]] = field(default_factory=list)  # each: what it can mean
+    date_choices: list[frozenset[DateFact]] = field(default_factory=list)  # "04/03/2026": 4 March or April 3
     runs: list[tuple[Decimal, tuple[Decimal, ...]]] = field(default_factory=list)  # (all digits, each group)
 
     def merge(self, other: Facts) -> None:
@@ -122,6 +130,7 @@ class Facts:
         self.times |= other.times
         self.numbers.extend(other.numbers)
         self.runs.extend(other.runs)
+        self.date_choices.extend(other.date_choices)
 
 
 def _year(raw: str | None) -> int | None:
@@ -175,43 +184,69 @@ def extract_facts(text: str) -> Facts:
     folded = fold(text)  # length-preserving: spans line up with the text
     taken = [False] * len(folded)
 
-    def claim(match: re.Match[str]) -> bool:
-        if any(taken[match.start() : match.end()]):
+    def claim(start: int, end: int) -> bool:
+        if any(taken[start:end]):
             return False
-        for i in range(match.start(), match.end()):
+        for i in range(start, end):
             taken[i] = True
         return True
 
+    def year_of(match: re.Match[str], group: int, date_end: int) -> tuple[int | None, int]:
+        """The year a written date carries, and where the date ends. A year out of range or
+        followed by a unit is not the date's: the date ends before it, and the number is read
+        on its own later."""
+        raw = match[group]
+        if raw is None:
+            return None, match.end()
+        year = _year(raw)
+        if year is None or not 1900 <= year <= 2200 or _UNIT_RE.match(folded, match.end(group)):
+            return None, date_end
+        return year, match.end()
+
     for match in _DAY_RANGE_RE.finditer(folded):
-        month, year = _MONTHS[match[3]], _year(match[4])
+        month = _MONTHS[match[3]]
+        year, end = year_of(match, 4, match.end(3))
         first, last = _date(int(match[1]), month, year), _date(int(match[2]), month, year)
-        if first and last and claim(match):
+        if first and last and claim(match.start(), end):
             facts.dates |= {first, last}
     for match in _ISO_DATE_RE.finditer(folded):
         found = _date(int(match[3]), int(match[2]), int(match[1]))
-        if found and claim(match):
+        if found and claim(match.start(), match.end()):
             facts.dates.add(found)
     for match in _NUM_DATE_RE.finditer(folded):
-        found = _date(int(match[1]), int(match[2]), _year(match[3]))
-        if found and claim(match):
-            facts.dates.add(found)
+        a, b, year = int(match[1]), int(match[2]), _year(match[3])
+        readings = {_date(a, b, year)}
+        if "/" in match.group():  # slashes: day first in Turkish, month first in US English
+            readings.add(_date(b, a, year))
+        readings.discard(None)
+        if readings and claim(match.start(), match.end()):
+            if len(readings) == 1:
+                facts.dates |= readings
+            else:
+                facts.date_choices.append(frozenset(readings))
     for match in _DAY_MONTH_RE.finditer(folded):
-        found = _date(int(match[1]), _MONTHS[match[2]], _year(match[3]))
-        if found and claim(match):
+        year, end = year_of(match, 3, match.end(2))
+        found = _date(int(match[1]), _MONTHS[match[2]], year)
+        if found and claim(match.start(), end):
             facts.dates.add(found)
     for match in _MONTH_DAY_RE.finditer(folded):
-        found = _date(int(match[2]), _MONTHS[match[1]], _year(match[3]))
-        if found and claim(match):
+        year, end = year_of(match, 3, match.end(2))
+        found = _date(int(match[2]), _MONTHS[match[1]], year)
+        if found and claim(match.start(), end):
             facts.dates.add(found)
+    for match in _AMPM_RE.finditer(folded):
+        hour = int(match[1]) % 12 + (12 if match[3] == "p" else 0)
+        if claim(match.start(), match.end()):
+            facts.times.add((hour, int(match[2] or 0)))
     for match in _TIME_RE.finditer(folded):
-        if claim(match):
+        if claim(match.start(), match.end()):
             facts.times.add((int(match[1]), int(match[2])))
     for match in _RUN_RE.finditer(folded):
-        groups = tuple(Decimal(g) for g in re.findall(r"\d+", match.group()))
-        if claim(match):
-            facts.runs.append((Decimal("".join(re.findall(r"\d+", match.group()))).normalize(), groups))
+        digits = re.findall(r"\d+", match.group())
+        if len("".join(digits)) >= MIN_RUN_DIGITS and claim(match.start(), match.end()):
+            facts.runs.append((Decimal("".join(digits)).normalize(), tuple(Decimal(g) for g in digits)))
     for match in _NUMBER_RE.finditer(folded):
-        if claim(match):
+        if claim(match.start(), match.end()):
             facts.numbers.append(_number_values(match.group()))
     return facts
 
@@ -245,20 +280,25 @@ class _Pool:
         for joined, groups in facts.runs:
             self.numbers.add(joined)
             self.numbers.update(groups)
+        for choices in facts.date_choices:
+            self.add(Facts(dates=set(choices)))
 
     def _add_day_month(self, day: int, month: int) -> None:
         if (reading := _day_month(day, month)) is not None:
             self.numbers.add(reading)
-            self.day_months.add((day, month))
-            self.dates.add(DateFact(day, month, None))
+            self.day_months.add((day, month))  # a day and month only: never a dated fact with a year
+
+    def _holds_date(self, date: DateFact) -> bool:
+        if (date.day, date.month) not in self.day_months:
+            return False
+        years = {d.year for d in self.dates if (d.day, d.month) == (date.day, date.month)}
+        return date.year is None or None in years or date.year in years
 
     def holds(self, facts: Facts) -> bool:
-        for date in facts.dates:
-            if (date.day, date.month) not in self.day_months:
-                return False
-            years = {d.year for d in self.dates if (d.day, d.month) == (date.day, date.month)}
-            if date.year is not None and None not in years and date.year not in years:
-                return False
+        if not all(self._holds_date(date) for date in facts.dates):
+            return False
+        if not all(any(self._holds_date(date) for date in choices) for choices in facts.date_choices):
+            return False
         for time in facts.times:
             readings = {Decimal(f"{time[0]}.{time[1]:02d}").normalize(), _day_month(*time)}
             if time not in self.times and not readings & self.numbers:
@@ -273,7 +313,16 @@ def _source_text(source: PromptSource, zone: ZoneInfo) -> str:
     candidate = source.candidate
     # What the model saw: control and format characters are dropped in the prompt (soft hyphens,
     # zero-width spaces), and the date is the day in the institution's zone, a naive one as UTC.
-    parts = [candidate.text, candidate.document_title, candidate.context_header, candidate.article_no or ""]
+    def attribute(value: str | None, limit: int = MAX_ATTRIBUTE_CHARS) -> str:
+        return " ".join(_visible(value or "").split())[:limit]  # as the prompt's attributes show it
+
+    parts = [
+        candidate.text,
+        attribute(candidate.document_title),
+        attribute(candidate.context_header),
+        attribute(candidate.article_no, 40),
+        attribute(safe_url(candidate.external_url), 500),
+    ]
     if candidate.published_at is not None:
         parts.append(source_day(candidate.published_at, zone))
     return _visible("\n".join(parts))
@@ -330,11 +379,11 @@ def split_sentences(buffer: str, *, final: bool) -> tuple[list[str], str]:
                 if k == n and not final:
                     break  # a citation may still follow
                 if k < n and buffer[k] == "[":
-                    close = buffer.find("]", k)
-                    if close == -1:
-                        if not final:
-                            break
-                    elif _CITATION_RE.fullmatch(buffer, k, close + 1):
+                    close = buffer.find("]", k, k + MAX_CITATION_WAIT)
+                    waiting = close == -1 and n - k < MAX_CITATION_WAIT and "\n" not in buffer[k:]
+                    if waiting and not final:
+                        break  # a citation may still close; past the bound it is ordinary text
+                    if close != -1 and _CITATION_RE.fullmatch(buffer, k, close + 1):
                         j = close + 1
                 if char == "." and _is_abbreviation(buffer, i):
                     if k == n and final:
@@ -501,7 +550,7 @@ class AnswerVerifier:
             if not "".join(self._raw).strip() and raw.strip() and is_no_answer(raw):
                 return self._replace(MODEL_NO_ANSWER)
             self._raw.append(raw)
-            text = unescape_model_text(raw)
+            text = _visible(unescape_model_text(raw))  # what is checked is exactly what is shown
             if not text.strip():
                 self._spacing += text
                 continue
@@ -538,7 +587,7 @@ class AnswerVerifier:
             return events + self._replace(GROUNDING_FAILED)  # RAG-100: at least one valid citation
         self.closed = True
         text = "".join(self._shown)
-        return events + [Completed(text, self.citations(), truncated=finish_reason == "max_tokens")]
+        return events + [Completed(text, self.citations(), truncated=finish_reason in ("max_tokens", "other"))]
 
     def citations(self) -> tuple[Citation, ...]:
         """RAG-103: the cited sources, in order of first citation."""
