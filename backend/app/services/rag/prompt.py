@@ -84,6 +84,7 @@ _ESCAPE_RE = re.compile("[" + re.escape("".join(_ESCAPES)) + "]")
 _MARKER = r"<<\s*NO(?:\\?_|\s+)ANSWER\s*>>"
 _WRAP = r"[\s*`'\".]*"  # markdown emphasis, code ticks, quotes and a full stop around the marker
 _NO_ANSWER_RE = re.compile(rf"\A{_WRAP}{_MARKER}|{_MARKER}{_WRAP}\Z", re.IGNORECASE)
+_ANY_MARKER_RE = re.compile(_MARKER, re.IGNORECASE)
 
 
 @dataclass(frozen=True)
@@ -307,6 +308,12 @@ def is_no_answer(text: str) -> bool:
     """RAG-091: the model said the sources do not hold the answer. The marker at the start or at the
     end counts, so a half answer that ends in the marker is never shown as an answer."""
     return _NO_ANSWER_RE.search(text) is not None
+
+
+def has_no_answer_marker(text: str) -> bool:
+    """The marker anywhere in the model's own (unescaped-before) text: a source can only reach the
+    model as entities, so a literal marker mid-reply is the model giving up, never answer text."""
+    return _ANY_MARKER_RE.search(text) is not None
 
 
 def no_answer_refusal(candidates: Sequence[Candidate], contact_info: str, lang: Lang) -> Refusal:

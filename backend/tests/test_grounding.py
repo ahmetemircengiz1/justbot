@@ -157,9 +157,10 @@ def test_a_source_quoting_the_marker_cannot_force_a_refusal() -> None:
     assert not (isinstance(ends[-1], Replace) and ends[-1].reason == MODEL_NO_ANSWER)
 
 
-def test_the_marker_counts_only_at_the_start_or_the_end_of_the_reply() -> None:
+def test_the_models_own_marker_anywhere_withdraws_the_reply() -> None:
+    # Review round 9: a literal marker can only come from the model (sources arrive as entities).
     middle = streamed("Staj 20 iş günüdür [S1].\n<<NO_ANSWER>> ifadesi formda geçer [S1].\nBaşvuru 10.08.2026 [S1].", 4)
-    assert isinstance(middle[-1], Completed)
+    assert isinstance(middle[-1], Replace) and middle[-1].reason == MODEL_NO_ANSWER
 
 
 def test_numbered_list_markers_are_not_facts() -> None:
@@ -682,3 +683,31 @@ def test_date_and_time_parts_ground_no_bare_numbers() -> None:
 def test_a_whole_hour_in_the_source_is_no_bare_number() -> None:
     saat = source("Sınav saat 10:00'da başlar.")
     assert isinstance(verdict("Sınav 10 gün sürer [S1].", saat), Replace)
+
+
+# --- review round 9 -----------------------------------------------------------------------------
+
+
+def test_citation_like_ids_outside_brackets_must_exist() -> None:
+    harc = source("Harç 1.500 TL'dir.")
+    for text in ("Harç 1.500 TL'dir (S9) [S1].", "S9'a göre harç 1.500 TL'dir [S1].", "According to S9 the fee is 1.500 TL [S1].",
+                 "Harç 1.500 TL'dir [S1][S1000].", "Harç 1.500 TL'dir (S1, S7) [S1]."):
+        done = verdict(text, harc)
+        assert isinstance(done, Replace), text
+    assert isinstance(verdict("Harç 1.500 TL'dir (S1) [S1].", harc), Completed)  # an existing id is fine
+    assert isinstance(verdict("Sınav S101 dersliğinde [S1].", source("Sınav S101 dersliğinde.")), Completed)
+
+
+def test_a_marker_in_the_middle_of_the_reply_is_never_shown() -> None:
+    kayit = source("Kayıt 15 Eylül'de başlar.")
+    events = verify_answer(prompt(kayit), "Kayıt 15 Eylül'de başlar [S1].\n<<NO_ANSWER>>\nDetaylar [S1].", "", "tr", ZONE)
+    assert not any(isinstance(e, Delta) and "NO_ANSWER" in e.text for e in events)
+    assert isinstance(events[-1], Replace) and events[-1].reason == "model_no_answer"
+    quoted = source("Belgede &lt;&lt;NO_ANSWER&gt;&gt; yazar.")
+    assert isinstance(verdict("Belgede &lt;&lt;NO_ANSWER&gt;&gt; yazar [S1].", quoted), Completed)  # entities: text
+
+
+def test_an_over_long_bracketed_id_is_unknown_even_when_its_digits_are_grounded() -> None:
+    bin_kisi = source("Harç 1.500 TL, kontenjan 1000 kişidir.")
+    done = verdict("Harç 1.500 TL'dir [S1][S1000].", bin_kisi)
+    assert isinstance(done, Replace) and done.reason == "grounding_failed"

@@ -37,6 +37,7 @@ from app.services.rag.prompt import (
     MAX_ATTRIBUTE_CHARS,
     _date as source_day,  # the day the prompt shows for a source
     _visible,
+    has_no_answer_marker,
     is_no_answer,
     unescape_model_text,
 )
@@ -63,6 +64,13 @@ _CITATION_RE = re.compile(
 # A page in a citation note ("[S1, s. 3]", "[S1 p. 3-4]") points into the document; the citation
 # shows the chunk's own pages, so it is no fact to ground.
 _PAGE_NOTE_RE = re.compile(r"(?i)\b(?:s|sf|sayfa|p|pp|page|pages)\.?\s*\d+(?:\s*[-\u2013]\s*\d+)?")
+_BARE_ID_RE = re.compile(r"(?i)(?<![A-Za-z0-9])S(\d+)")
+_BARE_CITATION_RES = (
+    re.compile(r"(?i)\(\s*S\d+(?:\s*[,;]\s*S\d+)*\s*\)"),
+    re.compile(r"(?i)(?<![A-Za-z0-9])S\d+['\u2019]?\w*\s+(?:g\u00f6re|gore)\b"),
+    re.compile(r"(?i)according\s+to\s+S\d+"),
+)
+_LONG_ID_RE = re.compile(r"(?i)\[[^\[\]\n]{0,120}?(?<![A-Za-z0-9])S\d{4,}")
 _BRACKET_RE = re.compile(r"\[[^\[\]\n]{0,120}\]")
 _ID_RE = re.compile(r"S(\d{1,3})(?:\s*[-\u2013]\s*S(\d{1,3}))?", re.IGNORECASE)
 _SID_RE = re.compile(r"(?<![A-Za-z0-9])S\d{1,3}(?![0-9])", re.IGNORECASE)  # a source id outside a bracket is no fact either
@@ -681,6 +689,12 @@ class AnswerVerifier:
         # Every source id inside brackets ("[S9 madde 4]", "[bkz. S9]") must exist; "S101 dersligi"
         # in prose is a room, not a source.
         mentioned = [f"S{int(m[1:])}" for b in _BRACKET_RE.findall(sentence) for m in _SID_RE.findall(b)]
+        # Citation-like forms outside brackets count too: "(S9)", "(S1, S2)", "S9'a gore",
+        # "according to S9". A bare "S101 dersligi" in prose stays a room.
+        for form in _BARE_CITATION_RES:
+            mentioned += [f"S{int(m)}" for m in _BARE_ID_RE.findall(" ".join(form.findall(sentence)))]
+        if _LONG_ID_RE.search(sentence):
+            return SentenceCheck(False, tuple(ids), "unknown_source")  # "[S1000]": no prompt has that many
         if any(sid not in self._by_id for sid in [*ids, *mentioned]):
             return SentenceCheck(False, tuple(ids), "unknown_source")
         facts = extract_facts(_without_citation_ids(_visible(sentence), at_line_start=at_line_start), convention=self._lang, us_dates=self._lang == "en")
@@ -713,6 +727,8 @@ class AnswerVerifier:
             # reply it is caught here; at the end, in finish().
             if not "".join(self._raw).strip() and raw.strip() and is_no_answer(raw):
                 return self._replace(MODEL_NO_ANSWER)
+            if has_no_answer_marker(raw):
+                return self._replace(MODEL_NO_ANSWER)  # mid-reply: never shown as answer text
             at_line_start = not self._raw or self._raw[-1].rstrip(" \t").endswith("\n")
             self._raw.append(raw)
             text = _visible(unescape_model_text(raw))  # what is checked is exactly what is shown

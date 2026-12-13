@@ -142,3 +142,8 @@ Model çıktısı kullanıcıya gösterilmeden önce cümle cümle doğrulanmal�
   - Kaynaktaki tarihin günü ve ayı, saatin saati ve dakikası artık çıplak sayıyı doğrulamıyor. "15 Eylül" "15 TL"yi, "10:30" "30 dakika"yı, "10:00" "10 gün"ü geçirmiyor.
   - Tarihin yılı sayı olarak kalıyor ("2026 yılında").
   - Dakikası sıfır olmayan saatin ondalık okuması da kalıyor ("2.50" ↔ "2,50").
+
+## Ek (inceleme 9)
+
+- **Köşeli parantez dışındaki atıf biçimleri** de bilinmeyen kimlik denetiminde: "(S9)", "(S1, S2)", "S9'a göre", "according to S9". Düz metindeki "S101 dersliği" yine derslik. Dört haneli kimlik ("[S1000]") her zaman bilinmeyen kaynak; hiçbir prompt o kadar kaynak taşımaz. (İnceleme 4'teki yalnız köşeli parantez kuralını daraltır.)
+- **İşaretçi cevabın ortasında da geçerli:** modelin kendi metnindeki `<<NO_ANSWER>>` nerede olursa olsun cevabı `model_no_answer` retle değiştiriyor ve asla gösterilmiyor. Kaynaklar modele entity olarak ulaştığından, alıntılanan işaretçi bunu tetikleyemiyor (test). Eski "yalnız baş ve sonda" davranışı bununla değişti.
