@@ -11,6 +11,7 @@ from __future__ import annotations
 import asyncio
 import dataclasses
 import logging
+import math
 import time
 import uuid
 from collections.abc import AsyncIterator, Callable, Mapping, Sequence
@@ -32,7 +33,7 @@ from app.providers.reranker import Reranker
 from app.services.content.embedding import embedding_label
 from app.services.rag import cache as answer_cache
 from app.services.rag.answerability import SEARCH_ONLY, Refusal, gate_settings, judge, refusal
-from app.services.rag.condense import Turn, condense, condense_settings
+from app.services.rag.condense import Turn, condense, condense_settings, needs_condensing
 from app.services.rag.expand import expand
 from app.services.rag.grounding import OUTPUT_BLOCKED, AnswerVerifier, Citation, Completed, Delta, Replace
 from app.services.rag.prompt import PROMPT_NAME, PROMPT_VERSION, build_answer_prompt, generation_settings
@@ -150,6 +151,11 @@ def orchestrator_settings(settings: Settings) -> OrchestratorSettings:
     return OrchestratorSettings(timezone=settings.content_timezone, stream_timeout_s=settings.llm_stream_timeout_seconds)
 
 
+def _finite(value: float | None) -> float | None:
+    """NaN (a zero-norm vector's similarity) or infinity is no JSON number: stored as None."""
+    return value if value is not None and math.isfinite(value) else None
+
+
 def _ms(started: float) -> int:
     return int((time.perf_counter() - started) * 1000)
 
@@ -209,6 +215,9 @@ class Orchestrator:
 
         # [3] A follow-up becomes one standalone question; its answer is never cached (RAG-071).
         depends_on_history = False
+        # A follow-up that is not made standalone (condensing skipped, failed or guarded) stays
+        # vague: it neither reads nor writes the shared cache.
+        unresolved = bool(ask.history) and needs_condensing(query.text, ask.history)
         if ask.history:
             if self.breaker.is_open():
                 trace.flag("condense_skipped")
@@ -226,11 +235,19 @@ class Orchestrator:
                     else:
                         query = prepare_query(condensed.question, default_language=lang)
                         depends_on_history = True
+                        unresolved = False
                         trace.flag("condensed")
+        if unresolved:
+            depends_on_history = True
+            trace.flag("cache_bypassed")
 
         # [5] Pipeline from the policy table (RAG-081..083).
         pipeline = self._policy.choose(ask.query_class, ask.confidence)
-        trace.pipeline_j, trace.query_class_i, trace.router_confidence = pipeline, ask.query_class, ask.confidence
+        trace.pipeline_j, trace.query_class_i = pipeline, ask.query_class
+        confidence = ask.confidence
+        # Stored only as a real number in [0, 1] (the trace column's check); routing already
+        # treats anything else as unsure.
+        trace.router_confidence = confidence if confidence is not None and 0.0 <= confidence <= 1.0 else None
         if pipeline == "j5":
             reason = INPUT_GUARD if ask.query_class == "i6" else OUT_OF_SCOPE
             yield Refused(refusal([], bot.contact_info, lang, reason), reason)
@@ -244,7 +261,7 @@ class Orchestrator:
 
         # [6] Semantic cache (j0).
         scope = self._cache_scope(bot, pipeline, lang)
-        if vector is not None and scope is not None and self._config.cache_enabled:
+        if vector is not None and scope is not None and self._config.cache_enabled and not unresolved:
             t = time.perf_counter()
             hit = await self._cache_lookup(bot, scope, vector, now, trace)
             trace.timings_ms["cache"] = _ms(t)
@@ -262,10 +279,11 @@ class Orchestrator:
         candidates = found.candidates
         trace.flag(*found.flags)
         if pipeline == "j3":
-            candidates = await self._expanded(bot, query, lang, found, trace)
+            candidates = await self._expanded(bot, query, lang, found, trace, ask.guard)
         trace.timings_ms["search"] = _ms(t)
         trace.retrieved = [
-            {"chunk_id": str(c.chunk_id), "score": round(c.score, 6), "similarity": c.similarity} for c in candidates
+            {"chunk_id": str(c.chunk_id), "score": round(c.score, 6), "similarity": _finite(c.similarity)}
+            for c in candidates
         ]
 
         # [8] Rerank (j2, j3); j1 keeps the fusion order.
@@ -278,7 +296,7 @@ class Orchestrator:
             reranked = await rerank(self._reranker, query, candidates, top_k=top_k, timeout_ms=settings.timeout_ms)
             trace.flag(*reranked.flags)
         trace.timings_ms["rerank"] = _ms(t)
-        trace.rerank_scores = [{"chunk_id": str(k), "score": v} for k, v in reranked.scores.items()]
+        trace.rerank_scores = [{"chunk_id": str(k), "score": _finite(v)} for k, v in reranked.scores.items()]
 
         # [9] Answerability gate: refused without the LLM.
         verdict = judge(reranked, gate_settings(self._settings, bot.settings))
@@ -370,13 +388,15 @@ class Orchestrator:
                         yield item
                 return
             except ProviderError as error:
-                trace.charge(error.usage if isinstance(error.usage, TokenUsage) else None, True)
-                if error.kind == ProviderErrorKind.QUOTA:
-                    failure = "token_budget"  # our own budget: no provider fault, no retry
-                elif error.kind == ProviderErrorKind.BLOCKED and not shown:
+                quota = error.kind == ProviderErrorKind.QUOTA  # our own budget refused it: nothing went out
+                trace.charge(error.usage if isinstance(error.usage, TokenUsage) else None, not quota)
+                if quota:
+                    failure = "token_budget"  # no provider fault, no retry
+                elif error.kind == ProviderErrorKind.BLOCKED:
                     self.breaker.record(True)  # the provider answered: a safety stop, no outage
                     trace.flag("llm_blocked")
-                    yield Refused(refusal(ranked, bot.contact_info, lang, OUTPUT_BLOCKED), OUTPUT_BLOCKED)
+                    blocked = refusal(ranked, bot.contact_info, lang, OUTPUT_BLOCKED)
+                    yield Replace(blocked, OUTPUT_BLOCKED) if shown else Refused(blocked, OUTPUT_BLOCKED)
                     return
                 elif error.kind == ProviderErrorKind.EMPTY and not shown:
                     self.breaker.record(True)
@@ -391,6 +411,11 @@ class Orchestrator:
                 self.breaker.record(False)
                 trace.charge(None, True)
                 failure, retryable = "llm_timeout", True
+            except Exception as error:  # a transport or adapter error outside the port's mapping
+                logger.warning("llm_stream_failed error=%s", type(error).__name__)
+                self.breaker.record(False)
+                trace.charge(None, True)
+                failure, retryable = "llm_error", True
             trace.flag(failure)
             if retryable and not shown and attempt < LLM_RETRIES and not self.breaker.is_open():
                 attempt += 1
@@ -401,7 +426,9 @@ class Orchestrator:
             yield Replace(fallback, SEARCH_ONLY) if shown else Refused(fallback, SEARCH_ONLY)
             return
 
-    async def _expanded(self, bot: BotProfile, query, lang, found: SearchResult, trace: Trace) -> list[Candidate]:
+    async def _expanded(
+        self, bot: BotProfile, query, lang, found: SearchResult, trace: Trace, guard: Callable[[str], bool] | None
+    ) -> list[Candidate]:
         if self.breaker.is_open():
             trace.flag("expand_skipped")
             return found.candidates
@@ -410,8 +437,14 @@ class Orchestrator:
         trace.timings_ms["expand"] = _ms(t)
         trace.charge(expansion.usage, expansion.llm_called)
         trace.flag(*expansion.flags)
+        alternatives = expansion.alternatives
+        if guard is not None:  # model output: guarded like a rewrite before it is embedded
+            kept = [a for a in alternatives if guard(a)]
+            if len(kept) < len(alternatives):
+                trace.flag("expansion_guarded")
+            alternatives = kept
         lists = {"q0": found.candidates}
-        for n, alternative in enumerate(expansion.alternatives, 1):
+        for n, alternative in enumerate(alternatives, 1):
             try:
                 other = await self._searcher.search(
                     bot.institution_id, bot.bot_id, prepare_query(alternative, default_language=lang)

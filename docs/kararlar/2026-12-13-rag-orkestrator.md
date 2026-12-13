@@ -71,3 +71,12 @@ M4'ün parçaları ayrı ayrı yazıldı: takip sorusu (#66), önbellek (#67), h
 - Sohbet uçları (M6) yalnız `Orchestrator.answer` olaylarını SSE'ye çevirip mesajları ve izi yazacak.
 - Maliyet (`cost_micro_usd`) şimdilik 0; kota defteri M5'te tokenlardan hesaplayacak.
 - Canlı LLM ile uçtan uca ölçüm kullanıcı kararıyla atlandı; M12 deneylerinden önce sorulacak.
+
+## Ek (inceleme 1)
+
+- **Çözülmemiş takip sorusu önbelleğe dokunmuyor.** Takip sorusu yeniden yazılamadıysa önbellek ne okunuyor ne yazılıyor (`cache_bypassed`). Bunun nedenleri: devre kesici açık, yeniden yazım başarısız ya da muhafızdan dönmüş. Bağımsız soruyu belirleyen yine `needs_condensing`.
+- **Akışta beklenmeyen hata** (taşıma ya da bağdaştırıcı hatası) sağlayıcı hatası gibi işleniyor: devre kesiciye sayılıyor, gösterilmemişse bir kez yeniden deneniyor, ardından yalnız-arama moduna geçiliyor. Gösterilmiş metin `Replace` ile geri çekiliyor. İptal (`CancelledError`) yukarı çıkıyor.
+- **İzde sonlu olmayan sayı yok:** NaN ya da sonsuz benzerlik ve skor `null` yazılıyor. [0, 1] dışındaki ya da NaN güven değeri `null` oluyor; yönlendirme zaten j2.
+- **Kendi bütçemizin reddi (`QUOTA`)** çağrı sayılmıyor (`usage_unknown` yok). Genişletmede de `llm_called=False`.
+- **Akış ortasında güvenlik durdurması** başarı sayılıyor (sağlayıcı çalışıyor). Gösterilen metin `Replace(output_guard)` ile geri çekiliyor.
+- **j3 alternatifleri** `Ask.guard`'dan geçiyor (`expansion_guarded`); model çıktısı muhafızsız embedding'e gitmiyor.

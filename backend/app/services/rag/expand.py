@@ -8,7 +8,7 @@ import logging
 from dataclasses import dataclass, field
 
 from app.prompts import load_prompt
-from app.providers.base import ProviderError
+from app.providers.base import ProviderError, ProviderErrorKind
 from app.providers.llm import GenerationConfig, LLMMessage, LLMProvider, LLMRequest, TokenUsage
 from app.services.rag.condense import CondenseSettings, accept_rewrite
 from app.services.rag.prompt import LANGUAGE_NAMES, escape
@@ -70,6 +70,8 @@ async def expand(llm: LLMProvider, question: str, lang: str, settings: CondenseS
             answer = await llm.generate(request)
     except ProviderError as error:
         logger.warning("expand_failed reason=%s", error.kind.value)
+        if error.kind == ProviderErrorKind.QUOTA:
+            result.llm_called = False  # our own budget refused it: nothing went out, nothing to charge
         result.usage = error.usage if isinstance(error.usage, TokenUsage) else None
         result.flags.append("expand_failed")
         return result

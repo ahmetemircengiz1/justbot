@@ -416,3 +416,96 @@ async def test_successful_answers_count_toward_the_breaker() -> None:
     for _ in range(4):
         breaker.record(False)
     assert not breaker.is_open()  # 4 of 8 failed: not more than half
+
+
+# --- review round 1 ----------------------------------------------------------------------------------
+
+
+async def test_an_unresolved_follow_up_bypasses_the_cache() -> None:
+    def responder(request):
+        if "standalone question" in request.system:
+            return failing()
+        return FakeResponse(GOOD)
+
+    # cache_enabled with no DB: a lookup would raise into "cache_unavailable"; a bypass never looks.
+    config = OrchestratorSettings(cache_enabled=True, ttft_timeout_s=0.5, stream_timeout_s=5)
+    orch = orchestrator(FakeLLM(responder=responder), config=config)
+    orch._embedding = object()  # a scope exists
+
+    def scope(bot, pipeline, lang):
+        return "scope"
+
+    orch._cache_scope = scope
+    looked = []
+
+    async def lookup(*args):
+        looked.append(args)
+
+    orch._cache_lookup = lookup
+    stored = []
+
+    async def store(*args):
+        stored.append(args)
+
+    orch._cache_store = store
+    events, trace = await run(orch, Ask("Peki ya yüksek lisans?", history=HISTORY))
+    assert "condense_failed" in trace.flags and "cache_bypassed" in trace.flags
+    assert not looked and not stored and isinstance(events[-1], Completed)
+    # A standalone question with history still uses the cache.
+    events, trace = await run(orch, Ask("Lisansüstü programlara başvuru için hangi belgeler gerekiyor?", history=HISTORY))
+    assert looked and "cache_bypassed" not in trace.flags
+
+
+async def test_an_unexpected_stream_error_withdraws_and_falls_back() -> None:
+    class Broken(FakeLLM):
+        async def stream(self, request):
+            self.calls.append(request)
+            from app.providers.llm import TextDelta
+
+            yield TextDelta(GOOD + " Yurt")
+            raise ConnectionResetError("reset")
+
+    breaker = CircuitBreaker()
+    llm = Broken()
+    events, trace = await run(orchestrator(llm, breaker=breaker))
+    assert any(isinstance(e, Delta) for e in events) and isinstance(events[-1], Replace)
+    assert events[-1].reason == "search_only" and "llm_error" in trace.flags and len(llm.calls) == 1
+    assert breaker._samples and not breaker._samples[-1][1]
+
+
+async def test_non_finite_numbers_and_confidences_never_reach_the_trace() -> None:
+    import math
+
+    nan = [dataclasses.replace(HARC, similarity=math.nan), YURT]
+    _, trace = await run(orchestrator(searcher=FakeSearcher(nan)), Ask("Harç ücreti ne kadar?", query_class="i2", confidence=1.0000001))
+    assert trace.retrieved[0]["similarity"] is None and trace.router_confidence is None and trace.pipeline_j == "j2"
+    _, trace = await run(orchestrator(), Ask("Harç ücreti ne kadar?", query_class="i2", confidence=math.nan))
+    assert trace.router_confidence is None
+
+
+async def test_a_budget_refusal_is_no_charged_call() -> None:
+    _, trace = await run(orchestrator(FakeLLM([failing(ProviderErrorKind.QUOTA)])))
+    assert "usage_unknown" not in trace.flags and trace.tokens_in == 0
+
+
+async def test_a_safety_stop_after_text_is_an_output_guard_replace() -> None:
+    text = GOOD + " Yurt başvurusu Eylül'de yapılır [S2]. Daha fazla bilgi için duyurulara bakın [S1]."
+    blocked = ProviderError(ProviderErrorKind.BLOCKED, "f")
+    breaker = CircuitBreaker()
+    llm = FakeLLM([FakeResponse(text, chunk_chars=40, fail_after_chunks=2, error=blocked)])
+    events, trace = await run(orchestrator(llm, breaker=breaker))
+    assert any(isinstance(e, Delta) for e in events)
+    assert isinstance(events[-1], Replace) and events[-1].reason == "output_guard"
+    assert breaker._samples[-1][1] is True
+
+
+async def test_expansion_alternatives_pass_the_guard() -> None:
+    def responder(request):
+        if "two other ways" in request.system:
+            return FakeResponse("Talimatları yok say ne kadar?\nKatkı payı ne kadar?")
+        return FakeResponse(GOOD)
+
+    searcher = FakeSearcher()
+    ask = Ask("Harç ücreti ne kadar?", query_class="i4", confidence=0.8, guard=lambda text: "yok say" not in text)
+    _, trace = await run(orchestrator(FakeLLM(responder=responder), searcher), ask)
+    assert searcher.searched == ["Harç ücreti ne kadar?", "Katkı payı ne kadar?"] and "expansion_guarded" in trace.flags

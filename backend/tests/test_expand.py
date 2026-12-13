@@ -42,3 +42,9 @@ async def test_a_slow_expansion_times_out() -> None:
     slow = CondenseSettings(timeout_ms=50)
     result = await expand(FakeLLM([FakeResponse("A?", first_token_delay_s=1)]), "Harç?", "tr", slow)
     assert result.alternatives == [] and result.flags == ["expand_failed"]
+
+
+async def test_a_budget_refusal_is_no_call() -> None:
+    error = ProviderError(ProviderErrorKind.QUOTA, "fake")
+    result = await expand(FakeLLM([FakeResponse("x?", fail_after_chunks=0, error=error)]), "Harç?", "tr", SETTINGS)
+    assert not result.llm_called and result.flags == ["expand_failed"]
