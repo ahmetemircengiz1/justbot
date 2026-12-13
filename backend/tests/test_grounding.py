@@ -522,3 +522,56 @@ def test_plain_english_words_are_no_abbreviations() -> None:
     assert [s.strip() for s in sentences if s.strip()] == ["The answer is no.", "Fees are 500 TL [S2]."]
     kept, _ = split_sentences("See No. 5 and s. 3 for St. Mary. Done. ", final=True)
     assert [s.strip() for s in kept if s.strip()] == ["See No. 5 and s. 3 for St. Mary.", "Done."]
+
+
+# --- review round 5 -----------------------------------------------------------------------------
+
+
+def test_a_number_starting_a_sentence_in_mid_line_is_checked() -> None:
+    kayit = source("Kayıt açıktır.")
+    assert isinstance(verdict("Kayıt açık [S1]. 45. gün sonunda kapanır [S1].", kayit), Replace)
+    assert isinstance(verdict("Kayıt açık [S1].\n1. Kayıt açıktır [S1].", kayit), Completed)  # a real list marker
+
+
+def test_ids_named_in_a_citation_note_are_cited() -> None:
+    s1 = source("Başvuru 15 Ağustos'ta.")
+    s2 = dataclasses.replace(candidate(1, "Ücret 1500 TL."), document_title="Ücret")
+    done = verdict("Başvuru 15 Ağustos'ta, ücret 1500 TL [S1 ve S2].", s1, s2)
+    assert isinstance(done, Completed) and [c.id for c in done.citations] == ["S1", "S2"]
+
+
+def test_adjacent_citations_after_the_end_mark_stay_with_their_sentence() -> None:
+    s1 = source("Ücret 1500 TL.")
+    s2 = dataclasses.replace(candidate(1, "Kayıt 20 Eylül'de başlar."), document_title="Kayıt")
+    done = verdict("Kayıt 20 Eylül'de başlar. [S1][S2] Ücret 1500 TL'dir [S1].", s1, s2)
+    assert isinstance(done, Completed)
+    sentences, _ = split_sentences("A 1. [S1], [S2] B 2. ", final=True)
+    assert sentences[0] == "A 1. [S1], [S2]"
+    held, rest = split_sentences("A 1. [S1]", final=False)
+    assert held == [] and rest == "A 1. [S1]"  # another bracket may follow
+
+
+def test_scattered_groups_do_not_ground_a_phone_number() -> None:
+    tel = source("Telefon (0312) 210 40 00. Kontenjan 50 kişi. Saat 09.00.")
+    assert isinstance(verdict("Telefon (0312) 210 50 00 [S1].", tel), Replace)
+    assert isinstance(verdict("Telefon 0312 210 40 00 [S1].", tel), Completed)
+    assert isinstance(verdict("Dahili hat 210 40 00 [S1].", tel), Completed)  # a contiguous part
+
+
+def test_an_amount_is_no_year_for_a_yearless_date() -> None:
+    ucret = source("Son başvuru 15 Ağustos. Ücret 2000 TL.")
+    assert isinstance(verdict("Son başvuru 15 Ağustos 2000 [S1].", ucret), Replace)
+    yili = source("2026 yılı başvuruları 15 Ağustos'ta kapanır.")
+    assert isinstance(verdict("Başvurular 15 Ağustos 2026'da kapanır [S1].", yili), Completed)
+
+
+def test_a_currency_symbol_after_a_month_is_no_year() -> None:
+    son = source("Son ödeme 15 Ağustos 2026. Tutar 2100 ₺.")
+    assert isinstance(verdict("Son ödeme 15 Ağustos 2100 ₺ [S1].", son), Completed)
+
+
+def test_two_digit_years_pivot_at_fifty() -> None:
+    eski = source("Yönetmelik 01.09.98 tarihinde yürürlüğe girdi.")
+    assert isinstance(verdict("Yönetmelik 1 Eylül 1998'de yürürlüğe girdi [S1].", eski), Completed)
+    yeni = source("Kayıt 01.09.26 tarihinde.")
+    assert isinstance(verdict("Kayıt 1 Eylül 2026'da [S1].", yeni), Completed)

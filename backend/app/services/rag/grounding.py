@@ -105,12 +105,19 @@ _MONTH_DAY_RE = re.compile(rf"(?<![a-z])({_MONTH_ALT})\s+(\d{{1,2}})(?!\d)(?:,?\
 # "2 p.m.", "10:30 am": English answers may convert the source's 24-hour times.
 _AMPM_RE = re.compile(r"(?<![\d.,:])(1[0-2]|0?[1-9])(?:[:.]([0-5]\d))?\s*([ap])\.?\s?m\b\.?")
 # A 4-digit number right after a date is its year unless a unit follows: "2100 TL" is an amount.
-_UNIT_RE = re.compile(r"\s*(?:tl|try|lira|usd|eur|gbp|\$|\u20ba|\u20ac|kisi|ogrenci|adet|kredi|akts|sayfa)\b")
+_UNIT_RE = re.compile(r"\s*(?:(?:tl|try|lira|usd|eur|gbp|kisi|ogrenci|adet|kredi|akts|sayfa)\b|[$\u20ba\u20ac])")
+# Where a source states a year outright: "2026-2027", "2026 yili", "2026 Guz", "academic year 2026".
+_YEAR = r"(?<!\d)(19\d{2}|2[01]\d{2})(?!\d)"
+_YEAR_RANGE_RE = re.compile(rf"{_YEAR}\s*[-\u2013/]\s*{_YEAR}")
+_YEAR_WORD_RE = re.compile(
+    rf"{_YEAR}(?=\s*(?:yil|year|akademik|egitim|ogretim|guz|bahar|yaz|donem|fall|spring|summer|academic))"
+    rf"|(?:yil|year)\w*\s+{_YEAR}"
+)
 MAX_CITATION_WAIT = 100  # characters to wait for a "]" after an end mark before giving up on a citation
 _TIME_RE = re.compile(r"(?<![\d.,])([01]?\d|2[0-3])[:.]([0-5]\d)(?![\d])")
 _NUMBER_RE = re.compile(r"(?<![\d])\d+(?:[.,]\d+)*")
 # Digit groups of a phone or reference number, regrouped freely by writers: "(0312) 210 50 00".
-_RUN_RE = re.compile(r"(?<![\d.,])(?:\(\d{3,4}\)|\d{3,4})(?:[ -]\d{2,8}){1,3}(?![\d.,])")
+_RUN_RE = re.compile(r"(?<![\d.,])(?:\(\d{3,4}\)|\d{3,4})(?:[ -]\d{2,8}){1,3}(?!\d|[.,]\d)")  # a sentence's end mark may follow
 MIN_RUN_DIGITS = 7
 _DOTTED_RE = re.compile(r"^(\d{1,2})[.](\d{1,2})$")  # "12.10": a time, a decimal or a day.month
 # A list marker at the start of a line, bare or emphasized ("1.", "2)", "**3.**").
@@ -136,6 +143,7 @@ class Facts:
     numbers: list[frozenset[Reading]] = field(default_factory=list)  # each: what the token can mean
     date_choices: list[frozenset[DateFact]] = field(default_factory=list)  # "04/03/2026": 4 March or April 3
     runs: list[tuple[Decimal, tuple[Decimal, ...]]] = field(default_factory=list)  # (all digits, each group)
+    years: set[int] = field(default_factory=set)  # years stated outright (ranges, "2026 yili"), not amounts
 
     def merge(self, other: Facts) -> None:
         self.dates |= other.dates
@@ -143,13 +151,16 @@ class Facts:
         self.numbers.extend(other.numbers)
         self.runs.extend(other.runs)
         self.date_choices.extend(other.date_choices)
+        self.years |= other.years
 
 
 def _year(raw: str | None) -> int | None:
     if raw is None:
         return None
     value = int(raw)
-    return value + 2000 if value < 100 else value
+    if value >= 100:
+        return value
+    return value + (2000 if value <= 50 else 1900)  # "01.09.98" is 1998, "01.09.26" is 2026
 
 
 def _date(day: int, month: int, year: int | None) -> DateFact | None:
@@ -211,6 +222,10 @@ def extract_facts(text: str, *, convention: str = "tr", us_dates: bool = False) 
     (an English answer), and a source's slash date is read day first unless that is impossible."""
     facts = Facts()
     folded = fold(text)  # length-preserving: spans line up with the text
+    for match in _YEAR_RANGE_RE.finditer(folded):
+        facts.years.update((int(match[1]), int(match[2])))
+    for match in _YEAR_WORD_RE.finditer(folded):
+        facts.years.add(int(match[1] or match[2]))
     taken = [False] * len(folded)
 
     def claim(start: int, end: int) -> bool:
@@ -298,12 +313,12 @@ class _Pool:
     times: set[tuple[int, int]] = field(default_factory=set)
     numbers: set[Reading] = field(default_factory=set)
     anchored: set[DateFact] = field(default_factory=set)  # a yearless date with a year of its own source
+    run_digits: set[str] = field(default_factory=set)  # each phone/reference number, its digits joined
 
     def add(self, facts: Facts) -> None:
         # One call is one source: its yearless dates take only the years that source states.
-        years = {d.year for d in facts.dates if d.year is not None}
-        stated = [*(v for values in facts.numbers for v in values), *(g for _, groups in facts.runs for g in groups)]
-        years.update(int(v) for v in stated if isinstance(v, Decimal) and v == v.to_integral_value() and 1900 <= v <= 2200)
+        # Years from its dates and from where it states a year outright; never an amount ("2000 TL").
+        years = {d.year for d in facts.dates if d.year is not None} | facts.years
         for date in facts.dates:
             if date.year is None:
                 self.anchored.update(DateFact(date.day, date.month, year) for year in years)
@@ -326,6 +341,7 @@ class _Pool:
         for joined, groups in facts.runs:
             self.numbers.add(joined)
             self.numbers.update(groups)
+            self.run_digits.add(format(joined, "f"))
         for choices in facts.date_choices:
             self.add(Facts(dates=set(choices)))
 
@@ -353,8 +369,13 @@ class _Pool:
             readings = {Decimal(f"{time[0]}.{time[1]:02d}").normalize(), _day_month(*time)}
             if time not in self.times and not readings & self.numbers:
                 return False
+        # A phone or reference number holds only as a whole, or as a contiguous part of one the
+        # sources give ("210 50 00" of "(0312) 210 50 00"); scattered groups ("50", "00") do not.
+        # A run of years only ("2028 2026 2027") is a list: each year must be there.
         for joined, groups in facts.runs:
-            if joined not in self.numbers and not all(g in self.numbers for g in groups):
+            if joined in self.numbers or any(format(joined, "f") in digits for digits in self.run_digits):
+                continue
+            if not (all(1900 <= g <= 2200 for g in groups) and all(g in self.numbers for g in groups)):
                 return False
         return all(values & self.numbers for values in facts.numbers)
 
@@ -450,6 +471,26 @@ def split_sentences(buffer: str, *, final: bool) -> tuple[list[str], str]:
                         break  # a citation may still close; past the bound it is ordinary text
                     if close != -1 and _CITATION_RE.fullmatch(buffer, k, close + 1):
                         j = close + 1
+                        # Brackets right after it belong here too: "... baslar. [S1][S2] Sonra".
+                        stalled = False
+                        while True:
+                            nxt = j
+                            while nxt < n and buffer[nxt] in " \t,;":
+                                nxt += 1
+                            if nxt == n:
+                                stalled = not final
+                                break
+                            if buffer[nxt] != "[":
+                                break
+                            more = buffer.find("]", nxt, nxt + MAX_CITATION_WAIT)
+                            if more == -1:
+                                stalled = not final and n - nxt < MAX_CITATION_WAIT and "\n" not in buffer[nxt:]
+                                break
+                            if not _CITATION_RE.fullmatch(buffer, nxt, more + 1):
+                                break
+                            j = more + 1
+                        if stalled:
+                            break
                 if char == "." and _is_abbreviation(buffer, i):
                     if k == n and final:
                         end = n
@@ -485,14 +526,25 @@ def cited_ids(sentence: str) -> list[str]:
                 ids.extend(f"S{n}" for n in range(low, high + 1))
             else:
                 ids.extend(f"S{n}" for n in (low, high))  # a reversed or huge range: its ends only
+        # An id named in the note counts too: "[S1 ve S2]", "[S1 and S2]".
+        note = match.group()[match.end(1) - match.start() :]
+        ids.extend(f"S{int(m[1:])}" for m in _SID_RE.findall(note))
     return ids
 
 
-def _without_citation_ids(sentence: str) -> str:
-    """The ids are not facts; a note inside the bracket ("duyuru 10.08.2026") still is."""
+def _without_citation_ids(sentence: str, *, at_line_start: bool = True) -> str:
+    """The ids are not facts; a note inside the bracket ("duyuru 10.08.2026") still is. A list
+    marker is no fact either, but only where a line starts: a sentence in mid-line that begins
+    with "45." states the number."""
     stripped = _CITATION_RE.sub(lambda m: " " + m.group()[1:-1].replace(m[1], " ") + " ", sentence)
     stripped = _SID_RE.sub(" ", stripped)
-    return _LIST_MARKER_RE.sub(lambda m: m[1] + " " + m[2], stripped)
+
+    def marker(m: re.Match[str]) -> str:
+        if m.start() == 0 and not at_line_start:
+            return m.group()
+        return m[1] + " " + m[2]
+
+    return _LIST_MARKER_RE.sub(marker, stripped)
 
 
 @dataclass(frozen=True)
@@ -591,14 +643,14 @@ class AnswerVerifier:
             self._pools[sid] = pool
         return self._pools[sid]
 
-    def check(self, sentence: str) -> SentenceCheck:
+    def check(self, sentence: str, *, at_line_start: bool = True) -> SentenceCheck:
         ids = cited_ids(sentence)
         # Every source id inside brackets ("[S9 madde 4]", "[bkz. S9]") must exist; "S101 dersligi"
         # in prose is a room, not a source.
         mentioned = [f"S{int(m[1:])}" for b in _BRACKET_RE.findall(sentence) for m in _SID_RE.findall(b)]
         if any(sid not in self._by_id for sid in [*ids, *mentioned]):
             return SentenceCheck(False, tuple(ids), "unknown_source")
-        facts = extract_facts(_without_citation_ids(_visible(sentence)), convention=self._lang, us_dates=self._lang == "en")
+        facts = extract_facts(_without_citation_ids(_visible(sentence), at_line_start=at_line_start), convention=self._lang, us_dates=self._lang == "en")
         if ids:
             pool = _Pool()
             for sid in dict.fromkeys(ids):
@@ -608,6 +660,7 @@ class AnswerVerifier:
                 pool.times |= own.times
                 pool.numbers |= own.numbers
                 pool.anchored |= own.anchored
+                pool.run_digits |= own.run_digits
         else:
             pool = self._pool(None)
         if not pool.holds(facts):
@@ -627,12 +680,13 @@ class AnswerVerifier:
             # reply it is caught here; at the end, in finish().
             if not "".join(self._raw).strip() and raw.strip() and is_no_answer(raw):
                 return self._replace(MODEL_NO_ANSWER)
+            at_line_start = not self._raw or self._raw[-1].rstrip(" \t").endswith("\n")
             self._raw.append(raw)
             text = _visible(unescape_model_text(raw))  # what is checked is exactly what is shown
             if not text.strip():
                 self._spacing += text
                 continue
-            verdict = self.check(text)
+            verdict = self.check(text, at_line_start=at_line_start)
             if not verdict.ok:
                 return self._replace(GROUNDING_FAILED)
             self._cited.extend(sid for sid in verdict.cited if sid not in self._cited)

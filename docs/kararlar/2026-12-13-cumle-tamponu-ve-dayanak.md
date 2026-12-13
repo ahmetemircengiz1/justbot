@@ -104,3 +104,15 @@ Model çıktısı kullanıcıya gösterilmeden önce cümle cümle doğrulanmal�
 - **Yılsız tarihe yıl** yalnız aynı kaynağın kendi yılından (tarihleri, sayıları, `2026-2027` gibi koşuları) geliyor; başka kaynağın yılı bağlanmıyor.
 - **Atıf notu** virgülden sonra olduğu gibi boşluktan sonra da gelebiliyor (`[S1 madde 4]`, `[S1 s. 3]`); kimlikler boşlukla da ayrılabiliyor (`[S2 S3]`).
 - **Kısaltma sayılan sözcükler:** sıradan İngilizce sözcük olan kısaltmalar (`no`, `as`, `st`, `ms`, tek harf) ancak büyük harfle ya da ardından rakam gelirse kısaltma; "The answer is no." cümle sonu.
+
+## Ek (inceleme 5)
+
+- **Liste işareti** yalnız gerçek satır başında atlanıyor; satır ortasında "45." ile başlayan cümlenin sayısı denetleniyor.
+- **Atıf köşeli parantezi:** parantezdeki her S-kimliği atıf sayılıyor (`[S1 ve S2]`). Bitiş işaretinden sonra yan yana gelen parantezler (`[S1][S2]`, `[S1], [S2]`) cümleye ait.
+- **Telefon ve referans numarası:**
+  - Yalnız bütün olarak ya da kaynaktaki bir numaranın bitişik parçası olarak doğrulanıyor. Dağınık gruplar ("50", "00") artık yetmiyor.
+  - İstisna: yalnız yıllardan oluşan dizi ("2028 2026 2027") bir liste; her yıl tek tek aranıyor.
+  - Cümle sonundaki nokta numaranın son grubunu kesmiyor.
+- **Yılsız tarihe yıl** yalnız kaynağın açıkça yıl dediği yerlerden geliyor: tarihleri, yıl aralıkları (`2026-2027`) ve yıl sözcükleri (`2026 yılı`, `Güz`, `academic year`). Tutarlar ("2000 TL") yıl sayılmıyor.
+- **Para simgeleri** (`$`, `₺`, `€`) birim olarak tanınıyor; ay adından sonraki tutar yıl sayılmıyor.
+- **İki haneli yıl** 50'de dönüyor: `98` → 1998, `26` → 2026.
