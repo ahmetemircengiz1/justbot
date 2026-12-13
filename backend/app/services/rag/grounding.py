@@ -619,8 +619,8 @@ def extract_facts(
         if claim(match.start(), match.end()):
             amount = bool(_UNIT_RE.match(folded, match.end()) or _CURRENCY_BEFORE_RE.search(folded, 0, match.start()))
             facts.numbers.append(_number_values(text[match.start() : match.end()], convention, day_month=not amount))
-            if source and not _UNIT_RE.match(folded, match.end()):
-                source_day_month(text[match.start() : match.end()])  # "24.10 tarihinde"
+            if source and not amount:  # "24.10 tarihinde"; "$12.10", "12.10 TL" never a date
+                source_day_month(text[match.start() : match.end()])
     return facts
 
 
@@ -862,7 +862,9 @@ def _split(buffer: str, *, final: bool, at_line_start: bool = True, scan_from: i
                     if after < n and buffer[after] == "[":
                         k = after
                 if k == n and not final:
-                    break  # a citation may still follow
+                    if k - j <= MAX_CITATION_WAIT:
+                        break  # a citation may still follow
+                    end = j  # a long run of blanks: no citation is coming, the sentence ends here
                 if k < n and buffer[k] == "[":
                     close = buffer.find("]", k, k + MAX_CITATION_WAIT)
                     waiting = close == -1 and n - k < MAX_CITATION_WAIT and "\n" not in buffer[k:]
@@ -878,7 +880,9 @@ def _split(buffer: str, *, final: bool, at_line_start: bool = True, scan_from: i
                             while nxt < n and buffer[nxt] in " \t,;":
                                 nxt += 1
                             if nxt == n:
-                                stalled = not final
+                                # A chain of citations waits for more, but only so long: past
+                                # the bound the sentence ends with the ones already there.
+                                stalled = not final and nxt - i <= 4 * MAX_CITATION_WAIT
                                 break
                             if buffer[nxt] != "[":
                                 break

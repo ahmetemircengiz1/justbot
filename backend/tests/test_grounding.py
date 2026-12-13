@@ -1876,3 +1876,26 @@ def test_the_window_never_starts_inside_a_link() -> None:
         shift = "Kayıt yapılır [S1]." + " " * pad + "\n"  # moves the edge, not the link
         text = "Duyuru: https://www.uni.edu.tr/duyuru/123 [S1].\n" + shift + "Kayıt yapılır [S1].\n" * 100
         assert isinstance(verify_answer(prompt(duyuru), text, "", "tr", ZONE)[-1], Completed), pad
+
+
+# --- review round 39 ----------------------------------------------------------------------------
+
+
+def test_a_currency_amount_in_a_source_is_no_date() -> None:
+    ucret = source("Application fee: $12.10")
+    assert isinstance(verdict("Applications close on October 12 [S1].", ucret, lang="en"), Replace)
+
+
+def test_a_long_run_after_an_end_mark_never_stalls_the_stream() -> None:
+    import time
+
+    harc = source("Ücret 1500 TL'dir.")
+    for tail in (" " * 30000, "[S1]" * 8000):
+        verifier = AnswerVerifier(prompt(harc), "", "tr", ZONE)
+        started = time.perf_counter()
+        events = verifier.feed("Ücret 1500 TL'dir [S1].")
+        for i in range(0, len(tail), 16):
+            events += verifier.feed(tail[i : i + 16])
+        assert any(isinstance(e, Delta) for e in events)  # released before the end
+        assert len(verifier._buffer) < 5000
+        assert time.perf_counter() - started < 10

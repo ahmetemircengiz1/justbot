@@ -373,3 +373,8 @@ Model çıktısı kullanıcıya gösterilmeden önce cümle cümle doğrulanmal�
 - **"No.lu", "Nr."** bağlantı değil.
 - **Bilinen bağlantının kısaltılmış yolu** ("uni.edu.tr/duyuru", kaynak ".../duyuru/2026/takvim") bilinmiyor sayılıyor. Yalnız aynı bağlantı ya da çıplak ana makine ("uni.edu.tr") geçiyor.
 - **Kaynakta büyük harfli İngilizce sayı sözcükleri** ("THIRTY DAYS") İngilizce kurallarla küçültülerek ayrı bir geçişte okunuyor.
+
+## Ek (inceleme 39)
+
+- **Para birimli kaynak tutarı** ("$12.10", "₺24.10") gün-ay sayılmıyor; "12 Ekim"i dayanaklandırmıyor.
+- **Bitiş işaretinden sonra bekleme sınırlı:** 100 karakterden uzun boşluk dizisi ya da 400 karakterden uzun atıf zinciri gelince cümle bitiyor. Akış durmuyor, tampon büyümüyor, iş doğrusal kalıyor.
