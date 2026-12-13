@@ -26,7 +26,8 @@ RAG-050'ye göre en iyi rerank skoru `τ_answerable` altındaysa (reranker yoksa
   - botun iletişim bilgisi, boş değilse;
   - en yakın iki **farklı** belgenin başlığı (ve varsa bağlantısı). Sırayı rerank belirliyor, reranker atlandıysa füzyon.
 
-  Bütün parçalar botun kendi kayıtlarından geliyor, sorudan ya da modelden değil. İstemci bunları düz metin olarak gösteriyor.
+  Bütün parçalar botun kendi kayıtlarından geliyor, sorudan ya da modelden değil. İstemci bunları düz metin olarak gösteriyor. Bağlantı yalnızca host'u olan `http(s)` adresiyse geçiyor; `javascript:`, `data:` gibi adresler düşürülüyor.
+- **Yalnız-arama cevabı** (`relevance_unknown`): "Şu anda cevap oluşturamıyorum; ilgili kaynaklar:", en iyi üç chunk'ın belge başlığı ve kısa alıntısı (240 karakter), ve botun iletişim bilgisi.
 
 ## Alternatifler
 

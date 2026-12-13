@@ -17,6 +17,7 @@ with a decision record (EVL-020).
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
+from urllib.parse import urlsplit
 from dataclasses import dataclass, field
 from typing import Any, Literal
 
@@ -26,7 +27,9 @@ from app.services.rag.retrieval import Candidate
 
 LOW_RELEVANCE = "low_relevance"
 RELEVANCE_UNKNOWN = "relevance_unknown"  # answered in search-only mode
-MAX_SUGGESTIONS = 2
+MAX_SUGGESTIONS = 2  # low_relevance: the two closest documents (RAG-051)
+MAX_SEARCH_ONLY = 3  # relevance_unknown: the best three chunks with an excerpt (Spec 03 section 13)
+EXCERPT_CHARS = 240
 
 
 @dataclass(frozen=True)
@@ -86,7 +89,8 @@ def _compare(basis: Literal["rerank", "vector"], best: float, threshold: float) 
 class Suggestion:
     title: str
     document_public_id: str
-    url: str | None
+    url: str | None  # http(s) only, else None
+    excerpt: str | None = None  # search-only mode
 
 
 @dataclass(frozen=True)
@@ -100,24 +104,55 @@ class Refusal:
     suggestions: list[Suggestion] = field(default_factory=list)
 
 
-def refusal(candidates: Sequence[Candidate], contact_info: str, lang: Lang) -> Refusal:
-    """The refusal text, the bot's contact info when it has one, and the two closest documents
-    (best first, one entry per document). Every part comes from the bot's own rows, none from
-    the question or a model."""
+def refusal(candidates: Sequence[Candidate], contact_info: str, lang: Lang, reason: str = LOW_RELEVANCE) -> Refusal:
+    """The answer without the LLM, best candidates first. Every part comes from the bot's own rows,
+    none from the question or a model.
+
+    - `low_relevance` (RAG-051): the refusal text, the bot's contact info when it has one, and the
+      two closest documents, one entry per document.
+    - `relevance_unknown` (search-only mode, Spec 03 section 13): "cannot answer right now;
+      related sources:" and the best three chunks with their document title and an excerpt.
+    """
+    search_only = reason == RELEVANCE_UNKNOWN
     suggestions: list[Suggestion] = []
     seen: set[str] = set()
     for candidate in candidates:
-        if candidate.document_public_id in seen or not candidate.document_title.strip():
+        if not candidate.document_title.strip() or (not search_only and candidate.document_public_id in seen):
             continue
         seen.add(candidate.document_public_id)
-        suggestions.append(Suggestion(candidate.document_title, candidate.document_public_id, candidate.external_url))
-        if len(suggestions) == MAX_SUGGESTIONS:
+        excerpt = _excerpt(candidate.text) if search_only else None
+        suggestions.append(
+            Suggestion(candidate.document_title, candidate.document_public_id, safe_url(candidate.external_url), excerpt)
+        )
+        if len(suggestions) == (MAX_SEARCH_ONLY if search_only else MAX_SUGGESTIONS):
             break
     contact = contact_info.strip()
     return Refusal(
-        message=answer_text("refusal_low_relevance", lang),
+        message=answer_text("search_only" if search_only else "refusal_low_relevance", lang),
         contact_heading=answer_text("refusal_contact", lang) if contact else None,
         contact_info=contact or None,
-        suggestions_heading=answer_text("refusal_suggestions", lang) if suggestions else None,
+        suggestions_heading=answer_text("refusal_suggestions", lang) if suggestions and not search_only else None,
         suggestions=suggestions,
     )
+
+
+def safe_url(url: str | None) -> str | None:
+    """Only an absolute http(s) link with a host is passed on; `javascript:`, `data:` and anything
+    unparsable become None, whatever the row holds."""
+    if not url:
+        return None
+    try:
+        parts = urlsplit(url.strip())
+    except ValueError:
+        return None
+    if parts.scheme not in ("http", "https") or not parts.hostname:  # urlsplit lowercases the scheme
+        return None
+    return url.strip()
+
+
+def _excerpt(text: str) -> str:
+    flat = " ".join(text.split())
+    if len(flat) <= EXCERPT_CHARS:
+        return flat
+    cut = flat[:EXCERPT_CHARS].rsplit(" ", 1)[0] or flat[:EXCERPT_CHARS]
+    return cut + "…"

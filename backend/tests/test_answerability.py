@@ -104,6 +104,31 @@ def test_the_refusal_names_the_contact_and_two_distinct_closest_documents() -> N
     assert answer.suggestions_heading == answer_text("refusal_suggestions", "tr")
 
 
+def test_search_only_mode_shows_the_best_three_chunks_with_excerpts() -> None:
+    chunks = [
+        with_similarity(i, None, document_public_id=f"doc_{i // 2}", document_title=f"Belge {i // 2}",
+                        text=("Uzun bir madde metni " * 30) if i == 0 else f"Kısa metin {i}.")
+        for i in range(5)
+    ]
+    answer = refusal(chunks, "bilgi@example.edu.tr", "en", reason="relevance_unknown")
+    assert answer.message == answer_text("search_only", "en") and answer.suggestions_heading is None
+    assert answer.contact_info == "bilgi@example.edu.tr"
+    assert [(s.document_public_id, s.excerpt) for s in answer.suggestions][1:] == [("doc_0", "Kısa metin 1."), ("doc_1", "Kısa metin 2.")]
+    first = answer.suggestions[0].excerpt
+    assert first.endswith("…") and len(first) <= 241 and first.startswith("Uzun bir madde metni")
+    assert all(s.excerpt is None for s in refusal(chunks, "", "en").suggestions)  # low_relevance: titles only
+
+
+@pytest.mark.parametrize(("url", "kept"), [
+    ("https://x.edu.tr/a?b=1", True), ("http://x.edu.tr", True), ("HTTPS://X.EDU.TR/y", True),
+    ("javascript:alert(1)", False), ("JavaScript:alert(1)", False), ("data:text/html,<b>x</b>", False),
+    ("//x.edu.tr/a", False), ("https://", False), ("ftp://x.edu.tr/f", False), ("http://[::1", False), (None, False), ("", False),
+])
+def test_only_http_links_reach_a_suggestion(url, kept) -> None:
+    doc = with_similarity(0, 0.5, document_public_id="doc_a", document_title="A", external_url=url)
+    assert refusal([doc], "", "tr").suggestions[0].url == (url.strip() if kept else None)
+
+
 def test_without_contact_info_or_documents_only_the_refusal_text_remains() -> None:
     answer = refusal([], "   ", "en")
     assert answer.message == answer_text("refusal_low_relevance", "en")

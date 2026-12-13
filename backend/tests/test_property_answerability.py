@@ -38,9 +38,22 @@ def test_the_gate_and_the_refusal(rows, skipped, rerank_threshold, vector_thresh
         assert not verdict.answerable and verdict.reason == "relevance_unknown"
     assert verdict.answerable == (verdict.reason is None)
 
+    unknown = refusal(fused, "", "tr", reason="relevance_unknown")
+    assert len(unknown.suggestions) <= 3 and all(s.excerpt is not None for s in unknown.suggestions)
     answer = refusal(fused, "", "tr")
     ids = [s.document_public_id for s in answer.suggestions]
     assert len(ids) == len(set(ids)) <= 2
     titled = [c for c in fused if c.document_title.strip()]
     expected = list(dict.fromkeys(c.document_public_id for c in titled))[:2]
     assert ids == expected
+
+
+@given(st.one_of(st.none(), st.text(max_size=40), st.sampled_from(["javascript:", "data:", "http://", "https://", "vbscript:"]).flatmap(
+    lambda scheme: st.text(max_size=20).map(lambda rest: scheme + rest))))
+def test_safe_url_passes_only_http_links(url) -> None:
+    from urllib.parse import urlsplit
+
+    from app.services.rag.answerability import safe_url
+
+    kept = safe_url(url)
+    assert kept is None or (urlsplit(kept).scheme.lower() in ("http", "https") and urlsplit(kept).hostname)
