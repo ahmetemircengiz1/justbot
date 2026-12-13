@@ -16,6 +16,7 @@ from app.services.rag.grounding import (
     SNIPPET_CHARS,
     AnswerVerifier,
     Completed,
+    cited_ids,
     Delta,
     Replace,
     extract_facts,
@@ -243,3 +244,88 @@ def test_snippet_is_at_most_300_characters_from_the_chunk() -> None:
     cut = snippet(long)
     assert len(cut) <= SNIPPET_CHARS and cut.endswith("…") and long.startswith(cut[:-1].rstrip())
     assert snippet("kısa\n metin​") == "kısa metin"
+
+
+# --- review round 1 -----------------------------------------------------------------------------
+
+
+def verdict(text: str, *sources):
+    return verify_answer(prompt(*sources), text, "", "tr", ZONE)[-1]
+
+
+def source(text: str, **extra):
+    return dataclasses.replace(candidate(0, text), document_title="Kaynak", **extra)
+
+
+def test_a_marker_after_a_leading_blank_line_is_never_shown() -> None:
+    events = streamed("\n<<NO_ANSWER>>\n", 1)
+    assert not any(isinstance(e, Delta) and "NO_ANSWER" in e.text for e in events)
+    assert isinstance(events[-1], Replace) and events[-1].reason == MODEL_NO_ANSWER
+
+
+def test_a_naive_publication_date_is_read_as_utc_like_the_prompt() -> None:
+    late = source("Duyuru metni.", published_at=datetime(2026, 9, 14, 22, 0), is_announcement=True)
+    done = verdict("15.09.2026 tarihli duyuru yayımlandı [S1].", late)
+    assert isinstance(done, Completed) and done.citations[0].date == "2026-09-15"
+
+
+def test_a_day_range_grounds_both_of_its_days() -> None:
+    kayit = source("Ders kayıtları 15-19 Eylül 2026 tarihlerindedir.")
+    assert isinstance(verdict("Ders kayıtları 15 Eylül'de başlar [S1].", kayit), Completed)
+    assert isinstance(verdict("Kayıtlar 19 Eylül 2026'da biter [S1].", kayit), Completed)
+    assert isinstance(verdict("Kayıtlar 17 Eylül'de biter [S1].", kayit), Replace)
+
+
+def test_an_amount_after_a_date_is_not_its_year() -> None:
+    odeme = source("Son ödeme 15 Ağustos 2026, ücret 2100 TL.")
+    assert isinstance(verdict("15 Ağustos'ta 2100 TL ödenir [S1].", odeme), Completed)
+    assert isinstance(verdict("15 Ağustos'ta 2200 TL ödenir [S1].", odeme), Replace)
+
+
+def test_citation_ranges_and_stray_ids_are_not_facts() -> None:
+    both = [source("Kayıt ücreti 500 TL'dir."), dataclasses.replace(YURT, chunk_id=YURT.chunk_id)]
+    done = verdict("Kayıt ücreti 500 TL'dir [S1-S2].", *both)
+    assert isinstance(done, Completed) and [c.id for c in done.citations] == ["S1", "S2"]
+    assert isinstance(verdict("Kayıt ücreti 500 TL'dir (S1) [S1].", *both), Completed)
+    assert cited_ids("[S3-S1] [S1-S90]") == ["S3", "S1", "S1", "S90"]  # reversed or huge: ends only
+
+
+def test_format_characters_in_a_source_do_not_hide_its_facts() -> None:
+    hyphenated = source("Kayıtlar 15 Ey­lül 2026'da başlar.")
+    assert isinstance(verdict("Kayıtlar 15 Eylül 2026'da başlar [S1].", hyphenated), Completed)
+    assert isinstance(verdict("Kayıtlar 15 Ey​lül 2026'da başlar [S1].", source("Kayıtlar 15 Eylül 2026'da.")), Completed)
+
+
+def test_a_dotted_day_month_matches_a_written_date_both_ways() -> None:
+    written = source("Kayıtlar 12 Ekim'de başlar.")
+    assert isinstance(verdict("Kayıtlar 12.10'da başlar [S1].", written), Completed)
+    dotted = source("Kayıtlar 24.10 tarihinde başlar.")
+    assert isinstance(verdict("Kayıtlar 24 Ekim'de başlar [S1].", dotted), Completed)
+    assert isinstance(verdict("Kayıtlar 25 Ekim'de başlar [S1].", dotted), Replace)
+    assert isinstance(verdict("Kayıtlar 12.11'de başlar [S1].", written), Replace)
+
+
+def test_emphasized_list_markers_are_not_facts() -> None:
+    belgeler = source("Gerekli belgeler kimlik fotokopisi ve diplomadır.")
+    done = verdict("**1.** Kimlik fotokopisi [S1].\n**2.** Diploma [S1].", belgeler)
+    assert isinstance(done, Completed), done
+
+
+def test_a_regrouped_phone_number_still_matches() -> None:
+    tel = source("Tel: (0312) 210 50 00")
+    assert isinstance(verdict("Öğrenci işleri 0312 210 5000 numaralı telefondan aranabilir [S1].", tel), Completed)
+    assert isinstance(verdict("Öğrenci işleri 0312 210 5001 numaralı telefondan aranabilir [S1].", tel), Replace)
+    years = source("Program 2026 2027 2028 yıllarında açılır.")
+    assert isinstance(verdict("Program 2027 yılında açılır [S1].", years), Completed)
+
+
+def test_sharper_cases_of_round_one() -> None:
+    assert cited_ids("[S1-S3]") == ["S1", "S2", "S3"]
+    # A format character inside the answer's month cannot turn a wrong date into a bare number.
+    eylul = source("Kayıtlar 15 Eylül 2026'da başlar.")
+    assert isinstance(verdict("Kayıtlar 9 Ey\u200blül'de başlar [S1].", eylul), Replace)
+    # "12.10" read as a time in the source still grounds 12 October.
+    assert isinstance(verdict("Kayıtlar 12 Ekim'de başlar [S1].", source("Kayıtlar 12.10 tarihinde başlar.")), Completed)
+    # The same groups in another order: every group is in the source.
+    years = source("Program 2026 2027 2028 yıllarında açılır.")
+    assert isinstance(verdict("Program 2028 2026 2027 yıllarında açılır [S1].", years), Completed)

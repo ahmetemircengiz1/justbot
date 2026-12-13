@@ -54,3 +54,18 @@ Model çıktısı kullanıcıya gösterilmeden önce cümle cümle doğrulanmal�
 
 - Yanlış ret oranı ve sözle yazılmış sayılar M8 dev golden set'inde ölçülecek.
 - Orkestratör (#68) olayları SSE'ye çevirecek ve sebebi ize yazacak.
+
+## Ek (inceleme 1)
+
+- **Kaynak tarafı modelin gördüğüyle aynı okunuyor:** kontrol ve biçim karakterleri (yumuşak tire, sıfır genişlikli boşluk) atılıyor; yayım tarihi prompt'taki gün (kurum saat dilimi, saat dilimsiz değer UTC). Cevap cümlesi de aynı süzgeçten geçiyor.
+- **Gün aralığı** (`15-19 Eylül 2026`) iki ucunu da tarih olarak veriyor; aradaki günler sayılmıyor.
+- **Yıl yalnız ayın hemen ardından** okunuyor (`15 Ağustos 2026'da`). `15 Ağustos'ta 2100 TL`'deki 2100 bir tutar.
+- **`12.10`** saat, ondalık ya da gün.ay olabilir; üç okuma da kaynaktaki karşılığıyla eşleşebiliyor (`12 Ekim` ↔ `12.10`).
+- **Telefon/numara grupları** (`(0312) 210 50 00`) tek bir rakam dizisi olarak da okunuyor; farklı gruplanmış aynı rakamlar eşleşiyor. Her grup tek başına da kaynakta varsa geçiyor.
+- **Atıf:**
+  - `[S1-S3]` aralığı kabul ediliyor (en çok 20). Ters ya da çok büyük aralıkta yalnız uçlar alınıyor.
+  - Köşeli parantez dışındaki `S1` gibi kimlikler sayı sayılmıyor.
+- **Liste işaretleri:**
+  - Satır başında vurgulu işaretler (`**1.**`) de sayılmıyor ve cümle sınırı değil.
+  - Satır içi numaralandırma ("Belgeler: 1. Kimlik 2. Diploma") cümle bölücü tarafından cümle sonu olarak okunuyor; numaralar kaynakta yoksa ret. Bilerek kabul edildi (yanlış ret, uydurma değil). Cümle sonundaki sayıyı atmak gerçek bir sayıyı denetimsiz bırakırdı.
+- **İşaret:** cevap boş satırla başlasa da `<<NO_ANSWER>>` hiç gösterilmiyor.

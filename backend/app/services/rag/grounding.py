@@ -33,6 +33,8 @@ from app.services.rag.prompt import (
     MODEL_NO_ANSWER,
     AnswerPrompt,
     PromptSource,
+    _date as source_day,  # the day the prompt shows for a source
+    _visible,
     is_no_answer,
     unescape_model_text,
 )
@@ -46,8 +48,12 @@ MAX_SENTENCE_CHARS = 1200  # a "sentence" longer than this is released at a spac
 _ENDERS = ".!?…"
 _CLOSERS = "\"'”’)»*_"
 # A citation bracket: one or more source ids, maybe with a note ("[S1, duyuru 10.08.2026]").
-_CITATION_RE = re.compile(r"\[\s*(S\d{1,3}(?:\s*[,;]\s*S\d{1,3})*)(?:\s*,[^\[\]\n]{0,80})?\s*\]")
-_ID_RE = re.compile(r"S(\d{1,3})")
+# A citation bracket: one or more source ids or id ranges ("[S1-S3]"), maybe with a note.
+_ID_ITEM = r"S\d{1,3}(?:\s*[-\u2013]\s*S\d{1,3})?"
+_CITATION_RE = re.compile(rf"\[\s*({_ID_ITEM}(?:\s*[,;]\s*{_ID_ITEM})*)(?:\s*,[^\[\]\n]{{0,80}})?\s*\]")
+_ID_RE = re.compile(r"S(\d{1,3})(?:\s*[-\u2013]\s*S(\d{1,3}))?")
+_SID_RE = re.compile(r"(?<![A-Za-z0-9])S\d{1,3}(?![0-9])")  # a source id outside a bracket is no fact either
+MAX_ID_RANGE = 20
 _ABBREVIATIONS = frozenset(
     "prof dr doc doç ogr öğr gor gör yrd ars arş vb vs md bkz orn örn no nr tel mah cad sok sk st "
     "ltd sti şti as aş tc t.c a.ş yy sy s bl blm böl bol mr mrs ms e.g i.e etc vol fig".split()
@@ -77,11 +83,19 @@ _MONTHS = {
 _MONTH_ALT = "|".join(sorted(_MONTHS, key=len, reverse=True))
 _ISO_DATE_RE = re.compile(r"(?<!\d)(\d{4})-(\d{1,2})-(\d{1,2})(?!\d)")
 _NUM_DATE_RE = re.compile(r"(?<![\d.,/])(\d{1,2})[./](\d{1,2})[./](\d{4}|\d{2})(?![\d])")
-_DAY_MONTH_RE = re.compile(rf"(?<!\d)(\d{{1,2}})\s+({_MONTH_ALT})(?![a-z])(?:\S*\s+(\d{{4}})(?!\d))?")
+# The year only right after the month ("15 Agustos 2026'da"): "15 Agustos'ta 2100 TL" is an amount.
+_DAY_MONTH_RE = re.compile(rf"(?<!\d)(\d{{1,2}})\s+({_MONTH_ALT})(?![a-z])(?:,?\s+(\d{{4}})(?!\d))?")
+_DAY_RANGE_RE = re.compile(
+    rf"(?<!\d)(\d{{1,2}})\s*[-\u2013]\s*(\d{{1,2}})\s+({_MONTH_ALT})(?![a-z])(?:,?\s+(\d{{4}})(?!\d))?"
+)
 _MONTH_DAY_RE = re.compile(rf"(?<![a-z])({_MONTH_ALT})\s+(\d{{1,2}})(?!\d)(?:,?\s+(\d{{4}})(?!\d))?")
 _TIME_RE = re.compile(r"(?<![\d.,])([01]?\d|2[0-3])[:.]([0-5]\d)(?![\d])")
 _NUMBER_RE = re.compile(r"(?<![\d])\d+(?:[.,]\d+)*")
-_LIST_MARKER_RE = re.compile(r"(?m)^(\s*)\d{1,2}[.)](?=\s)")
+# Digit groups of a phone or reference number, regrouped freely by writers: "(0312) 210 50 00".
+_RUN_RE = re.compile(r"(?<![\d.,])(?:\(\d{3,4}\)|\d{3,4})(?:[ -]\d{2,4}){2,3}(?![\d.,])")
+_DOTTED_RE = re.compile(r"^(\d{1,2})[.](\d{1,2})$")  # "12.10": a time, a decimal or a day.month
+# A list marker at the start of a line, bare or emphasized ("1.", "2)", "**3.**").
+_LIST_MARKER_RE = re.compile(r"(?m)^(\s*[*_]{0,2})\d{1,2}[.)]([*_]{0,2})(?=\s)")
 
 
 # ------------------------------------------------------------------ facts
@@ -100,12 +114,14 @@ class Facts:
 
     dates: set[DateFact] = field(default_factory=set)
     times: set[tuple[int, int]] = field(default_factory=set)
-    numbers: list[frozenset[Decimal]] = field(default_factory=list)  # each: the values the token can mean
+    numbers: list[frozenset[Decimal | tuple[str, int, int]]] = field(default_factory=list)  # each: what it can mean
+    runs: list[tuple[Decimal, tuple[Decimal, ...]]] = field(default_factory=list)  # (all digits, each group)
 
     def merge(self, other: Facts) -> None:
         self.dates |= other.dates
         self.times |= other.times
         self.numbers.extend(other.numbers)
+        self.runs.extend(other.runs)
 
 
 def _year(raw: str | None) -> int | None:
@@ -121,7 +137,12 @@ def _date(day: int, month: int, year: int | None) -> DateFact | None:
     return None
 
 
-def _number_values(token: str) -> frozenset[Decimal]:
+def _day_month(a: int, b: int) -> tuple[str, int, int] | None:
+    """The day-month reading of "a.b", as a pool value; None if it is no calendar day."""
+    return ("dm", a, b) if 1 <= a <= 31 and 1 <= b <= 12 else None
+
+
+def _number_values(token: str) -> frozenset[Decimal | tuple[str, int, int]]:
     """Every value a written number can mean: "1.500" is 1500 (Turkish) or 1.5 (English)."""
     values: set[Decimal] = set()
     parts = re.split(r"([.,])", token)
@@ -141,7 +162,11 @@ def _number_values(token: str) -> frozenset[Decimal]:
         pass
     if not values:
         values.add(Decimal("".join(digits)))  # a phone or reference number: its digits
-    return frozenset(v.normalize() for v in values)
+    readings: set[Decimal | tuple[str, int, int]] = {v.normalize() for v in values}
+    dotted = _DOTTED_RE.match(token)
+    if dotted and (day_month := _day_month(int(dotted[1]), int(dotted[2]))):
+        readings.add(day_month)
+    return frozenset(readings)
 
 
 def extract_facts(text: str) -> Facts:
@@ -157,6 +182,11 @@ def extract_facts(text: str) -> Facts:
             taken[i] = True
         return True
 
+    for match in _DAY_RANGE_RE.finditer(folded):
+        month, year = _MONTHS[match[3]], _year(match[4])
+        first, last = _date(int(match[1]), month, year), _date(int(match[2]), month, year)
+        if first and last and claim(match):
+            facts.dates |= {first, last}
     for match in _ISO_DATE_RE.finditer(folded):
         found = _date(int(match[3]), int(match[2]), int(match[1]))
         if found and claim(match):
@@ -176,6 +206,10 @@ def extract_facts(text: str) -> Facts:
     for match in _TIME_RE.finditer(folded):
         if claim(match):
             facts.times.add((int(match[1]), int(match[2])))
+    for match in _RUN_RE.finditer(folded):
+        groups = tuple(Decimal(g) for g in re.findall(r"\d+", match.group()))
+        if claim(match):
+            facts.runs.append((Decimal("".join(re.findall(r"\d+", match.group()))).normalize(), groups))
     for match in _NUMBER_RE.finditer(folded):
         if claim(match):
             facts.numbers.append(_number_values(match.group()))
@@ -189,20 +223,34 @@ class _Pool:
     dates: set[DateFact] = field(default_factory=set)
     day_months: set[tuple[int, int]] = field(default_factory=set)
     times: set[tuple[int, int]] = field(default_factory=set)
-    numbers: set[Decimal] = field(default_factory=set)
+    numbers: set[Decimal | tuple[str, int, int]] = field(default_factory=set)
 
     def add(self, facts: Facts) -> None:
         for date in facts.dates:
             self.dates.add(date)
             self.day_months.add((date.day, date.month))
+            self.numbers.add(("dm", date.day, date.month))
             parts = [date.day, date.month] + ([date.year] if date.year is not None else [])
             self.numbers.update(Decimal(p) for p in parts)  # "2026" alone may come from a date
         for hour, minute in facts.times:
             self.times.add((hour, minute))
             self.numbers.update({Decimal(hour), Decimal(minute)})
             self.numbers.add(Decimal(f"{hour}.{minute:02d}").normalize())
+            self._add_day_month(hour, minute)  # "12.10" may be 12 October
         for values in facts.numbers:
             self.numbers.update(values)
+            for value in values:
+                if isinstance(value, tuple):
+                    self._add_day_month(value[1], value[2])
+        for joined, groups in facts.runs:
+            self.numbers.add(joined)
+            self.numbers.update(groups)
+
+    def _add_day_month(self, day: int, month: int) -> None:
+        if (reading := _day_month(day, month)) is not None:
+            self.numbers.add(reading)
+            self.day_months.add((day, month))
+            self.dates.add(DateFact(day, month, None))
 
     def holds(self, facts: Facts) -> bool:
         for date in facts.dates:
@@ -212,20 +260,23 @@ class _Pool:
             if date.year is not None and None not in years and date.year not in years:
                 return False
         for time in facts.times:
-            if time not in self.times and Decimal(f"{time[0]}.{time[1]:02d}").normalize() not in self.numbers:
+            readings = {Decimal(f"{time[0]}.{time[1]:02d}").normalize(), _day_month(*time)}
+            if time not in self.times and not readings & self.numbers:
+                return False
+        for joined, groups in facts.runs:
+            if joined not in self.numbers and not all(g in self.numbers for g in groups):
                 return False
         return all(values & self.numbers for values in facts.numbers)
 
 
 def _source_text(source: PromptSource, zone: ZoneInfo) -> str:
     candidate = source.candidate
+    # What the model saw: control and format characters are dropped in the prompt (soft hyphens,
+    # zero-width spaces), and the date is the day in the institution's zone, a naive one as UTC.
     parts = [candidate.text, candidate.document_title, candidate.context_header, candidate.article_no or ""]
     if candidate.published_at is not None:
-        published = candidate.published_at
-        if published.tzinfo is not None:
-            published = published.astimezone(zone)
-        parts.append(published.date().isoformat())
-    return "\n".join(parts)
+        parts.append(source_day(candidate.published_at, zone))
+    return _visible("\n".join(parts))
 
 
 # ------------------------------------------------------------------ sentences
@@ -240,8 +291,8 @@ def _is_abbreviation(buffer: str, dot: int) -> bool:
         return False
     if word.isdigit():
         line_start = buffer.rfind("\n", 0, start) + 1
-        if not buffer[line_start:start].strip():
-            return True  # "1. Yurt ..." at the start of a line: a list marker
+        if not buffer[line_start:start].strip(" \t*_"):
+            return True  # "1. Yurt ..." or "**1.** Yurt" at the start of a line: a list marker
         # "3. sinif", "10. madde": an ordinal unless the next word starts a new sentence.
         rest = buffer[dot + 1 :].lstrip()
         return bool(rest) and rest[0].islower()
@@ -313,14 +364,21 @@ def split_sentences(buffer: str, *, final: bool) -> tuple[list[str], str]:
 def cited_ids(sentence: str) -> list[str]:
     ids: list[str] = []
     for match in _CITATION_RE.finditer(sentence):
-        ids.extend(f"S{int(number)}" for number in _ID_RE.findall(match[1]))
+        for first, last in _ID_RE.findall(match[1]):
+            low = int(first)
+            high = int(last) if last else low
+            if low <= high <= low + MAX_ID_RANGE:
+                ids.extend(f"S{n}" for n in range(low, high + 1))
+            else:
+                ids.extend(f"S{n}" for n in (low, high))  # a reversed or huge range: its ends only
     return ids
 
 
 def _without_citation_ids(sentence: str) -> str:
     """The ids are not facts; a note inside the bracket ("duyuru 10.08.2026") still is."""
     stripped = _CITATION_RE.sub(lambda m: " " + m.group()[1:-1].replace(m[1], " ") + " ", sentence)
-    return _LIST_MARKER_RE.sub(lambda m: m[1] + " ", stripped)
+    stripped = _SID_RE.sub(" ", stripped)
+    return _LIST_MARKER_RE.sub(lambda m: m[1] + " " + m[2], stripped)
 
 
 @dataclass(frozen=True)
@@ -413,7 +471,7 @@ class AnswerVerifier:
         ids = cited_ids(sentence)
         if any(sid not in self._by_id for sid in ids):
             return SentenceCheck(False, tuple(ids), "unknown_source")
-        facts = extract_facts(_without_citation_ids(sentence))
+        facts = extract_facts(_without_citation_ids(_visible(sentence)))
         if ids:
             pool = _Pool()
             for sid in dict.fromkeys(ids):
@@ -440,7 +498,7 @@ class AnswerVerifier:
             # The marker is read in the model's raw text: a source that quotes it reaches the model
             # as entities, and must not turn into the marker by unescaping. At the start of the
             # reply it is caught here; at the end, in finish().
-            if not self._raw and raw.strip() and is_no_answer(raw):
+            if not "".join(self._raw).strip() and raw.strip() and is_no_answer(raw):
                 return self._replace(MODEL_NO_ANSWER)
             self._raw.append(raw)
             text = unescape_model_text(raw)
@@ -487,12 +545,7 @@ class AnswerVerifier:
         made = []
         for sid in self._cited:
             candidate = self._by_id[sid].candidate
-            date = None
-            if candidate.published_at is not None:
-                published = candidate.published_at
-                if published.tzinfo is not None:
-                    published = published.astimezone(self._zone)
-                date = published.date().isoformat()
+            date = source_day(candidate.published_at, self._zone) if candidate.published_at is not None else None
             made.append(
                 Citation(
                     id=sid,
