@@ -291,6 +291,9 @@ class Facts:
     # "04/03/2026" may be 4 March or April 3. A source's ambiguous one grounds only the same form.
     date_choices: list[tuple[frozenset[DateFact], tuple[int, int, int | None]]] = field(default_factory=list)
     months: set[int] = field(default_factory=set)  # a month named without a day: "Eylul 2026'da"
+    # A source's whole amount written with zero decimals ("2,00", "10.00 TL"): only it grounds an
+    # answer's "2.00" outside a time context; a bare "17" ("Madde 17") never grounds "17.00".
+    zero_decimals: set[Decimal] = field(default_factory=set)
     # (all digits, each group, each group as written: leading zeros kept)
     runs: list[tuple[Decimal, tuple[Decimal, ...], tuple[str, ...]]] = field(default_factory=list)
     years: set[int] = field(default_factory=set)  # years stated outright (ranges, "2026 yili"), not amounts
@@ -544,7 +547,10 @@ def extract_facts(
             continue
         if claim(match.start(), match.end()):
             facts.months.add(_MONTHS[word])
-    lowered = lower_tr(text)
+    if source:
+        facts.zero_decimals |= {Decimal(m[1]) for m in re.finditer(r"(?<![\d.,:])(\d{1,6})[.,]00(?![\d.,:])", folded)}
+    # English words lowercase the English way: "FIVE" is "five", never "f\u0131ve".
+    lowered = text.lower() if words == "en" else lower_tr(text)
     if words and len(lowered) == len(text):
         for match in _NUMBER_WORDS_RE.finditer(lowered):
             values = _number_word_values(match.group(), words)
@@ -592,8 +598,10 @@ class _Pool:
     run_groups: set[tuple[str, ...]] = field(default_factory=set)  # each phone/reference number's groups
     date_forms: set[tuple[int, int, int | None]] = field(default_factory=set)  # numeric dates as written
     months: set[int] = field(default_factory=set)
+    zero_decimals: set[Decimal] = field(default_factory=set)
 
     def add(self, facts: Facts) -> None:
+        self.zero_decimals |= facts.zero_decimals
         # One call is one source: its yearless dates take only the years that source states.
         # Years from its dates and from where it states a year outright; never an amount ("2000 TL").
         years = {d.year for d in facts.dates if d.year is not None} | facts.years
@@ -680,6 +688,8 @@ class _Pool:
             # "2.50" in an English answer may be a decimal the source gives ("2,50"), and "2.00"
             # outside a time context the source's "2,00".
             decimal = Decimal(f"{time[0]}.{time[1]:02d}").normalize()
+            if not time[1] and decimal not in self.zero_decimals:
+                decimal = None
             if time in self.times:
                 continue
             if time not in facts.dotted or (_day_month(*time) not in self.numbers and decimal not in self.numbers):
@@ -899,7 +909,10 @@ def cited_ids(sentence: str) -> list[str]:
 _URL_RE = re.compile(
     r"(?i)(?:https?:)?//[^\s<>()\[\]]+|\\\\[^\s<>()\[\]]+|www\.[^\s<>()\[\]]+"
     r"|[\w.+-]+@[\w-]+(?:\.[\w-]+)+"
-    r"|(?<![\w@./-])(?:[a-z0-9-]+\.)+(?:com|org|net|edu|gov|tr|info|io|eu|uk|de)(?![\w-])(?:/[^\s<>()\[\]]*)?"
+    r"|(?<![\w@./-])(?:[a-z0-9-]+\.)+(?:com|org|net|edu|gov|tr|info|io|eu|uk|de|online|site|xyz|app|ly|me|co|link|"
+    r"click|top|shop|biz|ai|us|ru|cn|cc|tk|ml|ga|cf|gq|live|store|tech|space|website|club|pw|ws)(?![\w-])"
+    r"(?:/[^\s<>()\[\]]*)?"
+    r"|(?<![\w@./-])(?:[a-z0-9-]+\.)+[a-z]{2,24}/[^\s<>()\[\]]*"  # any host with a path: "bit.ly/x", "a.online/form"
 )
 
 

@@ -301,3 +301,9 @@ Model çıktısı kullanıcıya gösterilmeden önce cümle cümle doğrulanmal�
 
 - **"altı"** ("formun altı") ve **"uc"** ortak sözcük olarak işaretlendi: yalnız birimden önce ya da "yüzde"den sonra sayı.
 - **Türkçe harfsiz sayı ve birim sözcükleri** ("uc hafta", "dort yil", "gun", "kisi") de okunuyor; kazınmış kaynaklar ve harfsiz cevaplar denetimden kaçmıyor.
+
+## Ek (inceleme 28)
+
+- **Tam saat "17.00"** artık kaynaktaki çıplak "17" ("Madde 17") ile eşleşmiyor. Tam ondalık okuması yalnız kaynak sayıyı sıfır ondalıkla yazdıysa ("2,00", "10.00 TL") geçerli; bu, inceleme 25'teki gevşetmeyi daraltıyor.
+- **Uydurma alan adları:** yol taşıyan her ana makine ("bit.ly/x", "kayit-uni.events/form") bağlantı sayılıyor. Yolsuz alan adları için TLD listesi genişletildi ("online", "xyz", "app" ...).
+- **İngilizce büyük harfli sayı sözcükleri** ("FIVE") İngilizce kurallarla küçültülüyor; Türkçe küçültmede "fıve" oluyor ve kaçıyordu.

@@ -1493,3 +1493,32 @@ def test_number_words_without_turkish_letters() -> None:
 def test_an_ambiguous_folded_word_before_a_folded_unit() -> None:
     itiraz = source("Itiraz uc gun icinde yapilir.")
     assert isinstance(verdict("İtiraz üç gün içinde yapılır [S1].", itiraz), Completed)
+
+
+# --- review round 28 ----------------------------------------------------------------------------
+
+
+def test_a_whole_hour_never_rides_on_a_bare_number() -> None:
+    madde = source("Madde 17 uyarınca başvurular saat 16.00'ya kadar yapılır.")
+    assert isinstance(verdict("Başvurular 17.00'ye kadar yapılır [S1].", madde), Replace)
+    gpa = source("Genel not ortalaması en az 2,00 olmalıdır.")
+    assert isinstance(verdict("The minimum GPA is 2.00 [S1].", gpa, lang="en"), Completed)
+
+
+def test_a_made_up_domain_with_any_tld_is_a_link() -> None:
+    basvuru = source("Başvurular öğrenci işleri sayfasından yapılır.")
+    for text in ("Başvuru için basvuru-uni.online/form adresini kullanın [S1].",
+                 "Başvuru için bit.ly/xyz adresini kullanın [S1].",
+                 "Başvuru için basvuru-uni.online adresini kullanın [S1]."):
+        assert isinstance(verdict(text, basvuru), Replace), text
+
+
+def test_capital_english_number_words_are_checked() -> None:
+    itiraz = source("Appeals are made within 10 working days.")
+    assert isinstance(verdict("You have FIVE working days to appeal [S1].", itiraz, lang="en"), Replace)
+    assert isinstance(verdict("You have TEN working days to appeal [S1].", itiraz, lang="en"), Completed)
+
+
+def test_an_unlisted_tld_with_a_path_is_a_link() -> None:
+    basvuru = source("Başvurular öğrenci işleri sayfasından yapılır.")
+    assert isinstance(verdict("Başvuru için kayit-uni.events/form adresini kullanın [S1].", basvuru), Replace)
