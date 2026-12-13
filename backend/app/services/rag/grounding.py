@@ -98,7 +98,7 @@ _ABBREVIATIONS = frozenset(
 )
 # Also ordinary English words: an abbreviation only when capitalized ("No. 5", "St. Mary") or
 # followed by a digit ("s. 3"); "The answer is no. Fees ..." ends a sentence.
-_WORD_ABBREVIATIONS = frozenset("no as st ms s".split())
+_WORD_ABBREVIATIONS = frozenset("no as st ms s tel bol sk".split())  # "yer bol." ends a sentence
 
 _MONTHS = {
     name: number
@@ -169,7 +169,7 @@ _MONTH_DAY_RE = re.compile(rf"(?<![a-z])({_MONTH_ALT})\.?\s+(\d{{1,2}}){_ORDINAL
 _AMPM_RE = re.compile(r"(?<![\d.,:])(1[0-2]|0?[1-9])(?:[:.]([0-5]\d))?\s*([ap])\.?\s?m\b\.?")
 # A 4-digit number right after a date is its year unless a unit follows: "2100 TL" is an amount.
 # Turkish units take case suffixes: "2000 kisiye", "30 kredilik", "5 adette".
-_UNIT_RE = re.compile(r"\s*(?:(?:tl|try|lira|usd|eur|gbp|akts)\b|(?:kisi|ogrenci|adet|kredi|sayfa)[a-z]*|[$\u20ba\u20ac])")
+_UNIT_RE = re.compile(r"\s*(?:(?:tl|try|lira|usd|euros?|eur|gbp|akts|dolar|dollars?)\b|(?:kisi|ogrenci|adet|kredi|sayfa)[a-z]*|[$\u20ba\u20ac])")
 # Where a source states a year outright: "2026-2027", "2026 yili", "2026 Guz", "academic year 2026".
 _YEAR = r"(?<!\d)(19\d{2}|2[01]\d{2})(?!\d)"
 _YEAR_RANGE_RE = re.compile(rf"{_YEAR}\s*[-\u2013/]\s*{_YEAR}")
@@ -223,23 +223,32 @@ def _number_word_values(phrase: str, words: str) -> list[int]:
                 run.append(token)
                 continue
             if run and run not in (["bir"], ["one"]):
-                values.append(_spoken_value(run, table))
+                values += _spoken_values(run, table)
             run = []
     return values
 
 
-def _spoken_value(tokens: list[str], table: dict[str, int]) -> int:
+def _spoken_values(tokens: list[str], table: dict[str, int]) -> list[int]:
+    """A smaller word after a larger one adds ("on bes" 15, "yuz iki" 102); one not smaller
+    starts a new number ("iki uc gun": 2 and 3, a range, never 5)."""
+    found: list[int] = []
     total = current = 0
+    last = None  # the last added word since a multiplier
     for token in tokens:
         value = table[token]
         if value == 100:
             current = (current or 1) * 100
+            last = None
         elif value == 1000:
             total += (current or 1) * 1000
-            current = 0
+            current, last = 0, None
         else:
+            if last is not None and value >= last:
+                found.append(total + current)
+                total = current = 0
             current += value
-    return total + current
+            last = value
+    return [*found, total + current]
 
 
 _GROUPED_RE = re.compile(r"(?<![\d.,])\d{1,3}(?:[ \u00a0\u202f\u2009]\d{3})+(?!\d|[.,]\d)")
@@ -661,9 +670,9 @@ class _Pool:
         for time in facts.times:
             # A source time is always read as one ("10.30"); "10:00" is never the bare number "10".
             # A time like "12.10" may be a day and month the source gives.
-            # "2.50" in an English answer may be a decimal the source gives ("2,50"); a whole hour
-            # ("10.00") never matches a bare number.
-            decimal = Decimal(f"{time[0]}.{time[1]:02d}").normalize() if time[1] else None
+            # "2.50" in an English answer may be a decimal the source gives ("2,50"), and "2.00"
+            # outside a time context the source's "2,00".
+            decimal = Decimal(f"{time[0]}.{time[1]:02d}").normalize()
             if time in self.times:
                 continue
             if time not in facts.dotted or (_day_month(*time) not in self.numbers and decimal not in self.numbers):

@@ -1388,3 +1388,35 @@ def test_link_syntax_cannot_hide_a_fact() -> None:
 def test_a_code_in_a_text_bracket_is_a_fact() -> None:
     form = source("Ek-S7 formu doldurulur.")
     assert isinstance(verdict("[Ek-S5 formu] doldurulur [S1].", form), Replace)
+
+
+# --- review round 25 ----------------------------------------------------------------------------
+
+
+def test_a_whole_decimal_in_an_english_answer_matches_the_source() -> None:
+    gpa = source("Genel not ortalaması en az 2,00 olmalıdır. Ücret 10,00 Euro.")
+    assert isinstance(verdict("The minimum GPA is 2.00 [S1].", gpa, lang="en"), Completed)
+    assert isinstance(verdict("The fee is 10.00 euros [S1].", gpa, lang="en"), Completed)
+    assert isinstance(verdict("The minimum GPA is 3.00 [S1].", gpa, lang="en"), Replace)
+
+
+def test_number_words_in_a_row_may_be_a_range() -> None:
+    gun = source("Başvurular 2-3 gün içinde sonuçlanır.")
+    assert isinstance(verdict("Başvurular iki üç gün içinde sonuçlanır [S1].", gun), Completed)
+    assert isinstance(verdict("Başvurular beş altı gün içinde sonuçlanır [S1].", gun), Replace)
+    yirmi = source("Kontenjan 22 kişidir, ücret 2500 TL.")
+    assert isinstance(verdict("Kontenjan yirmi iki kişidir [S1].", yirmi), Completed)
+    assert isinstance(verdict("Ücret iki bin beş yüz TL [S1].", yirmi), Completed)
+
+
+def test_a_plain_word_ending_a_sentence_is_no_abbreviation() -> None:
+    assert split_sentences("Kontenjan 40 kişi ve yer bol. Harç 1500 TL'dir [S2].", final=True)[0][0].strip() == (
+        "Kontenjan 40 kişi ve yer bol."
+    )
+
+
+def test_number_word_edges_and_euro_amounts() -> None:
+    assert isinstance(verdict("Ödev iki yüz iki sayfadır [S1].", source("Ödev 202 sayfadır.")), Completed)
+    assert isinstance(verdict("Kontenjan beş beş kişi [S1].", source("Kontenjan 10 kişi.")), Replace)
+    saat = source("Gişe saat 10.00'da açılır.")
+    assert isinstance(verdict("The fee is 10.00 euros [S1].", saat, lang="en"), Replace)  # an amount, no time

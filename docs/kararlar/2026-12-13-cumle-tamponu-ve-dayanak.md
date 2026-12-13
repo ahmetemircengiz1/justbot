@@ -280,3 +280,10 @@ Model çıktısı kullanıcıya gösterilmeden önce cümle cümle doğrulanmal�
 - **Köşeli parantezde kimlik** yalnız parantez bir kimlikle (ya da "bkz./kaynak/see ...") başlıyorsa okunuyor. "[Form S1200]", "[Ek-S5 formu]" metin ve içindeki sayı olgu.
 - **Cevapta birimsiz "5 120"** (düz boşluk) 5120 ya da 5 ile 120 olabilir. Birimle ("1 500 TL"), bölünmez ya da ince boşlukla yazılmışsa tek sayı (inceleme 17).
 - Kullanılmayan `Facts.merge` kaldırıldı.
+
+## Ek (inceleme 25)
+
+- **İngilizce cevapta "2.00", "10.00 euros"** zaman bağlamı dışında kaynaktaki "2,00" ile eşleşiyor. "euro/euros/dolar/dollar" birim olarak tanınıyor.
+- **Ardışık sayı sözcükleri:** küçük sayı büyükten sonra gelirse toplanıyor ("on beş" 15, "yüz iki" 102). Gelmezse yeni sayı başlıyor ("iki üç gün" 2 ve 3, aralık; 5 değil).
+- **"bol", "tel", "sk"** yalnız büyük harfle ya da ardından rakamla kısaltma sayılıyor; "yer bol." cümleyi bitiriyor.
+- **Reddedildi:** kesilen cevapta bekletilen parçadan sonraki tam cümleleri gösterme önerisi. Bekletilen parçadan sonraki metin onun devamı. Parça kaynağıyla birlikte denetleniyor; devamı tek başına gösterilirse anlam değişebilir. Kesilmiş bir cevabın reddedilmesi güvenli taraf (P2).
