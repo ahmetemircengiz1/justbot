@@ -29,6 +29,7 @@ from zoneinfo import ZoneInfo
 
 from app.i18n.messages import Lang
 from app.services.rag.answerability import Refusal, refusal, safe_url
+from app.services.rag.retrieval import Candidate
 from app.services.rag.prompt import (
     MODEL_NO_ANSWER,
     AnswerPrompt,
@@ -82,6 +83,12 @@ _MONTHS = {
     for name in names
 }
 _MONTH_ALT = "|".join(sorted(_MONTHS, key=len, reverse=True))
+# English month names count only capitalized: "18 may apply" is no date. Turkish names do not need it.
+_ENGLISH_MONTHS = frozenset(
+    "january february march april may june july august september october november december "
+    "jan feb mar apr jun jul aug sep sept oct nov dec".split()
+)
+_TURKISH_LETTERS_RE = re.compile("[\u00e7\u011f\u0131\u00f6\u015f\u00fc\u00c7\u011e\u0130\u00d6\u015e\u00dc]")
 _ISO_DATE_RE = re.compile(r"(?<!\d)(\d{4})-(\d{1,2})-(\d{1,2})(?!\d)")
 _NUM_DATE_RE = re.compile(r"(?<![\d.,/])(\d{1,2})[./](\d{1,2})[./](\d{4}|\d{2})(?![\d])")
 # The year only right after the month ("15 Agustos 2026'da"): "15 Agustos'ta 2100 TL" is an amount.
@@ -93,7 +100,7 @@ _MONTH_DAY_RE = re.compile(rf"(?<![a-z])({_MONTH_ALT})\s+(\d{{1,2}})(?!\d)(?:,?\
 # "2 p.m.", "10:30 am": English answers may convert the source's 24-hour times.
 _AMPM_RE = re.compile(r"(?<![\d.,:])(1[0-2]|0?[1-9])(?:[:.]([0-5]\d))?\s*([ap])\.?\s?m\b\.?")
 # A 4-digit number right after a date is its year unless a unit follows: "2100 TL" is an amount.
-_UNIT_RE = re.compile(r"\s*(?:tl|try|lira|usd|eur|gbp|\$|\u20ba|\u20ac|kisi|ogrenci|adet|kredi|akts|saat|gun|sayfa)\b")
+_UNIT_RE = re.compile(r"\s*(?:tl|try|lira|usd|eur|gbp|\$|\u20ba|\u20ac|kisi|ogrenci|adet|kredi|akts|sayfa)\b")
 MAX_CITATION_WAIT = 100  # characters to wait for a "]" after an end mark before giving up on a citation
 _TIME_RE = re.compile(r"(?<![\d.,])([01]?\d|2[0-3])[:.]([0-5]\d)(?![\d])")
 _NUMBER_RE = re.compile(r"(?<![\d])\d+(?:[.,]\d+)*")
@@ -121,7 +128,7 @@ class Facts:
 
     dates: set[DateFact] = field(default_factory=set)
     times: set[tuple[int, int]] = field(default_factory=set)
-    numbers: list[frozenset[Decimal | tuple[str, int, int]]] = field(default_factory=list)  # each: what it can mean
+    numbers: list[frozenset[Reading]] = field(default_factory=list)  # each: what the token can mean
     date_choices: list[frozenset[DateFact]] = field(default_factory=list)  # "04/03/2026": 4 March or April 3
     runs: list[tuple[Decimal, tuple[Decimal, ...]]] = field(default_factory=list)  # (all digits, each group)
 
@@ -151,18 +158,31 @@ def _day_month(a: int, b: int) -> tuple[str, int, int] | None:
     return ("dm", a, b) if 1 <= a <= 31 and 1 <= b <= 12 else None
 
 
-def _number_values(token: str) -> frozenset[Decimal | tuple[str, int, int]]:
-    """Every value a written number can mean: "1.500" is 1500 (Turkish) or 1.5 (English)."""
+Reading = Decimal | tuple[str, int, int] | tuple[str, str]
+
+
+def source_convention(text: str) -> str:
+    """How a source writes numbers: Turkish ("1.500" thousands, "1,5" decimal) when it holds
+    Turkish letters, else English ("1,500" thousands, "1.5" decimal)."""
+    return "tr" if _TURKISH_LETTERS_RE.search(text) else "en"
+
+
+def _number_values(token: str, convention: str = "tr") -> frozenset[Reading]:
+    """What a written number means in the writer's convention: "1.500" is 1500 in Turkish and 1.5
+    in English, never both. The token as written is a reading too, so a number copied verbatim
+    from a source always matches it."""
     values: set[Decimal] = set()
     parts = re.split(r"([.,])", token)
     digits, seps = parts[0::2], parts[1::2]
+    thousands = "." if convention == "tr" else ","
     try:
         if not seps:
             values.add(Decimal(token))
         elif len(seps) == 1:
-            values.add(Decimal(f"{digits[0]}.{digits[1]}"))
-            if len(digits[1]) == 3:
+            if len(digits[1]) == 3 and seps[0] == thousands:
                 values.add(Decimal(digits[0] + digits[1]))
+            else:
+                values.add(Decimal(f"{digits[0]}.{digits[1]}"))
         elif all(len(group) == 3 for group in digits[1:]) and len(set(seps)) == 1:
             values.add(Decimal("".join(digits)))
         elif len(set(seps[:-1])) == 1 and seps[-1] != seps[0] and all(len(g) == 3 for g in digits[1:-1]):
@@ -171,15 +191,18 @@ def _number_values(token: str) -> frozenset[Decimal | tuple[str, int, int]]:
         pass
     if not values:
         values.add(Decimal("".join(digits)))  # a phone or reference number: its digits
-    readings: set[Decimal | tuple[str, int, int]] = {v.normalize() for v in values}
+    readings: set[Reading] = {v.normalize() for v in values}
+    readings.add(("raw", token))
     dotted = _DOTTED_RE.match(token)
     if dotted and (day_month := _day_month(int(dotted[1]), int(dotted[2]))):
         readings.add(day_month)
     return frozenset(readings)
 
 
-def extract_facts(text: str) -> Facts:
-    """Dates, times and numbers, each span read once: a date is not also three numbers."""
+def extract_facts(text: str, *, convention: str = "tr", us_dates: bool = False) -> Facts:
+    """Dates, times and numbers, each span read once: a date is not also three numbers. Numbers
+    are read in the writer's `convention`; a slash date may be month first only with `us_dates`
+    (an English answer), and a source's slash date is read day first unless that is impossible."""
     facts = Facts()
     folded = fold(text)  # length-preserving: spans line up with the text
     taken = [False] * len(folded)
@@ -203,7 +226,12 @@ def extract_facts(text: str) -> Facts:
             return None, date_end
         return year, match.end()
 
+    def lowercase_english(match: re.Match[str], group: int) -> bool:
+        return match[group] in _ENGLISH_MONTHS and not text[match.start(group)].isupper()
+
     for match in _DAY_RANGE_RE.finditer(folded):
+        if lowercase_english(match, 3):
+            continue
         month = _MONTHS[match[3]]
         year, end = year_of(match, 4, match.end(3))
         first, last = _date(int(match[1]), month, year), _date(int(match[2]), month, year)
@@ -216,7 +244,7 @@ def extract_facts(text: str) -> Facts:
     for match in _NUM_DATE_RE.finditer(folded):
         a, b, year = int(match[1]), int(match[2]), _year(match[3])
         readings = {_date(a, b, year)}
-        if "/" in match.group():  # slashes: day first in Turkish, month first in US English
+        if "/" in match.group() and (us_dates or None in readings):  # US English writes month first
             readings.add(_date(b, a, year))
         readings.discard(None)
         if readings and claim(match.start(), match.end()):
@@ -225,11 +253,15 @@ def extract_facts(text: str) -> Facts:
             else:
                 facts.date_choices.append(frozenset(readings))
     for match in _DAY_MONTH_RE.finditer(folded):
+        if lowercase_english(match, 2):
+            continue
         year, end = year_of(match, 3, match.end(2))
         found = _date(int(match[1]), _MONTHS[match[2]], year)
         if found and claim(match.start(), end):
             facts.dates.add(found)
     for match in _MONTH_DAY_RE.finditer(folded):
+        if lowercase_english(match, 1):
+            continue
         year, end = year_of(match, 3, match.end(2))
         found = _date(int(match[2]), _MONTHS[match[1]], year)
         if found and claim(match.start(), end):
@@ -247,7 +279,7 @@ def extract_facts(text: str) -> Facts:
             facts.runs.append((Decimal("".join(digits)).normalize(), tuple(Decimal(g) for g in digits)))
     for match in _NUMBER_RE.finditer(folded):
         if claim(match.start(), match.end()):
-            facts.numbers.append(_number_values(match.group()))
+            facts.numbers.append(_number_values(text[match.start() : match.end()], convention))
     return facts
 
 
@@ -258,7 +290,7 @@ class _Pool:
     dates: set[DateFact] = field(default_factory=set)
     day_months: set[tuple[int, int]] = field(default_factory=set)
     times: set[tuple[int, int]] = field(default_factory=set)
-    numbers: set[Decimal | tuple[str, int, int]] = field(default_factory=set)
+    numbers: set[Reading] = field(default_factory=set)
 
     def add(self, facts: Facts) -> None:
         for date in facts.dates:
@@ -275,7 +307,7 @@ class _Pool:
         for values in facts.numbers:
             self.numbers.update(values)
             for value in values:
-                if isinstance(value, tuple):
+                if isinstance(value, tuple) and value[0] == "dm":
                     self._add_day_month(value[1], value[2])
         for joined, groups in facts.runs:
             self.numbers.add(joined)
@@ -292,7 +324,11 @@ class _Pool:
         if (date.day, date.month) not in self.day_months:
             return False
         years = {d.year for d in self.dates if (d.day, d.month) == (date.day, date.month)}
-        return date.year is None or None in years or date.year in years
+        if date.year is None or date.year in years:
+            return True
+        # A source date without a year grounds a year the same source states elsewhere ("2026-2027
+        # Guz donemi ... 15 Agustos"), never one it does not mention.
+        return None in years and Decimal(date.year) in self.numbers
 
     def holds(self, facts: Facts) -> bool:
         if not all(self._holds_date(date) for date in facts.dates):
@@ -307,6 +343,11 @@ class _Pool:
             if joined not in self.numbers and not all(g in self.numbers for g in groups):
                 return False
         return all(values & self.numbers for values in facts.numbers)
+
+
+def _source_facts(source: PromptSource, zone: ZoneInfo) -> Facts:
+    # The chunk's own text tells its number convention; titles and headers may be in another language.
+    return extract_facts(_source_text(source, zone), convention=source_convention(source.candidate.text))
 
 
 def _source_text(source: PromptSource, zone: ZoneInfo) -> str:
@@ -376,6 +417,14 @@ def split_sentences(buffer: str, *, final: bool) -> tuple[list[str], str]:
                 k = j
                 while k < n and buffer[k] in " \t":
                     k += 1
+                if k < n and buffer[k] == "\n":  # a citation on the next line still belongs here
+                    after = k + 1
+                    while after < n and buffer[after] in " \t":
+                        after += 1
+                    if after == n and not final:
+                        break
+                    if after < n and buffer[after] == "[":
+                        k = after
                 if k == n and not final:
                     break  # a citation may still follow
                 if k < n and buffer[k] == "[":
@@ -486,8 +535,18 @@ def snippet(text: str, limit: int = SNIPPET_CHARS) -> str:
 class AnswerVerifier:
     """Feed the model's text deltas in; get back events to send to the client."""
 
-    def __init__(self, prompt: AnswerPrompt, contact_info: str, lang: Lang, timezone: str) -> None:
+    def __init__(
+        self,
+        prompt: AnswerPrompt,
+        contact_info: str,
+        lang: Lang,
+        timezone: str,
+        ranked: Sequence[Candidate] | None = None,
+    ) -> None:
+        """`ranked`: the candidates best first (rerank order), for the refusal's suggestions; the
+        prompt orders its sources by tier and date instead."""
         self._prompt = prompt
+        self._ranked = list(ranked) if ranked is not None else [s.candidate for s in prompt.sources]
         self._contact = contact_info
         self._lang = lang
         self._zone = ZoneInfo(timezone)
@@ -508,19 +567,21 @@ class AnswerVerifier:
             if self._all_pool is None:
                 self._all_pool = _Pool()
                 for source in self._prompt.sources:
-                    self._all_pool.add(extract_facts(_source_text(source, self._zone)))
+                    self._all_pool.add(_source_facts(source, self._zone))
             return self._all_pool
         if sid not in self._pools:
             pool = _Pool()
-            pool.add(extract_facts(_source_text(self._by_id[sid], self._zone)))
+            pool.add(_source_facts(self._by_id[sid], self._zone))
             self._pools[sid] = pool
         return self._pools[sid]
 
     def check(self, sentence: str) -> SentenceCheck:
         ids = cited_ids(sentence)
-        if any(sid not in self._by_id for sid in ids):
+        # Every source id in the sentence, bracketed or not ("[S9 madde 4]", "S9'a gore"), must exist.
+        mentioned = [f"S{int(m[1:])}" for m in _SID_RE.findall(sentence)]
+        if any(sid not in self._by_id for sid in [*ids, *mentioned]):
             return SentenceCheck(False, tuple(ids), "unknown_source")
-        facts = extract_facts(_without_citation_ids(_visible(sentence)))
+        facts = extract_facts(_without_citation_ids(_visible(sentence)), convention=self._lang, us_dates=self._lang == "en")
         if ids:
             pool = _Pool()
             for sid in dict.fromkeys(ids):
@@ -538,8 +599,7 @@ class AnswerVerifier:
     def _replace(self, reason: str) -> list[AnswerEvent]:
         self.closed = True
         self.reason = reason
-        candidates = [source.candidate for source in self._prompt.sources]
-        return [Replace(refusal(candidates, self._contact, self._lang, reason=reason), reason)]
+        return [Replace(refusal(self._ranked, self._contact, self._lang, reason=reason), reason)]
 
     def _release(self, sentences: Iterable[str]) -> list[AnswerEvent]:
         events: list[AnswerEvent] = []
@@ -598,8 +658,8 @@ class AnswerVerifier:
             made.append(
                 Citation(
                     id=sid,
-                    title=candidate.document_title,
-                    article_no=candidate.article_no,
+                    title=" ".join(_visible(candidate.document_title).split()),
+                    article_no=" ".join(_visible(candidate.article_no).split()) if candidate.article_no else None,
                     page=candidate.page_from,
                     date=date,
                     url=safe_url(candidate.external_url),

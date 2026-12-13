@@ -199,7 +199,7 @@ def test_refusal_reasons_are_storable() -> None:
 
 def test_a_closed_verifier_ignores_more_text() -> None:
     verifier = AnswerVerifier(prompt(), "", "tr", ZONE)
-    assert isinstance(verifier.feed("Harç yoktur [S9].\n")[-1], Replace)
+    assert isinstance(verifier.feed("Harç yoktur [S9].\nSonra")[-1], Replace)
     assert verifier.feed("Daha fazla.") == [] and verifier.finish("stop") == []
 
 
@@ -243,14 +243,14 @@ def test_snippet_is_at_most_300_characters_from_the_chunk() -> None:
     long = "Kelime " * 100
     cut = snippet(long)
     assert len(cut) <= SNIPPET_CHARS and cut.endswith("…") and long.startswith(cut[:-1].rstrip())
-    assert snippet("kısa\n metin​") == "kısa metin"
+    assert snippet("kısa\n metin\u200b") == "kısa metin"
 
 
 # --- review round 1 -----------------------------------------------------------------------------
 
 
-def verdict(text: str, *sources):
-    return verify_answer(prompt(*sources), text, "", "tr", ZONE)[-1]
+def verdict(text: str, *sources, lang: str = "tr"):
+    return verify_answer(prompt(*sources), text, "", lang, ZONE)[-1]
 
 
 def source(text: str, **extra):
@@ -291,9 +291,9 @@ def test_citation_ranges_and_stray_ids_are_not_facts() -> None:
 
 
 def test_format_characters_in_a_source_do_not_hide_its_facts() -> None:
-    hyphenated = source("Kayıtlar 15 Ey­lül 2026'da başlar.")
+    hyphenated = source("Kayıtlar 15 Ey\u00adlül 2026'da başlar.")
     assert isinstance(verdict("Kayıtlar 15 Eylül 2026'da başlar [S1].", hyphenated), Completed)
-    assert isinstance(verdict("Kayıtlar 15 Ey​lül 2026'da başlar [S1].", source("Kayıtlar 15 Eylül 2026'da.")), Completed)
+    assert isinstance(verdict("Kayıtlar 15 Ey\u200blül 2026'da başlar [S1].", source("Kayıtlar 15 Eylül 2026'da.")), Completed)
 
 
 def test_a_dotted_day_month_matches_a_written_date_both_ways() -> None:
@@ -361,13 +361,13 @@ def test_an_unclosed_bracket_does_not_stall_the_stream() -> None:
     assert [e.text for e in events if isinstance(e, Delta)][0] == "Staj 20 iş günüdür [S1]."
     assert len(events) >= 2
     short = verifier.feed("Başvuru 10.08.2026 [S1]. [S")
-    assert not any("[S" in e.text for e in short if isinstance(e, Delta))  # a short tail may still close
+    assert not any(e.text.rstrip().endswith("[S") for e in short if isinstance(e, Delta))  # may still close
 
 
 def test_format_characters_are_not_shown_and_cannot_reverse_digits() -> None:
-    events = streamed("Ücret ‮0051‬ TL [S1].", 3)
+    events = streamed("Ücret \u202e0051\u202c TL [S1].", 3)
     shown = "".join(e.text for e in events if isinstance(e, Delta))
-    assert "‮" not in shown and "‬" not in shown
+    assert "\u202e" not in shown and "\u202c" not in shown
     assert isinstance(events[-1], Replace)  # 0051 is 51, not in the sources
 
 
@@ -380,10 +380,11 @@ def test_numbers_written_in_two_groups_match_their_regrouping() -> None:
 
 def test_us_dates_and_twelve_hour_times_match() -> None:
     sinav = source("Sınav 03.04.2026 saat 14.00'te.")
-    assert isinstance(verdict("The exam is on 04/03/2026 at 2 p.m. [S1].", sinav), Completed)
-    assert isinstance(verdict("The exam is on 3/4/2026 at 2:00 PM [S1].", sinav), Completed)
-    assert isinstance(verdict("The exam is on 04/13/2026 [S1].", sinav), Replace)
-    assert isinstance(verdict("The exam is at 3 p.m. [S1].", sinav), Replace)
+    assert isinstance(verdict("The exam is on 04/03/2026 at 2 p.m. [S1].", sinav, lang="en"), Completed)
+    assert isinstance(verdict("The exam is on 3/4/2026 at 2:00 PM [S1].", sinav, lang="en"), Completed)
+    assert isinstance(verdict("The exam is on 04/13/2026 [S1].", sinav, lang="en"), Replace)
+    assert isinstance(verdict("The exam is at 3 p.m. [S1].", sinav, lang="en"), Replace)
+    assert isinstance(verdict("Sınav 04/03/2026 tarihinde [S1].", sinav), Replace)  # Turkish: day first only
     assert isinstance(verdict("Sınav 12 am değil [S1].", source("Sınav saat 00.00'da.")), Completed)
 
 
@@ -395,14 +396,94 @@ def test_an_answer_stopped_for_another_reason_is_marked_cut() -> None:
 def test_sharper_cases_of_round_two() -> None:
     kota = source("Son başvuru 15 Ağustos 2026; kota 1250.")
     assert isinstance(verdict("Son başvuru 15 Ağustos 1250 kişilik kota için [S1].", kota), Completed)  # 1250 no year
-    shown = streamed("Staj 20 iş​ günüdür [S1].", 4)
-    assert isinstance(shown[-1], Completed) and "​" not in shown[-1].text
-    assert all("​" not in e.text for e in shown if isinstance(e, Delta))
+    shown = streamed("Staj 20 iş\u200b günüdür [S1].", 4)
+    assert isinstance(shown[-1], Completed) and "\u200b" not in shown[-1].text
+    assert all("\u200b" not in e.text for e in shown if isinstance(e, Delta))
     assert isinstance(verdict("Kod 300 50 [S1].", source("Kod 30050.")), Replace)  # short groups are not a run
     sinav = source("Sınav 03.04.2026 saat 14.00'te.")
-    assert isinstance(verdict("The exam is on 05/06/2026 at 2 p.m. [S1].", sinav), Replace)  # neither reading
+    assert isinstance(verdict("The exam is on 05/06/2026 at 2 p.m. [S1].", sinav, lang="en"), Replace)  # neither
 
 
 def test_an_out_of_range_year_still_leaves_the_month_checked() -> None:
     kota = source("Son başvuru 15 Ağustos 2026; kota 1250.")
     assert isinstance(verdict("Son başvuru 15 Eylül 1250 kişilik kota için [S1].", kota), Replace)
+
+
+# --- review round 3 -----------------------------------------------------------------------------
+
+
+def test_a_year_before_a_time_word_stays_the_dates_year() -> None:
+    guz = source("2026-2027 Güz dönemi. Son başvuru 15 Ağustos 2026 saat 17.00.")
+    assert isinstance(verdict("Son başvuru 15 Ağustos 2027 saat 17.00'dir [S1].", guz), Replace)
+    assert isinstance(verdict("Son başvuru 15 Ağustos 2026 saat 17.00'dir [S1].", guz), Completed)
+
+
+def test_a_turkish_source_slash_date_is_read_day_first_only() -> None:
+    kayit = source("Kayıt tarihi 04/03/2026 olarak belirlendi.")
+    assert isinstance(verdict("Registration is on April 3, 2026 [S1].", kayit, lang="en"), Replace)
+    assert isinstance(verdict("Registration is on March 4, 2026 [S1].", kayit, lang="en"), Completed)
+
+
+def test_a_yearless_source_date_grounds_only_years_the_source_states() -> None:
+    yilsiz = source("Başvurular 15 Ağustos'a kadar sürer.")
+    assert isinstance(verdict("Başvurular 15 Ağustos 2030'a kadar [S1].", yilsiz), Replace)
+    assert isinstance(verdict("Başvurular 15 Ağustos'a kadar [S1].", yilsiz), Completed)
+    donemli = source("2026-2027 Güz dönemi başvuruları 15 Ağustos'a kadar sürer.")
+    assert isinstance(verdict("Başvurular 15 Ağustos 2026'ya kadar [S1].", donemli), Completed)
+
+
+def test_any_unknown_source_id_in_a_sentence_is_refused() -> None:
+    for text in ("Kontenjan 300 kişidir [S9 madde 4]. Detaylar [S1].", "S9'a göre kontenjan 300 [S2].", "(S9) 300 [S2]."):
+        done = verdict(text)
+        assert isinstance(done, Replace) and done.reason == "grounding_failed", text
+
+
+def test_lowercase_english_month_words_are_no_dates() -> None:
+    yas = source("Students aged 18 or older can apply.")
+    assert isinstance(verdict("Students aged 18 may apply [S1].", yas, lang="en"), Completed)
+    mayis = source("Registration closes on 18 May 2026.")
+    assert isinstance(verdict("Registration closes on 19 May 2026 [S1].", mayis, lang="en"), Replace)
+    assert isinstance(verdict("Kayıt 18 mayıs 2026'da kapanır [S1].", mayis), Completed)  # Turkish names need no capital
+
+
+def test_refusal_suggestions_follow_the_rank_order_not_the_prompt_order() -> None:
+    best = dataclasses.replace(candidate(0, "En ilgili web sayfası."), tier=3, document_title="En İlgili",
+                               document_public_id="doc_best")
+    notes = [dataclasses.replace(candidate(i, f"Not {i}."), tier=1, document_title=f"Not {i}",
+                                 document_public_id=f"doc_{i}") for i in (1, 2)]
+    verifier = AnswerVerifier(prompt(best, *notes), "", "tr", ZONE, ranked=[best, *notes])
+    done = (verifier.feed("Ücret 999 TL [S1].\n") + verifier.finish("stop"))[-1]
+    assert isinstance(done, Replace) and done.refusal.suggestions[0].title == "En İlgili"
+
+
+def test_numbers_are_read_in_their_writers_convention() -> None:
+    ucret = source("Yurt ücreti 1.500 TL'dir.")
+    assert isinstance(verdict("The dorm fee is 1.5 TL [S1].", ucret, lang="en"), Replace)
+    assert isinstance(verdict("The dorm fee is 1,500 TL [S1].", ucret, lang="en"), Completed)
+    assert isinstance(verdict("The dorm fee is 1.500 TL [S1].", ucret, lang="en"), Completed)  # copied verbatim
+    sure = source("Sınav 1,5 saat sürer.")
+    assert isinstance(verdict("Sınav 1.500 saat sürer [S1].", sure), Replace)
+    assert isinstance(verdict("Sınav 1,5 saat sürer [S1].", sure), Completed)
+    english = source("The fee is 1,500 USD per term.")
+    assert isinstance(verdict("Ücret dönem başına 1.500 USD [S1].", english), Completed)
+
+
+def test_a_citation_on_the_next_line_belongs_to_the_sentence_before() -> None:
+    s1 = source("Lisans ücreti 1.000 TL'dir.")
+    s2 = dataclasses.replace(candidate(1, "Yüksek lisans ücreti 2.000 TL'dir."), document_title="YL")
+    done = verdict("Ücret 2.000 TL'dir.\n[S1]", s1, s2)
+    assert isinstance(done, Replace)
+    ok = verdict("Ücret 1.000 TL'dir.\n[S1]", s1, s2)
+    assert isinstance(ok, Completed) and [c.id for c in ok.citations] == ["S1"]
+
+
+def test_citation_titles_drop_hidden_characters() -> None:
+    spoofed = dataclasses.replace(candidate(0, "Metin 5."), document_title="Yönerge\u202e gizli\u200b", article_no="7\u202e")
+    done = verdict("Metin 5 [S1].", spoofed)
+    assert isinstance(done, Completed)
+    assert done.citations[0].title == "Yönerge gizli" and done.citations[0].article_no == "7"
+
+
+def test_a_source_slash_date_impossible_day_first_is_read_month_first() -> None:
+    kayit = source("Kayıt tarihi 04/13/2026 olarak belirlendi.")
+    assert isinstance(verdict("Kayıt 13 Nisan 2026'da [S1].", kayit), Completed)

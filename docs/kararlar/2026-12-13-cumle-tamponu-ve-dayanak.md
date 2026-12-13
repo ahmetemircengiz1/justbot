@@ -80,3 +80,19 @@ Model çıktısı kullanıcıya gösterilmeden önce cümle cümle doğrulanmal�
 - **Numara grupları:** ilk grup 3–4 hane, 1–3 grup daha, toplam en az 7 hane. Daha kısa gruplar (`300 50`) ayrı sayılar.
 - **İngilizce biçimler:** eğik çizgili tarih iki türlü okunabiliyor (gün/ay ya da ay/gün); okumalardan biri kaynaktaysa geçiyor. `2 p.m.`, `10:30 am` 24 saate çevriliyor.
 - **`other` bitişi:** sağlayıcı cevabı bilinmeyen bir nedenle durdurduysa cevap `truncated` işaretli.
+
+## Ek (inceleme 3)
+
+- **Sayı yazım geleneği:**
+  - Her kaynak kendi geleneğiyle okunuyor. Metninde Türkçe harf varsa Türkçe (`1.500` = 1500, `1,5` = 1,5), yoksa İngilizce. Cevap kendi diliyle okunuyor.
+  - `1.500` artık hem 1500 hem 1,5 sayılmıyor; daha önceki "iki okuma" esnekliği kaldırıldı.
+  - Kaynaktan harfi harfine kopyalanmış sayı her zaman eşleşiyor.
+- **Eğik çizgili tarih:**
+  - Kaynakta gün önce okunuyor; gün önce imkânsızsa (`04/13/2026`) ay önce.
+  - Cevapta ay önce okuma yalnız İngilizce cevapta seçenek.
+- **Yılsız kaynak tarihi**, cevaptaki yılı ancak aynı kaynak o yılı başka yerde söylüyorsa (`2026-2027 Güz`) doğruluyor; uydurma yıl geçmiyor. `saat`/`gün` birim sayılmıyor (`15 Ağustos 2027 saat 17.00`'deki 2027 yıl).
+- **Bilinmeyen kaynak kimliği** cümlenin herhangi bir yerinde (`[S9 madde 4]`, `S9'a göre`, `(S9)`) ret sebebi.
+- **İngilizce ay adları** yalnız büyük harfle tarih (`18 may apply` tarih değil); Türkçe adlar küçük harfle de tarih.
+- **Alt satırdaki atıf** (`…TL'dir.\n[S1]`) önceki cümleye ait.
+- **Ret önerileri** prompt sırasıyla değil, sıralama (rerank) sırasıyla; orkestratör `ranked` veriyor.
+- **Atıf başlığı ve madde numarası** kontrol ve biçim karakterlerinden arındırılıyor.
