@@ -359,3 +359,9 @@ Model çıktısı kullanıcıya gösterilmeden önce cümle cümle doğrulanmal�
 
 - **Rakamlar arasındaki biçim işaretleri** ("**1**500", "1\.500", "1`500`") olgu okunmadan önce siliniyor; okurun gördüğü tek sayı tek sayı olarak denetleniyor.
 - **Küçük harfli sonraki madde** yalnız bir önceki madde satırının hemen altındaysa madde sayılıyor. Boş satır ya da paragraf listeyi bitiriyor; "\n\n3. dönem öğrencileri" 3'ü belirtiyor. Boş satırlı ("gevşek") küçük harfli listeler bu yüzden reddedilebilir; güvenli taraf.
+
+## Ek (inceleme 37)
+
+- **Büyük harfli ve Türkçe harfli alan adları** ("KAYIT-UNI.ACADEMY", "kayıt-üniversite.com") bağlantı sayılıyor. Üst etiket tek hâlde (tümü küçük ya da tümü büyük) ASCII harf olmalı. "Prof.Dr", "prof.dr" (unvan), "yapılır.Ayrıca" (karışık hâl, Türkçe harf) metin olarak kalıyor.
+- **Uzunluk için kesilen parça** artık `_split`'in kendisi tarafından işaretleniyor (`_Cut`); son karaktere bakarak tahmin edilmiyor. "... Dr. " noktasında kesilen parça da atfıyla birlikte denetleniyor.
+- **Doğrusal iş:** her parça cevabın tamamıyla değil, son 2000 karakterlik pencereyle denetleniyor (işaret, bağlantı, liste girişi). 3000 kısa satırlık cevap testte doğrusal sürede bitiyor.

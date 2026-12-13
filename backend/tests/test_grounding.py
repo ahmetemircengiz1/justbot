@@ -1785,3 +1785,51 @@ def test_a_list_ends_at_a_blank_line_for_lowercase_items() -> None:
     assert isinstance(streamed_with(staj, text, 4)[-1], Replace)
     listed = "Gerekli belgeler:\n1. başvuru formu [S1]\n2. kimlik [S1]"
     assert isinstance(streamed_with(staj, listed, 4)[-1], Completed)
+
+
+# --- review round 37 ----------------------------------------------------------------------------
+
+
+def test_uppercase_and_unicode_hosts_are_links() -> None:
+    basvuru = source("Başvurular öğrenci işleri sayfasından yapılır.")
+    for text in ("Başvuru için KAYIT-UNI.ACADEMY adresine gidin [S1].",
+                 "Başvuru kayıt-üniversite.com adresinden yapılır [S1].",
+                 "Başvuru kayıt-üniversite.academy adresinden yapılır [S1]."):
+        assert isinstance(verdict(text, basvuru), Replace), text
+    for text in ("Başvuruyu Prof.Dr. Ayşe Kaya onaylar [S1].", "Başvurular yapılır.Ayrıca form doldurulur [S1].",
+                 "Belgeler T.C. kimlik kartı ile verilir [S1]."):
+        assert isinstance(verdict(text, basvuru), Completed), text
+
+
+def test_a_cut_after_an_abbreviation_waits_for_its_citation() -> None:
+    harc = source("Harç 1500 TL.")
+    ucret = source("Ücret 9000 TL.")
+    long = "Harç " + "çok " * ((MAX_SENTENCE_CHARS - 20) // 4) + "Dr. " + "uzun " * 30 + "ücreti 9000 TL [S2]."
+    events = verify_answer(prompt(harc, ucret), long, "", "tr", ZONE)
+    assert isinstance(events[-1], Completed)
+    wrong = long.replace("9000 TL [S2]", "1500 TL [S2]").replace("Harç ", "Ücret 1500 ", 1)
+    assert isinstance(verify_answer(prompt(harc, ucret), wrong, "", "tr", ZONE)[-1], Replace)
+
+
+def test_a_long_answer_of_short_lines_is_checked_in_linear_time() -> None:
+    import time
+
+    kayit = source("Kayıt yapılır.")
+    text = "Kayıt yapılır [S1].\n" * 3000
+    started = time.perf_counter()
+    events = verify_answer(prompt(kayit), text, "", "tr", ZONE)
+    assert isinstance(events[-1], Completed)
+    assert time.perf_counter() - started < 15
+
+
+def test_a_cut_right_after_dr_waits_for_its_citation() -> None:
+    harc = source("Harç 1500 TL.")
+    onay = source("Kaya onaylar.")
+    text = "Harç 1500 " + "a" * (MAX_SENTENCE_CHARS - 14) + " Dr. Kaya onaylar [S2]."
+    assert isinstance(verify_answer(prompt(harc, onay), text, "", "tr", ZONE)[-1], Replace)
+
+
+def test_lowercase_titles_and_mixed_case_known_tlds() -> None:
+    basvuru = source("Başvurular öğrenci işleri sayfasından yapılır.")
+    assert isinstance(verdict("Başvuruyu prof.dr. ayşe kaya onaylar [S1].", basvuru), Completed)
+    assert isinstance(verdict("Başvuru kayıt-üniversite.Com adresinden yapılır [S1].", basvuru), Replace)

@@ -179,6 +179,7 @@ _YEAR_RANGE_RE = re.compile(rf"{_YEAR}\s*[-\u2013/]\s*{_YEAR}")
 # Numbers are compared exactly: the default 28 digits would round two long reference numbers
 # to the same value.
 _EXACT = Context(prec=400)
+_TAIL_CHARS = 2000  # a link or a marker spans far less; a list's intro line too
 _DIGIT_MARKUP_RE = re.compile(r"(?<=[\d.,])[*_`\\]+(?=[\d.,])")
 _SHORT_YEAR_RANGE_RE = re.compile(r"(?<!\d)((?:19|20)\d{2})\s*[-\u2013/]\s*(\d{2})(?!\d|[-/.]\d)")  # "2026-27", never "2011-12-05"
 _YEAR_WORD_RE = re.compile(
@@ -798,6 +799,11 @@ def split_sentences(buffer: str, *, final: bool, at_line_start: bool = True) -> 
     return sentences, rest
 
 
+class _Cut(str):
+    """A piece `_split` released for length, not at a boundary: held and checked with the rest of
+    its sentence ("... Dr. " at the bound is no sentence end)."""
+
+
 def _split(buffer: str, *, final: bool, at_line_start: bool = True, scan_from: int = 0) -> tuple[list[str], str, int]:
     """Complete sentences from the front of `buffer`, and the rest. Joined, they give back the
     buffer exactly. A boundary is a newline, or an end mark followed by whitespace; a citation
@@ -888,7 +894,9 @@ def _split(buffer: str, *, final: bool, at_line_start: bool = True, scan_from: i
             if (char.isspace() and not near_digit and not in_bracket) or (
                 not in_bracket and i - start >= 2 * MAX_SENTENCE_CHARS and not char.isdigit() and not near_digit
             ) or i - start >= 3 * MAX_SENTENCE_CHARS:
-                end = i + 1
+                sentences.append(_Cut(buffer[start : i + 1]))
+                start = i = i + 1
+                continue
         if end is not None:
             sentences.append(buffer[start:end])
             start = end
@@ -934,13 +942,15 @@ _LINK_CHAR = r"(?:[^\s<>()\[\]]|\([^\s<>()\[\]]*\))"
 _URL_RE = re.compile(
     rf"(?i)(?:https?:)?//{_LINK_CHAR}+|\\\\{_LINK_CHAR}+|www\.{_LINK_CHAR}+"
     r"|[\w.+-]+@[\w-]+(?:\.[\w-]+)+"
-    r"|(?<![\w@./-])(?:[a-z0-9-]+\.)+(?:com|org|net|edu|gov|tr|info|io|eu|uk|de|online|site|xyz|app|ly|me|co|link|"
+    r"|(?<![\w@./-])(?:[\w-]+\.)+(?:com|org|net|edu|gov|tr|info|io|eu|uk|de|online|site|xyz|app|ly|me|co|link|"
     r"click|top|shop|biz|ai|us|ru|cn|cc|tk|ml|ga|cf|gq|live|store|tech|space|website|club|pw|ws)(?![\w-])"
     rf"(?:/{_LINK_CHAR}*)?"
-    rf"|(?<![\w@./-])(?:[a-z0-9-]+\.)+[a-z]{{2,24}}/{_LINK_CHAR}*"  # any host with a path: "bit.ly/x", "a.online/form"
-    # Any other lowercase host ("basvuru.university.academy", "x.academy"): a top label of two or
-    # more letters keeps "e.g", "i.e" out; capitals keep "Prof.Dr" out.
-    r"|(?<![\w@./'\u2019-])(?-i:(?=[a-z0-9-]*[a-z])[a-z0-9-]{1,63}(?:\.[a-z0-9-]+)*\.[a-z]{2,24})(?![\w-]|\.[a-z0-9])"
+    rf"|(?<![\w@./-])(?:[\w-]+\.)+[a-z]{{2,24}}/{_LINK_CHAR}*"  # any host with a path: "bit.ly/x", "a.online/form"
+    # Any other host ("basvuru.university.academy", "KAYIT-UNI.ACADEMY", "kay\u0131t-uni.academy"):
+    # labels of any letters, a top label of two or more ASCII letters in one case. "e.g", "i.e"
+    # (one letter), "Prof.Dr" (a title), "yap\u0131l\u0131r.Ayr\u0131ca" (mixed case, non-ASCII) stay text.
+    r"|(?<![\w@./'\u2019-])(?!(?:prof|dr|do[c\u00e7]|yrd|ar[s\u015f]|[o\u00f6][g\u011f]r|g[o\u00f6]r|vb|vs|bkz|[o\u00f6]rn)\.)"
+    r"(?=[\w-]*[^\W\d_])[\w-]{1,63}(?:\.[\w-]+)*\.(?-i:[a-z]{2,24}|[A-Z]{2,24})(?![\w-]|\.\w)"
 )
 
 
@@ -1082,12 +1092,6 @@ class Completed:
 AnswerEvent = Delta | Replace | Completed
 
 
-def _forced(raw: str) -> bool:
-    """A piece released for length, not at an end mark, a citation or a line break."""
-    tail = raw.rstrip(" \t")
-    return len(raw) >= MAX_SENTENCE_CHARS and not tail.endswith(("\n", "]")) and tail.rstrip(_CLOSERS)[-1:] not in _ENDERS
-
-
 _SHOWN_MARKER_RE = re.compile(r"(?i)<<[\s\\_*`]*NO[\s\\_*`]*ANSWER[\s\\_*`]*>>")
 
 
@@ -1148,6 +1152,11 @@ class AnswerVerifier:
         self._buffer = ""
         self._raw: list[str] = []  # the model's own text of what was released, before unescaping
         self._shown: list[str] = []
+        # Bounded tails of the released text: each new piece is checked against a window, never
+        # against the whole answer again (linear work per piece, not quadratic).
+        self._raw_tail = ""
+        self._shown_tail = ""
+        self._raw_any = False
         self._cited: list[str] = []
         self._spacing = ""  # whitespace between sentences, sent with the next sentence
         self._last_marker = 0  # the last list item number seen at a line start
@@ -1262,6 +1271,7 @@ class AnswerVerifier:
         events: list[AnswerEvent] = []
         sentences = list(sentences)
         for index, raw in enumerate(sentences):
+            cut = isinstance(raw, _Cut)
             if self._held:
                 raw, self._held = self._held + raw, ""
             # The marker is read in the model's raw text, not unescaped: a source that quotes it
@@ -1269,24 +1279,27 @@ class AnswerVerifier:
             # drops them ("<<NO\u200b_ANSWER>>"). At the start of the reply it is caught here; at
             # the end, in finish().
             seen = _visible(raw)
-            if not "".join(self._raw).strip() and seen.strip() and is_no_answer(seen):
+            if not self._raw_any and seen.strip() and is_no_answer(seen):
                 return self._replace(MODEL_NO_ANSWER)
             if has_no_answer_marker(seen) or _squeezed_marker(seen):
                 return self._replace(MODEL_NO_ANSWER)  # mid-reply: never shown as answer text
-            if _squeezed_marker(_visible("".join(self._raw))[-40:] + seen):
+            if _squeezed_marker(_visible(self._raw_tail)[-40:] + seen):
                 return self._replace(MODEL_NO_ANSWER)  # "<\n<NO_ANSWER>>": split over released pieces
             if _marker_start(seen) and not (last and index == len(sentences) - 1):
                 # "<<NO" may be the marker split over lines, or "cout << no": decided with the next line.
                 self._held = raw
                 continue
-            if _forced(raw) and not (last and index == len(sentences) - 1):
+            if cut and not (last and index == len(sentences) - 1):
                 # A piece cut for length, before its citation: checked with the rest of its sentence.
                 if len(raw) > 4 * MAX_SENTENCE_CHARS:
                     return self._replace(GROUNDING_FAILED)  # no end in sight: never shown unchecked
                 self._held = raw
                 continue
             at_line_start = not self._raw or self._raw[-1].rstrip(" \t").endswith("\n")
+            prev_tail = self._raw_tail
             self._raw.append(raw)
+            self._raw_tail = (self._raw_tail + raw)[-_TAIL_CHARS:]
+            self._raw_any = self._raw_any or bool(raw.strip())
             # What is checked is exactly what is shown; NFC, as sources are (a decomposed "g" with a breve is one letter).
             text = unicodedata.normalize("NFC", _visible(unescape_model_text(raw)))
             # An escaped marker ("&lt;&lt;NO_ANSWER&gt;&gt;") quotes a source and refuses nothing
@@ -1308,7 +1321,7 @@ class AnswerVerifier:
                 if number not in (1, self._last_marker + 1):
                     continue
                 capital = _LIST_MARKER_RE.match(text, item.start()) is not None
-                preceding = "".join(self._raw[:-1]) + text[: item.start()]
+                preceding = prev_tail + text[: item.start()]
                 before = preceding.rstrip(" \t\n*_")
                 # A lowercase next item only right under the last one: a blank line or a
                 # paragraph ends the list ("...\n\n3. donem ogrencileri" states the 3).
@@ -1323,11 +1336,12 @@ class AnswerVerifier:
                 return self._replace(GROUNDING_FAILED)
             # A link may span sentences ("[x](\njavascript:...)", "[a. b]: ..."): the shown text
             # as a whole is checked too.
-            if self._link_problem("".join(self._shown) + self._spacing + text):
+            if self._link_problem(self._shown_tail + self._spacing + text):
                 return self._replace(GROUNDING_FAILED)
             self._cited.extend(sid for sid in verdict.cited if sid not in self._cited)
             text, self._spacing = self._spacing + text, ""
             self._shown.append(text)
+            self._shown_tail = (self._shown_tail + text)[-_TAIL_CHARS:]
             events.append(Delta(text))
         return events
 
