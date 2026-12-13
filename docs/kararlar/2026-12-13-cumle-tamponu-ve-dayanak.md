@@ -307,3 +307,10 @@ Model çıktısı kullanıcıya gösterilmeden önce cümle cümle doğrulanmal�
 - **Tam saat "17.00"** artık kaynaktaki çıplak "17" ("Madde 17") ile eşleşmiyor. Tam ondalık okuması yalnız kaynak sayıyı sıfır ondalıkla yazdıysa ("2,00", "10.00 TL") geçerli; bu, inceleme 25'teki gevşetmeyi daraltıyor.
 - **Uydurma alan adları:** yol taşıyan her ana makine ("bit.ly/x", "kayit-uni.events/form") bağlantı sayılıyor. Yolsuz alan adları için TLD listesi genişletildi ("online", "xyz", "app" ...).
 - **İngilizce büyük harfli sayı sözcükleri** ("FIVE") İngilizce kurallarla küçültülüyor; Türkçe küçültmede "fıve" oluyor ve kaçıyordu.
+
+## Ek (inceleme 29)
+
+- **İngilizce cevapta "İ"** ("İstanbul") metnin uzunluğunu bozmuyor; sayı sözcükleri yine okunuyor.
+- **Her küçük harfli alan adı** ("basvuru.university.academy", "x.academy") bağlantı sayılıyor. En üst etiket en az iki harf ("e.g", "i.e" dışarıda). Büyük harf "Prof.Dr" gibi kısaltmaları dışarıda tutuyor.
+- **Bağlantıdaki dengeli parantez** ("/form(evil)/x") bağlantının parçası; bilinen önek yetmiyor.
+- **Bağlantı etiketi** ("[S205](...)") olgu denetiminde kalıyor; atıf sayılmıyor.

@@ -1522,3 +1522,38 @@ def test_capital_english_number_words_are_checked() -> None:
 def test_an_unlisted_tld_with_a_path_is_a_link() -> None:
     basvuru = source("Başvurular öğrenci işleri sayfasından yapılır.")
     assert isinstance(verdict("Başvuru için kayit-uni.events/form adresini kullanın [S1].", basvuru), Replace)
+
+
+# --- review round 29 ----------------------------------------------------------------------------
+
+
+def test_english_number_words_next_to_a_dotted_capital_i() -> None:
+    kayit = source("Applications close in ten days.")
+    assert isinstance(verdict("Applications for the İstanbul campus close in twenty days [S1].", kayit, lang="en"), Replace)
+
+
+def test_a_bare_domain_with_any_tld_is_a_link() -> None:
+    basvuru = source("Başvurular öğrenci işleri sayfasından yapılır.")
+    assert isinstance(verdict("Başvuru için basvuru.university.academy adresini ziyaret edin [S1].", basvuru), Replace)
+    assert isinstance(verdict("Başvuruyu Prof.Dr. Ayşe Kaya onaylar, ör. dilekçe ile [S1].", basvuru), Completed)
+
+
+def test_a_url_with_parentheses_is_read_whole() -> None:
+    form = source("Form: https://uni.edu.tr/form")
+    assert isinstance(verdict("Form: https://uni.edu.tr/form(evil)/x [S1].", form), Replace)
+
+
+def test_a_link_label_is_still_checked() -> None:
+    sinav = source("Sınav ana salonda yapılır: https://uni.edu.tr/sinav")
+    assert isinstance(verdict("Sınav [S205](https://uni.edu.tr/sinav) salonunda yapılır [S1].", sinav), Replace)
+    assert isinstance(verdict("Sınav [ana salonda](https://uni.edu.tr/sinav) yapılır [S1].", sinav), Completed)
+
+
+def test_short_latin_abbreviations_are_no_links() -> None:
+    staj = source("Staj belgeleri teslim edilir.")
+    assert isinstance(verdict("Staj belgeleri, e.g. the forms, are submitted [S1].", staj, lang="en"), Completed)
+
+
+def test_a_one_letter_host_is_a_link() -> None:
+    basvuru = source("Başvurular öğrenci işleri sayfasından yapılır.")
+    assert isinstance(verdict("Başvuru için x.academy adresini ziyaret edin [S1].", basvuru), Replace)

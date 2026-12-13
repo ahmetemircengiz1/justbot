@@ -550,7 +550,7 @@ def extract_facts(
     if source:
         facts.zero_decimals |= {Decimal(m[1]) for m in re.finditer(r"(?<![\d.,:])(\d{1,6})[.,]00(?![\d.,:])", folded)}
     # English words lowercase the English way: "FIVE" is "five", never "f\u0131ve".
-    lowered = text.lower() if words == "en" else lower_tr(text)
+    lowered = text.replace("\u0130", "i").lower() if words == "en" else lower_tr(text)  # "Istanbul" keeps its length
     if words and len(lowered) == len(text):
         for match in _NUMBER_WORDS_RE.finditer(lowered):
             values = _number_word_values(match.group(), words)
@@ -906,13 +906,18 @@ def cited_ids(sentence: str) -> list[str]:
 
 
 # A link is no fact: "/duyuru/1500" is a page id. Sources leave their URL out of the fact text too.
+# A link character, or a balanced "(...)" inside a path ("/form(2)/x"), as autolinks read it.
+_LINK_CHAR = r"(?:[^\s<>()\[\]]|\([^\s<>()\[\]]*\))"
 _URL_RE = re.compile(
-    r"(?i)(?:https?:)?//[^\s<>()\[\]]+|\\\\[^\s<>()\[\]]+|www\.[^\s<>()\[\]]+"
+    rf"(?i)(?:https?:)?//{_LINK_CHAR}+|\\\\{_LINK_CHAR}+|www\.{_LINK_CHAR}+"
     r"|[\w.+-]+@[\w-]+(?:\.[\w-]+)+"
     r"|(?<![\w@./-])(?:[a-z0-9-]+\.)+(?:com|org|net|edu|gov|tr|info|io|eu|uk|de|online|site|xyz|app|ly|me|co|link|"
     r"click|top|shop|biz|ai|us|ru|cn|cc|tk|ml|ga|cf|gq|live|store|tech|space|website|club|pw|ws)(?![\w-])"
-    r"(?:/[^\s<>()\[\]]*)?"
-    r"|(?<![\w@./-])(?:[a-z0-9-]+\.)+[a-z]{2,24}/[^\s<>()\[\]]*"  # any host with a path: "bit.ly/x", "a.online/form"
+    rf"(?:/{_LINK_CHAR}*)?"
+    rf"|(?<![\w@./-])(?:[a-z0-9-]+\.)+[a-z]{{2,24}}/{_LINK_CHAR}*"  # any host with a path: "bit.ly/x", "a.online/form"
+    # Any other lowercase host ("basvuru.university.academy", "x.academy"): a top label of two or
+    # more letters keeps "e.g", "i.e" out; capitals keep "Prof.Dr" out.
+    r"|(?<![\w@./-])(?-i:[a-z0-9-]{1,63}(?:\.[a-z0-9-]+)*\.[a-z]{2,24})(?![\w-]|\.[a-z0-9])"
 )
 
 
@@ -970,7 +975,7 @@ def _without_citation_ids(
     # Link targets, reference labels and definitions are checked as links, not as facts:
     # "](tel:+90312...)", "[buraya][1]", "[1]: https://...", "<https://...>".
     sentence = _REF_DEF_LINE_RE.sub(" ", sentence)
-    sentence = re.sub(r"\]\([^)\n]*\)", "] ", sentence)
+    sentence = re.sub(r"\]\([^)\n]*\)", "]() ", sentence)  # "[S205](...)" is a label, still no citation
     # Only a short label: an undefined "[x][999 TL]" renders as text and is checked.
     sentence = re.sub(r"\]\[(?:\d{1,2}|[^\W\d]{1,20})\]", "] ", sentence)
     sentence = _AUTOLINK_RE.sub(" ", sentence)
