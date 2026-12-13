@@ -1,6 +1,6 @@
 # Reranker gecikmesi (RAG-041: 400 ms bütçe)
 
-- **Durum:** ÖLÇÜLDÜ, 2026-12-13. Bütçe tutmuyor; karar bekliyor (aşağıda).
+- **Durum:** ÖLÇÜLDÜ, 2026-12-13. Bütçe tutmuyor. **Karar (kullanıcı, 2026-12-13): seçenek 3**, canlıda varsayılan kapalı; yalnız deneylerde açılır.
 - **İlgili:** issue #62, karar kaydı `docs/kararlar/2026-12-13-reranker.md`
 
 ## Ortam
