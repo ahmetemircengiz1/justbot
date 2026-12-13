@@ -341,7 +341,7 @@ async def test_the_trace_lists_overruns() -> None:
 async def test_one_question_at_a_time_per_conversation(redis_client) -> None:
     from app.services.rag.resilience import ConversationBusy, ConversationLock
 
-    lock = ConversationLock(redis_client, SETTINGS)
+    lock = ConversationLock(redis_client)
     conversation, other = uuid.uuid4(), uuid.uuid4()
     async with lock.hold(conversation):
         with pytest.raises(ConversationBusy):
@@ -356,20 +356,20 @@ async def test_one_question_at_a_time_per_conversation(redis_client) -> None:
 async def test_a_redis_outage_refuses_the_question() -> None:
     from redis.exceptions import ConnectionError as RedisConnectionError
 
-    from app.services.rag.resilience import ConversationLock
+    from app.services.rag.resilience import ConversationBusy, ConversationLock
 
     class Down:
         async def set(self, *args, **kwargs):
             raise RedisConnectionError("down")
 
     with pytest.raises(ProblemError) as raised:
-        async with ConversationLock(Down(), SETTINGS).hold(uuid.uuid4()):
+        async with ConversationLock(Down()).hold(uuid.uuid4()):
             pass
     assert (raised.value.status, raised.value.code) == (503, "maintenance")
 
 
 async def test_a_lock_is_released_only_by_its_holder() -> None:
-    from app.services.rag.resilience import ConversationLock
+    from app.services.rag.resilience import ConversationBusy, ConversationLock
 
     class Store:
         def __init__(self) -> None:
@@ -387,7 +387,7 @@ async def test_a_lock_is_released_only_by_its_holder() -> None:
 
     store = Store()
     conversation = uuid.uuid4()
-    async with ConversationLock(store, SETTINGS).hold(conversation):
+    async with ConversationLock(store).hold(conversation):
         store.values[f"rag:conv:{conversation}"] = "someone-else"  # expired and taken by another
     assert store.values == {f"rag:conv:{conversation}": "someone-else"}
 
@@ -547,14 +547,6 @@ async def test_an_answer_closed_early_is_charged_at_the_estimate() -> None:
     assert isinstance(events[-1], Replace) and "usage_unknown" in trace.flags
 
 
-def test_the_lock_outlives_any_answer() -> None:
-    from app.services.rag.resilience import LOCK_TTL_MS, conversation_lock_ttl_ms
-
-    assert conversation_lock_ttl_ms(SETTINGS) == (2 * 2 * 30 + 2 * 2 + 30) * 1000 > LOCK_TTL_MS
-    slow = Settings(_env_file=None, llm_stream_timeout_seconds=90, condense_timeout_ms=5000)
-    assert conversation_lock_ttl_ms(slow) == (2 * 2 * 90 + 2 * 5 + 30) * 1000
-
-
 async def test_chunks_found_only_by_alternatives_cannot_open_the_gate() -> None:
     far = dataclasses.replace(HARC, similarity=0.2)
     close = dataclasses.replace(candidate(7, "Katkı payı 1500 TL."), similarity=0.95)
@@ -640,13 +632,6 @@ async def test_a_slow_client_cannot_stretch_an_attempt_past_the_ceiling() -> Non
     assert "llm_timeout" in trace.flags  # past 2 x 0.2 s even with the client's time credited
 
 
-def test_the_lock_is_sized_from_the_settings() -> None:
-    from app.services.rag.resilience import ConversationLock, conversation_lock_ttl_ms
-
-    slow = Settings(_env_file=None, llm_stream_timeout_seconds=300)
-    assert ConversationLock(object(), slow)._ttl_ms == conversation_lock_ttl_ms(slow) > 1_200_000
-
-
 async def test_the_callers_trace_keeps_the_usage_when_the_client_leaves() -> None:
     from app.services.rag.orchestrator import Trace
 
@@ -670,3 +655,33 @@ async def test_the_callers_trace_keeps_the_condense_usage_on_an_outage() -> None
         async for _ in orchestrator(llm, searcher).answer(BOT, Ask("Peki ya yüksek lisans?", history=HISTORY), now=NOW, trace=trace):
             pass
     assert trace.tokens_in > 0 and "condensed" in trace.flags
+
+
+# --- review round 5 ----------------------------------------------------------------------------------
+
+
+async def test_the_lock_is_renewed_while_held_and_only_by_its_holder(redis_client, caplog) -> None:
+    import asyncio
+
+    from app.services.rag.resilience import ConversationBusy, ConversationLock
+
+    lock = ConversationLock(redis_client, ttl_ms=300)
+    conversation = uuid.uuid4()
+    key = f"rag:conv:{conversation}"
+    async with lock.hold(conversation):
+        await asyncio.sleep(0.9)  # three TTLs: alive only through renewal
+        assert await redis_client.exists(key)
+        with pytest.raises(ConversationBusy):
+            async with lock.hold(conversation):
+                pass
+        await redis_client.set(key, "someone-else", px=5000)
+        await asyncio.sleep(0.25)  # a renewal tick: never extends a lock it lost
+        assert await redis_client.pttl(key) > 1000
+    assert await redis_client.get(key) == b"someone-else" or await redis_client.get(key) == "someone-else"
+    await redis_client.delete(key)
+    caplog.clear()
+    async with lock.hold(conversation):
+        pass
+    await asyncio.sleep(0.15)
+    assert not await redis_client.exists(key)
+    assert "conversation_lock_lost" not in caplog.text  # the renewer stopped with the hold

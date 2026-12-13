@@ -101,3 +101,8 @@ M4'ün parçaları ayrı ayrı yazıldı: takip sorusu (#66), önbellek (#67), h
 - **İstemcinin okuma süresi sınırsız uzatmıyor:** bir deneme en çok akış bütçesinin iki katı sürebilir (`READER_CEILING = 2`), yavaş istemci dahil.
 - **Kilit ömrü bu tavana göre hesaplanıyor:** `ConversationLock(redis, settings)` ömrünü `conversation_lock_ttl_ms` ile ayarlardan alıyor. Hesap: iki deneme × 2 × akış süresi, artı iki yardımcı çağrı, artı 30 sn pay. Sabit ömürlü kurucu kaldırıldı.
 - **İz çağıranın elinde:** `answer(..., trace=Trace())` ile çağıran izi kendisi veriyor. İstemci akış ortasında ayrılırsa ya da LLM çağrısından sonra 503 gelirse kullanılan tokenlar yine izde kalıyor. İç üreteçler `aclosing` ile hemen kapanıyor. Erken kapanmada `usage_unknown` işaretleniyor, `total_ms` `finally` içinde yazılıyor.
+
+## Ek (inceleme 5)
+
+- **Konuşma kilidi tutulduğu sürece yenileniyor:** ömür artık süre tahminine dayanmıyor; inceleme 2 ve 4'teki hesap (`conversation_lock_ttl_ms`) kaldırıldı. Kilit 60 sn ömürle alınıyor ve ömrünün üçte birinde bir yenileniyor. Yenileme Lua ile yapılıyor ve yalnız sahibi uzatabiliyor; kilidi başkası almışsa yenileme durup kaydediliyor. Yavaş istemci, uzun akış ya da art arda embedding çağrıları kilidi aşamıyor. Yalnız ölen bir süreç yenilemeyi bırakır; onun kilidi de bir ömür sonra düşüyor.
+- **Yavaş istemcinin sınırı** sohbet ucunun yazma zaman aşımı (SSE); orkestratör yalnız sağlayıcıyı bekleme süresini sınırlıyor (`READER_CEILING`).

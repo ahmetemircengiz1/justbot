@@ -3,6 +3,7 @@ the routing policy table, the per-conversation lock and the stage latency budget
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import secrets
 import time
@@ -90,17 +91,12 @@ class RoutingPolicy:
 
 # --- per-conversation lock ------------------------------------------------------------------------
 
-LOCK_TTL_MS = 120_000  # the floor; a crashed holder frees it at last
-LOCK_MARGIN_S = 30.0
+LOCK_TTL_MS = 60_000  # a crashed holder frees it this long after its last renewal
+LOCK_RENEW_EVERY = 3  # renewed at a third of the TTL: two renewals may fail before it lapses
 
 
-def conversation_lock_ttl_ms(settings) -> int:
-    """Longer than any one answer may take: two stream attempts, condensing and expansion, and
-    a margin. The lock must never expire while its answer still streams."""
-    # Two attempts, each at most READER_CEILING (2) times the stream budget with a slow client.
-    seconds = 2 * 2 * settings.llm_stream_timeout_seconds + 2 * settings.condense_timeout_ms / 1000 + LOCK_MARGIN_S
-    return max(LOCK_TTL_MS, int(seconds * 1000))
 _RELEASE = "if redis.call('get', KEYS[1]) == ARGV[1] then return redis.call('del', KEYS[1]) end return 0"
+_RENEW = "if redis.call('get', KEYS[1]) == ARGV[1] then return redis.call('pexpire', KEYS[1], ARGV[2]) end return 0"
 
 
 class ConversationBusy(ProblemError):
@@ -111,11 +107,25 @@ class ConversationBusy(ProblemError):
 class ConversationLock:
     """One question at a time per conversation: the history a question is condensed with must be
     the one before it, and two answers must not interleave. Redis down fails closed (Spec 03
-    section 13): the question is refused, never answered unserialised."""
+    section 13): the question is refused, never answered unserialised.
 
-    def __init__(self, redis: Redis, settings) -> None:
+    The lock is renewed while it is held, so no stage duration (a slow client, a long stream,
+    serial embeddings) can outlive it; only a holder that died stops renewing, and its lock
+    lapses one TTL later."""
+
+    def __init__(self, redis: Redis, *, ttl_ms: int = LOCK_TTL_MS) -> None:
         self._redis = redis
-        self._ttl_ms = conversation_lock_ttl_ms(settings)
+        self._ttl_ms = ttl_ms
+
+    async def _renew(self, key: str, token: str) -> None:
+        while True:
+            await asyncio.sleep(self._ttl_ms / 1000 / LOCK_RENEW_EVERY)
+            try:
+                if not await self._redis.eval(_RENEW, 1, key, token, self._ttl_ms):
+                    logger.warning("conversation_lock_lost")
+                    return
+            except RedisError as error:  # retried at the next tick, before the TTL runs out
+                logger.warning("conversation_lock_renew_failed error=%s", type(error).__name__)
 
     @asynccontextmanager
     async def hold(self, conversation_id: uuid.UUID) -> AsyncIterator[None]:
@@ -128,9 +138,11 @@ class ConversationLock:
             raise ProblemError(503, "maintenance") from error
         if not taken:
             raise ConversationBusy()
+        renewer = asyncio.create_task(self._renew(key, token))
         try:
             yield
         finally:
+            renewer.cancel()
             try:
                 await self._redis.eval(_RELEASE, 1, key, token)
             except RedisError as error:  # the TTL frees it
