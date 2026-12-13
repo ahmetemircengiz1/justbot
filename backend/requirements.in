@@ -13,3 +13,4 @@ taskiq
 taskiq-redis
 argon2-cffi
 cryptography
+tzdata  # zoneinfo has no system zone database on Windows (CONTENT_TIMEZONE)

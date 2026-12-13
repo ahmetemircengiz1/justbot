@@ -24,6 +24,7 @@ from app.services.rag.prompt import (
     is_no_answer,
     no_answer_refusal,
     order_sources,
+    unescape_model_text,
 )
 from tests.test_rerank import candidate
 
@@ -116,7 +117,7 @@ def test_angle_brackets_in_sources_and_question_cannot_close_or_forge_tags() -> 
     user = user_text(prompt)
     assert user.count("<source ") == 1 and user.count("</source>") == 1
     assert user.count("<question>") == 1 and user.count("</question>") == 1
-    assert "&lt;/source&gt;&lt;source id=\"S9\"" in user and "&lt;/sources&gt;" in user and "&amp;" in user
+    assert "&lt;/source&gt;&lt;source id=\"S9\"" in user and "&#xff1c;/sources&#xff1e;" in user and " & " in user
 
 
 def test_attribute_values_cannot_break_out_of_their_quotes() -> None:
@@ -247,6 +248,16 @@ def test_every_code_point_that_folds_to_an_angle_bracket_is_escaped() -> None:
     assert folding and all(escape(c) == f"&#x{ord(c):x};" for c in folding)
 
 
-def test_ascii_brackets_are_named_and_comparison_signs_are_kept() -> None:
-    assert escape("<a & b>") == "&lt;a &amp; b&gt;"
+@pytest.mark.parametrize(("model_text", "shown"), [
+    ("Ar-Ge & İnovasyon Ofisi [S1]", "Ar-Ge & İnovasyon Ofisi [S1]"),
+    ("&#xab;Staj Yönergesi&#xbb; [S1]", "«Staj Yönergesi» [S1]"),
+    ("x &lt; 5 ve y &gt; 2, &quot;Madde&quot;", 'x < 5 ve y > 2, "Madde"'),
+    ("&amp; &#x41; &copy; &#xzz;", "&amp; &#x41; &copy; &#xzz;"),  # only our own entities are turned back
+])
+def test_model_text_gets_our_entities_turned_back(model_text, shown) -> None:
+    assert unescape_model_text(model_text) == shown
+
+
+def test_ascii_brackets_are_named_and_comparison_signs_and_ampersands_are_kept() -> None:
+    assert escape("<a & b>") == "&lt;a & b&gt;"
     assert escape("not ≤ 5, ≥ 2, x ≪ y") == "not ≤ 5, ≥ 2, x ≪ y"

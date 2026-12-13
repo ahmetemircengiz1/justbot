@@ -61,6 +61,14 @@ def test_no_input_closes_or_forges_a_tag(chosen, question, institution, bot_name
     assert prompt.request.system.count("\n") == plain.request.system.count("\n")
 
 
+@given(texts)
+def test_unescape_reverses_escape(text) -> None:
+    from app.services.rag.prompt import escape, unescape_model_text
+
+    if "&" not in text:  # a literal entity in a source is turned into its character, by design
+        assert unescape_model_text(escape(text)) == text
+
+
 @given(sources())
 def test_priority_is_tier_then_newer_date_then_search_order(chosen) -> None:
     ordered = order_sources(chosen)

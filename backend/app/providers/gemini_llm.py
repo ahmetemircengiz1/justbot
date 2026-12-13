@@ -138,8 +138,8 @@ class GeminiLLM(LLMProvider):
     async def _raise_for_status(self, response: httpx.Response) -> None:
         try:
             await read_capped(response, MAX_ERROR_BYTES)  # drained for the connection, never logged
-        except ResponseTooLarge:
-            pass
+        except (ResponseTooLarge, httpx.HTTPError):
+            pass  # the status decides the error, not whether its body arrived
         kind = _kind_for(response.status_code)
         logger.warning("llm_call_failed provider=%s status=%d kind=%s", self.name, response.status_code, kind.value)
         raise ProviderError(kind, self.name, f"status {response.status_code}", retry_after_s=_retry_after(response))
@@ -174,7 +174,7 @@ class GeminiLLM(LLMProvider):
                     return
                 if finish is not None:
                     if not produced_text:  # e.g. the whole budget went to thinking: no answer at all
-                        raise ProviderError(ProviderErrorKind.UNAVAILABLE, self.name, f"no text, finish {finish}")
+                        raise ProviderError(ProviderErrorKind.EMPTY, self.name, f"no text, finish {finish}")
                     yield Finished(finish, usage)
                     return
             if len(buffer) > MAX_LINE_BYTES:

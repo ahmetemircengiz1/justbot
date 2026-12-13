@@ -162,6 +162,19 @@ async def test_status_maps_to_error_kind_without_the_body_or_key(status, kind, c
     assert KEY not in str(caught.value) and KEY not in caught.value.detail and KEY not in caplog.text
 
 
+async def test_a_status_error_keeps_its_kind_when_the_body_stalls() -> None:
+    class Stalls(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            yield b'{"error":'
+            raise httpx.ReadTimeout("stalled")
+
+    llm, client = adapter(lambda r: httpx.Response(429, headers={"retry-after": "30"}, stream=Stalls()))
+    async with client:
+        with pytest.raises(ProviderError) as caught:
+            await collect(llm)
+    assert caught.value.kind == ProviderErrorKind.RATE_LIMITED and caught.value.retry_after_s == 30.0
+
+
 @pytest.mark.parametrize("payload", [
     b"data: {not json}\n\n", b"data: []\n\n", b"data: {\"candidates\": \"x\"}\n\n",
     b"data: {\"candidates\": [{}, {}]}\n\n", b"data: {\"candidates\": [{\"content\": {\"parts\": [{\"text\": 5}]}}]}\n\n",
@@ -194,7 +207,8 @@ async def test_a_finish_without_any_text_is_an_error(reason) -> None:
     async with client:
         with pytest.raises(ProviderError) as caught:
             await collect(llm)
-    assert caught.value.kind == ProviderErrorKind.UNAVAILABLE and caught.value.detail.startswith("no text")
+    assert caught.value.kind == ProviderErrorKind.EMPTY and not caught.value.retryable
+    assert caught.value.detail.startswith("no text")
 
 
 async def test_comments_and_event_fields_are_ignored() -> None:

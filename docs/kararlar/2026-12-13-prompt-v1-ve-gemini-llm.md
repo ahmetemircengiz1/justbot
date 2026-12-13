@@ -21,7 +21,8 @@ Kapıyı (#63) geçen soru LLM'e gidecek. Prompt'un kaynakları önceliğe göre
   - canary M5'te.
 - **Kaynak sırası (RAG-061):** önce kademe (1 → 4); aynı kademede tarihli olan yeniden eskiye, sonra tarihsizler; eşitlikte arama sırası. Numara `[S#]` bu sıraya göre veriliyor. Öncelik kuralı talimatta da yazıyor.
 - **Kaçış:**
-  - Kaynak metni, soru ve öznitelik değerlerinde `&`, `<`, `>` adlı entity'ye (`&lt;`) çevriliyor.
+  - Kaynak metni, soru ve öznitelik değerlerinde `<`, `>` adlı entity'ye (`&lt;`) çevriliyor. `&` ve metindeki tırnaklar olduğu gibi kalıyor; "Ar-Ge & Ofis" modele de cevaba da yazıldığı gibi gidiyor. Özniteliklerde `"` de kaçışlı.
+  - Model kaynaktan kopyalarken bizim entity'lerimizi de kopyalayabilir. `unescape_model_text` yalnızca bizim ürettiğimiz entity'leri geri çeviriyor, başkalarına dokunmuyor. Cevap gösterilmeden ve dayanak kontrolünden önce #65 bunu uygulayacak.
   - Modelin açılı parantez sanabileceği benzerler sayısal referansa (`&#x2329;`) çevriliyor; karakterin anlamı kalıyor ama sayfada parantez olmaktan çıkıyor. Kapsam:
     - NFKC'nin `<`/`>`'ye indirdiği her kod noktası (tam genişlik, küçük biçim; bir test bütün Unicode'u tarayarak listeyi yeniden çıkarıyor);
     - indirgenmeyen parantez biçimleri: açılı tırnaklar, matematik, CJK, süslü, hece ve değiştirici harf parantezleri.
@@ -42,7 +43,9 @@ Kapıyı (#63) geçen soru LLM'e gidecek. Prompt'un kaynakları önceliğe göre
   - Düşünme seviyesi `minimal`; spec'teki "sağlayıcı önerisinden başla" kuralından bilinçli sapma. Gemini'de düşünme token'ları `maxOutputTokens`'a sayılıyor, varsayılan seviye 300/700 bütçesini cevaptan önce tüketebilir. Kaynaktan cevap çıkarmak derin akıl yürütme istemiyor; TTFT de düşük kalıyor.
   - `max_output_tokens` j1'de 300, diğer hatlarda 700.
   - Hepsi config'den geliyor, değerlendirmeyle sabitlenecek (AÇIK-kalibrasyon).
-  - Hiç metin üretmeden biten akış (bütçe düşünmeye gittiyse) hata sayılıyor; boş cevap gösterilmiyor.
+  - Hiç metin üretmeden biten akış (bütçe düşünmeye gittiyse) `empty` hatası sayılıyor; boş cevap gösterilmiyor. Aynı çağrı aynı biçimde biteceği için `empty` yeniden denenmiyor.
+  - Hata durum kodundan geliyor: gövdesi gelmese ya da yarıda kesilse de tür ve `Retry-After` korunuyor.
+  - `zoneinfo`'nun Windows'ta sistem bölge veritabanı yok; `tzdata` bağımlılığı eklendi (Apache-2.0).
   - `GenerationConfig.trace_params()` izde saklanacak değerleri veriyor.
   - `query_traces`'te bunlar için bir kolon yok: izi yazan orkestratör (#68), kolonu migration'la birlikte ekleyecek.
 - **Gemini adaptörü:**

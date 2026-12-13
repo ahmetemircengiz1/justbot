@@ -19,6 +19,7 @@ class ProviderErrorKind(StrEnum):
     BLOCKED = "blocked"  # provider safety filter refused the content
     QUOTA = "quota"  # our own budget/ledger refused the call (SEC-063)
     AUTH = "auth"
+    EMPTY = "empty"  # the model finished without any answer text; the same call would end the same way
 
 
 RETRYABLE_KINDS = frozenset({ProviderErrorKind.TIMEOUT, ProviderErrorKind.RATE_LIMITED, ProviderErrorKind.UNAVAILABLE})

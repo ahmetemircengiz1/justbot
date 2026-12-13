@@ -51,8 +51,9 @@ TIER_LABELS = {1: "institution note", 2: "document", 3: "web page", 4: "regulati
 LANGUAGE_NAMES: dict[Lang, str] = {"tr": "Turkish", "en": "English"}
 
 # Characters a model may read as angle brackets, so neither the source text nor the question can
-# close <source>/<question> or forge a <source> of its own. ASCII brackets and "&" become named
-# entities; every look-alike becomes a numeric reference, which keeps its meaning (a quote mark
+# close <source>/<question> or forge a <source> of its own. ASCII brackets become named entities
+# (`&lt;`, `&gt;`); "&" and quotes in the text are left alone, so "Ar-Ge & Ofis" reaches the model
+# (and its answer) as written. Every look-alike becomes a numeric reference, which keeps its meaning (a quote mark
 # stays a quote mark) but is no longer a bracket on the page. The look-alikes are the code points
 # that NFKC folds to "<" or ">" (fullwidth, small form) plus the bracket shapes that do not fold: angle quotes, mathematical, CJK, ornamental, syllabics and modifier-letter brackets.
 # Comparison signs (<= >= << >>) are not brackets and stay as they are.
@@ -65,7 +66,7 @@ ANGLE_SHAPES = (
 
 
 def _angle_lookalikes() -> dict[str, str]:
-    table = {"&": "&amp;", "<": "&lt;", ">": "&gt;"}
+    table = {"<": "&lt;", ">": "&gt;"}
     for char in ANGLE_SHAPES:
         table[char] = f"&#x{ord(char):x};"
     return table
@@ -112,7 +113,7 @@ class AnswerPrompt:
 
 
 def escape(text: str) -> str:
-    """Text inside a tag: angle brackets and ampersands become entities."""
+    """Text inside a tag: angle brackets and their look-alikes become entities."""
     return _ESCAPE_RE.sub(lambda match: _ESCAPES[match.group()], text)
 
 
@@ -242,6 +243,16 @@ def build_answer_prompt(
     )
     request = LLMRequest(system=system, messages=(LLMMessage("user", user),), config=config, prompt_version=version)
     return AnswerPrompt(request, numbered, pairs)
+
+
+_ENTITY_RE = re.compile(r"&(?:lt|gt|quot|#x([0-9a-f]{2,5}));")
+_UNESCAPES = {"&lt;": "<", "&gt;": ">", "&quot;": '"'} | {ref: char for char, ref in _ESCAPES.items() if ref.startswith("&#x")}
+
+
+def unescape_model_text(text: str) -> str:
+    """The model copies source text with our entities in it; turn exactly those back before the
+    answer is shown or checked against the sources (#65). Any other entity stays as written."""
+    return _ENTITY_RE.sub(lambda match: _UNESCAPES.get(match.group(), match.group()), text)
 
 
 def is_no_answer(text: str) -> bool:
