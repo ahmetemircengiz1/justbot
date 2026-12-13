@@ -918,7 +918,7 @@ _URL_RE = re.compile(
     rf"|(?<![\w@./-])(?:[a-z0-9-]+\.)+[a-z]{{2,24}}/{_LINK_CHAR}*"  # any host with a path: "bit.ly/x", "a.online/form"
     # Any other lowercase host ("basvuru.university.academy", "x.academy"): a top label of two or
     # more letters keeps "e.g", "i.e" out; capitals keep "Prof.Dr" out.
-    r"|(?<![\w@./-])(?-i:[a-z0-9-]{1,63}(?:\.[a-z0-9-]+)*\.[a-z]{2,24})(?![\w-]|\.[a-z0-9])"
+    r"|(?<![\w@./-])(?-i:(?=[a-z0-9-]*[a-z])[a-z0-9-]{1,63}(?:\.[a-z0-9-]+)*\.[a-z]{2,24})(?![\w-]|\.[a-z0-9])"
 )
 
 
@@ -926,7 +926,9 @@ _MD_TARGET_RE = re.compile(r"\]\(\s*<?([^)\s>]+)")
 _REF_DEF_RE = re.compile(r"(?m)^\s{0,3}\[[^\]\n]+\]:\s*<?([^\s>]+)")  # "[1]: https://..."
 _REF_DEF_LINE_RE = re.compile(r"(?m)^\s{0,3}\[[^\]\n]+\]:\s*\S+")
 _AUTOLINK_RE = re.compile(r"<([a-zA-Z][a-zA-Z0-9+.-]{1,31}:[^>\s]+)>")  # "<https://...>", "<javascript:...>"
-_PHONE_RE = re.compile(r"\+?\d[\d\s().-]{5,}\d")
+# One number: digits with at most two separators between them ("(0312) 210 50 00"); " - " or "/"
+# between two numbers ends it.
+_PHONE_RE = re.compile(r"\+?\(?\d(?:[\s().-]{0,2}\d){6,13}")
 
 
 def _phone_digits(text: str) -> str:
@@ -967,10 +969,13 @@ def _without_pages(note: str) -> str:
     return ",".join(" " if _PAGE_NOTE_RE.fullmatch(part.strip()) else part for part in re.split(r"[,;]", note))
 
 
-# A university's name is no fact: "Dokuz Eylul", "Ondokuz Mayis", "19 Mayis Universitesi".
+# The universities whose names hold a number or a date: "Dokuz Eylul", "Ondokuz Mayis", "19 Mayis",
+# "Onsekiz Mart". Only these names leave the fact text; "20 Hacettepe Universitesi ogrencisi"
+# keeps its 20.
 _INSTITUTION_RE = re.compile(
-    r"(?:(?<![\w.])\d{1,2}\s+)?(?:[A-Z\u00c7\u011e\u0130\u00d6\u015e\u00dc][\w\u2019']*\s+){1,4}"
-    r"(?:\u00dcniversitesi|Universitesi|University)"
+    r"(?<![\w.])(?:Dokuz\s+Eyl[\u00fcu]l|On\s*dokuz\s+May[\u0131i]s|(?:19|29)\s+May[\u0131i]s|On\s*sekiz\s+Mart)"
+    r"(?=\s+(?:\u00dcniversite|Universite|University))",
+    re.IGNORECASE,
 )
 
 
@@ -1172,7 +1177,6 @@ class AnswerVerifier:
 
     def _link_problem(self, visible: str) -> str | None:
         """A link or an e-mail address must come from a source or the contact details: never made up."""
-        ids: list[str] = []
         known = self._known_links()
         # Every Markdown link target too: a relative "(/basvuru)" or any target no source gives.
         raw_targets = [*_MD_TARGET_RE.findall(visible), *_REF_DEF_RE.findall(visible), *_AUTOLINK_RE.findall(visible)]
@@ -1180,22 +1184,22 @@ class AnswerVerifier:
         for target in raw_targets:
             if target.lower().startswith("tel:"):
                 if not self._known_phone(target):
-                    return SentenceCheck(False, tuple(ids), "ungrounded_link")
+                    return "ungrounded_link"
                 continue
             scheme = re.match(r"([a-zA-Z][a-zA-Z0-9+.-]*):", target)
             if scheme and scheme[1].lower() not in ("http", "https", "mailto"):
-                return SentenceCheck(False, tuple(ids), "ungrounded_link")  # "javascript://uni.edu.tr/x"
+                return "ungrounded_link"  # "javascript://uni.edu.tr/x"
             if not _links(target) and target.strip("/"):
                 targets.add(target.strip("/"))  # "/login": never a known link
         if _OTHER_SCHEME_RE.search(visible):
-            return SentenceCheck(False, tuple(ids), "ungrounded_link")  # "ftp://uni.edu.tr/x" in the text
+            return "ungrounded_link"  # "ftp://uni.edu.tr/x" in the text
         for link in _links(visible) | targets:
             if not any(link == k or k.startswith(link + "/") for k in known):
-                return SentenceCheck(False, tuple(ids), "ungrounded_link")
+                return "ungrounded_link"
         # "http://" holds only where a source gives the link without "https:".
         insecure = {link for raw in re.findall(r"(?i)\bhttp://\S+", visible) for link in _links(raw)}
         if insecure and not insecure <= self._known_links(insecure=True):
-            return SentenceCheck(False, tuple(ids), "ungrounded_link")
+            return "ungrounded_link"
         return None
 
     def _known_phone(self, target: str) -> bool:

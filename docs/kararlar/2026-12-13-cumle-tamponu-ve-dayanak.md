@@ -322,3 +322,10 @@ Model çıktısı kullanıcıya gösterilmeden önce cümle cümle doğrulanmal�
 - **Üniversite adları** ("Dokuz Eylül", "Ondokuz Mayıs", "19 Mayıs Üniversitesi") cevapta da kaynakta da olgu değil; kaynağın adı bir tarihi dayanaklandırmıyor.
 - **Sondaki kırık işaret** ("<<NO_ANS") bekletilmiş ya da tamponda olsun, hiç gösterilmiyor.
 - **Belirsiz eğik çizgili tarih** ("04/03/2026") yılını yine de belirtiyor.
+
+## Ek (inceleme 31)
+
+- **Üniversite adları** yalnız açık bir listeden çıkarılıyor ("Dokuz Eylül", "Ondokuz Mayıs", "19/29 Mayıs", "Onsekiz Mart" + "Üniversite"). "20 Hacettepe Üniversitesi öğrencisine" içindeki 20 olgu olarak kalıyor (inceleme 30'daki genel kural fazla yutuyordu).
+- **Ana makinenin ilk etiketinde harf olmalı:** "5.kat'ında", "10.madde" bağlantı değil.
+- **`_link_problem`** sebebi metin olarak döndürüyor ("ungrounded_link").
+- **Telefon numarası** en çok iki ayırıcıyla bağlanan 7–14 rakam. " - " ile yan yana yazılmış iki numara ayrı okunuyor.

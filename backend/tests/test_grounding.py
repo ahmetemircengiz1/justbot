@@ -1603,3 +1603,35 @@ def test_a_held_marker_fragment_at_the_end_is_never_shown() -> None:
     verifier = AnswerVerifier(prompt(source("Kayıt 1 Eylül'de başlar.")), "", "tr", ZONE)
     events = verifier.feed("Kayıt 1 Eylül'de başlar [S1].\n<<NO_ANS\n") + verifier.finish("stop")
     assert isinstance(events[-1], Completed) and "<<" not in events[-1].text
+
+
+# --- review round 31 ----------------------------------------------------------------------------
+
+
+def test_a_number_before_a_university_name_is_a_fact() -> None:
+    burs = source("Hacettepe Üniversitesi öğrencilerine burs verilir.")
+    assert isinstance(verdict("Her yıl 20 Hacettepe Üniversitesi öğrencisine burs verilir [S1].", burs), Replace)
+    assert isinstance(verdict("Başvurular 30 Eylül Hacettepe Üniversitesi birimine yapılır [S1].", burs), Replace)
+    assert isinstance(verdict("Onsekiz Mart Üniversitesi öğrencilerine de burs verilir [S1].", burs), Completed)
+
+
+def test_an_ordinal_without_a_space_is_no_link() -> None:
+    kat = source("Öğrenci İşleri binanın 5. katındadır.")
+    assert isinstance(verdict("Öğrenci İşleri binanın 5.katındadır [S1].", kat), Completed)
+
+
+def test_a_link_problem_is_reported_as_its_reason() -> None:
+    verifier = AnswerVerifier(prompt(source("Başvuru sayfası yoktur.")), "", "tr", ZONE)
+    assert verifier.check("Başvuru https://evil.example/x adresinden [S1].").problem == "ungrounded_link"
+
+
+def test_neighbouring_phone_numbers_are_read_apart() -> None:
+    tel = source("Tel: 0312 210 50 00 - 0312 210 50 01")
+    good = verify_answer(prompt(tel), "Arayın: [0312 210 50 00](tel:+903122105000) [S1].", "", "tr", ZONE)
+    assert isinstance(good[-1], Completed)
+
+
+def test_an_ordinal_with_a_suffix_is_no_link() -> None:
+    kat = source("Öğrenci İşleri binanın 5. katındadır, 10. madde uygulanır.")
+    assert isinstance(verdict("Öğrenci İşleri binanın 5.kat'ındadır [S1].", kat), Completed)
+    assert isinstance(verdict("Bu durumda 10.madde uygulanır [S1].", kat), Completed)
