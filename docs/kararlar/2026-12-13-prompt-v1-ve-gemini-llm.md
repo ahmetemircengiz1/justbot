@@ -77,3 +77,10 @@ Kapıyı (#63) geçen soru LLM'e gidecek. Prompt'un kaynakları önceliğe göre
 - Prompt değişikliği = yeni sürüm dosyası; eskisi silinmez.
 - Canlı test ve kalibrasyon kullanıcı onayıyla; parametreler o koşuda sabitlenir.
 - Cümle tamponlu akış ve dayanak kontrolü #65'te, orkestratör ve iz #68'de.
+
+## Ek (inceleme 13–14)
+
+- Kullanım yalnız istem sayısı ve bir çıktı sayısı birlikte bildirildiğinde biliniyor. Yalnız istem sayısı taşıyan erken olay "bilinmiyor" sayılıyor ve son tam bildirim korunuyor.
+- Bitiş olayından sonra yalnız son kullanım bildirimi için okunuyor. Bu sırada bağlantı hatası, süre aşımı ya da boyut aşımı olursa tamamlanmış cevap geri çekilmiyor; `Finished` bilinen kullanımla dönüyor, olay loglanıyor.
+- `LLM_THINKING_LEVEL` bir Gemini 3 parametresi. Model kimliği `gemini-3` ile başlamıyorsa ayarlar yüklenirken hata veriliyor. Boş bırakılırsa alan gönderilmiyor.
+- `FakeLLM` gerçek adaptörün hata sözleşmesine uyuyor: metinden sonraki hata `partial`, metinsiz cevap `EMPTY`; her çağrı kendi hata nesnesini alıyor.

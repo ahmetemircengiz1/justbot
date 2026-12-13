@@ -339,7 +339,7 @@ def test_the_worker_gets_every_ingest_stage_or_none() -> None:
     assert set(handlers) == {("ingest", stage) for stage in stages("ingest")} and hook is not None
     # Real mode without an object store root: no ingest stages, so jobs fail as `internal`.
     real = Settings(
-        justbot_env=Environment.LOCAL, provider_mode="real", gemini_api_key="k", llm_model_id="test-llm-001",
+        justbot_env=Environment.LOCAL, provider_mode="real", gemini_api_key="k", llm_model_id="gemini-3-test-llm-001",
         embedding_model_id="gemini-embedding-001",
     )
     handlers, hook = stage_handlers(real, db=None)  # type: ignore[arg-type]
@@ -383,7 +383,7 @@ async def test_without_ingest_stages_the_version_still_ends_failed(panel_app, ht
 
     iid, _, _, _, body, job = await uploaded(panel_app, http, clock, superuser_conn)
     real = Settings(
-        justbot_env=Environment.LOCAL, provider_mode="real", gemini_api_key="k", llm_model_id="test-llm-001",
+        justbot_env=Environment.LOCAL, provider_mode="real", gemini_api_key="k", llm_model_id="gemini-3-test-llm-001",
         embedding_model_id="gemini-embedding-001",
     )
     handlers, hook = stage_handlers(real, panel_app.state.db)

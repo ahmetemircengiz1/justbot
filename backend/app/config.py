@@ -329,6 +329,10 @@ class Settings(BaseSettings):
 
             check_model_id(self.llm_model_id)
             check_model_id(self.embedding_model_id)
+            if self.llm_thinking_level and not self.llm_model_id.startswith("gemini-3"):
+                # thinkingLevel is a Gemini 3 parameter; older models take a token budget and
+                # reject it, which would fail every answer with a 400.
+                raise ValueError("LLM_THINKING_LEVEL is for Gemini 3 models; leave it empty for this LLM_MODEL_ID")
             if not self.gemini_api_key.get_secret_value():
                 raise ValueError("PROVIDER_MODE=real needs GEMINI_API_KEY")
         return self

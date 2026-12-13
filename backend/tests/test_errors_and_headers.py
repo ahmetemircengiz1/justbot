@@ -94,7 +94,7 @@ async def test_docs_disabled_outside_local(strong_secrets) -> None:
         public_chat_origin="https://c.example.edu",
         public_panel_origin="https://p.example.edu",
         provider_mode="real", gemini_api_key="test-key",
-        llm_model_id="test-llm-001",
+        llm_model_id="gemini-3-test-llm-001",
         embedding_model_id="test-embedding-001",
         **strong_secrets,
     )

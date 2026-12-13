@@ -527,3 +527,40 @@ async def test_a_usage_report_without_an_output_count_is_unknown_not_zero() -> N
         with pytest.raises(ProviderError) as caught:
             await collect(llm)
     assert caught.value.usage is None
+
+
+async def test_a_failure_after_the_finish_keeps_the_answer() -> None:
+    class ResetsAfterFinish(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            yield event("Staj 20 gündür.", usage={"promptTokenCount": 9, "candidatesTokenCount": 4})
+            yield event(finish="STOP")
+            raise httpx.RemoteProtocolError("reset")
+
+    llm, client = adapter(lambda r: httpx.Response(200, stream=ResetsAfterFinish()))
+    async with client:
+        events = await collect(llm)
+    assert events[-1] == Finished("stop", TokenUsage(9, 4))
+
+    class StallsAfterFinish(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            yield event("Staj 20 gündür.")
+            yield event(finish="STOP")
+            await asyncio.sleep(30)
+            yield b""
+
+    client = build_client([HOST], 60, 32 * 1024 * 1024, transport=httpx.MockTransport(lambda r: httpx.Response(200, stream=StallsAfterFinish())))
+    llm = GeminiLLM(KEY, MODEL, lambda: client, deadline_s=1.0)
+    async with client:
+        events = await collect(llm)
+    assert events[-1] == Finished("stop", None)
+
+
+def test_a_thinking_level_needs_a_gemini_3_model() -> None:
+    from app.config import Settings
+    from tests.test_config import HTTPS
+
+    base = HTTPS | {"gemini_api_key": KEY}
+    with pytest.raises(ValueError, match="LLM_THINKING_LEVEL"):
+        Settings(_env_file=None, **(base | {"llm_model_id": "gemini-2.5-flash-lite-001"}))
+    assert Settings(_env_file=None, **(base | {"llm_model_id": "gemini-2.5-flash-lite-001", "llm_thinking_level": ""}))
+    assert Settings(_env_file=None, **(base | {"llm_model_id": MODEL})).llm_thinking_level == "minimal"

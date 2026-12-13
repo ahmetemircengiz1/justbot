@@ -238,20 +238,33 @@ class GeminiLLM(LLMProvider):
                 if len(buffer) > MAX_LINE_BYTES:
                     raise ProviderError(ProviderErrorKind.UNAVAILABLE, self.name, "event too long")
         except ProviderError as error:
-            error.usage = usage  # tokens already billed: the caller still records them
-            error.partial = produced_text
-            raise
+            if ended is None:
+                error.usage = usage  # tokens already billed: the caller still records them
+                error.partial = produced_text
+                raise
+            self._log_trailing_failure(error.detail)
         except ResponseTooLarge:
-            raise self._with_usage(ProviderErrorKind.UNAVAILABLE, "response too large", usage, produced_text) from None
+            if ended is None:
+                raise self._with_usage(ProviderErrorKind.UNAVAILABLE, "response too large", usage, produced_text) from None
+            self._log_trailing_failure("response too large")
         except httpx.TimeoutException:
-            raise self._with_usage(ProviderErrorKind.TIMEOUT, "timeout", usage, produced_text) from None
+            if ended is None:
+                raise self._with_usage(ProviderErrorKind.TIMEOUT, "timeout", usage, produced_text) from None
+            self._log_trailing_failure("timeout")
         except httpx.HTTPError as error:
-            raise self._with_usage(ProviderErrorKind.UNAVAILABLE, type(error).__name__, usage, produced_text) from None
+            if ended is None:
+                raise self._with_usage(ProviderErrorKind.UNAVAILABLE, type(error).__name__, usage, produced_text) from None
+            self._log_trailing_failure(type(error).__name__)
         finally:
             await chunks.aclose()
         if ended is None:
             raise self._with_usage(ProviderErrorKind.UNAVAILABLE, "stream ended without a finish reason", usage, produced_text)
         yield Finished(ended, usage)  # None when the provider never reported a count
+
+    def _log_trailing_failure(self, detail: str) -> None:
+        # The answer had already finished: a failure while reading on for the last usage report
+        # does not withdraw it. The usage stays what was seen (None = unknown, charged at the estimate).
+        logger.warning("llm_stream_trailing_failure provider=%s detail=%s", self.name, detail)
 
     def _with_usage(self, kind: ProviderErrorKind, detail: str, usage: TokenUsage | None, partial: bool) -> ProviderError:
         error = ProviderError(kind, self.name, detail)
