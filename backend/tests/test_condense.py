@@ -98,7 +98,7 @@ def test_accepted_rewrites_are_one_trimmed_line() -> None:
     assert accept_rewrite('  "Yaz okulunda staj kaç gün?"  ') == "Yaz okulunda staj kaç gün?"
     assert accept_rewrite("Ar-Ge &amp; ofisi nerede?") == "Ar-Ge &amp; ofisi nerede?"
     assert accept_rewrite("&#xab;Staj&#xbb; nedir?") == "«Staj» nedir?"
-    assert accept_rewrite("x" * MAX_CONDENSED_CHARS) == "x" * MAX_CONDENSED_CHARS
+    assert accept_rewrite("x" * (MAX_CONDENSED_CHARS - 1) + "?") == "x" * (MAX_CONDENSED_CHARS - 1) + "?"
 
 
 def test_history_and_question_are_escaped_and_clipped() -> None:
@@ -351,3 +351,61 @@ async def test_our_own_quota_refusal_is_no_call() -> None:
     unavailable = FakeLLM(responses=[FakeResponse(fail_after_chunks=0, error=ProviderError(ProviderErrorKind.UNAVAILABLE, "x"))])
     assert (await condense(unavailable, "Peki ya yaz?", HISTORY, "tr", FAST)).llm_called
 
+
+
+# --- review round 5 -----------------------------------------------------------------------------
+
+
+def test_pointer_words_keep_their_diacritics_and_relative_that_is_none() -> None:
+    history = [Turn("Staj kaç gün?", "20 iş günü [S1].")]
+    assert not needs_condensing("Yurtta su kesintisi ne zaman bitecek acaba?", history)
+    assert needs_condensing("Yurtta şu kesintinin bitiş tarihi ne zaman olacak?", history)
+    assert needs_condensing("ŞUNUN başvuru tarihi ne zaman sona erecek?", history)
+    assert not needs_condensing("Which courses are required for students that transfer from abroad?", history)
+    assert needs_condensing("Which courses are required for those who transfer from abroad?", history)
+
+
+def test_a_rewrite_that_is_no_question_is_rejected() -> None:
+    assert accept_rewrite("Yaz okulunda zorunlu staj 20 iş günüdür.") is None
+    assert accept_rewrite("Yaz okulunda zorunlu staj kaç iş günü?") == "Yaz okulunda zorunlu staj kaç iş günü?"
+    assert accept_rewrite("Staj başvurusu nasıl yapılır", "Staj başvurusu nasıl yapılır") == "Staj başvurusu nasıl yapılır"
+
+
+async def test_an_answering_reply_falls_back_to_the_question() -> None:
+    llm = FakeLLM(responses=[FakeResponse(text="Yaz okulunda zorunlu staj 20 iş günüdür.")])
+    result = await condense(llm, "Peki ya yaz okulunda?", HISTORY, "tr", FAST)
+    assert result.flags == [CONDENSE_FAILED] and result.question == "Peki ya yaz okulunda?"
+
+
+def test_the_prompt_keeps_the_questions_own_language() -> None:
+    request = build_condense_request("what about summer school?", HISTORY, "tr", FAST)
+    assert "language the user's last question is written in" in request.system
+    assert "question mark" in request.system
+
+
+async def test_a_second_question_before_an_answer_drops_that_pair(app_db, superuser_conn, chat) -> None:
+    a, _, content, _ = chat
+    base = datetime.now(UTC) - timedelta(minutes=10)
+    rows = [("user", "U1"), ("assistant", "A1"), ("user", "U2"), ("user", "U3"), ("assistant", "A2"),
+            ("user", "U4"), ("assistant", "A4")]
+    await superuser_conn.execute("DELETE FROM messages WHERE conversation_id = $1", content.conversation)
+    for minute, (role, text) in enumerate(rows):
+        await superuser_conn.execute(
+            "INSERT INTO messages (id, public_id, conversation_id, institution_id, bot_id, role, text_masked, created_at)"
+            " VALUES ($1, $2, $3, $4, $5, $6, $7, $8)",
+            uuid.uuid4(), public("msg"), content.conversation, a, content.bot, role, text, base + timedelta(minutes=minute),
+        )
+    async with tenant_session(app_db, a) as s:
+        turns = await load_history(s, a, content.bot, content.conversation, datetime.now(UTC))
+    assert turns == [Turn("U1", "A1"), Turn("U4", "A4")]  # A2 answered U2 or U3: unknown
+
+
+def test_a_capital_i_lowers_the_turkish_way() -> None:
+    history = [Turn("Staj kaç gün?", "20 iş günü [S1].")]
+    assert needs_condensing("ONLARIN başvuru tarihi ne zaman sona erecek?", history)
+
+
+async def test_a_question_returned_unchanged_is_no_failure() -> None:
+    llm = FakeLLM(responses=[FakeResponse(text="Staj başvurusu nasıl yapılır")])
+    result = await condense(llm, "Staj başvurusu nasıl yapılır", HISTORY, "tr", FAST)
+    assert result.flags == [] and result.question == "Staj başvurusu nasıl yapılır"

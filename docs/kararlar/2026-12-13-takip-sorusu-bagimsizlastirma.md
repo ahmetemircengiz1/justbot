@@ -70,3 +70,13 @@
 - **Yeniden yazımda `<`:** yalnız etiket (`<harf`, `</`) ve `<<`/`>>` işaretçisi reddediliyor; "GANO < 2.00" geçiyor. Yeniden yazım prompt'a girerken yine kaçışlanır.
 - **İstek kurulamazsa** (eksik prompt dosyası, bilinmeyen dil) çağrı yapılmıyor ve özgün soruyla devam ediliyor (RAG-022).
 - **Kendi kotamızın reddi** (QUOTA) çağrı sayılmıyor (`llm_called=False`), defter tahmini ücret yazmıyor. Diğer sağlayıcı hataları çağrı sayılmaya devam ediyor.
+
+## Ek (inceleme 5)
+
+- **İşaret sözcükleri** Türkçe küçük harfle, işaretleriyle karşılaştırılıyor; "su" (yurtta su kesintisi) "şu" sayılmıyor. İngilizce "that" listeden çıktı: çoğunlukla ilgi zamiri.
+- **Yeniden yazım soru olmalı:**
+  - `?` ile bitmeyen yeniden yazım reddediliyor. Bitmeyen ancak kullanıcının sorusunun aynısıysa kabul.
+  - Cevap veren model ("…20 iş günüdür.") arama sorgusuna iddia sokamıyor.
+  - Kalan risk açık: soru kılığında iddia ("…20 iş günü mü?") şekil denetimiyle yakalanamıyor. Etkisi yalnız arama sorgusuna; cevap yine kaynaklara ve dayanak denetimine bağlı.
+- **Dil:** prompt, konuşma dili yerine kullanıcının son sorusunun yazıldığı dili istiyor.
+- **Eşleştirme:** cevaptan önce ikinci bir soru varsa ("U2, U3, A2") o çift hafızaya alınmıyor; hangi soruyu cevapladığı bilinemez. #68'in konuşma başına tek soru kuralı yine geçerli.

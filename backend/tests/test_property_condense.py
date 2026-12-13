@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import re
 
-from hypothesis import given
+from hypothesis import assume, given
 from hypothesis import strategies as st
 
 from app.services.rag.condense import (
@@ -34,6 +34,14 @@ def test_an_accepted_rewrite_is_one_short_plain_line(text) -> None:
     if rewrite is not None:
         assert rewrite and "\n" not in rewrite and len(rewrite) <= MAX_CONDENSED_CHARS
         assert not re.search(r"<\s*/?\s*[A-Za-z]", rewrite) and "<<" not in rewrite and ">>" not in rewrite
+        assert rewrite.endswith(("?", "\uff1f"))  # without the question given, only a question passes
+
+
+@given(st.text(st.characters(categories=["L", "N", "Zs"], exclude_characters="\u2028\u2029"), min_size=1, max_size=MAX_CONDENSED_CHARS))
+def test_a_plain_question_returned_unchanged_is_accepted(question) -> None:
+    question = question.strip()
+    assume(question)
+    assert accept_rewrite(question, question) == question
 
 
 @given(texts, turns, st.sampled_from(["tr", "en"]))

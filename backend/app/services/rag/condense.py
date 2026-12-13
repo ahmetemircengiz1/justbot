@@ -48,11 +48,14 @@ CONDENSE_FAILED = "condense_failed"
 EXCLUDED_REFUSALS = frozenset({"input_guard", "output_guard"})
 
 # RAG-021: a question that starts with a conjunction or holds a pointing word leans on the
-# conversation. The words are compared folded (diacritics removed, lower case).
+# conversation. Starters are compared folded; pointers in Turkish lower case with their
+# diacritics, so "su" (water) is not "\u015fu". English "that" is left out: it is mostly a
+# relative pronoun ("students that transfer").
 _STARTERS = ("peki", "ya", "and", "what about", "how about")
 _POINTERS = frozenset(
-    "o bu su bunun onun sunun bunu onu sunu buna ona suna bunda onda bundan ondan bunlar onlar "
-    "bunlarin onlarin orasi burasi orada burada it its this that these those they them".split()
+    "o bu \u015fu bunun onun \u015funun bunu onu \u015funu buna ona \u015funa bunda onda bundan ondan "
+    "bunlar onlar bunlar\u0131n onlar\u0131n oras\u0131 buras\u0131 orada burada "
+    "it its this these those they them".split()
 )
 _WORD_RE = re.compile(r"\w+", re.UNICODE)
 _TAG_RE = re.compile(r"<\s*/?\s*[A-Za-z]")
@@ -157,21 +160,32 @@ async def load_history(
     # to the next answer) is dropped rather than paired wrongly.
     if not rows or not conversation_is_open(rows[0].created_at, conversation.expires_at, now):
         return []
+    # A pair is kept only once the row before its question is an answer (or there is none): a
+    # second question before the answer ("U2, U3, A2") leaves open which one was answered, and
+    # that pair is dropped rather than paired wrongly.
     turns: list[Turn] = []
     answer: tuple[str, str | None] | None = None
+    pending: Turn | None = None
     overlapped = False
     for role, text, refusal_reason, _ in rows:
         if role == "assistant":
+            if pending is not None:
+                turns.append(pending)
+                pending = None
+                if len(turns) == HISTORY_TURNS:
+                    break
             if answer is not None or overlapped:
                 answer, overlapped = None, True  # answers in a row: none of them can be paired
             else:
                 answer = (text, refusal_reason)
             continue
-        if answer is not None and answer[1] not in EXCLUDED_REFUSALS:
-            turns.append(Turn(text, answer[0]))
+        if pending is not None:
+            pending = None  # another question before this answer: ambiguous
+        elif answer is not None and answer[1] not in EXCLUDED_REFUSALS:
+            pending = Turn(text, answer[0])
         answer, overlapped = None, False
-        if len(turns) == HISTORY_TURNS:
-            break
+    if pending is not None and len(turns) < HISTORY_TURNS:
+        turns.append(pending)
     return list(reversed(turns))
 
 
@@ -187,7 +201,8 @@ def needs_condensing(question: str, history: Sequence[Turn], similarity_to_previ
     text = " ".join(words)
     if any(text == s or text.startswith(s + " ") for s in _STARTERS):
         return True
-    if any(word in _POINTERS for word in words):
+    lowered = question.replace("I", "\u0131").replace("\u0130", "i").lower()
+    if any(word in _POINTERS for word in _WORD_RE.findall(lowered)):
         return True
     return similarity_to_previous is not None and similarity_to_previous >= SIMILAR_TO_PREVIOUS
 
@@ -216,8 +231,10 @@ def build_condense_request(question: str, history: Sequence[Turn], lang: Lang, s
     )
 
 
-def accept_rewrite(text: str) -> str | None:
-    """The rewrite if it is one plain line of at most 300 characters; otherwise None."""
+def accept_rewrite(text: str, question: str | None = None) -> str | None:
+    """The rewrite if it is one plain line of at most 300 characters that is still a question
+    (ends with "?", or is the `question` unchanged); otherwise None. A statement is the model
+    answering instead of rewriting, and its claims must not become the search query."""
     candidate = unescape_model_text(text).strip().strip("\"'“”`")
     if not candidate or len(candidate) > MAX_CONDENSED_CHARS:
         return None
@@ -225,6 +242,8 @@ def accept_rewrite(text: str) -> str | None:
         return None  # a line break of any kind, a control or a format character (bidi, zero-width)
     if _TAG_RE.search(candidate) or "<<" in candidate or ">>" in candidate:
         return None  # a tag or the answer marker: not a question (a lone "<" in "GANO < 2.00" is fine)
+    if not candidate.endswith(("?", "\uff1f")) and candidate != (question or "").strip():
+        return None
     return candidate
 
 
@@ -264,7 +283,7 @@ async def condense(
         logger.warning("condense_failed reason=%s", type(error).__name__)
         return failed
     failed.usage = result.usage
-    rewrite = accept_rewrite(result.text) if result.finish_reason == "stop" else None
+    rewrite = accept_rewrite(result.text, question) if result.finish_reason == "stop" else None
     if rewrite is None:
         logger.warning("condense_failed reason=rejected_output")
         return failed
