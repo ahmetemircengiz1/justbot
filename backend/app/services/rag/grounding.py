@@ -59,7 +59,7 @@ _ID_ITEM = r"S\d{1,3}(?:\s*[-\u2013]\s*S\d{1,3})?"
 # Separators are unambiguous (a comma or semicolon, or spaces alone): a run of ids cannot be split
 # in many ways, so matching stays linear on model output ("[S1 S1 S1 ... [x").
 # After the first id, only a capital "S" starts another: "[S1, s12]" is S1 and page 12.
-_NEXT_ID_ITEM = r"(?-i:S)\d{1,3}(?:\s*[-\u2013]\s*(?-i:S)\d{1,3})?"
+_NEXT_ID_ITEM = r"(?-i:S)\d{1,2}(?!\d)(?:\s*[-\u2013]\s*(?-i:S)\d{1,2}(?!\d))?"  # "S205" is a room
 _CITATION_RE = re.compile(
     rf"\[\s*({_ID_ITEM}(?:(?:\s*[,;]\s*|\s+){_NEXT_ID_ITEM})*)(?:(?:\s*,|\s+)[^\[\]\n]{{0,80}})?\s*\](?!\()", re.IGNORECASE
 )
@@ -205,6 +205,9 @@ _EN_UNIT_WORD_RE = re.compile(
     r"\s+(?:day|week|month|year|hour|minute|time|student|credit|page|course|semester|term|percent|dollar|lira|"
     r"point|seat|place)"
 )
+# Number words that are also common words: "bir" (a), "on" (on), "yedi" (ate), "yuz" (face),
+# "bin" (ride), "one" (someone).
+_AMBIGUOUS_NUMBER_WORDS = frozenset({"bir", "on", "yedi", "y\u00fcz", "bin", "one"})
 _NUMBER_WORD_ALT = "|".join(sorted({*_TR_NUMBER_WORDS, *_EN_NUMBER_WORDS}, key=len, reverse=True))
 _NUMBER_WORDS_RE = re.compile(rf"(?<!\w)(?:{_NUMBER_WORD_ALT})(?:(?:\s+|-)(?:{_NUMBER_WORD_ALT}))*(?!\w)")
 
@@ -542,12 +545,13 @@ def extract_facts(
     if words and len(lowered) == len(text):
         for match in _NUMBER_WORDS_RE.finditer(lowered):
             values = _number_word_values(match.group(), words)
-            # A lone word counts only before a unit ("yedi gun", "seven days"): "yuz yuze", "on
-            # Monday", "yemek yedi" are no numbers. "on bes" (two words) is one either way.
+            # A lone word that is also a common word counts only before a unit ("yedi gun",
+            # "on kisi") or after "yuzde": "yuz yuze", "on Monday", "yemek yedi" are no numbers.
+            # Any other lone word is one ("otuz is gunu", "thirty working days").
             word = match.group()
-            if not re.search(r"[\s-]", word):
+            if word in _AMBIGUOUS_NUMBER_WORDS:
                 unit = _TR_UNIT_WORD_RE if word in _TR_NUMBER_WORDS else _EN_UNIT_WORD_RE
-                if not unit.match(lowered, match.end()):
+                if not (unit.match(lowered, match.end()) or re.search(r"(?:y\u00fczde|%)\s*$", lowered[: match.start()])):
                     continue  # "on time" is no ten: a Turkish word needs a Turkish unit
             if values and claim(match.start(), match.end()):
                 facts.numbers += [frozenset({Decimal(value)}) for value in values]
@@ -714,7 +718,7 @@ def _source_text(source: PromptSource, zone: ZoneInfo) -> str:
         return " ".join(_visible(value or "").split())[:limit]  # as the prompt's attributes show it
 
     parts = [
-        candidate.text,
+        _URL_RE.sub(" ", candidate.text),  # "/duyuru/1500" is a page id, never a fee
         attribute(candidate.document_title),
         attribute(candidate.context_header),
         attribute(candidate.article_no, 40),
@@ -910,14 +914,23 @@ def _phone_digits(text: str) -> str:
     return digits.lstrip("0")
 
 
-def _links(text: str) -> set[str]:
-    """Links and e-mail addresses, normalized: no scheme, no "www.", no trailing slash or mark."""
+def _links(text: str, *, insecure: bool = False) -> set[str]:
+    """Links and e-mail addresses, normalized: no scheme, no "www.", no trailing slash or mark;
+    the host is lowercased, the path keeps its case ("/Docs/Form.pdf" is another page than
+    "/docs/form.pdf"). With `insecure`, only those not written with "https:"."""
     found = set()
     for raw in _URL_RE.findall(text):
-        link = re.sub(r"^(?:https?:)?(?://|\\\\)?(?:www\.)?", "", raw.lower()).rstrip(".,;:!?'\")*_`/")
+        if insecure and raw.lower().startswith("https:"):
+            continue
+        link = re.sub(r"(?i)^(?:https?:)?(?://|\\\\)?(?:www\.)?", "", raw).rstrip(".,;:!?'\")*_`/")
+        host, slash, path = link.partition("/")
+        link = (host.lower() + slash + path) if "@" not in host else link.lower()
         if link:
             found.add(link)
     return found
+
+
+_OTHER_SCHEME_RE = re.compile(r"(?i)(?<![\w+.-])(?!https?:)([a-z][a-z0-9+.-]{1,31}):(?://|\\\\)")
 
 
 def _cut_ids(m: re.Match[str]) -> str:
@@ -1010,6 +1023,9 @@ def _forced(raw: str) -> bool:
     """A piece released for length, not at an end mark, a citation or a line break."""
     tail = raw.rstrip(" \t")
     return len(raw) >= MAX_SENTENCE_CHARS and not tail.endswith(("\n", "]")) and tail.rstrip(_CLOSERS)[-1:] not in _ENDERS
+
+
+_SHOWN_MARKER_RE = re.compile(r"(?i)<<[\s\\_*`]*NO[\s\\_*`]*ANSWER[\s\\_*`]*>>")
 
 
 def _squeezed_marker(text: str) -> bool:
@@ -1130,11 +1146,20 @@ class AnswerVerifier:
                 if not self._known_phone(target):
                     return SentenceCheck(False, tuple(ids), "ungrounded_link")
                 continue
+            scheme = re.match(r"([a-zA-Z][a-zA-Z0-9+.-]*):", target)
+            if scheme and scheme[1].lower() not in ("http", "https", "mailto"):
+                return SentenceCheck(False, tuple(ids), "ungrounded_link")  # "javascript://uni.edu.tr/x"
             if not _links(target) and target.strip("/"):
-                targets.add(target.lower().strip("/"))  # "javascript:...", "/login": never a known link
+                targets.add(target.strip("/"))  # "/login": never a known link
+        if _OTHER_SCHEME_RE.search(visible):
+            return SentenceCheck(False, tuple(ids), "ungrounded_link")  # "ftp://uni.edu.tr/x" in the text
         for link in _links(visible) | targets:
             if not any(link == k or k.startswith(link + "/") for k in known):
                 return SentenceCheck(False, tuple(ids), "ungrounded_link")
+        # "http://" holds only where a source gives the link without "https:".
+        insecure = {link for raw in re.findall(r"(?i)\bhttp://\S+", visible) for link in _links(raw)}
+        if insecure and not insecure <= self._known_links(insecure=True):
+            return SentenceCheck(False, tuple(ids), "ungrounded_link")
         return SentenceCheck(True, tuple(ids))
 
     def _known_phone(self, target: str) -> bool:
@@ -1145,7 +1170,11 @@ class AnswerVerifier:
         texts = [self._contact, *(source.candidate.text for source in self._prompt.sources)]
         return any(_phone_digits(found) == wanted for text in texts for found in _PHONE_RE.findall(text))
 
-    def _known_links(self) -> set[str]:
+    def _known_links(self, *, insecure: bool = False) -> set[str]:
+        if insecure:
+            texts = [self._contact, *(s.candidate.text for s in self._prompt.sources)]
+            texts += [safe_url(s.candidate.external_url) or "" for s in self._prompt.sources]
+            return set().union(*(_links(text, insecure=True) for text in texts))
         if self._links is None:
             self._links = _links(self._contact)
             for source in self._prompt.sources:
@@ -1186,6 +1215,9 @@ class AnswerVerifier:
             self._raw.append(raw)
             # What is checked is exactly what is shown; NFC, as sources are (a decomposed "g" with a breve is one letter).
             text = unicodedata.normalize("NFC", _visible(unescape_model_text(raw)))
+            # An escaped marker ("&lt;&lt;NO_ANSWER&gt;&gt;") quotes a source and refuses nothing
+            # (inceleme 13), but the marker itself is never shown.
+            text = _SHOWN_MARKER_RE.sub("", text)
             if not text.strip():
                 self._spacing += text
                 continue

@@ -151,7 +151,7 @@ def test_no_answer_alone_becomes_the_refusal_without_showing_anything() -> None:
 def test_a_source_quoting_the_marker_cannot_force_a_refusal() -> None:
     quoted = "Staj 20 iş günüdür [S1]. Formda &lt;&lt;NO_ANSWER&gt;&gt; yazar [S1]."
     events = streamed(quoted, 4)
-    assert isinstance(events[-1], Completed) and "<<NO_ANSWER>>" in events[-1].text  # shown as quoted text
+    assert isinstance(events[-1], Completed) and "NO_ANSWER" not in events[-1].text  # quoted: no refusal, never shown
     starts = streamed("&lt;&lt;NO_ANSWER&gt;&gt; ifadesi formda geçer [S1].", 4)
     assert isinstance(starts[-1], Completed)
     ends = streamed("Staj 20 iş günüdür [S1]. &lt;&lt;NO_ANSWER&gt;&gt;", 4)
@@ -1420,3 +1420,54 @@ def test_number_word_edges_and_euro_amounts() -> None:
     assert isinstance(verdict("Kontenjan beş beş kişi [S1].", source("Kontenjan 10 kişi.")), Replace)
     saat = source("Gişe saat 10.00'da açılır.")
     assert isinstance(verdict("The fee is 10.00 euros [S1].", saat, lang="en"), Replace)  # an amount, no time
+
+
+# --- review round 26 ----------------------------------------------------------------------------
+
+
+def test_a_link_with_another_scheme_never_passes() -> None:
+    basvuru = source("Başvuru: https://uni.edu.tr/basvuru")
+    for text in ("[Başvuru](javascript://uni.edu.tr/basvuru) [S1].", "[Başvuru](ftp://uni.edu.tr/basvuru) [S1].",
+                 "Başvuru ftp://uni.edu.tr/basvuru adresinden [S1]."):
+        assert isinstance(verdict(text, basvuru), Replace), text
+    assert isinstance(verdict("[Başvuru](https://uni.edu.tr/basvuru) [S1].", basvuru), Completed)
+
+
+def test_digits_in_a_source_link_ground_nothing() -> None:
+    duyuru = source("Ayrıntılar: https://uni.edu.tr/duyuru/1500")
+    assert isinstance(verdict("Harç ücreti 1500 TL'dir [S1].", duyuru), Replace)
+
+
+def test_a_room_code_after_the_first_id_is_a_note() -> None:
+    sinav = source("Sınav S205 salonundadır.")
+    assert isinstance(verdict("Sınav S205 salonundadır [S1, S205 salonu].", sinav), Completed)
+
+
+def test_an_escaped_marker_is_never_shown() -> None:
+    kayit = source("Kayıt 1 Eylül'de başlar.")
+    events = verify_answer(prompt(kayit), "Kayıt 1 Eylül'de başlar [S1]. &lt;&lt;NO_ANSWER&gt;&gt;", "", "tr", ZONE)
+    assert isinstance(events[-1], Completed) and "NO_ANSWER" not in events[-1].text
+    assert not any(isinstance(e, Delta) and "NO_ANSWER" in e.text for e in events)
+
+
+def test_a_lone_number_word_is_checked() -> None:
+    staj = source("Staj 20 iş günü sürer, katkı yüzde 20.")
+    assert isinstance(verdict("Staj otuz iş günü sürer [S1].", staj), Replace)
+    assert isinstance(verdict("Staj yirmi iş günü sürer [S1].", staj), Completed)
+    assert isinstance(verdict("Katkı yüzde on [S1].", staj), Replace)
+    assert isinstance(verdict("The internship lasts thirty working days [S1].", staj, lang="en"), Replace)
+    assert isinstance(verdict("Yemek yedi, staj 20 iş günü sürer [S1].", staj), Completed)
+
+
+def test_a_link_path_keeps_its_case_and_https() -> None:
+    form = source("Form: https://uni.edu.tr/Docs/Form.pdf")
+    assert isinstance(verdict("Form: https://uni.edu.tr/docs/form.pdf [S1].", form), Replace)
+    assert isinstance(verdict("Form: http://uni.edu.tr/Docs/Form.pdf [S1].", form), Replace)
+    assert isinstance(verdict("Form: https://UNI.edu.tr/Docs/Form.pdf [S1].", form), Completed)
+    bare = source("Form: uni.edu.tr/Docs/Form.pdf")
+    assert isinstance(verdict("Form: http://uni.edu.tr/Docs/Form.pdf [S1].", bare), Completed)
+
+
+def test_a_scheme_without_slashes_never_passes() -> None:
+    basvuru = source("Başvuru: https://uni.edu.tr/basvuru")
+    assert isinstance(verdict("[Başvuru](javascript:uni.edu.tr/basvuru) [S1].", basvuru), Replace)

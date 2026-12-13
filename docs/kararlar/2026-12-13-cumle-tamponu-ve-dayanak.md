@@ -287,3 +287,12 @@ Model çıktısı kullanıcıya gösterilmeden önce cümle cümle doğrulanmal�
 - **Ardışık sayı sözcükleri:** küçük sayı büyükten sonra gelirse toplanıyor ("on beş" 15, "yüz iki" 102). Gelmezse yeni sayı başlıyor ("iki üç gün" 2 ve 3, aralık; 5 değil).
 - **"bol", "tel", "sk"** yalnız büyük harfle ya da ardından rakamla kısaltma sayılıyor; "yer bol." cümleyi bitiriyor.
 - **Reddedildi:** kesilen cevapta bekletilen parçadan sonraki tam cümleleri gösterme önerisi. Bekletilen parçadan sonraki metin onun devamı. Parça kaynağıyla birlikte denetleniyor; devamı tek başına gösterilirse anlam değişebilir. Kesilmiş bir cevabın reddedilmesi güvenli taraf (P2).
+
+## Ek (inceleme 26)
+
+- **Başka şemalı bağlantılar** ("javascript://...", "javascript:...", "ftp://...") bilinen sunucu ve yolu taşısa da geçmiyor. Bağlantı hedefinde yalnız http, https, mailto ve tel kabul ediliyor.
+- **Bağlantı yolu büyük/küçük harfe duyarlı:** yalnız sunucu adı küçük harfe çevriliyor. Cevaptaki "http://" bağlantısı, kaynak o bağlantıyı "https:" olmadan veriyorsa geçiyor.
+- **Kaynak metnindeki bağlantılar olgu değil:** "/duyuru/1500" ücreti dayanaklandırmıyor.
+- **Atıftaki ikinci kimlik en çok iki basamaklı:** "[S1, S205 salonu]" içindeki S205 not olarak okunuyor.
+- **Kaçışlı işaret** ("&lt;&lt;NO_ANSWER&gt;&gt;") inceleme 13'teki gibi kaynak alıntısı sayılıyor ve ret doğurmuyor; ama işaret gösterilen metinden çıkarılıyor.
+- **Tek sayı sözcükleri** artık olgu sayılıyor ("otuz iş günü"). Ortak sözcük de olanlar ("bir", "on", "yedi", "yüz", "bin", "one") yalnız birimden önce ya da "yüzde"den sonra sayı.
