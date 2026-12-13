@@ -34,7 +34,11 @@ Model çıktısı kullanıcıya gösterilmeden önce cümle cümle doğrulanmal�
 - **İhlal (RAG-102):**
   - İhlalli cümle hiç gösterilmiyor. `Replace` olayı daha önce gösterilenleri geri çekiyor ve güvenli reti ("kaynaklarıma dayanan güvenilir bir cevap oluşturamadım") ilgili kaynak başlıklarıyla birlikte koyuyor; sebep `grounding_failed`.
   - Bundan sonra gelen model metni yok sayılıyor.
-- **`<<NO_ANSWER>>`:** cevap işaret olabilecek bir şeyle (`<`, `**<<`…) başlıyorsa hiçbir şey gösterilmeden bekleniyor. İşaret başta ya da sonda bulunursa `model_no_answer` ile ret.
+- **`<<NO_ANSWER>>`:** işaret modelin ham metninde aranıyor, entity'leri geri çevrilmiş metinde değil; işareti alıntılayan bir kaynak rete zorlayamıyor.
+  - Cevabın başındaysa (ilk cümle) hiçbir şey gösterilmeden `model_no_answer` ile ret. İşaretin sınır işareti yok, bu yüzden tamamlanana kadar zaten bekleniyor.
+  - Cevabın sonundaysa gösterilen her şey geri çekiliyor.
+  - Ortadaki bir cümlede geçmesi ret sayılmıyor.
+  - Satır başındaki `1.` gibi liste işaretleri cümle sınırı değil.
 - **Sağlayıcı güvenlik durdurması** (`finish_reason=blocked`): gösterilen metin geri çekiliyor, güvenli ret gösteriliyor; sebep `output_guard`. Kendi çıktı muhafızımız (canary, n-gram) M5'te aynı noktaya, cümle bırakılmadan önceye bağlanacak.
 - **Kesilen cevap** (`max_tokens`): son parça da kontrol ediliyor; cevap `truncated` işaretiyle tamamlanıyor.
 - **Atıflar (RAG-103):** `{id, title, article_no, page, date, url, snippet}`. Snippet chunk metninden, tek satır, en çok 300 karakter, kelime sınırında `…` ile kesiliyor. URL `safe_url`'den geçiyor; tarih kurum saat diliminde.

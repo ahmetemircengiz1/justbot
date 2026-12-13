@@ -145,6 +145,27 @@ def test_no_answer_alone_becomes_the_refusal_without_showing_anything() -> None:
         assert events[0].refusal.message == answer_text("refusal_low_relevance", "tr")
 
 
+def test_a_source_quoting_the_marker_cannot_force_a_refusal() -> None:
+    quoted = "Staj 20 iş günüdür [S1]. Formda &lt;&lt;NO_ANSWER&gt;&gt; yazar [S1]."
+    events = streamed(quoted, 4)
+    assert isinstance(events[-1], Completed) and "<<NO_ANSWER>>" in events[-1].text  # shown as quoted text
+    starts = streamed("&lt;&lt;NO_ANSWER&gt;&gt; ifadesi formda geçer [S1].", 4)
+    assert isinstance(starts[-1], Completed)
+    ends = streamed("Staj 20 iş günüdür [S1]. &lt;&lt;NO_ANSWER&gt;&gt;", 4)
+    assert not (isinstance(ends[-1], Replace) and ends[-1].reason == MODEL_NO_ANSWER)
+
+
+def test_the_marker_counts_only_at_the_start_or_the_end_of_the_reply() -> None:
+    middle = streamed("Staj 20 iş günüdür [S1].\n<<NO_ANSWER>> ifadesi formda geçer [S1].\nBaşvuru 10.08.2026 [S1].", 4)
+    assert isinstance(middle[-1], Completed)
+
+
+def test_numbered_list_markers_are_not_facts() -> None:
+    text = "1. Yurt başvuruları 5 Eylül'de başlar [S1].\n2. Kontenjan 300 kişidir [S1]."
+    events = verify_answer(prompt(YURT), text, "", "tr", ZONE)
+    assert isinstance(events[-1], Completed), events
+
+
 def test_a_half_answer_ending_in_no_answer_is_withdrawn() -> None:
     events = streamed("Staj 20 iş günüdür [S1]. <<NO_ANSWER>>", 4)
     assert isinstance(events[0], Delta) and isinstance(events[-1], Replace) and events[-1].reason == MODEL_NO_ANSWER
@@ -191,6 +212,7 @@ def test_a_closed_verifier_ignores_more_text() -> None:
     ("Staj 20 gündür.", [], "Staj 20 gündür."),  # a citation may still follow
     ("- birinci\n- ikinci\n", ["- birinci\n", "- ikinci\n"], ""),
     ("vb. gibi şeyler", [], "vb. gibi şeyler"),
+    ("1. Yurt açılır.\n2. Kayıt", ["1. Yurt açılır.", "\n"], "2. Kayıt"),  # list markers are no boundary
     ('"Kayıt yapılır." Sonra', ['"Kayıt yapılır."'], " Sonra"),
 ])
 def test_sentence_boundaries(buffer, sentences, rest) -> None:

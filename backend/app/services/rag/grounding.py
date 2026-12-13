@@ -239,6 +239,9 @@ def _is_abbreviation(buffer: str, dot: int) -> bool:
     if not word:
         return False
     if word.isdigit():
+        line_start = buffer.rfind("\n", 0, start) + 1
+        if not buffer[line_start:start].strip():
+            return True  # "1. Yurt ..." at the start of a line: a list marker
         # "3. sinif", "10. madde": an ordinal unless the next word starts a new sentence.
         rest = buffer[dot + 1 :].lstrip()
         return bool(rest) and rest[0].islower()
@@ -385,6 +388,7 @@ class AnswerVerifier:
         self._pools: dict[str, _Pool] = {}
         self._all_pool: _Pool | None = None
         self._buffer = ""
+        self._raw: list[str] = []  # the model's own text of what was released, before unescaping
         self._shown: list[str] = []
         self._cited: list[str] = []
         self._spacing = ""  # whitespace between sentences, sent with the next sentence
@@ -430,17 +434,16 @@ class AnswerVerifier:
         candidates = [source.candidate for source in self._prompt.sources]
         return [Replace(refusal(candidates, self._contact, self._lang, reason=reason), reason)]
 
-    def _could_be_marker(self) -> bool:
-        head = "".join(self._shown) + self._buffer
-        head = head.lstrip(" \t\r\n*`'\"")
-        return head == "" or "<<".startswith(head[:2]) or head.startswith("<<")
-
     def _release(self, sentences: Iterable[str]) -> list[AnswerEvent]:
         events: list[AnswerEvent] = []
         for raw in sentences:
-            text = unescape_model_text(raw)
-            if is_no_answer(text):
+            # The marker is read in the model's raw text: a source that quotes it reaches the model
+            # as entities, and must not turn into the marker by unescaping. At the start of the
+            # reply it is caught here; at the end, in finish().
+            if not self._raw and raw.strip() and is_no_answer(raw):
                 return self._replace(MODEL_NO_ANSWER)
+            self._raw.append(raw)
+            text = unescape_model_text(raw)
             if not text.strip():
                 self._spacing += text
                 continue
@@ -457,8 +460,6 @@ class AnswerVerifier:
         if self.closed:
             return []
         self._buffer += delta
-        if not self._shown and self._could_be_marker():
-            return []  # "<<NO_ANSWER>>" has no end mark: wait until the start is known
         sentences, self._buffer = split_sentences(self._buffer, final=False)
         return self._release(sentences)
 
@@ -468,8 +469,7 @@ class AnswerVerifier:
             return []
         if finish_reason == "blocked":
             return self._replace(OUTPUT_BLOCKED)
-        whole = "".join(self._shown) + unescape_model_text(self._buffer)
-        if is_no_answer(whole):
+        if is_no_answer("".join(self._raw) + self._buffer):
             return self._replace(MODEL_NO_ANSWER)  # also withdraws a half answer that ends in the marker
         sentences, _ = split_sentences(self._buffer, final=True)
         self._buffer = ""
