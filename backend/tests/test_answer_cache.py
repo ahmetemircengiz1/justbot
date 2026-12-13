@@ -84,7 +84,7 @@ async def scopes(superuser_conn):
     bot_b = await seed_content(superuser_conn, b, "CacheB")
 
     def scope(iid, bot):
-        return CacheScope(iid, bot.bot, 3, "answer.v1", "gemini-3-test-llm-001", "fake-embedding@768", "tr")
+        return CacheScope(iid, bot.bot, 3, "answer.v1", "full", "gemini-3-test-llm-001", "fake-embedding@768", "tr")
 
     return scope(a, bot_a), scope(a, bot_a2), scope(b, bot_b)
 
@@ -129,7 +129,7 @@ async def test_the_threshold_is_inclusive_and_configurable(app_db, scopes) -> No
     assert await get(app_db, a, toward(0.96), settings=CacheSettings(threshold=0.97)) is None
 
 
-@pytest.mark.parametrize("field", ["content_version", "prompt_version", "model_id", "embedding_model", "lang"])
+@pytest.mark.parametrize("field", ["content_version", "prompt_version", "pipeline", "model_id", "embedding_model", "lang"])
 async def test_any_change_of_scope_misses(app_db, scopes, field) -> None:
     a, _, _ = scopes
     await put(app_db, a, unit(0))

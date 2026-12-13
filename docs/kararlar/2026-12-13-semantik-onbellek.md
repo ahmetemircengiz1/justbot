@@ -45,7 +45,13 @@ Aynı ya da çok yakın bir soru ikinci kez sorulduğunda LLM'e yeniden gitmek g
 ## Ek (inceleme 1)
 
 - **Bağlantı #68'de:** `lookup`, `store`, `may_cache` henüz cevap yolundan çağrılmıyor; RAG-070…073'ü orkestratör (#68) karşılayacak. RAG-073 (isabet kullanım limitinden düşer, token bütçesinden düşmez) de orada. Şimdilik yalnız temizlik döngüsü çalışıyor.
-- **Cevabı şekillendiren bot ayarları önbelleği emekliye ayırıyor:** konu profili, diller ya da duyuru ömrü değişince `content_version` artıyor (`content_changed`). Ad, açıklama ve iletişim bilgisi cevabı değiştirmiyor; artırmıyor.
+- **Cevabı şekillendiren bot ayarları önbelleği emekliye ayırıyor:** konu profili, diller ya da duyuru ömrü değişince `content_version` artıyor (`content_changed`). Açıklama, örnek sorular ve iletişim bilgisi (retler önbelleğe girmez) cevabı değiştirmiyor; artırmıyor.
 - **Duyurular:** #68, atıf yaptığı duyurulardan en erken bitenin bitiş anını `not_after` olarak veriyor. Cevap, kaynağı aramadan çıktığında önbellekten de çıkıyor; hiçbir zaman TTL'yi aşmıyor.
 - **Tekrarlı satır yok:** aynı kapsamdaki kayıtlar işlem kilidiyle (`pg_advisory_xact_lock`, kapsam anahtarından) sıraya giriyor. Eşik üstünde yakın bir cevap zaten varsa yenisi yazılmıyor; aynı sorunun eşzamanlı patlaması tek satır bırakıyor.
 - **Platform koleksiyonları (M10, ING-111):** koleksiyon değişince onu açan her botun `content_version`'ı artmalı. Bu, M10'un yükümlülüğü. O zamana kadar arama kümesi botun kendi chunk'ları.
+
+## Ek (inceleme 2)
+
+- **Hat (pipeline) anahtarda:** kısa hat (j1, 80 kelime) ile tam hat aynı soruya farklı uzunlukta cevap veriyor. Kapsama `pipeline` eklendi (migration 014 henüz yayımlanmadığı için yerinde değiştirildi; kapsam indeksinde de var).
+- **Ad değişikliği önbelleği emekliye ayırıyor:** cevap prompt'u botun adını gösteriyor, bu yüzden bot adı değişince `content_version` artıyor (inceleme 1'deki "ad cevabı değiştirmiyor" yanlıştı).
+- **Kurum adı** da prompt'ta var. Bugün kurum adını değiştiren bir uç yok; eklendiğinde kurumun bütün botlarının `content_version`'ını artırmak zorunda.

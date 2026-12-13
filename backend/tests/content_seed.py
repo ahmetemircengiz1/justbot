@@ -92,9 +92,9 @@ async def seed_content(conn, iid: uuid.UUID, tag: str) -> SeededContent:
         iid, bot, tag.lower()[:64],
     )
     await conn.execute(
-        "INSERT INTO answer_cache (id, institution_id, bot_id, content_version, prompt_version, model_id, embedding_model, language,"
+        "INSERT INTO answer_cache (id, institution_id, bot_id, content_version, prompt_version, pipeline, model_id, embedding_model, language,"
         " question_masked, embedding, answer_text, expires_at)"
-        " VALUES ($1, $2, $3, 0, 'answer.v1', 'fake-llm-001', 'fake-embedding@768', 'tr', $4, $5::vector, $6, now() + interval '7 days')",
+        " VALUES ($1, $2, $3, 0, 'answer.v1', 'j1', 'fake-llm-001', 'fake-embedding@768', 'tr', $4, $5::vector, $6, now() + interval '7 days')",
         uuid.uuid4(), iid, bot, f"{tag} canary question", "[" + ",".join(["0.03"] * 768) + "]", f"{tag} canary answer",
     )
     return SeededContent(

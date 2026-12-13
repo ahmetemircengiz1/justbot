@@ -322,9 +322,10 @@ class BotService:
                     .where(Bot.id == row.id)
                     .values(**{k: values[k] for k in changed}, updated_at=self._clock())
                 )
-                # What decides whether and from what the bot answers (the topic judge, its
-                # languages, which announcements are searchable) retires its cached answers.
-                if {"topic_profile", "languages"} & set(changed) or ttl_changed:
+                # What the answer prompt shows (the bot's name) or what decides whether and from
+                # what the bot answers (the topic judge, its languages, which announcements are
+                # searchable) retires its cached answers.
+                if {"name", "topic_profile", "languages"} & set(changed) or ttl_changed:
                     await content_changed(s, ctx.institution_id, row.id)
                 await self._audit(s, ctx, "bot.updated", bot_public_id, dict.fromkeys(changed, True), ip_hash)
             return _view(await self._row(s, ctx.institution_id, bot_public_id))

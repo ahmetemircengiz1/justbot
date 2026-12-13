@@ -307,10 +307,15 @@ async def test_answer_shaping_changes_retire_the_cache(panel_app, http, clock, s
         return await superuser_conn.fetchval("SELECT content_version FROM bots WHERE public_id = $1", bot["id"])
 
     start = await version()
-    for body in ({"name": "Yeni Ad"}, {"description": "Yeni açıklama"}, {"settings": {"contact_info": "x@uni.edu.tr"}}):
+    for body in ({"description": "Yeni açıklama"}, {"settings": {"contact_info": "x@uni.edu.tr"}}, {"sample_questions": ["Staj?"]}):
         assert (await req(http, "PATCH", f"/{pid}/bots/{bot['id']}", owner, body)).status_code == 200
-    assert await version() == start  # wording and contact: answers stay
-    steps = [{"topic_profile": "Yalnız staj soruları."}, {"languages": ["tr", "en"]}, {"settings": {"announcement_ttl_days": 45}}]
+    assert await version() == start  # description, contact (refusals are never cached), samples: answers stay
+    steps = [
+        {"name": "Yeni Ad"},  # the answer prompt names the bot
+        {"topic_profile": "Yalnız staj soruları."},
+        {"languages": ["tr", "en"]},
+        {"settings": {"announcement_ttl_days": 45}},
+    ]
     for n, body in enumerate(steps, 1):
         assert (await req(http, "PATCH", f"/{pid}/bots/{bot['id']}", owner, body)).status_code == 200
         assert await version() == start + n, body

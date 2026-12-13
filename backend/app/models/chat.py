@@ -211,7 +211,14 @@ class AnswerCache(Base):
         CheckConstraint("jsonb_typeof(citations) = 'array'", name="citations"),
         CheckConstraint("expires_at > created_at", name="expiry"),
         Index(
-            "ix_answer_cache_scope", "bot_id", "content_version", "prompt_version", "model_id", "embedding_model", "language"
+            "ix_answer_cache_scope",
+            "bot_id",
+            "content_version",
+            "prompt_version",
+            "pipeline",
+            "model_id",
+            "embedding_model",
+            "language",
         ),
         Index("ix_answer_cache_expires_at", "expires_at"),
     )
@@ -221,6 +228,7 @@ class AnswerCache(Base):
     bot_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True))
     content_version: Mapped[int] = mapped_column(Integer)
     prompt_version: Mapped[str] = mapped_column(String(40))
+    pipeline: Mapped[str] = mapped_column(String(16))  # the answer's length class: a short answer is no long one
     model_id: Mapped[str] = mapped_column(String(80))
     embedding_model: Mapped[str] = mapped_column(String(80))
     language: Mapped[str] = mapped_column(String(8))

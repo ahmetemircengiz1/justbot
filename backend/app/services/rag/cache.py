@@ -1,7 +1,7 @@
 """Semantic answer cache (RAG-070...RAG-074).
 
-The key is the scope (bot, the bot's content version, prompt version, LLM
-model, embedding model, language) plus the embedding of the masked,
+The key is the scope (bot, the bot's content version, prompt version, pipeline
+(the answer's length class), LLM model, embedding model, language) plus the embedding of the masked,
 standalone question; the nearest row in the scope is a hit when its cosine
 similarity is at least the threshold (0.95, calibrated in Spec 06).
 
@@ -50,6 +50,7 @@ class CacheScope:
     bot_id: uuid.UUID
     content_version: int
     prompt_version: str
+    pipeline: str  # j1 (short) or the full pipeline: one question gets different answers
     model_id: str
     embedding_model: str
     lang: str
@@ -97,6 +98,7 @@ def _in_scope(scope: CacheScope):
         AnswerCache.bot_id == scope.bot_id,
         AnswerCache.content_version == scope.content_version,
         AnswerCache.prompt_version == scope.prompt_version,
+        AnswerCache.pipeline == scope.pipeline,
         AnswerCache.model_id == scope.model_id,
         AnswerCache.embedding_model == scope.embedding_model,
         AnswerCache.language == scope.lang,
@@ -170,6 +172,7 @@ async def store(
             bot_id=scope.bot_id,
             content_version=scope.content_version,
             prompt_version=scope.prompt_version,
+            pipeline=scope.pipeline,
             model_id=scope.model_id,
             embedding_model=scope.embedding_model,
             language=scope.lang,
@@ -186,8 +189,8 @@ async def store(
 
 def _scope_lock_key(scope: CacheScope) -> int:
     """A signed 64-bit advisory lock key for one cache scope."""
-    parts = (scope.institution_id, scope.bot_id, scope.content_version, scope.prompt_version, scope.model_id,
-             scope.embedding_model, scope.lang)
+    parts = (scope.institution_id, scope.bot_id, scope.content_version, scope.prompt_version, scope.pipeline,
+             scope.model_id, scope.embedding_model, scope.lang)
     digest = hashlib.blake2b("\x1f".join(map(str, parts)).encode(), digest_size=8).digest()
     return int.from_bytes(digest, "big", signed=True)
 

@@ -2,7 +2,7 @@
 
 `answer_cache` is a tenant table with RLS forced, like every chat table (013).
 A row is one answer to one standalone, masked question, keyed by
-(bot, content_version, prompt_version, model_id, language) and found by the
+(bot, content_version, prompt_version, pipeline, model_id, language) and found by the
 cosine distance of the question's embedding; the embedding model is part of
 the key too, since vectors of two models are not comparable. A content change raises the
 bot's `content_version`, so older rows stop matching at once (RAG-072); rows
@@ -29,6 +29,7 @@ CREATE TABLE IF NOT EXISTS answer_cache (
     bot_id uuid NOT NULL,
     content_version integer NOT NULL,
     prompt_version varchar(40) NOT NULL,
+    pipeline varchar(16) NOT NULL,
     model_id varchar(80) NOT NULL,
     embedding_model varchar(80) NOT NULL,
     language varchar(8) NOT NULL,
@@ -50,7 +51,7 @@ CREATE TABLE IF NOT EXISTS answer_cache (
     CONSTRAINT ck_answer_cache_expiry CHECK (expires_at > created_at)
 );
 CREATE INDEX IF NOT EXISTS ix_answer_cache_scope
-    ON answer_cache (bot_id, content_version, prompt_version, model_id, embedding_model, language);
+    ON answer_cache (bot_id, content_version, prompt_version, pipeline, model_id, embedding_model, language);
 CREATE INDEX IF NOT EXISTS ix_answer_cache_expires_at ON answer_cache (expires_at);
 
 ALTER TABLE answer_cache ENABLE ROW LEVEL SECURITY;
