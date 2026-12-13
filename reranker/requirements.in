@@ -1,0 +1,11 @@
+# Compile: uv pip compile requirements.in -o requirements.txt --python-version 3.12 --python-platform x86_64-manylinux_2_28 --no-deps --generate-hashes
+# Runtime of the reranker, installed with --no-deps: only what it imports. Licenses: onnxruntime
+# MIT, numpy BSD-3, tokenizers Apache-2.0, flatbuffers Apache-2.0, protobuf BSD-3, packaging
+# Apache-2.0/BSD-2. tokenizers' huggingface-hub dependency is left out on purpose: the runtime
+# loads tokenizer.json from disk and has no network.
+onnxruntime==1.32.0
+numpy==2.5.5
+tokenizers==0.23.3
+flatbuffers==26.12.11
+protobuf==7.37.0
+packaging==26.4

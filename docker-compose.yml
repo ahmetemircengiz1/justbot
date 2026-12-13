@@ -45,6 +45,10 @@ x-app-env: &app-env
   SEARCH_TYPO_SIMILARITY: ${SEARCH_TYPO_SIMILARITY:-0.45}
   SEARCH_QUERY_EMBEDDINGS_PER_MINUTE: ${SEARCH_QUERY_EMBEDDINGS_PER_MINUTE:-120}
   SEARCH_EMBEDDING_TIMEOUT_MS: ${SEARCH_EMBEDDING_TIMEOUT_MS:-1000}
+  RERANKER_URL: ${RERANKER_URL:-}
+  RERANKER_SECRET: ${RERANKER_SECRET:-}
+  RERANK_TIMEOUT_MS: ${RERANK_TIMEOUT_MS:-400}
+  RERANK_TOP_K: ${RERANK_TOP_K:-6}
   LOGIN_IP_LIMIT_PER_MINUTE: ${LOGIN_IP_LIMIT_PER_MINUTE:-10}
   REFRESH_IP_LIMIT_PER_MINUTE: ${REFRESH_IP_LIMIT_PER_MINUTE:-30}
   # uvicorn trusts X-Forwarded-For only from these peers; set to the reverse proxy's address.
@@ -155,7 +159,8 @@ services:
       - objects:/var/lib/justbot/objects
     mem_limit: 768m
     cpus: 1.0
-    networks: [backend, edge]
+    # `rerank` reaches only the reranker (when its profile runs).
+    networks: [backend, edge, rerank]
     depends_on:
       migrate:
         condition: service_completed_successfully
@@ -221,6 +226,35 @@ services:
       retries: 3
       start_period: 5s
 
+  # reranker (RAG-040; decision record 2026-12-13-reranker): local cross-encoder, int8 on CPU.
+  # Optional profile `rerank` (the model is ~0.6 GB and its image build downloads the official
+  # weights once); without it RERANKER_URL stays empty and the fusion order is used
+  # (rerank_skipped). Its own user, no volumes, only the `rerank` network: the api is its only
+  # peer, no internet, no Postgres or Redis. Every scoring call carries RERANKER_SECRET.
+  reranker:
+    <<: *hardening
+    profiles: ["rerank"]
+    build:
+      context: ./reranker
+      target: runtime
+    image: justbot-reranker:dev
+    environment:
+      RERANKER_PORT: "8800"
+      RERANKER_SECRET: ${RERANKER_SECRET:-}
+      RERANKER_THREADS: ${RERANKER_THREADS:-2}
+    tmpfs: ["/tmp:size=16m"]
+    mem_limit: 1536m
+    memswap_limit: 1536m
+    pids_limit: 64
+    cpus: 2.0
+    networks: [rerank]
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request as u; u.urlopen('http://127.0.0.1:8800/health', timeout=3)"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
+
 networks:
   backend:
     internal: true # Postgres and Redis are never reachable from outside (SEC-110)
@@ -228,6 +262,8 @@ networks:
   egress: {}
   sandbox:
     internal: true # worker <-> parser only; no route out (ARC-010)
+  rerank:
+    internal: true # api <-> reranker only; no route out (RAG-040)
 
 volumes:
   pgdata: {}

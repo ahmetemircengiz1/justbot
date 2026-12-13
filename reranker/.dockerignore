@@ -1,0 +1,10 @@
+**/__pycache__
+**/*.pyc
+.pytest_cache
+.hypothesis
+.env
+*.env
+*.onnx
+out/
+# tests/ and requirements-dev.* are in the context for the `test` stage only; the runtime
+# stage copies app/, requirements.txt and the converted model from the `convert` stage.

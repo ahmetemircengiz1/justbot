@@ -1,0 +1,9 @@
+# Compile: uv pip compile requirements-convert.in -o requirements-convert.txt --python-version 3.12 --python-platform x86_64-manylinux_2_28 --generate-hashes --index-url https://download.pytorch.org/whl/cpu --extra-index-url https://pypi.org/simple --index-strategy unsafe-best-match
+# Build stage only (model conversion); never in the runtime image. Licenses: torch BSD-3,
+# transformers Apache-2.0, onnx Apache-2.0, onnxruntime MIT, huggingface-hub Apache-2.0.
+torch==2.15.0+cpu
+transformers==4.57.6
+onnx==1.23.2
+onnxruntime==1.32.0
+huggingface-hub==0.36.2
+tokenizers

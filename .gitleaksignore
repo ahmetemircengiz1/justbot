@@ -1,0 +1,3 @@
+# False positives only, each with its reason. Never add a real secret here: rotate it instead.
+# reranker/convert/convert.py: public sha256 of BAAI/bge-reranker-v2-m3 tokenizer.json (download pin, not a key).
+ff3e95c1f324f8dd0238cd2baa919c815c9c92a4:reranker/convert/convert.py:generic-api-key:25

@@ -26,6 +26,10 @@ PROVIDER_SETTINGS = (
     "SEARCH_TYPO_SIMILARITY",
     "SEARCH_QUERY_EMBEDDINGS_PER_MINUTE",
     "SEARCH_EMBEDDING_TIMEOUT_MS",
+    "RERANKER_URL",
+    "RERANKER_SECRET",
+    "RERANK_TIMEOUT_MS",
+    "RERANK_TOP_K",
 )
 
 
@@ -37,3 +41,28 @@ def test_provider_settings_reach_the_app_containers() -> None:
         assert name in env, name
         assert f"${{{name}" in str(env[name]), name
         assert f"\n{name}=" in example, name
+
+
+def test_the_reranker_is_isolated_and_optional() -> None:
+    """RAG-040, SEC-110: its own internal network with the api as the only peer, hardened, its own
+    non-root user, and only under the `rerank` profile."""
+    compose = yaml.safe_load((ROOT / "docker-compose.yml").read_text(encoding="utf-8"))
+    reranker = compose["services"]["reranker"]
+    assert reranker["profiles"] == ["rerank"] and reranker["networks"] == ["rerank"]
+    assert reranker["read_only"] is True and reranker["cap_drop"] == ["ALL"]
+    assert "volumes" not in reranker and "ports" not in reranker
+    assert compose["networks"]["rerank"] == {"internal": True}
+    peers = {name for name, service in compose["services"].items() if "rerank" in service.get("networks", [])}
+    assert peers == {"api", "reranker"}
+    dockerfile = (ROOT / "reranker" / "Dockerfile").read_text(encoding="utf-8")
+    runtime = dockerfile[dockerfile.index("AS runtime"):]
+    assert "USER 10003:10003" in runtime and "app.selfcheck" in runtime
+    assert "--require-hashes" in dockerfile and "--no-deps" in dockerfile
+
+
+def test_no_empty_example_value_is_followed_by_a_comment() -> None:
+    """Compose reads `NAME=   # note` as the value "# note" (it broke RERANKER_URL in CI)."""
+    import re
+
+    example = (ROOT / ".env.example").read_text(encoding="utf-8")
+    assert re.findall(r"(?m)^[A-Z0-9_]+=[ \t]+#.*$", example) == []

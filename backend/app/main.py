@@ -16,7 +16,7 @@ from app.db import create_database
 from app.errors import install_error_handlers
 from app.logging_setup import configure_logging
 from app.middleware import RequestContextMiddleware
-from app.providers import Providers, build_providers
+from app.providers import Providers, build_providers, build_reranker
 from app.redis_client import create_redis, redis_ping
 from app.security.route_auth import route_auth_violations
 from app.routers import (
@@ -113,6 +113,9 @@ def create_app(settings: Settings | None = None, providers: Providers | None = N
                 settings.outbound_max_response_bytes,
             )
             resources.push_async_callback(http.close_client)
+            app.state.reranker = build_reranker(settings, app.state.providers)
+            if hasattr(app.state.reranker, "aclose"):
+                resources.push_async_callback(app.state.reranker.aclose)
             db = create_database(
                 settings.database_url(),
                 pool_size=settings.postgres_pool_size,

@@ -108,6 +108,45 @@ def build_client(
     )
 
 
+INTERNAL_KEEPALIVE_SECONDS = 2.0
+
+
+def build_internal_client(
+    base_url: str,
+    timeout_seconds: float,
+    max_response_bytes: int,
+    transport: httpx.AsyncBaseTransport | None = None,
+) -> httpx.AsyncClient:
+    """A client for one internal service on the compose network (the reranker), not the internet.
+
+    Plain http is allowed because the peer is on an internal network with no route out, but
+    only to that one scheme, host and port: any other target is blocked like an outbound one.
+    No redirects, no proxies from the environment, the same response cap.
+    """
+    origin = httpx.URL(base_url)
+
+    async def only_that_service(request: httpx.Request) -> None:
+        url = request.url
+        if (url.scheme, url.host, url.port) != (origin.scheme, origin.host, origin.port):
+            logger.warning("internal_blocked host=%s scheme=%s", url.host, url.scheme)
+            raise OutboundBlocked(f"internal request to {url.host!r} is not allowed")
+
+    # Idle connections are dropped well before the service's own 5 s idle timeout, so a request
+    # never lands on a socket the server is closing at that same moment.
+    inner = transport or httpx.AsyncHTTPTransport(
+        limits=httpx.Limits(max_connections=50, max_keepalive_connections=20, keepalive_expiry=INTERNAL_KEEPALIVE_SECONDS),
+        trust_env=False,
+    )
+    return httpx.AsyncClient(
+        base_url=base_url,
+        follow_redirects=False,
+        timeout=httpx.Timeout(timeout_seconds, connect=min(1.0, timeout_seconds)),
+        event_hooks={"request": [only_that_service]},
+        trust_env=False,
+        transport=CappedTransport(inner, max_response_bytes),
+    )
+
+
 async def read_capped(response: httpx.Response, max_bytes: int) -> bytes:
     """Read a streamed body with a per-call cap tighter than the client-wide one."""
     chunks: list[bytes] = []

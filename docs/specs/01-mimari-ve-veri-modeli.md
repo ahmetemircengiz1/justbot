@@ -14,7 +14,7 @@
 | Arka plan işleri | `taskiq` + `taskiq-redis` (async, Redis tabanlı) **[D]** | arq yalnız bakım modunda; karar: `docs/kararlar/2026-12-07-is-kuyrugu-taskiq.md` |
 | LLM | Gemini 3.1 Flash Lite (tam sürüm kimliğiyle sabit) | Sağlayıcı arayüzü arkasında |
 | Embedding | Gemini `gemini-embedding-001`, 768 boyut, L2-normalize | Sağlayıcı arayüzü arkasında; chunk başına model kimliği saklanır |
-| Reranker | Yerel cross-encoder servisi **[D]** (aday: `BAAI/bge-reranker-v2-m3`, ONNX/int8, CPU) | Ayrı konteyner; zaman aşımında reranksız devam (Spec 03 §5) |
+| Reranker | Yerel cross-encoder servisi **[D]**: `BAAI/bge-reranker-v2-m3`, resmî ağırlıklardan imaj derlemesinde ONNX/int8'e dönüştürülür, CPU | Ayrı konteyner (compose profili `rerank`, yalnız iç `rerank` ağı); zaman aşımında reranksız devam (Spec 03 §5). Karar: `docs/kararlar/2026-12-13-reranker.md` |
 | Belge ayrıştırma | `pypdfium2` + `pdfplumber` (PDF), `python-docx` (DOCX), `trafilatura` (HTML), Tesseract `tur+eng` (taranmış PDF OCR) **[D]** | **PyMuPDF kullanılmaz (AGPL, ticari ürünle uyumsuz)**. Lisanslar CI'da denetlenir (OPS) |
 | Ters vekil | Caddy (otomatik TLS) | Önünde Cloudflare |
 | Panel frontend | React + TypeScript + Vite | Backend ile aynı origin'den statik sunulur |
