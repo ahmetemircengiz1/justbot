@@ -218,3 +218,15 @@ Model çıktısı kullanıcıya gösterilmeden önce cümle cümle doğrulanmal�
 - **Etiketten sonraki sözlü aralık** ("Madde 4 ve 5 Ekim") aralık değil: madde numarası ve tarih.
 - **Markdown bağlantı metni** ("[S205 dersliği](...)") atıf değil; içindeki sayı olgu.
 - **Reddedilen bulgu (kısmen):** "saat" sözcüğü olmadan yazılan çıplak saat ("9-17 arası") kaynaktaki "09:00-17:00" ile doğrulanmıyor. Tam saatin çıplak sayı olarak havuza girmesi "9 gün" gibi bir sayıyı da doğrulardı; saat ile sayıyı ayrı tutma kararı korunuyor. "saat 9-17" kabul ediliyor.
+
+## Ek (inceleme 17)
+
+- **Saatin ondalık ya da gün-ay okuması** yalnız cevapta zaman bağlamı olmadan noktayla yazılmış bir saat için geçerli. "saat 14:30'da" ya da "14:30" bir fiyatla ("14,30 TL") doğrulanamıyor; "12.10'da" ise tarih de olabilir.
+- **İşaretçi denetimi görünür metinde** yapılıyor: gizli karakter ("<<NO\u200b_ANSWER>>") işaretçiyi saklayamıyor.
+- **İşaretçi başlangıcı gibi biten satır** ("<<", "<<NO", "<< no") bekletiliyor ve sonraki satırla birlikte değerlendiriliyor. Birleşince işaretçi oluşursa cevap çekiliyor. Oluşmazsa ("cout << no") metin olarak gösteriliyor. Bu, inceleme 12-13'teki "başlangıç görülünce çek" kuralının yerini alıyor.
+- **Boşlukla gruplanmış sayı** ("1 500", NBSP ya da ince boşlukla) tek sayı. Kaynaktaki ayrı 1 ve 500 bunu doğrulamıyor.
+- **Atıf notundaki sayfa** yalnız notun virgülle ayrılmış tam bir parçasıysa siliniyor. "p 999 TL ek ücret" denetleniyor.
+- **"saat 14."** cümle sonunda da saat.
+- **Para simgesinden sonraki "$10.00"** tutar.
+- **Akış maliyeti doğrusal:** bölme işlemi kaldığı yerden sürüyor, tamponu her parçada baştan taramıyor. Rakam dizisiyle yapılan işlemci tüketimi (DoS) kapandı.
+- Mutasyon: finish()'teki görünür metin denetimi eşdeğer (son cümle zaten _release'te görünür metinle denetleniyor); savunma olarak korunuyor.

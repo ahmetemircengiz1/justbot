@@ -135,6 +135,7 @@ _NUM_DATE_RE = re.compile(r"(?<![\d.,/])(\d{1,2})[./](\d{1,2})[./](\d{4}|\d{2})(
 # "1 Ekim'den"); folded, so dotless and dotted vowels are one. English days may carry an
 # ordinal ("5th of May", "May 5th").
 _LABEL_BEFORE_RE = re.compile(r"(?<![a-z])(?:madde|md|article|art|no|nr|sayi|bolum|kat|sinif|fikra)\.?\s*\Z")
+_CURRENCY_BEFORE_RE = re.compile(r"[$\u20ba\u20ac\u00a3]\s?\Z")
 _SENTENCE_START_RE = re.compile(r"(?:\A|[.!?:]\s+|\n)[\s*_#>-]*\Z")
 _MONTH_SUFFIX = r"(?:['\u2019]?(?:n?d[ae]n?|t[ae]n?|n[ae]|y?[ae]|n?[iu]n|y?[iu]))?(?![a-z])"
 _ORDINAL = r"(?:st|nd|rd|th)?"
@@ -144,10 +145,10 @@ _DAY_MONTH_RE = re.compile(
 _DAY_RANGE_RE = re.compile(
     rf"(?<!\d)(\d{{1,2}})(?:\s*[-\u2013]\s*|\s+(?:ile|ve|and|to)\s+)(\d{{1,2}})\s+({_MONTH_ALT}){_MONTH_SUFFIX}(?:,?\s+(\d{{4}})(?!\d))?"
 )
-_SAAT_RE = re.compile(r"(?<![a-z])saat\s+([01]?\d|2[0-3])(?![\d.,:])")
+_SAAT_RE = re.compile(r"(?<![a-z])saat\s+([01]?\d|2[0-3])(?![\d,:]|\.\d)")  # "saat 14." ends a sentence
 # "saat 9'dan 17'ye", "saat 9-17", "saat 9 ile 17 arasi": both are times on the hour.
 _SAAT_RANGE_RE = re.compile(
-    r"(?<![a-z])saat\s+([01]?\d|2[0-3])(?:['\u2019][dt][ae]n\s+|\s*[-\u2013]\s*|\s+(?:ile|ve)\s+)([01]?\d|2[0-3])(?![\d.,:])"
+    r"(?<![a-z])saat\s+([01]?\d|2[0-3])(?:['\u2019][dt][ae]n\s+|\s*[-\u2013]\s*|\s+(?:ile|ve)\s+)([01]?\d|2[0-3])(?![\d,:]|\.\d)"
 )
 _MONTH_GENITIVE_RE = re.compile(rf"(?<![a-z])({_MONTH_ALT})['\u2019]?(?:n?[iu]n)\s+(\d{{1,2}})['\u2019]")
 # "October 1-5, 2026", "Oct. 1-5": a month-first range.
@@ -172,6 +173,7 @@ MAX_CITATION_WAIT = 100  # characters to wait for a "]" after an end mark before
 _TIME_RE = re.compile(r"(?<![\d.,])([01]?\d|2[0-3])[:.]([0-5]\d)(?![\d])")
 _NUMBER_RE = re.compile(r"(?<![\d])\d+(?:[.,]\d+)*")
 # Digit groups of a phone or reference number, regrouped freely by writers: "(0312) 210 50 00".
+_GROUPED_RE = re.compile(r"(?<![\d.,])\d{1,3}(?:[ \u00a0\u202f\u2009]\d{3})+(?!\d|[.,]\d)")
 _RUN_RE = re.compile(r"(?<![\d.,])(?:\(\d{3,4}\)|\d{3,4})(?:[ -]\d{2,8}){1,3}(?!\d|[.,]\d)")  # a sentence's end mark may follow
 MIN_RUN_DIGITS = 7
 # "12.10" or "02.05": a time, a decimal or a day.month. "2.5" or "1.5" is a decimal only: a date
@@ -205,6 +207,9 @@ class Facts:
     # (all digits, each group, each group as written: leading zeros kept)
     runs: list[tuple[Decimal, tuple[Decimal, ...], tuple[str, ...]]] = field(default_factory=list)
     years: set[int] = field(default_factory=set)  # years stated outright (ranges, "2026 yili"), not amounts
+    # Times written "14.30" outside a time context: they may be a decimal or a day and month too.
+    # "14:30" or "saat 14.30" is a time only.
+    dotted: set[tuple[int, int]] = field(default_factory=set)
     # A month word that is also a common word ("1-5 aralikta": interval; "May 5 students"): held
     # as the dates, or as the plain day numbers.
     loose: list[tuple[frozenset[DateFact], tuple[Decimal, ...]]] = field(default_factory=list)
@@ -425,10 +430,16 @@ def extract_facts(text: str, *, convention: str = "tr", us_dates: bool = False, 
         if claim(match.start(), match.end()):
             facts.times.add((hour, int(match[2] or 0)))
     for match in _TIME_RE.finditer(folded):
-        if _UNIT_RE.match(folded, match.end()):
-            continue  # "10.00 TL": an amount, read as a number below
+        if _UNIT_RE.match(folded, match.end()) or _CURRENCY_BEFORE_RE.search(folded, 0, match.start()):
+            continue  # "10.00 TL", "$10.00": an amount, read as a number below
         if claim(match.start(), match.end()):
             facts.times.add((int(match[1]), int(match[2])))
+            # "12.10'da" may be a date too; "saat 12.10", "at 2.30 pm" and "14:30" are times only.
+            if "." in match.group() and not (
+                _TIME_WORD_RE.search(folded[max(0, match.start() - 12) : match.start()])
+                or re.match(r"\s*[ap]\.?m\b", folded[match.end() : match.end() + 4])
+            ):
+                facts.dotted.add((int(match[1]), int(match[2])))
             # In a source, "$10.00" or "GPA 3.00" outside a time context is also an amount.
             if source and "." in match.group() and not _time_context(folded, match.start(), match.end()):
                 token = text[match.start() : match.end()]
@@ -442,6 +453,10 @@ def extract_facts(text: str, *, convention: str = "tr", us_dates: bool = False, 
             continue  # "150 2026-2027": numbers next to a year, read one by one
         if len("".join(digits)) >= MIN_RUN_DIGITS and claim(match.start(), match.end()):
             facts.runs.append((Decimal("".join(digits)).normalize(), tuple(Decimal(g) for g in digits), tuple(digits)))
+    for match in _GROUPED_RE.finditer(folded):  # "1 500", "25\u00a0000": one number, never "1" and "500"
+        if claim(match.start(), match.end()):
+            joined = Decimal(re.sub(r"\D", "", match.group()))
+            facts.numbers.append(frozenset({joined, ("raw", match.group())}))
     for match in _NUMBER_RE.finditer(folded):
         if claim(match.start(), match.end()):
             facts.numbers.append(_number_values(text[match.start() : match.end()], convention))
@@ -527,7 +542,9 @@ class _Pool:
             # "2.50" in an English answer may be a decimal the source gives ("2,50"); a whole hour
             # ("10.00") never matches a bare number.
             decimal = Decimal(f"{time[0]}.{time[1]:02d}").normalize() if time[1] else None
-            if time not in self.times and _day_month(*time) not in self.numbers and decimal not in self.numbers:
+            if time in self.times:
+                continue
+            if time not in facts.dotted or (_day_month(*time) not in self.numbers and decimal not in self.numbers):
                 return False
         # A phone or reference number holds only as a whole (regrouped freely), or as its local
         # part: the source's groups from a group boundary to the end ("210 50 00" of
@@ -603,13 +620,20 @@ def _is_abbreviation(buffer: str, dot: int, at_line_start: bool = True) -> bool:
 
 
 def split_sentences(buffer: str, *, final: bool, at_line_start: bool = True) -> tuple[list[str], str]:
+    sentences, rest, _ = _split(buffer, final=final, at_line_start=at_line_start)
+    return sentences, rest
+
+
+def _split(buffer: str, *, final: bool, at_line_start: bool = True, scan_from: int = 0) -> tuple[list[str], str, int]:
     """Complete sentences from the front of `buffer`, and the rest. Joined, they give back the
     buffer exactly. A boundary is a newline, or an end mark followed by whitespace; a citation
     written after the end mark ("... gunudur. [S1]") stays with its sentence. Without `final`, a
     boundary that more text could still change is not taken yet."""
     sentences: list[str] = []
     start = 0
-    i = 0
+    # A stream resumes where the last call stopped: everything before it held no boundary, and
+    # each call is linear in the new text, not in the whole buffer (a long run of digits).
+    i = scan_from
     n = len(buffer)
     while i < n:
         char = buffer[i]
@@ -698,7 +722,7 @@ def split_sentences(buffer: str, *, final: bool, at_line_start: bool = True) -> 
     if final and start < n:
         sentences.append(buffer[start:])
         start = n
-    return sentences, buffer[start:]
+    return sentences, buffer[start:], max(0, min(i, n) - start)
 
 
 # ------------------------------------------------------------------ verdicts and events
@@ -728,6 +752,12 @@ def cited_ids(sentence: str) -> list[str]:
     return ids
 
 
+def _without_pages(note: str) -> str:
+    """A page ("s. 3", "p 4-5") leaves the note only as a whole comma part: "p 999 TL ek ucret"
+    is free text with a fact in it."""
+    return ",".join(" " if _PAGE_NOTE_RE.fullmatch(part.strip()) else part for part in re.split(r"[,;]", note))
+
+
 def _without_citation_ids(
     sentence: str, *, at_line_start: bool = True, markers: Collection[int] | None = None
 ) -> str:
@@ -735,7 +765,7 @@ def _without_citation_ids(
     marker is no fact either, but only where a line starts: a sentence in mid-line that begins
     with "45." states the number."""
     stripped = _CITATION_RE.sub(
-        lambda m: " " + _PAGE_NOTE_RE.sub(" ", _SID_RE.sub(" ", m.group()[1:-1].replace(m[1], " "))) + " ", sentence
+        lambda m: " " + _without_pages(_SID_RE.sub(" ", m.group()[1:-1].replace(m[1], " "))) + " ", sentence
     )
     # Ids leave only where they cite (brackets, "(S9)", "S9'a gore"): "S205 salonunda" in prose
     # is a room number, a fact to ground.
@@ -847,6 +877,8 @@ class AnswerVerifier:
         self._cited: list[str] = []
         self._spacing = ""  # whitespace between sentences, sent with the next sentence
         self._last_marker = 0  # the last list item number seen at a line start
+        self._scan = 0  # where the next split resumes in the buffer
+        self._held = ""  # a line that ends like the marker's start ("<<NO"), waiting for the next
         self.closed = False
         self.reason: str | None = None
 
@@ -903,18 +935,25 @@ class AnswerVerifier:
         self.reason = reason
         return [Replace(refusal(self._ranked, self._contact, self._lang, reason=reason), reason)]
 
-    def _release(self, sentences: Iterable[str]) -> list[AnswerEvent]:
+    def _release(self, sentences: Iterable[str], *, last: bool = False) -> list[AnswerEvent]:
         events: list[AnswerEvent] = []
-        for raw in sentences:
-            # The marker is read in the model's raw text: a source that quotes it reaches the model
-            # as entities, and must not turn into the marker by unescaping. At the start of the
-            # reply it is caught here; at the end, in finish().
-            if not "".join(self._raw).strip() and raw.strip() and is_no_answer(raw):
+        sentences = list(sentences)
+        for index, raw in enumerate(sentences):
+            if self._held:
+                raw, self._held = self._held + raw, ""
+            # The marker is read in the model's raw text, not unescaped: a source that quotes it
+            # reaches the model as entities. Hidden characters are dropped first, as the shown text
+            # drops them ("<<NO\u200b_ANSWER>>"). At the start of the reply it is caught here; at
+            # the end, in finish().
+            seen = _visible(raw)
+            if not "".join(self._raw).strip() and seen.strip() and is_no_answer(seen):
                 return self._replace(MODEL_NO_ANSWER)
-            if has_no_answer_marker(raw) or _marker_start(raw):
-                # A marker split across lines ("<<NO" / "ANSWER>>") is caught at its first half;
-                # "cout << x" is ordinary text.
+            if has_no_answer_marker(seen):
                 return self._replace(MODEL_NO_ANSWER)  # mid-reply: never shown as answer text
+            if _marker_start(seen) and not (last and index == len(sentences) - 1):
+                # "<<NO" may be the marker split over lines, or "cout << no": decided with the next line.
+                self._held = raw
+                continue
             at_line_start = not self._raw or self._raw[-1].rstrip(" \t").endswith("\n")
             self._raw.append(raw)
             # What is checked is exactly what is shown; NFC, as sources are (a decomposed "g" with a breve is one letter).
@@ -943,7 +982,9 @@ class AnswerVerifier:
         if self.closed:
             return []
         self._buffer += delta
-        sentences, self._buffer = split_sentences(self._buffer, final=False, at_line_start=self._at_line_start())
+        sentences, self._buffer, self._scan = _split(
+            self._buffer, final=False, at_line_start=self._at_line_start(), scan_from=self._scan
+        )
         return self._release(sentences)
 
     def finish(self, finish_reason: str) -> list[AnswerEvent]:
@@ -952,7 +993,7 @@ class AnswerVerifier:
             return []
         if finish_reason == "blocked":
             return self._replace(OUTPUT_BLOCKED)
-        if is_no_answer("".join(self._raw) + self._buffer):
+        if is_no_answer(_visible("".join(self._raw) + self._held + self._buffer)):
             return self._replace(MODEL_NO_ANSWER)  # also withdraws a half answer that ends in the marker
         sentences, _ = split_sentences(self._buffer, final=True, at_line_start=self._at_line_start())
         self._buffer = ""
@@ -961,7 +1002,9 @@ class AnswerVerifier:
                 sentences.pop()  # trailing blanks hide the cut piece before them
             if sentences and not _ENDED_RE.search(sentences[-1]):
                 sentences.pop()  # cut off mid-sentence ("Harc ucreti 1.5"): not shown, not checked
-        events = self._release(sentences)
+        if self._held and not sentences:
+            sentences = [""]  # a held line with nothing after it is released on its own
+        events = self._release(sentences, last=True)
         if self.closed:
             return events
         if not self._cited:

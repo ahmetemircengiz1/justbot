@@ -849,8 +849,11 @@ def test_an_all_digit_blob_is_released_at_three_times_the_bound() -> None:
 def test_a_shift_operator_is_not_the_marker() -> None:
     cpp = source("Çıktı için cout << x kullanılır.")
     assert isinstance(verdict("Çıktı için `cout << x` kullanılır [S1].", cpp), Completed)
-    for half in ("Bilgi yok.\n<<", "Bilgi yok.\n<<NO", "Bilgi yok.\n<< no_ans"):
-        assert isinstance(verdict(half + "\nDevamı [S1].", cpp), Replace), half
+    # Review round 17: a line that starts the marker is decided with the next line.
+    for half, rest in (("<<", "NO_ANSWER>>"), ("<<NO", "ANSWER>>"), ("<< no", "answer>>")):
+        start = "Bilgi yok [S1].\n" + half
+        assert isinstance(verdict(start + "\nDevamı [S1].", cpp), Completed), half
+        assert isinstance(verdict(start + "\n" + rest + "\nDevamı [S1].", cpp), Replace), half
 
 
 def test_trailing_blanks_do_not_hide_a_cut_piece() -> None:
@@ -1058,3 +1061,65 @@ def test_a_link_text_is_no_citation() -> None:
     salon = source("Sınav S205 dersliğinde yapılır.")
     assert isinstance(verdict("Sınav [S205 dersliği](https://example.org/salon) salonunda yapılır [S1].", salon), Completed)
     assert isinstance(verdict("Sınav [S207 dersliği](https://example.org/x) salonunda yapılır [S1].", salon), Replace)
+
+
+# --- review round 17 ----------------------------------------------------------------------------
+
+
+def test_a_price_does_not_ground_a_clock_time() -> None:
+    ucret = source("Ücret 14,30 TL.")
+    for text in ("Sınav saat 14:30'da başlar [S1].", "Sınav 14:30'da başlar [S1].", "Sınav saat 14.30'da başlar [S1]."):
+        assert isinstance(verdict(text, ucret), Replace), text
+    assert isinstance(verdict("Ücret 14.30 [S1].", ucret, lang="en"), Completed)  # a dotted decimal
+
+
+def test_a_marker_with_a_hidden_character_is_never_shown() -> None:
+    harc = source("Harç 500 TL.")
+    events = verify_answer(prompt(harc), "Harç 500 TL [S1].\n<<NO​_ANSWER>>", "", "tr", ZONE)
+    assert not any(isinstance(e, Delta) and "NO" in e.text and "ANSWER" in e.text for e in events)
+    assert isinstance(events[-1], Replace) and events[-1].reason == MODEL_NO_ANSWER
+    mid = verify_answer(prompt(harc), "Harç 500 TL [S1].\n<<NO​_ANSWER>>\nDevam [S1].", "", "tr", ZONE)
+    assert isinstance(mid[-1], Replace) and mid[-1].reason == MODEL_NO_ANSWER
+
+
+def test_a_space_grouped_number_is_one_number() -> None:
+    kayit = source("Kayıt 1 yıl sürer, ücret 500 TL.")
+    for text in ("Ücret 1 500 TL'dir [S1].", "Ücret 1 500 TL'dir [S1].", "Ücret 1 500 TL'dir [S1]."):
+        assert isinstance(verdict(text, kayit), Replace), repr(text)
+    assert isinstance(verdict("Ücret 25 000 TL'dir [S1].", source("Ücret 25.000 TL.")), Completed)
+
+
+def test_free_text_in_a_citation_note_is_checked() -> None:
+    harc = source("Harç 500 TL.")
+    assert isinstance(verdict("Harç 500 TL [S1 p 999 TL ek ücret].", harc), Replace)
+    assert isinstance(verdict("Harç 500 TL [S1, s. 3].", harc), Completed)
+    assert isinstance(verdict("Harç 500 TL [S1 p. 3-4].", harc), Completed)
+
+
+def test_an_hour_at_a_sentence_end_is_a_time() -> None:
+    sinav = source("Sınav saat 14:00'te başlar. Ofis 09:00-17:00 arasında açıktır.")
+    assert isinstance(verdict("Sınav saat 14. [S1]", sinav), Completed)
+    assert isinstance(verdict("Ofis saat 9-17. [S1]", sinav), Completed)
+
+
+def test_a_currency_before_cents_is_an_amount() -> None:
+    fee = source("The fee is $10 per page.")
+    assert isinstance(verdict("The fee is $10.00 [S1].", fee, lang="en"), Completed)
+    assert isinstance(verdict("The fee is $12.00 [S1].", fee, lang="en"), Replace)
+
+
+def test_streaming_cost_stays_linear() -> None:
+    import time
+    for text in ("1 " * 1800 + "[S1].", ("1." * 50 + "[") * 40):
+        verifier = AnswerVerifier(prompt(), "", "tr", ZONE)
+        started = time.perf_counter()
+        for i in range(0, len(text), 2):
+            verifier.feed(text[i : i + 2])
+        verifier.finish("stop")
+        assert time.perf_counter() - started < 0.5, text[:10]
+
+
+def test_a_shift_with_no_on_a_line_end_is_text() -> None:
+    harc = source("Harç 500 TL. Kod: cout << no ve x << NO.")
+    for text in ("Harç 500 TL [S1].\nOk << no", "Harç 500 TL [S1].\n```\nx << NO\n```"):
+        assert isinstance(verdict(text, harc), Completed), text
