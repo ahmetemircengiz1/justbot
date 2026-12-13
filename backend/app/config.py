@@ -307,6 +307,9 @@ class Settings(BaseSettings):
     llm_thinking_level: Literal["", "minimal", "low", "medium", "high"] = "minimal"
     llm_stream_timeout_seconds: float = Field(default=30.0, ge=1.0, le=600.0)  # the whole answer stream
     # Dates shown to users and to the model (RAG-063) are calendar days in this zone.
+    # RAG-070, RAG-072: a cached answer is reused above this cosine similarity, for this long.
+    semantic_cache_threshold: float = Field(default=0.95, ge=0.8, le=1.0)
+    semantic_cache_ttl_days: int = Field(default=7, ge=1, le=30)
     content_timezone: str = "Europe/Istanbul"
 
     @field_validator("content_timezone")
