@@ -398,3 +398,9 @@ Model çıktısı kullanıcıya gösterilmeden önce cümle cümle doğrulanmal�
 ## Ek (inceleme 43)
 
 - **Karışık harfli üst etiket** ("Kayit.Academy", "Kayit.Help/form") bağlantı sayılıyor ve kaynakta yoksa reddediliyor. Eşleme büyük/küçük harfe duyarlı ASCII aralığıyla yapılıyor ki "ı" [a-z]'ye katlanmasın ("yapılır.Ayrıca" metin kalır).
+
+## Ek (inceleme 44)
+
+- **Tutulan satırda başlayan işaret** ("Bilgi <<NO\n" tutulmuş, ardından "_ANS") bitişte kesiliyor; kalan parça gösterilmiyor.
+- **İngilizce cevapta belirsiz eğik çizgili tarih** ("04/03/2026") yalnız her iki okuma da kaynakta varsa ya da kaynak aynı biçimi yazıyorsa geçiyor. Bir okuyucu 4 Mart, diğeri 3 Nisan anlar. Belirsiz olmayan biçimler ("04/13/2026", "April 3, 2026") geçmeye devam ediyor.
+- **Telefon numarası satır sonunda bitiyor;** aynı satırda numaradan sonra gelen sayı ("0312 210 50 00 15 Ağustos") için grup sınırındaki en az on haneli önekler de numara sayılıyor.

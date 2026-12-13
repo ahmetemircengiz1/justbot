@@ -744,7 +744,9 @@ class _Pool:
         if not all(self._holds_date(date) for date in facts.dates):
             return False
         for choices, form in facts.date_choices:
-            if form not in self.date_forms and not any(self._holds_date(date) for date in choices):
+            # "04/03/2026" in an English answer is 4 March to one reader and April 3 to another:
+            # every reading must hold, unless a source writes the very same form.
+            if form not in self.date_forms and not all(self._holds_date(date) for date in choices):
                 return False
         for joined, parts in facts.grouped:
             if joined not in self.numbers and not all(part in self.numbers for part in parts):
@@ -1034,7 +1036,17 @@ _REF_DEF_LINE_RE = re.compile(rf"(?m)^\s{{0,3}}\[[^\]\n]+\]:\s*(?={_REF_TARGET})
 _AUTOLINK_RE = re.compile(r"<([a-zA-Z][a-zA-Z0-9+.-]{1,31}:[^>\s]+)>")  # "<https://...>", "<javascript:...>"
 # One number: digits with at most two separators between them ("(0312) 210 50 00"); " - " or "/"
 # between two numbers ends it.
-_PHONE_RE = re.compile(r"\+?\(?\d(?:[\s().-]{0,2}\d){6,13}")
+# Digit groups joined on one line: a line break ends a number ("Tel:\n0312 210 50 00\n0312 ...").
+_PHONE_RE = re.compile(r"\+?\(?\d(?:[ \t\u00a0().-]{0,2}\d){6,13}")
+
+
+def _phone_prefixes(found: str) -> set[str]:
+    """A phone match and its prefixes at group boundaries: "0312 210 50 00 15" (a phone, then
+    a day) holds the phone "0312 210 50 00". A prefix shorter than a national number (ten digits)
+    is no phone: "0312 210 50" is a wrong number."""
+    ends = [m.end() for m in re.finditer(r"\d+", found)]
+    prefixes = {_phone_digits(found[:end]) for end in ends[:-1]}
+    return {p for p in prefixes if len(p) >= 10} | {_phone_digits(found)}
 
 
 def _phone_digits(text: str) -> str:
@@ -1325,7 +1337,7 @@ class AnswerVerifier:
         if len(wanted) < 7:
             return False
         texts = [self._contact, *(_link_text(source) for source in self._prompt.sources)]
-        return any(_phone_digits(found) == wanted for text in texts for found in _PHONE_RE.findall(text))
+        return any(wanted in _phone_prefixes(found) for text in texts for found in _PHONE_RE.findall(text))
 
     def _known_links(self, *, insecure: bool = False) -> set[str]:
         if insecure:
@@ -1464,6 +1476,10 @@ class AnswerVerifier:
         if self._held and not "".join(sentences).strip() and _marker_start(_visible(self._held)):
             shown = _visible(self._held)
             self._held = shown[: shown.rfind("<<")]
+        elif self._held and _marker_start(_visible(self._held)):
+            # "Bilgi <<NO\n" held, then "_ANS": the rest continues the marker, never shown.
+            shown = _visible(self._held)
+            self._held, sentences = shown[: shown.rfind("<<")], []
         if self._held and not sentences:
             sentences = [""]  # a held line with nothing after it is released on its own
         events = self._release(sentences, last=True)

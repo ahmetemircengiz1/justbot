@@ -388,8 +388,12 @@ def test_numbers_written_in_two_groups_match_their_regrouping() -> None:
 
 def test_us_dates_and_twelve_hour_times_match() -> None:
     sinav = source("Sınav 03.04.2026 saat 14.00'te.")
-    assert isinstance(verdict("The exam is on 04/03/2026 at 2 p.m. [S1].", sinav, lang="en"), Completed)
-    assert isinstance(verdict("The exam is on 3/4/2026 at 2:00 PM [S1].", sinav, lang="en"), Completed)
+    # Ambiguous slash dates hold only under both readings (review round 44).
+    assert isinstance(verdict("The exam is on 04/03/2026 at 2 p.m. [S1].", sinav, lang="en"), Replace)
+    assert isinstance(verdict("The exam is on April 3, 2026 at 2:00 PM [S1].", sinav, lang="en"), Completed)
+    nisan = source("Sınav 13.04.2026 tarihinde.")
+    assert isinstance(verdict("The exam is on 04/13/2026 [S1].", nisan, lang="en"), Completed)
+    assert isinstance(verdict("The exam is on 13/04/2026 [S1].", nisan, lang="en"), Completed)
     assert isinstance(verdict("The exam is on 04/13/2026 [S1].", sinav, lang="en"), Replace)
     assert isinstance(verdict("The exam is at 3 p.m. [S1].", sinav, lang="en"), Replace)
     assert isinstance(verdict("Sınav 04/03/2026 tarihinde [S1].", sinav), Replace)  # Turkish: day first only
@@ -1994,3 +1998,31 @@ def test_a_mixed_case_host_is_a_link() -> None:
     for text in ("Başvuru için Kayit.Academy adresine gidin [S1].", "Başvuru için Kayit.Help/form adresine gidin [S1].",
                  "Başvuru için kayit.aCaDemy adresine gidin [S1]."):
         assert isinstance(verdict(text, form), Replace), text
+
+
+# --- review round 44 ----------------------------------------------------------------------------
+
+
+def test_a_marker_split_over_held_lines_is_never_shown() -> None:
+    harc = source("Harç 1500 TL'dir.")
+    verifier = AnswerVerifier(prompt(harc), "", "tr", ZONE)
+    events = verifier.feed("Harç 1500 TL [S1].\nBilgi <<NO\n") + verifier.feed("_ANS")
+    events += verifier.finish("stop")
+    shown = "".join(e.text for e in events if isinstance(e, Delta))
+    assert "<<" not in shown and "_ANS" not in shown
+    assert "Harç 1500 TL" in shown
+
+
+def test_an_ambiguous_slash_date_must_hold_both_ways() -> None:
+    sinav = source("Sınav 4 Mart 2026.")
+    assert isinstance(verdict("The exam is on 04/03/2026 [S1].", sinav, lang="en"), Replace)
+    assert isinstance(verdict("The exam is on 03/04/2026 [S1].", source("Sınav 03/04/2026."), lang="en"), Completed)
+
+
+def test_phones_on_separate_lines_stay_apart() -> None:
+    tel = source("Tel:\n0312 210 50 00\n0312 210 50 01")
+    assert isinstance(verdict("[Arayın](tel:+903122105000) [S1].", tel), Completed)
+    assert isinstance(verdict("[Arayın](tel:+903122105001) [S1].", tel), Completed)  # the second line's
+    tarih = source("Telefon: 0312 210 50 00 15 Ağustos")
+    assert isinstance(verdict("[Arayın](tel:+903122105000) [S1].", tarih), Completed)
+    assert isinstance(verdict("[Arayın](tel:0312-210-50) [S1].", tarih), Replace)  # too short a part
