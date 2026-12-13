@@ -253,7 +253,11 @@ _UNESCAPES = {"&lt;": "<", "&gt;": ">", "&quot;": '"'} | {ref: char for char, re
 
 def unescape_model_text(text: str) -> str:
     """The model copies source text with our entities in it; turn exactly those back before the
-    answer is shown or checked against the sources (#65). Any other entity stays as written."""
+    answer is shown or checked against the sources (#65). Any other entity stays as written.
+
+    The result may hold real angle brackets: it is untrusted model output and goes through the
+    output sanitizer and is rendered as text with limited Markdown (RAG-092, SEC-024), never as
+    HTML."""
     return _ENTITY_RE.sub(lambda match: _UNESCAPES.get(match.group(), match.group()), text)
 
 

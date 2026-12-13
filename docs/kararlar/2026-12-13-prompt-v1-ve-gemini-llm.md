@@ -22,7 +22,7 @@ Kapıyı (#63) geçen soru LLM'e gidecek. Prompt'un kaynakları önceliğe göre
 - **Kaynak sırası (RAG-061):** önce kademe (1 → 4); aynı kademede tarihli olan yeniden eskiye, sonra tarihsizler; eşitlikte arama sırası. Numara `[S#]` bu sıraya göre veriliyor. Öncelik kuralı talimatta da yazıyor.
 - **Kaçış:**
   - Kaynak metni, soru ve öznitelik değerlerinde `<`, `>` adlı entity'ye (`&lt;`) çevriliyor. `&` ve metindeki tırnaklar olduğu gibi kalıyor; "Ar-Ge & Ofis" modele de cevaba da yazıldığı gibi gidiyor. Özniteliklerde `"` de kaçışlı.
-  - Model kaynaktan kopyalarken bizim entity'lerimizi de kopyalayabilir. `unescape_model_text` yalnızca bizim ürettiğimiz entity'leri geri çeviriyor, başkalarına dokunmuyor. Cevap gösterilmeden ve dayanak kontrolünden önce #65 bunu uygulayacak.
+  - Model kaynaktan kopyalarken bizim entity'lerimizi de kopyalayabilir. `unescape_model_text` yalnızca bizim ürettiğimiz entity'leri geri çeviriyor, başkalarına dokunmuyor. Cevap gösterilmeden ve dayanak kontrolünden önce #65 bunu uygulayacak. Çıkan metin gerçek `<`/`>` içerebilir. Güvenilmeyen model çıktısı olduğu için çıktı temizleyicisinden geçiyor ve yalnızca sınırlı Markdown'lı metin olarak gösteriliyor, hiçbir zaman HTML olarak değil (RAG-092, SEC-024).
   - Modelin açılı parantez sanabileceği benzerler sayısal referansa (`&#x2329;`) çevriliyor; karakterin anlamı kalıyor ama sayfada parantez olmaktan çıkıyor. Kapsam:
     - NFKC'nin `<`/`>`'ye indirdiği her kod noktası (tam genişlik, küçük biçim; bir test bütün Unicode'u tarayarak listeyi yeniden çıkarıyor);
     - indirgenmeyen parantez biçimleri: açılı tırnaklar, matematik, CJK, süslü, hece ve değiştirici harf parantezleri.
