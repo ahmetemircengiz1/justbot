@@ -261,3 +261,8 @@ Model çıktısı kullanıcıya gösterilmeden önce cümle cümle doğrulanmal�
 - **Kaynakta belirsiz eğik çizgili tarih** ("04/03/2026", İngilizce ya da belirsiz kaynak) iki okumadan hiçbirini doğrulamıyor; yalnız aynı yazılış ("04/03/2026") geçiyor. Bu, inceleme 10'daki "iki okumayı da tut" kararının yerini alıyor: o karar yanlış okumanın da geçmesine izin veriyordu.
 - **Kaynakta boşlukla ayrılmış sayı çifti** ("Madde 5 120 gün") parçalarını da tutuyor. Cevapta ise yalnız birleşik okuma geçerli (inceleme 17).
 - Havuz birleştirme genel bir `absorb` yöntemine taşındı; yeni alan unutulamıyor.
+
+## Ek (inceleme 22)
+
+- **Tek sözcüklü sayı** yalnız kendi dilinden bir birimden önce sayılıyor ("yedi gün", "seven days"). "yüz yüze", "yemek yedi", İngilizce "on Monday" ve "on time" sayı değil. Çok sözcüklü bileşikler ("on beş") her zaman sayı.
+- **Protokolsüz ya da göreli bağlantı hedefleri** ("//phish.com/login", "(/basvuru/login)", "\\\\host") da denetleniyor. Her Markdown bağlantı hedefi bilinen bağlantılardan biri olmalı.

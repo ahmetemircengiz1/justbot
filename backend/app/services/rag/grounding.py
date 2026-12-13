@@ -194,6 +194,14 @@ _EN_NUMBER_WORDS = {
     "eighteen": 18, "nineteen": 19, "twenty": 20, "thirty": 30, "forty": 40, "fifty": 50, "sixty": 60,
     "seventy": 70, "eighty": 80, "ninety": 90, "hundred": 100, "thousand": 1000,
 }
+_TR_UNIT_WORD_RE = re.compile(
+    r"\s+(?:g\u00fcn|hafta|ay|y\u0131l|saat|dakika|kez|defa|kere|ki\u015fi|\u00f6\u011frenci|kredi|akts|ders|d\u00f6nem|"
+    r"yar\u0131y\u0131l|tl|lira|sayfa|adet|madde|kat|puan)"
+)
+_EN_UNIT_WORD_RE = re.compile(
+    r"\s+(?:day|week|month|year|hour|minute|time|student|credit|page|course|semester|term|percent|dollar|lira|"
+    r"point|seat|place)"
+)
 _NUMBER_WORD_ALT = "|".join(sorted({*_TR_NUMBER_WORDS, *_EN_NUMBER_WORDS}, key=len, reverse=True))
 _NUMBER_WORDS_RE = re.compile(rf"(?<!\w)(?:{_NUMBER_WORD_ALT})(?:(?:\s+|-)(?:{_NUMBER_WORD_ALT}))*(?!\w)")
 
@@ -519,6 +527,13 @@ def extract_facts(
     if words and len(lowered) == len(text):
         for match in _NUMBER_WORDS_RE.finditer(lowered):
             value = _number_word_value(match.group(), words)
+            # A lone word counts only before a unit ("yedi gun", "seven days"): "yuz yuze", "on
+            # Monday", "yemek yedi" are no numbers. "on bes" (two words) is one either way.
+            word = match.group()
+            if not re.search(r"[\s-]", word):
+                unit = _TR_UNIT_WORD_RE if word in _TR_NUMBER_WORDS else _EN_UNIT_WORD_RE
+                if not unit.match(lowered, match.end()):
+                    continue  # "on time" is no ten: a Turkish word needs a Turkish unit
             if value is not None and claim(match.start(), match.end()):
                 facts.numbers.append(frozenset({Decimal(value)}))
     for match in _GROUPED_RE.finditer(folded):  # "1 500", "25\u00a0000": one number, never "1" and "500"
@@ -654,6 +669,7 @@ def _source_facts(source: PromptSource, zone: ZoneInfo) -> Facts:
     # The chunk's own text tells its number convention; titles and headers may be in another language.
     convention = source_convention(source.candidate.text)
     # A slash date in a source that is not clearly Turkish may be month first (US English).
+    # Number words of both languages; a lone word counts only before a unit of its own language.
     facts = extract_facts(
         _source_text(source, zone), convention=convention, us_dates=convention != "tr", source=True, words="both"
     )
@@ -846,17 +862,20 @@ def cited_ids(sentence: str) -> list[str]:
 
 # A link is no fact: "/duyuru/1500" is a page id. Sources leave their URL out of the fact text too.
 _URL_RE = re.compile(
-    r"(?i)(?:https?://|www\.)[^\s<>()\[\]]+"
+    r"(?i)(?:https?:)?//[^\s<>()\[\]]+|\\\\[^\s<>()\[\]]+|www\.[^\s<>()\[\]]+"
     r"|[\w.+-]+@[\w-]+(?:\.[\w-]+)+"
     r"|(?<![\w@./-])(?:[a-z0-9-]+\.)+(?:com|org|net|edu|gov|tr|info|io|eu|uk|de)(?![\w-])(?:/[^\s<>()\[\]]*)?"
 )
+
+
+_MD_TARGET_RE = re.compile(r"\]\(\s*<?([^)\s>]+)")
 
 
 def _links(text: str) -> set[str]:
     """Links and e-mail addresses, normalized: no scheme, no "www.", no trailing slash or mark."""
     found = set()
     for raw in _URL_RE.findall(text):
-        link = re.sub(r"^(?:https?://)?(?:www\.)?", "", raw.lower()).rstrip(".,;:!?'\")*_`/")
+        link = re.sub(r"^(?:https?:)?(?://|\\\\)?(?:www\.)?", "", raw.lower()).rstrip(".,;:!?'\")*_`/")
         if link:
             found.add(link)
     return found
@@ -1053,7 +1072,10 @@ class AnswerVerifier:
             return SentenceCheck(False, tuple(ids), "ungrounded_fact")
         # A link or an e-mail address must come from a source or the contact details: never made up.
         known = self._known_links()
-        for link in _links(_visible(sentence)):
+        visible = _visible(sentence)
+        # Every Markdown link target too: a relative "(/basvuru)" or any target no source gives.
+        targets = {t.lower().strip("/") for t in _MD_TARGET_RE.findall(visible)}
+        for link in _links(visible) | {t for t in targets if t and not _links(t)}:
             if not any(link == k or k.startswith(link + "/") for k in known):
                 return SentenceCheck(False, tuple(ids), "ungrounded_link")
         return SentenceCheck(True, tuple(ids))

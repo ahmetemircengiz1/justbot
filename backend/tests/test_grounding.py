@@ -1292,3 +1292,28 @@ def test_common_words_that_spell_a_month_are_no_month() -> None:
     kayit = source("Kayıtlar Ağustos 2026'da başlar.")
     assert isinstance(verdict("May students apply early [S1].", kayit, lang="en"), Completed)
     assert isinstance(verdict("Bahçede ekim yapılır [S1].", kayit), Completed)  # "ekim": sowing
+
+
+# --- review round 22 ----------------------------------------------------------------------------
+
+
+def test_english_on_is_no_ten() -> None:
+    fee = source("Applications open on Monday; the fee is 15 USD. Arrive on time.")
+    assert isinstance(verdict("The fee is 10 USD [S1].", fee, lang="en"), Replace)
+
+
+def test_common_turkish_words_are_no_numbers() -> None:
+    orgun = source("Dersler örgün olarak yapılır, kontenjan 40 kişidir.")
+    assert isinstance(verdict("Dersler yüz yüze yapılır [S1].", orgun), Completed)
+    assert isinstance(verdict("Öğrenciler yemek yedi [S1].", orgun), Completed)
+    assert isinstance(verdict("Kontenjan yüz kişidir [S1].", orgun), Replace)  # before a unit: 100
+    assert isinstance(verdict("Kontenjan kırk kişidir [S1].", orgun), Completed)
+
+
+def test_a_protocol_relative_or_unknown_link_target_is_refused() -> None:
+    staj = source("Başvurular staj sayfasından yapılır.", external_url="https://staj.yildiz.edu.tr/basvuru")
+    for text in ("Başvuru için [buraya tıklayın](//phish.com/login) [S1].",
+                 "Başvuru için [buraya tıklayın](/basvuru/login) [S1].",
+                 "Başvuru için \\\\phish.com\\login adresini kullanın [S1]."):
+        assert isinstance(verdict(text, staj), Replace), text
+    assert isinstance(verdict("Başvuru için [sayfa](https://staj.yildiz.edu.tr/basvuru) [S1].", staj), Completed)
