@@ -641,7 +641,8 @@ class _Pool:
             if len(choices) == 1:  # yearless readings take this source's years too
                 self.add(Facts(dates=set(choices), years=set(years), published=facts.published))
             # "04/03/2026" in a source that may be US English: neither reading is a date it states,
-            # only the same written form holds.
+            # only the same written form holds; its year is stated either way.
+            self.numbers.update(Decimal(date.year) for date in choices if date.year is not None)
         for dates, days in facts.loose:  # a source's "1-5 aralikta": both readings are there
             self.months |= {date.month for date in dates}
             self.add(Facts(dates=set(dates), years=set(years), published=facts.published))
@@ -731,7 +732,7 @@ def _source_text(source: PromptSource, zone: ZoneInfo) -> str:
         return " ".join(_visible(value or "").split())[:limit]  # as the prompt's attributes show it
 
     parts = [
-        _URL_RE.sub(" ", candidate.text),  # "/duyuru/1500" is a page id, never a fee
+        _INSTITUTION_RE.sub(" ", _URL_RE.sub(" ", candidate.text)),  # "/duyuru/1500" is a page id, never a fee
         attribute(candidate.document_title),
         attribute(candidate.context_header),
         attribute(candidate.article_no, 40),
@@ -966,6 +967,13 @@ def _without_pages(note: str) -> str:
     return ",".join(" " if _PAGE_NOTE_RE.fullmatch(part.strip()) else part for part in re.split(r"[,;]", note))
 
 
+# A university's name is no fact: "Dokuz Eylul", "Ondokuz Mayis", "19 Mayis Universitesi".
+_INSTITUTION_RE = re.compile(
+    r"(?:(?<![\w.])\d{1,2}\s+)?(?:[A-Z\u00c7\u011e\u0130\u00d6\u015e\u00dc][\w\u2019']*\s+){1,4}"
+    r"(?:\u00dcniversitesi|Universitesi|University)"
+)
+
+
 def _without_citation_ids(
     sentence: str, *, at_line_start: bool = True, markers: Collection[int] | None = None
 ) -> str:
@@ -975,9 +983,10 @@ def _without_citation_ids(
     # Link targets, reference labels and definitions are checked as links, not as facts:
     # "](tel:+90312...)", "[buraya][1]", "[1]: https://...", "<https://...>".
     sentence = _REF_DEF_LINE_RE.sub(" ", sentence)
-    sentence = re.sub(r"\]\([^)\n]*\)", "]() ", sentence)  # "[S205](...)" is a label, still no citation
-    # Only a short label: an undefined "[x][999 TL]" renders as text and is checked.
-    sentence = re.sub(r"\]\[(?:\d{1,2}|[^\W\d]{1,20})\]", "] ", sentence)
+    # "[S205](url)" is a label, still no citation; a title ("[x](url "9999 TL")") is shown as a
+    # tooltip and stays a fact. A reference label ("[S1][85]") may be shown as text: it stays too.
+    sentence = re.sub(r"\]\(([^)\n]*)\)", lambda m: "]() " + re.sub(r"^\s*(?:<[^>]*>|\S*)", "", m[1]), sentence)
+    sentence = _INSTITUTION_RE.sub(" ", sentence)
     sentence = _AUTOLINK_RE.sub(" ", sentence)
     sentence = _URL_RE.sub(" ", sentence)
     stripped = _CITATION_RE.sub(
@@ -1156,9 +1165,15 @@ class AnswerVerifier:
             pool = self._pool(None)
         if not pool.holds(facts):
             return SentenceCheck(False, tuple(ids), "ungrounded_fact")
-        # A link or an e-mail address must come from a source or the contact details: never made up.
+        problem = self._link_problem(_visible(sentence))
+        if problem:
+            return SentenceCheck(False, tuple(ids), problem)
+        return SentenceCheck(True, tuple(ids))
+
+    def _link_problem(self, visible: str) -> str | None:
+        """A link or an e-mail address must come from a source or the contact details: never made up."""
+        ids: list[str] = []
         known = self._known_links()
-        visible = _visible(sentence)
         # Every Markdown link target too: a relative "(/basvuru)" or any target no source gives.
         raw_targets = [*_MD_TARGET_RE.findall(visible), *_REF_DEF_RE.findall(visible), *_AUTOLINK_RE.findall(visible)]
         targets = set()
@@ -1181,7 +1196,7 @@ class AnswerVerifier:
         insecure = {link for raw in re.findall(r"(?i)\bhttp://\S+", visible) for link in _links(raw)}
         if insecure and not insecure <= self._known_links(insecure=True):
             return SentenceCheck(False, tuple(ids), "ungrounded_link")
-        return SentenceCheck(True, tuple(ids))
+        return None
 
     def _known_phone(self, target: str) -> bool:
         """A "tel:" link holds when its number is a source's or the contact's phone number."""
@@ -1254,6 +1269,10 @@ class AnswerVerifier:
             verdict = self.check(text, at_line_start=at_line_start, markers=markers)
             if not verdict.ok:
                 return self._replace(GROUNDING_FAILED)
+            # A link may span sentences ("[x](\njavascript:...)", "[a. b]: ..."): the shown text
+            # as a whole is checked too.
+            if self._link_problem("".join(self._shown) + self._spacing + text):
+                return self._replace(GROUNDING_FAILED)
             self._cited.extend(sid for sid in verdict.cited if sid not in self._cited)
             text, self._spacing = self._spacing + text, ""
             self._shown.append(text)
@@ -1294,6 +1313,13 @@ class AnswerVerifier:
                 sentences.pop()  # trailing blanks hide the cut piece before them
             if sentences and not _ENDED_RE.search(sentences[-1]):
                 sentences.pop()  # cut off mid-sentence ("Harc ucreti 1.5"): not shown, not checked
+        # "<<NO_ANS" at the very end, held or still in the buffer: a broken marker, never shown.
+        while sentences and not sentences[-1].strip():
+            sentences.pop()
+        if sentences and _marker_start(_visible(sentences[-1])):
+            sentences[-1] = sentences[-1][: sentences[-1].rfind("<<")]
+        if self._held and not "".join(sentences).strip() and _marker_start(_visible(self._held)):
+            self._held = self._held[: self._held.rfind("<<")]
         if self._held and not sentences:
             sentences = [""]  # a held line with nothing after it is released on its own
         events = self._release(sentences, last=True)

@@ -1344,7 +1344,7 @@ def test_reference_definitions_and_autolinks_are_checked() -> None:
                  "Başvuru için [buraya][1] bakın [S1].\n[1]: /login",
                  "Başvuru için <javascript:alert(1)> bakın [S1]."):
         assert isinstance(verdict(text, staj), Replace), text
-    good = "Başvuru için [buraya][1] bakın [S1].\n[1]: https://staj.yildiz.edu.tr/basvuru"
+    good = "Başvuru için [buraya][basvuru] bakın [S1].\n[basvuru]: https://staj.yildiz.edu.tr/basvuru"
     assert isinstance(verdict(good, staj), Completed)
 
 
@@ -1557,3 +1557,49 @@ def test_short_latin_abbreviations_are_no_links() -> None:
 def test_a_one_letter_host_is_a_link() -> None:
     basvuru = source("Başvurular öğrenci işleri sayfasından yapılır.")
     assert isinstance(verdict("Başvuru için x.academy adresini ziyaret edin [S1].", basvuru), Replace)
+
+
+# --- review round 30 ----------------------------------------------------------------------------
+
+
+def test_a_link_split_across_sentences_is_checked_whole() -> None:
+    basvuru = source("Başvuru: https://uni.edu.tr/basvuru")
+    for text in ("Başvuru [S1]. [Basvuru](\njavascript:alert(1)) yapılır [S1].",
+                 "Başvuru [S1].\n[a. b]: javascript:x\nBitti [S1]."):
+        events = verify_answer(prompt(basvuru), text, "", "tr", ZONE)
+        assert isinstance(events[-1], Replace), text
+
+
+def test_reference_labels_and_link_titles_stay_facts() -> None:
+    kontenjan = source("Kontenjan duyurusu: https://uni.edu.tr/form")
+    assert isinstance(verdict("Kontenjan [S1][85] kişidir.", kontenjan), Replace)
+    assert isinstance(verdict('Bkz. [form](https://uni.edu.tr/form "Ücret 9999 TL") [S1].', kontenjan), Replace)
+    assert isinstance(verdict('Bkz. [form](https://uni.edu.tr/form "Başvuru formu") [S1].', kontenjan), Completed)
+
+
+def test_a_university_name_is_no_fact() -> None:
+    birim = source("Öğrenci işleri başvuruları alır.")
+    for text in ("Dokuz Eylül Üniversitesi öğrenci işleri başvuruları alır [S1].",
+                 "Ondokuz Mayıs Üniversitesi öğrenci işleri başvuruları alır [S1].",
+                 "19 Mayıs Üniversitesi öğrenci işleri başvuruları alır [S1]."):
+        assert isinstance(verdict(text, birim), Completed), text
+    ad = source("19 Mayıs Üniversitesi öğrenci işleri başvuruları alır.")
+    assert isinstance(verdict("Başvurular 19 Mayıs'ta başlar [S1].", ad), Replace)  # the name grounds no date
+
+
+def test_a_marker_fragment_at_the_end_is_never_shown() -> None:
+    kayit = source("Kayıt 1 Eylül'de başlar.")
+    events = verify_answer(prompt(kayit), "Kayıt 1 Eylül'de başlar [S1].\n<<NO_ANS", "", "tr", ZONE)
+    assert isinstance(events[-1], Completed) and "<<" not in events[-1].text
+    assert not any(isinstance(e, Delta) and "<<" in e.text for e in events)
+
+
+def test_an_ambiguous_source_date_still_states_its_year() -> None:
+    takvim = source("The term starts on 04/03/2026.")
+    assert isinstance(verdict("The 2026 academic year starts soon [S1].", takvim, lang="en"), Completed)
+
+
+def test_a_held_marker_fragment_at_the_end_is_never_shown() -> None:
+    verifier = AnswerVerifier(prompt(source("Kayıt 1 Eylül'de başlar.")), "", "tr", ZONE)
+    events = verifier.feed("Kayıt 1 Eylül'de başlar [S1].\n<<NO_ANS\n") + verifier.finish("stop")
+    assert isinstance(events[-1], Completed) and "<<" not in events[-1].text

@@ -314,3 +314,11 @@ Model çıktısı kullanıcıya gösterilmeden önce cümle cümle doğrulanmal�
 - **Her küçük harfli alan adı** ("basvuru.university.academy", "x.academy") bağlantı sayılıyor. En üst etiket en az iki harf ("e.g", "i.e" dışarıda). Büyük harf "Prof.Dr" gibi kısaltmaları dışarıda tutuyor.
 - **Bağlantıdaki dengeli parantez** ("/form(evil)/x") bağlantının parçası; bilinen önek yetmiyor.
 - **Bağlantı etiketi** ("[S205](...)") olgu denetiminde kalıyor; atıf sayılmıyor.
+
+## Ek (inceleme 30)
+
+- **Cümleler arasına bölünmüş bağlantı** ("[x](\njavascript:...)", "[a. b]: ...") gösterilen metnin bütünü üzerinde de denetleniyor.
+- **Referans etiketleri** ("[S1][85]") ve **bağlantı başlıkları** ("[x](url \"9999 TL\")") olgu metninde kalıyor; tanımsız etiket metin olarak görünür, başlık ipucu olarak görünür. Sayısal etiketli referans bağlantıları ("[buraya][1]") artık reddedilebilir; model bunları kullanmıyor, kelime etiketleri sorunsuz.
+- **Üniversite adları** ("Dokuz Eylül", "Ondokuz Mayıs", "19 Mayıs Üniversitesi") cevapta da kaynakta da olgu değil; kaynağın adı bir tarihi dayanaklandırmıyor.
+- **Sondaki kırık işaret** ("<<NO_ANS") bekletilmiş ya da tamponda olsun, hiç gösterilmiyor.
+- **Belirsiz eğik çizgili tarih** ("04/03/2026") yılını yine de belirtiyor.
