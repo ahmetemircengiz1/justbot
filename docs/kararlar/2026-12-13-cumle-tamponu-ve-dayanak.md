@@ -296,3 +296,8 @@ Model çıktısı kullanıcıya gösterilmeden önce cümle cümle doğrulanmal�
 - **Atıftaki ikinci kimlik en çok iki basamaklı:** "[S1, S205 salonu]" içindeki S205 not olarak okunuyor.
 - **Kaçışlı işaret** ("&lt;&lt;NO_ANSWER&gt;&gt;") inceleme 13'teki gibi kaynak alıntısı sayılıyor ve ret doğurmuyor; ama işaret gösterilen metinden çıkarılıyor.
 - **Tek sayı sözcükleri** artık olgu sayılıyor ("otuz iş günü"). Ortak sözcük de olanlar ("bir", "on", "yedi", "yüz", "bin", "one") yalnız birimden önce ya da "yüzde"den sonra sayı.
+
+## Ek (inceleme 27)
+
+- **"altı"** ("formun altı") ve **"uc"** ortak sözcük olarak işaretlendi: yalnız birimden önce ya da "yüzde"den sonra sayı.
+- **Türkçe harfsiz sayı ve birim sözcükleri** ("uc hafta", "dort yil", "gun", "kisi") de okunuyor; kazınmış kaynaklar ve harfsiz cevaplar denetimden kaçmıyor.

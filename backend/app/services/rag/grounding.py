@@ -190,6 +190,8 @@ _TR_NUMBER_WORDS = {
     "bir": 1, "iki": 2, "\u00fc\u00e7": 3, "d\u00f6rt": 4, "be\u015f": 5, "alt\u0131": 6, "yedi": 7, "sekiz": 8,
     "dokuz": 9, "on": 10, "yirmi": 20, "otuz": 30, "k\u0131rk": 40, "elli": 50, "altm\u0131\u015f": 60,
     "yetmi\u015f": 70, "seksen": 80, "doksan": 90, "y\u00fcz": 100, "bin": 1000,
+    # Scraped text without Turkish letters ("uc hafta", "dort yil").
+    "uc": 3, "dort": 4, "bes": 5, "alti": 6, "kirk": 40, "altmis": 60, "yetmis": 70, "yuz": 100,
 }
 _EN_NUMBER_WORDS = {
     "one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6, "seven": 7, "eight": 8, "nine": 9, "ten": 10,
@@ -198,8 +200,8 @@ _EN_NUMBER_WORDS = {
     "seventy": 70, "eighty": 80, "ninety": 90, "hundred": 100, "thousand": 1000,
 }
 _TR_UNIT_WORD_RE = re.compile(
-    r"\s+(?:g\u00fcn|hafta|ay|y\u0131l|saat|dakika|kez|defa|kere|ki\u015fi|\u00f6\u011frenci|kredi|akts|ders|d\u00f6nem|"
-    r"yar\u0131y\u0131l|tl|lira|sayfa|adet|madde|kat|puan)"
+    r"\s+(?:g\u00fcn|gun|hafta|ay|y\u0131l|yil|saat|dakika|kez|defa|kere|ki\u015fi|kisi|\u00f6\u011frenci|ogrenci|"
+    r"kredi|akts|ders|d\u00f6nem|donem|yar\u0131y\u0131l|yariyil|tl|lira|sayfa|adet|madde|kat|puan)"
 )
 _EN_UNIT_WORD_RE = re.compile(
     r"\s+(?:day|week|month|year|hour|minute|time|student|credit|page|course|semester|term|percent|dollar|lira|"
@@ -207,7 +209,8 @@ _EN_UNIT_WORD_RE = re.compile(
 )
 # Number words that are also common words: "bir" (a), "on" (on), "yedi" (ate), "yuz" (face),
 # "bin" (ride), "one" (someone).
-_AMBIGUOUS_NUMBER_WORDS = frozenset({"bir", "on", "yedi", "y\u00fcz", "bin", "one"})
+# "alt\u0131" (the bottom of), "uc" (a tip).
+_AMBIGUOUS_NUMBER_WORDS = frozenset({"bir", "on", "yedi", "y\u00fcz", "yuz", "bin", "alt\u0131", "alti", "uc", "one"})
 _NUMBER_WORD_ALT = "|".join(sorted({*_TR_NUMBER_WORDS, *_EN_NUMBER_WORDS}, key=len, reverse=True))
 _NUMBER_WORDS_RE = re.compile(rf"(?<!\w)(?:{_NUMBER_WORD_ALT})(?:(?:\s+|-)(?:{_NUMBER_WORD_ALT}))*(?!\w)")
 
@@ -551,7 +554,7 @@ def extract_facts(
             word = match.group()
             if word in _AMBIGUOUS_NUMBER_WORDS:
                 unit = _TR_UNIT_WORD_RE if word in _TR_NUMBER_WORDS else _EN_UNIT_WORD_RE
-                if not (unit.match(lowered, match.end()) or re.search(r"(?:y\u00fczde|%)\s*$", lowered[: match.start()])):
+                if not (unit.match(lowered, match.end()) or re.search(r"(?:y\u00fczde|yuzde|%)\s*$", lowered[: match.start()])):
                     continue  # "on time" is no ten: a Turkish word needs a Turkish unit
             if values and claim(match.start(), match.end()):
                 facts.numbers += [frozenset({Decimal(value)}) for value in values]

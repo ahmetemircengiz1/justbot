@@ -1471,3 +1471,25 @@ def test_a_link_path_keeps_its_case_and_https() -> None:
 def test_a_scheme_without_slashes_never_passes() -> None:
     basvuru = source("Başvuru: https://uni.edu.tr/basvuru")
     assert isinstance(verdict("[Başvuru](javascript:uni.edu.tr/basvuru) [S1].", basvuru), Replace)
+
+
+# --- review round 27 ----------------------------------------------------------------------------
+
+
+def test_alti_as_the_bottom_of_is_no_number() -> None:
+    form = source("Başvuru formu imzalanmalıdır.")
+    assert isinstance(verdict("Formun altı imzalanmalıdır [S1].", form), Completed)
+    assert isinstance(verdict("Form altı gün içinde imzalanır [S1].", form), Replace)
+
+
+def test_number_words_without_turkish_letters() -> None:
+    staj = source("Staj suresi uc haftadir, egitim dort yil surer.")
+    assert isinstance(verdict("Staj üç haftadır [S1].", staj), Completed)
+    assert isinstance(verdict("Eğitim beş yıl sürer [S1].", staj), Replace)
+    assert isinstance(verdict("Egitim bes yil surer [S1].", staj), Replace)
+    assert isinstance(verdict("Egitim dort yil surer [S1].", staj), Completed)
+
+
+def test_an_ambiguous_folded_word_before_a_folded_unit() -> None:
+    itiraz = source("Itiraz uc gun icinde yapilir.")
+    assert isinstance(verdict("İtiraz üç gün içinde yapılır [S1].", itiraz), Completed)
