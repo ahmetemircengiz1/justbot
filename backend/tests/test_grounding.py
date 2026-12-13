@@ -665,3 +665,20 @@ def test_text_without_whitespace_is_released_at_twice_the_bound() -> None:
     blob = "a" * (2 * MAX_SENTENCE_CHARS + 50)
     sentences, rest = split_sentences(blob, final=False)
     assert sentences and len(sentences[0]) <= 2 * MAX_SENTENCE_CHARS + 1 and "".join(sentences) + rest == blob
+
+
+# --- review round 8 -----------------------------------------------------------------------------
+
+
+def test_date_and_time_parts_ground_no_bare_numbers() -> None:
+    eylul = source("Başvurular 15 Eylül 2026'da saat 10:30'da başlar.")
+    for made_up in ("Başvuru ücreti 15 TL'dir [S1].", "Kontenjan 9 kişidir [S1].", "Sınav 30 dakika sürer [S1].",
+                    "Ders 10 hafta sürer [S1]."):
+        assert isinstance(verdict(made_up, eylul), Replace), made_up
+    assert isinstance(verdict("Başvurular 2026 yılında başlar [S1].", eylul), Completed)  # a date's year
+    assert isinstance(verdict("Başvurular 15 Eylül'de 10:30'da başlar [S1].", eylul), Completed)
+
+
+def test_a_whole_hour_in_the_source_is_no_bare_number() -> None:
+    saat = source("Sınav saat 10:00'da başlar.")
+    assert isinstance(verdict("Sınav 10 gün sürer [S1].", saat), Replace)

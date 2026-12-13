@@ -349,12 +349,12 @@ class _Pool:
             self.dates.add(date)
             self.day_months.add((date.day, date.month))
             self.numbers.add(("dm", date.day, date.month))
-            parts = [date.day, date.month] + ([date.year] if date.year is not None else [])
-            self.numbers.update(Decimal(p) for p in parts)  # "2026" alone may come from a date
+            if date.year is not None:
+                self.numbers.add(Decimal(date.year))  # "2026" alone may come from a date; its day and month never a count
         for hour, minute in facts.times:
             self.times.add((hour, minute))
-            self.numbers.update({Decimal(hour), Decimal(minute)})
-            self.numbers.add(Decimal(f"{hour}.{minute:02d}").normalize())
+            if minute:  # "2.50" written in a source may be a decimal; "10.00" is no bare 10, "10:30" no 30
+                self.numbers.add(Decimal(f"{hour}.{minute:02d}").normalize())
             self._add_day_month(hour, minute)  # "12.10" may be 12 October
         for values in facts.numbers:
             self.numbers.update(values)

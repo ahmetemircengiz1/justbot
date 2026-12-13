@@ -135,3 +135,10 @@ Model çıktısı kullanıcıya gösterilmeden önce cümle cümle doğrulanmal�
 - **Tampon sınırı:**
   - Boşluksuz uzun metin, sınırın iki katında zorla bırakılıyor; tampon ve her `feed` çağrısının taraması sınırlı.
   - Kısaltma için geriye bakış 16 karakterle sınırlı.
+
+## Ek (inceleme 8)
+
+- **Tarih ve saat parçaları sayı değil:**
+  - Kaynaktaki tarihin günü ve ayı, saatin saati ve dakikası artık çıplak sayıyı doğrulamıyor. "15 Eylül" "15 TL"yi, "10:30" "30 dakika"yı, "10:00" "10 gün"ü geçirmiyor.
+  - Tarihin yılı sayı olarak kalıyor ("2026 yılında").
+  - Dakikası sıfır olmayan saatin ondalık okuması da kalıyor ("2.50" ↔ "2,50").
