@@ -63,6 +63,18 @@ def _kind_for(status: int) -> ProviderErrorKind:
     return ProviderErrorKind.BAD_REQUEST
 
 
+def check_thinking_level(model_id: str, level: str) -> None:
+    """thinkingLevel is a Gemini 3 parameter: older models take a token budget and reject it, and
+    Gemini 3 Pro takes low or high only. A wrong pair would fail every answer with a 400, so the
+    adapter refuses to be built with one (processes that never call the LLM are not affected)."""
+    if not level:
+        return
+    if not model_id.startswith("gemini-3"):
+        raise ValueError("LLM_THINKING_LEVEL is for Gemini 3 models; leave it empty for this LLM_MODEL_ID")
+    if "-pro" in model_id and level not in ("low", "high"):
+        raise ValueError("LLM_THINKING_LEVEL for a Gemini 3 Pro model must be low, high or empty")
+
+
 def _count(value: object) -> int | None:
     if isinstance(value, int) and not isinstance(value, bool) and 0 <= value < 2**31:
         return value
@@ -262,6 +274,18 @@ class GeminiLLM(LLMProvider):
             raise self._with_usage(ProviderErrorKind.UNAVAILABLE, "stream ended without a finish reason", usage, produced_text)
         yield Finished(ended, usage)  # None when the provider never reported a count
 
+    def _stream_error(self, error: object) -> ProviderError:
+        """An error the provider sent inside a started stream (HTTP 200): mapped like a status."""
+        code = error.get("code") if isinstance(error, dict) else None
+        if isinstance(code, int) and not isinstance(code, bool) and 400 <= code <= 599:
+            kind = _kind_for(code)
+        else:
+            kind = ProviderErrorKind.UNAVAILABLE
+        if kind == ProviderErrorKind.BAD_REQUEST and _is_auth_error(json.dumps({"error": error}).encode()):
+            kind = ProviderErrorKind.AUTH
+        logger.warning("llm_stream_error provider=%s code=%s kind=%s", self.name, code if isinstance(code, int) else "-", kind.value)
+        return ProviderError(kind, self.name, f"stream error {code if isinstance(code, int) else '-'}")
+
     def _log_trailing_failure(self, detail: str) -> None:
         # The answer had already finished: a failure while reading on for the last usage report
         # does not withdraw it. The usage stays what was seen (None = unknown, charged at the estimate).
@@ -282,6 +306,8 @@ class GeminiLLM(LLMProvider):
         payload = json.loads(line[5:].strip())
         if not isinstance(payload, dict):
             raise _Malformed("event")
+        if "error" in payload:
+            raise self._stream_error(payload["error"])
         feedback = payload.get("promptFeedback") or {}
         if not isinstance(feedback, dict):
             raise _Malformed("feedback")

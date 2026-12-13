@@ -566,18 +566,45 @@ async def test_a_failure_after_the_finish_keeps_the_answer() -> None:
     assert events[-1] == Finished("stop", None)
 
 
-def test_a_thinking_level_needs_a_gemini_3_model() -> None:
+def test_a_thinking_level_needs_a_gemini_3_model_when_the_adapter_is_built() -> None:
     from app.config import Settings
+    from app.providers import build_llm
     from tests.test_config import HTTPS
 
     base = HTTPS | {"gemini_api_key": KEY}
+    older = Settings(_env_file=None, **(base | {"llm_model_id": "gemini-2.5-flash-lite-001"}))  # loads: workers boot
     with pytest.raises(ValueError, match="LLM_THINKING_LEVEL"):
-        Settings(_env_file=None, **(base | {"llm_model_id": "gemini-2.5-flash-lite-001"}))
-    assert Settings(_env_file=None, **(base | {"llm_model_id": "gemini-2.5-flash-lite-001", "llm_thinking_level": ""}))
-    assert Settings(_env_file=None, **(base | {"llm_model_id": MODEL})).llm_thinking_level == "minimal"
-    pro = base | {"llm_model_id": "gemini-3-pro-001"}
-    with pytest.raises(ValueError, match="Pro"):
-        Settings(_env_file=None, **pro)
-    with pytest.raises(ValueError, match="Pro"):
-        Settings(_env_file=None, **(pro | {"llm_thinking_level": "medium"}))
-    assert Settings(_env_file=None, **(pro | {"llm_thinking_level": "low"}))
+        build_llm(older, None)
+    assert build_llm(older.model_copy(update={"llm_thinking_level": ""}), None) is not None
+    assert build_llm(Settings(_env_file=None, **(base | {"llm_model_id": MODEL})), None) is not None
+    pro = Settings(_env_file=None, **(base | {"llm_model_id": "gemini-3-pro-001"}))
+    for level in ("minimal", "medium"):
+        with pytest.raises(ValueError, match="Pro"):
+            build_llm(pro.model_copy(update={"llm_thinking_level": level}), None)
+    assert build_llm(pro.model_copy(update={"llm_thinking_level": "low"}), None) is not None
+
+
+@pytest.mark.parametrize(("error", "kind"), [
+    ({"code": 429, "status": "RESOURCE_EXHAUSTED"}, ProviderErrorKind.RATE_LIMITED),
+    ({"code": 503, "status": "UNAVAILABLE"}, ProviderErrorKind.UNAVAILABLE),
+    ({"code": 400, "status": "INVALID_ARGUMENT", "details": [{"reason": "API_KEY_INVALID"}]}, ProviderErrorKind.AUTH),
+    ({"code": 400, "status": "INVALID_ARGUMENT"}, ProviderErrorKind.BAD_REQUEST),
+    ({"code": "x"}, ProviderErrorKind.UNAVAILABLE),
+    ("boom", ProviderErrorKind.UNAVAILABLE),
+])
+async def test_an_error_event_inside_the_stream_keeps_its_kind(error, kind) -> None:
+    handler, _ = sse(b"data: " + json.dumps({"error": error}).encode() + b"\n\n")
+    llm, client = adapter(handler)
+    async with client:
+        with pytest.raises(ProviderError) as caught:
+            await collect(llm)
+    assert caught.value.kind == kind and not caught.value.partial
+
+
+async def test_an_error_event_after_text_is_partial() -> None:
+    handler, _ = sse(event("ilk "), b"data: " + json.dumps({"error": {"code": 429}}).encode() + b"\n\n")
+    llm, client = adapter(handler)
+    async with client:
+        with pytest.raises(ProviderError) as caught:
+            await collect(llm)
+    assert caught.value.kind == ProviderErrorKind.RATE_LIMITED and caught.value.partial and not caught.value.retryable

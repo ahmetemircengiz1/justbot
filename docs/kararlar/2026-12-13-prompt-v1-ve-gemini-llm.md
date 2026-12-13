@@ -85,4 +85,5 @@ Kapıyı (#63) geçen soru LLM'e gidecek. Prompt'un kaynakları önceliğe göre
 - `LLM_THINKING_LEVEL` bir Gemini 3 parametresi. Model kimliği `gemini-3` ile başlamıyorsa ayarlar yüklenirken hata veriliyor. Boş bırakılırsa alan gönderilmiyor.
 - `FakeLLM` gerçek adaptörün hata sözleşmesine uyuyor: metinden sonraki hata `partial`, metinsiz cevap `EMPTY`; her çağrı kendi hata nesnesini alıyor.
 - Engelleme taşıyan olaydaki metin hiç iletilmiyor; daha önce iletilmiş metin varsa akış `blocked` ile bitiyor.
-- Gemini 3 Pro yalnız `low`/`high` alıyor: `-pro` içeren model kimliğinde `minimal`/`medium` ayar hatası.
+- Gemini 3 Pro yalnız `low`/`high` alıyor. Düşünme düzeyi ile model uyumu ayarlar yüklenirken değil, LLM adaptörü kurulurken (`build_llm` → `check_thinking_level`) denetleniyor; LLM çağırmayan süreçler (ingestion worker'ı) uyumsuz bir çift yüzünden açılmaz hale gelmiyor.
+- Açılmış bir akışın içinde gelen hata olayı (`data: {"error": …}`) kodu üzerinden türe çevriliyor (429 → `rate_limited`, anahtar hatası → `auth`, …). Metinden sonra gelirse `partial`.
