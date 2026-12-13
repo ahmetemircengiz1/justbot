@@ -1123,3 +1123,48 @@ def test_a_shift_with_no_on_a_line_end_is_text() -> None:
     harc = source("Harç 500 TL. Kod: cout << no ve x << NO.")
     for text in ("Harç 500 TL [S1].\nOk << no", "Harç 500 TL [S1].\n```\nx << NO\n```"):
         assert isinstance(verdict(text, harc), Completed), text
+
+
+# --- review round 18 ----------------------------------------------------------------------------
+
+
+def test_a_phone_group_is_no_amount() -> None:
+    tel = source("Bilgi: (0312) 210 50 00")
+    assert isinstance(verdict("Harç ücreti 210 TL'yi aşmaz [S1].", tel), Replace)
+    assert isinstance(verdict("Bilgi için 210 50 00 aranabilir [S1].", tel), Completed)
+
+
+def test_a_forced_split_waits_for_the_next_character() -> None:
+    kayit = source("Registration closes on August 15, 2026.")
+    text = "R" * (MAX_SENTENCE_CHARS - 3) + " August 15, 2026 [S1]."  # the bound falls on "August "
+    cut = text.index("August ") + len("August ")
+    verifier = AnswerVerifier(prompt(kayit), "", "en", ZONE)
+    events = verifier.feed(text[:cut]) + verifier.feed(text[cut:]) + verifier.finish("stop")
+    assert isinstance(verdict(text, kayit, lang="en"), Completed)
+    assert isinstance(events[-1], Completed)
+
+
+def test_an_ascii_turkish_source_keeps_the_turkish_convention() -> None:
+    harc = source("Harc ucreti 1.500 TL olarak belirlenmistir, son gun 04/03/2026.")
+    assert isinstance(verdict("Ücret 1,5 TL'dir [S1].", harc), Replace)
+    assert isinstance(verdict("Ücret 1.500 TL'dir [S1].", harc), Completed)
+    assert isinstance(verdict("Son gün 3 Nisan 2026 [S1].", harc), Replace)
+    assert isinstance(verdict("Son gün 4 Mart 2026 [S1].", harc), Completed)
+
+
+def test_only_the_cited_id_leaves_a_note() -> None:
+    form = source("Form PS1500 ile başvurulur, ücret 500 TL.")
+    assert isinstance(verdict("Ücret 500 TL [S1, form PS1500].", form), Completed)
+    assert isinstance(verdict("Ücret 500 TL [S1, form PS1600].", source("Ücret 500 TL.")), Replace)
+
+
+def test_a_held_marker_start_before_a_cut_is_never_shown() -> None:
+    kayit = source("Kayıt 15 Ağustos'ta başlar.")
+    events = verify_answer(prompt(kayit), "Kayıt 15 Ağustos'ta başlar [S1].\n<<NO\n_ANSW", "", "tr", ZONE, "max_tokens")
+    assert not any(isinstance(e, Delta) and "<<" in e.text for e in events)
+    assert isinstance(events[-1], Completed) and "<<" not in events[-1].text
+
+
+def test_an_id_inside_a_note_word_stays_part_of_it() -> None:
+    ucret = source("Ücret 500 TL.")
+    assert isinstance(verdict("Ücret 500 TL [S1, form PS1500].", ucret), Replace)  # 1500, not 500

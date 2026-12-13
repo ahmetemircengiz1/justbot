@@ -230,3 +230,11 @@ Model çıktısı kullanıcıya gösterilmeden önce cümle cümle doğrulanmal�
 - **Para simgesinden sonraki "$10.00"** tutar.
 - **Akış maliyeti doğrusal:** bölme işlemi kaldığı yerden sürüyor, tamponu her parçada baştan taramıyor. Rakam dizisiyle yapılan işlemci tüketimi (DoS) kapandı.
 - Mutasyon: finish()'teki görünür metin denetimi eşdeğer (son cümle zaten _release'te görünür metinle denetleniyor); savunma olarak korunuyor.
+
+## Ek (inceleme 18)
+
+- **Telefon numarasının grupları** tek başına olgu değil. "(0312) 210 50 00" içindeki 210 bir tutarı doğrulamıyor.
+- **Zorla bölme** tamponun son karakteri boşluksa sonraki karakteri bekliyor. Bölme yeri akış parçalarından bağımsız.
+- **Türkçe harfsiz kaynak:** Türkçe sözcüklerden ("olarak", "ucreti", "belirlenmistir") Türkçe olduğu anlaşılırsa Türkçe gelenekle okunuyor. "1.500" yalnız 1500, "04/03/2026" yalnız 4 Mart.
+- **Atıf notunda yalnız atıf kimliği** konumuyla siliniyor; "form PS1500" bozulmuyor.
+- **Kesilmiş cevapta bekletilen işaretçi başlangıcı** ("<<NO") gösterilmiyor.

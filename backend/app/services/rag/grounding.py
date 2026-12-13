@@ -127,6 +127,10 @@ _ENGLISH_WORDS = frozenset("the of and is are to for with in on be will by from 
 _TURKISH_WORDS = frozenset(
     "ve bir bu i\u00e7in ile olan olarak da de veya her g\u00f6re kadar ise ya \u015fu gibi \u00e7ok daha".split()
 )
+_FOLDED_TURKISH_WORDS = frozenset(
+    "ve bir bu icin ile olan olarak veya her gore kadar ise gibi cok daha ucret ucreti tarih tarihinde "
+    "son gun kayit basvuru ogrenci olarak belirlenmistir yapilir edilir".split()
+)
 _TURKISH_LETTERS_RE = re.compile("[\u00e7\u011f\u0131\u00f6\u015f\u00fc\u00c7\u011e\u0130\u00d6\u015e\u00dc]")
 _ISO_DATE_RE = re.compile(r"(?<!\d)(\d{4})-(\d{1,2})-(\d{1,2})(?!\d)")
 _NUM_DATE_RE = re.compile(r"(?<![\d.,/])(\d{1,2})[./](\d{1,2})[./](\d{4}|\d{2})(?![\d])")
@@ -255,7 +259,12 @@ def source_convention(text: str) -> str:
     Turkish letters and is not mostly English words (an English text may name "Hacettepe
     Universitesi"); otherwise unknown ("any"): a lone three-digit group keeps both readings."""
     if not _TURKISH_LETTERS_RE.search(text):
-        return "any"
+        # Scraped text may drop Turkish letters ("Harc ucreti ... olarak belirlenmistir"): its words
+        # still tell.
+        folded = _WORD_RE.findall(fold(text))
+        ascii_turkish = sum(word in _FOLDED_TURKISH_WORDS for word in folded)
+        ascii_english = sum(word in _ENGLISH_WORDS for word in folded)
+        return "tr" if ascii_turkish >= 2 and ascii_turkish > ascii_english else "any"
     words = _WORD_RE.findall(text.lower())
     english = sum(word in _ENGLISH_WORDS for word in words)
     turkish = sum(word in _TURKISH_WORDS for word in words)
@@ -503,7 +512,7 @@ class _Pool:
                     self._add_day_month(value[1], value[2])
         for joined, groups, raw in facts.runs:
             self.numbers.add(joined)
-            self.numbers.update(groups)
+            # Its groups are no facts on their own: "210" of "(0312) 210 50 00" is no amount.
             self.run_groups.add(raw)
         self.numbers.update(Decimal(year) for year in facts.years)  # "2026-27" states 2027
         for choices in facts.date_choices:  # yearless readings take this source's years too
@@ -706,6 +715,8 @@ def _split(buffer: str, *, final: bool, at_line_start: bool = True, scan_from: i
         if end is None and i - start >= MAX_SENTENCE_CHARS:
             # No end mark for too long: release at a space that does not split a fact ("15
             # Agustos"), past twice the bound at any non-digit, past three times anywhere.
+            if i + 1 == n and not final:
+                break  # the next character decides whether this space splits a fact ("August 15")
             near_digit = buffer[i - 1].isdigit() or (i + 1 < n and buffer[i + 1].isdigit())
             opened = buffer.rfind("[", max(start, i - MAX_CITATION_WAIT), i + 1)
             in_bracket = opened != -1 and buffer.find("]", opened, i + 1) == -1  # "[S1, madde 4]" stays whole
@@ -752,6 +763,12 @@ def cited_ids(sentence: str) -> list[str]:
     return ids
 
 
+def _cut_ids(m: re.Match[str]) -> str:
+    """A citation's inside with its id list cut out by position: "[S1, form PS1500]" keeps "PS1500"."""
+    whole = m.group()
+    return whole[1 : m.start(1) - m.start()] + " " + whole[m.end(1) - m.start() : -1]
+
+
 def _without_pages(note: str) -> str:
     """A page ("s. 3", "p 4-5") leaves the note only as a whole comma part: "p 999 TL ek ucret"
     is free text with a fact in it."""
@@ -765,7 +782,7 @@ def _without_citation_ids(
     marker is no fact either, but only where a line starts: a sentence in mid-line that begins
     with "45." states the number."""
     stripped = _CITATION_RE.sub(
-        lambda m: " " + _without_pages(_SID_RE.sub(" ", m.group()[1:-1].replace(m[1], " "))) + " ", sentence
+        lambda m: " " + _without_pages(_SID_RE.sub(" ", _cut_ids(m))) + " ", sentence
     )
     # Ids leave only where they cite (brackets, "(S9)", "S9'a gore"): "S205 salonunda" in prose
     # is a room number, a fact to ground.
@@ -1003,7 +1020,10 @@ class AnswerVerifier:
             if sentences and not _ENDED_RE.search(sentences[-1]):
                 sentences.pop()  # cut off mid-sentence ("Harc ucreti 1.5"): not shown, not checked
         if self._held and not sentences:
-            sentences = [""]  # a held line with nothing after it is released on its own
+            if finish_reason in ("max_tokens", "other"):
+                self._held = ""  # "<<NO" before a cut: maybe the marker, never shown
+            else:
+                sentences = [""]  # a held line with nothing after it is released on its own
         events = self._release(sentences, last=True)
         if self.closed:
             return events
