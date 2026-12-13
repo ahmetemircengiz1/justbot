@@ -58,3 +58,11 @@ def test_the_reranker_is_isolated_and_optional() -> None:
     runtime = dockerfile[dockerfile.index("AS runtime"):]
     assert "USER 10003:10003" in runtime and "app.selfcheck" in runtime
     assert "--require-hashes" in dockerfile and "--no-deps" in dockerfile
+
+
+def test_no_empty_example_value_is_followed_by_a_comment() -> None:
+    """Compose reads `NAME=   # note` as the value "# note" (it broke RERANKER_URL in CI)."""
+    import re
+
+    example = (ROOT / ".env.example").read_text(encoding="utf-8")
+    assert re.findall(r"(?m)^[A-Z0-9_]+=[ \t]+#.*$", example) == []
