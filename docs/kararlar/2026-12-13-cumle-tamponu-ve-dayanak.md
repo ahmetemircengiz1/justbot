@@ -124,3 +124,14 @@ Model çıktısı kullanıcıya gösterilmeden önce cümle cümle doğrulanmal�
 - **Tireli çift aralıktır:** "1500-2000" iki ayrı sayı, telefon numarası değil.
 - **Markdown başlığı ve alıntıdaki sıra numarası** ("## 7. Belgeler", "> 3. Not") liste işareti sayılıyor.
 - **Atıftaki sayfa notu** ("[S1, s. 3]") olgu değil; atıf chunk'ın kendi sayfasını gösteriyor. Madde numarası olgu olarak kalıyor.
+
+## Ek (inceleme 7)
+
+- **Geri izleme (ReDoS) kapandı:** atıf regex'inde kimlik ayırıcısı artık tek anlamlı (virgül/noktalı virgül ya da yalnız boşluk). Model çıktısındaki uzun kimlik dizisi ("[S1 S1 … [x") doğrusal sürede eşleşiyor; zaman testiyle kilitlendi. Kimliksiz bitişik yazım ("S1S2") artık atıf değil.
+- **Küçük harfli ve sıfırlı atıf** ("[s1]", "[S01]") atıf sayılıyor.
+- **Ondalık saat okuması:** İngilizce cevaptaki "2.50" kaynaktaki "2,50" ile doğrulanıyor. Tam saat ("10.00") çıplak sayıyla yine eşleşmiyor.
+- **Sayı geleneği:** Türkçe harfli ama çoğu İngilizce sözcük olan kaynak (Türk kurum adı geçen İngilizce metin) "belirsiz" sayılıyor ve iki okumayı da tutuyor.
+- **Nokta-harf kısaltmaları** ("a.m.", "p.m.", "Ph.D.", "e.g.") ardından büyük harfli sözcük gelmedikçe cümle sonu değil.
+- **Tampon sınırı:**
+  - Boşluksuz uzun metin, sınırın iki katında zorla bırakılıyor; tampon ve her `feed` çağrısının taraması sınırlı.
+  - Kısaltma için geriye bakış 16 karakterle sınırlı.

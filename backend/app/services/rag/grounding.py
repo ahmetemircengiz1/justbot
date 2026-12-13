@@ -46,6 +46,8 @@ GROUNDING_FAILED = "grounding_failed"
 OUTPUT_BLOCKED = "output_guard"  # the provider's own safety filter stopped the answer part way
 SNIPPET_CHARS = 300
 MAX_SENTENCE_CHARS = 1200  # a "sentence" longer than this is released at a space, so the buffer stays small
+MAX_ABBREVIATION_CHARS = 16  # how far back a word before a dot is read
+_INITIALISM_RE = re.compile(r"(?:[A-Za-z]{1,2}\.)+[A-Za-z]{1,3}")
 
 _ENDERS = ".!?…"
 _CLOSERS = "\"'”’)»*_"
@@ -53,13 +55,17 @@ _CLOSERS = "\"'”’)»*_"
 # A citation bracket: one or more source ids or id ranges ("[S1-S3]"), maybe with a note.
 _ID_ITEM = r"S\d{1,3}(?:\s*[-\u2013]\s*S\d{1,3})?"
 # "[S1]", "[S1, S3]", "[S1 S2]", "[S1-S3]", and a note after a comma or a space: "[S1, madde 4]", "[S1 s. 3]".
-_CITATION_RE = re.compile(rf"\[\s*({_ID_ITEM}(?:\s*[,;]?\s*{_ID_ITEM})*)(?:\s*[,\s][^\[\]\n]{{0,80}})?\s*\]")
+# Separators are unambiguous (a comma or semicolon, or spaces alone): a run of ids cannot be split
+# in many ways, so matching stays linear on model output ("[S1 S1 S1 ... [x").
+_CITATION_RE = re.compile(
+    rf"\[\s*({_ID_ITEM}(?:(?:\s*[,;]\s*|\s+){_ID_ITEM})*)(?:(?:\s*,|\s+)[^\[\]\n]{{0,80}})?\s*\]", re.IGNORECASE
+)
 # A page in a citation note ("[S1, s. 3]", "[S1 p. 3-4]") points into the document; the citation
 # shows the chunk's own pages, so it is no fact to ground.
 _PAGE_NOTE_RE = re.compile(r"(?i)\b(?:s|sf|sayfa|p|pp|page|pages)\.?\s*\d+(?:\s*[-\u2013]\s*\d+)?")
 _BRACKET_RE = re.compile(r"\[[^\[\]\n]{0,120}\]")
-_ID_RE = re.compile(r"S(\d{1,3})(?:\s*[-\u2013]\s*S(\d{1,3}))?")
-_SID_RE = re.compile(r"(?<![A-Za-z0-9])S\d{1,3}(?![0-9])")  # a source id outside a bracket is no fact either
+_ID_RE = re.compile(r"S(\d{1,3})(?:\s*[-\u2013]\s*S(\d{1,3}))?", re.IGNORECASE)
+_SID_RE = re.compile(r"(?<![A-Za-z0-9])S\d{1,3}(?![0-9])", re.IGNORECASE)  # a source id outside a bracket is no fact either
 MAX_ID_RANGE = 20
 _ABBREVIATIONS = frozenset(
     "prof dr doc doç ogr öğr gor gör yrd ars arş vb vs md bkz orn örn no nr tel mah cad sok sk st "
@@ -95,6 +101,11 @@ _MONTH_ALT = "|".join(sorted(_MONTHS, key=len, reverse=True))
 _ENGLISH_MONTHS = frozenset(
     "january february march april may june july august september october november december "
     "jan feb mar apr jun jul aug sep sept oct nov dec".split()
+)
+_WORD_RE = re.compile(r"\w+")
+_ENGLISH_WORDS = frozenset("the of and is are to for with in on be will by from per at or this that".split())
+_TURKISH_WORDS = frozenset(
+    "ve bir bu i\u00e7in ile olan olarak da de veya her g\u00f6re kadar ise ya \u015fu gibi \u00e7ok daha".split()
 )
 _TURKISH_LETTERS_RE = re.compile("[\u00e7\u011f\u0131\u00f6\u015f\u00fc\u00c7\u011e\u0130\u00d6\u015e\u00dc]")
 _ISO_DATE_RE = re.compile(r"(?<!\d)(\d{4})-(\d{1,2})-(\d{1,2})(?!\d)")
@@ -184,9 +195,14 @@ Reading = Decimal | tuple[str, int, int] | tuple[str, str]
 
 def source_convention(text: str) -> str:
     """How a source writes numbers: Turkish ("1.500" thousands, "1,5" decimal) when it holds
-    Turkish letters; otherwise unknown ("any"): Turkish typed in ASCII is common, so a lone
-    three-digit group keeps both readings."""
-    return "tr" if _TURKISH_LETTERS_RE.search(text) else "any"
+    Turkish letters and is not mostly English words (an English text may name "Hacettepe
+    Universitesi"); otherwise unknown ("any"): a lone three-digit group keeps both readings."""
+    if not _TURKISH_LETTERS_RE.search(text):
+        return "any"
+    words = _WORD_RE.findall(text.lower())
+    english = sum(word in _ENGLISH_WORDS for word in words)
+    turkish = sum(word in _TURKISH_WORDS for word in words)
+    return "any" if english > turkish else "tr"
 
 
 def _number_values(token: str, convention: str = "tr") -> frozenset[Reading]:
@@ -375,7 +391,10 @@ class _Pool:
         for time in facts.times:
             # A source time is always read as one ("10.30"); "10:00" is never the bare number "10".
             # A time like "12.10" may be a day and month the source gives.
-            if time not in self.times and _day_month(*time) not in self.numbers:
+            # "2.50" in an English answer may be a decimal the source gives ("2,50"); a whole hour
+            # ("10.00") never matches a bare number.
+            decimal = Decimal(f"{time[0]}.{time[1]:02d}").normalize() if time[1] else None
+            if time not in self.times and _day_month(*time) not in self.numbers and decimal not in self.numbers:
                 return False
         # A phone or reference number holds only as a whole, or as a contiguous part of one the
         # sources give ("210 50 00" of "(0312) 210 50 00"); scattered groups ("50", "00") do not.
@@ -417,11 +436,15 @@ def _source_text(source: PromptSource, zone: ZoneInfo) -> str:
 
 def _is_abbreviation(buffer: str, dot: int) -> bool:
     start = dot
-    while start > 0 and (buffer[start - 1].isalnum() or buffer[start - 1] == "."):
+    while start > 0 and dot - start < MAX_ABBREVIATION_CHARS and (buffer[start - 1].isalnum() or buffer[start - 1] == "."):
         start -= 1
     word = buffer[start:dot]
     if not word:
         return False
+    if _INITIALISM_RE.fullmatch(word):
+        # "a.m", "p.m", "Ph.D", "e.g": no end unless a capitalized word follows.
+        after = buffer[dot + 1 :].lstrip(" \t")
+        return not (after and after[0].isupper())
     if word.isdigit():
         line_start = buffer.rfind("\n", 0, start) + 1
         if not buffer[line_start:start].strip(" \t*_#>"):
@@ -507,8 +530,8 @@ def split_sentences(buffer: str, *, final: bool) -> tuple[list[str], str]:
                         continue
                 if end is None:
                     end = j
-        if end is None and i - start >= MAX_SENTENCE_CHARS and char.isspace():
-            end = i + 1  # no end mark for too long: release at a space
+        if end is None and i - start >= MAX_SENTENCE_CHARS and (char.isspace() or i - start >= 2 * MAX_SENTENCE_CHARS):
+            end = i + 1  # no end mark for too long: release at a space, or anywhere past twice the bound
         if end is not None:
             sentences.append(buffer[start:end])
             start = end

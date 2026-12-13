@@ -12,6 +12,7 @@ from app.i18n.messages import answer_text
 from app.models.chat import REFUSAL_REASONS
 from app.services.rag.grounding import (
     GROUNDING_FAILED,
+    MAX_SENTENCE_CHARS,
     OUTPUT_BLOCKED,
     SNIPPET_CHARS,
     AnswerVerifier,
@@ -615,3 +616,52 @@ def test_a_page_note_in_a_citation_is_no_fact() -> None:
     assert isinstance(verdict("Devam zorunluluğu %70'tir [S1, s. 3].", devam), Completed)
     assert isinstance(verdict("Devam zorunluluğu %70'tir [S1 p. 3-4].", devam), Completed)
     assert isinstance(verdict("Devam zorunluluğu %70'tir [S1, madde 9].", devam), Replace)  # an article is checked
+
+
+# --- review round 7 -----------------------------------------------------------------------------
+
+
+def test_a_long_run_of_ids_does_not_backtrack() -> None:
+    import time
+
+    crafted = "Bilgi. [" + " ".join(["S1"] * 60) + " [x] devam"
+    started = time.perf_counter()
+    split_sentences(crafted, final=True)
+    cited_ids(crafted)
+    verdict("Harç 5000 TL. " + crafted, source("Harç 5000 TL."))
+    assert time.perf_counter() - started < 0.5
+    assert cited_ids("[S1 S2]") == ["S1", "S2"] and cited_ids("[S1,S2; S3]") == ["S1", "S2", "S3"]
+
+
+def test_an_english_decimal_after_a_turkish_comma_decimal_holds() -> None:
+    gano = source("Genel not ortalaması en az 2,50 olmalıdır.")
+    assert isinstance(verdict("A GPA of at least 2.50 is required [S1].", gano, lang="en"), Completed)
+    gun = source("Başvurular 10 gün içinde yapılır.")
+    assert isinstance(verdict("Applications open at 10.00 [S1].", gun, lang="en"), Replace)  # a whole hour
+
+
+def test_an_english_source_naming_a_turkish_institution_keeps_both_readings() -> None:
+    quota = source("The quota of Hacettepe Üniversitesi is 1,500 students for the program.")
+    assert isinstance(verdict("Kontenjan 1.500 öğrencidir [S1].", quota), Completed)
+    yurt = source("Yurt ücreti 1.500 TL ve depozito 300 TL'dir.")
+    assert isinstance(verdict("The dorm fee is 1.5 TL [S1].", yurt, lang="en"), Replace)
+
+
+def test_dotted_initialisms_end_a_sentence_only_before_a_capital() -> None:
+    sentences, _ = split_sentences("The office opens at 9 a.m. on weekdays [S2]. ", final=True)
+    assert sentences[0] == "The office opens at 9 a.m. on weekdays [S2]."
+    sentences, _ = split_sentences("Doors open at 9 a.m. The fee is 5 TL [S1]. ", final=True)
+    assert sentences[0] == "Doors open at 9 a.m."
+
+
+def test_lowercase_and_zero_padded_citations_count() -> None:
+    kayit = source("Kayıt 15 Ağustos'ta başlar.")
+    done = verdict("Kayıt 15 Ağustos'ta başlar [s1].", kayit)
+    assert isinstance(done, Completed) and [c.id for c in done.citations] == ["S1"]
+    assert cited_ids("[S01]") == ["S1"]
+
+
+def test_text_without_whitespace_is_released_at_twice_the_bound() -> None:
+    blob = "a" * (2 * MAX_SENTENCE_CHARS + 50)
+    sentences, rest = split_sentences(blob, final=False)
+    assert sentences and len(sentences[0]) <= 2 * MAX_SENTENCE_CHARS + 1 and "".join(sentences) + rest == blob
