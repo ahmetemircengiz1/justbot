@@ -247,3 +247,8 @@ Model çıktısı kullanıcıya gösterilmeden önce cümle cümle doğrulanmal�
 - **Not ve düz parantezde kimlik** yalnız iki haneli ("[S1 ve S3]"). "[S1, salon S205]" içindeki S205 bir derslik kodu, yani olgu.
 - **Kesilmiş cevapta bekletilen her şey** (işaretçi başlangıcı ya da uzun parça) atılıyor.
 - Mutasyon: finish()'teki sıkıştırılmış işaretçi denetimi eşdeğer (son cümle _release'te aynı denetimden geçiyor); savunma olarak korunuyor.
+
+## Ek (inceleme 20)
+
+- **Çıplak atıf kimliği** en çok üç haneyle okunuyor. Çok uzun bir rakam dizisi int() sınırını aşıp doğrulayıcıyı çökertemiyor.
+- **Kesilmiş cevapta bekletilen parça varsa** tampondaki devamı da atılıyor. Uzun bir cümlenin yalnız ikinci yarısı gösterilemiyor.

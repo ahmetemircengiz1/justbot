@@ -71,7 +71,7 @@ _PAGE_NOTE_RE = re.compile(r"(?i)\b(?:s|sf|sayfa|p|pp|page|pages)\.?\s*\d+(?:\s*
 _NOTE_PAGE_RE = re.compile(
     r"(?<![A-Za-z0-9])(?:(?i:sf|sayfa|pp|p|pages|page)\.?\s*|(?i:s)\.\s*|s(?=\d))\d+(?:\s*[-\u2013]\s*\d+)?"
 )
-_BARE_ID_RE = re.compile(r"(?i)(?<![A-Za-z0-9])S(\d+)")
+_BARE_ID_RE = re.compile(r"(?i)(?<![A-Za-z0-9])S(\d{1,3})(?!\d)")  # bounded: int() of a huge run raises
 _BARE_CITATION_RES = (
     # Up to two digits: a prompt holds a few sources; "S205'e gore" is a room or a course.
     re.compile(r"(?i)\(\s*S\d{1,2}(?:\s*[,;]\s*S\d{1,2})*\s*\)"),
@@ -1039,7 +1039,11 @@ class AnswerVerifier:
         sentences, _ = split_sentences(self._buffer, final=True, at_line_start=self._at_line_start())
         self._buffer = ""
         if finish_reason in ("max_tokens", "other"):
-            self._held = ""  # a held marker start or a cut long piece: never shown after a cut
+            if self._held:
+                # A held marker start or a long piece cut for length: the text after it in the
+                # buffer is its continuation, never shown without it.
+                self._held = ""
+                sentences = []
             while sentences and not sentences[-1].strip():
                 sentences.pop()  # trailing blanks hide the cut piece before them
             if sentences and not _ENDED_RE.search(sentences[-1]):

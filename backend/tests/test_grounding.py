@@ -1220,3 +1220,20 @@ def test_an_emphasized_marker_mid_stream_is_caught_before_more_text() -> None:
     verifier = AnswerVerifier(prompt(source("Kayıt 15 Eylül'de başlar.")), "", "tr", ZONE)
     events = verifier.feed("Kayıt 15 Eylül'de başlar [S1].\n<<**NO_ANSWER**>>\nDevam ediyor")
     assert events and isinstance(events[-1], Replace) and events[-1].reason == MODEL_NO_ANSWER
+
+
+# --- review round 20 ----------------------------------------------------------------------------
+
+
+def test_a_huge_digit_run_after_an_id_does_not_crash() -> None:
+    text = "S1'S" + "9" * 4400 + " göre."
+    events = verify_answer(prompt(), text, "", "tr", ZONE)
+    assert isinstance(events[-1], (Replace, Completed))
+
+
+def test_a_cut_long_sentence_shows_no_tail_half() -> None:
+    harc = source("Harç 1500 TL'dir.")
+    text = "Harç " + "çok " * (MAX_SENTENCE_CHARS // 4 + 50) + "1500 TL [S1]."
+    events = verify_answer(prompt(harc), "Ücret yoktur [S1].\n" + text, "", "tr", ZONE, "max_tokens")
+    shown = "".join(e.text for e in events if isinstance(e, Delta))
+    assert "1500 TL [S1]." not in shown
