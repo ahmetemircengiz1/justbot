@@ -26,7 +26,7 @@ RAG-050'ye göre en iyi rerank skoru `τ_answerable` altındaysa (reranker yoksa
   - Hiç skor yoksa LLM yine **çağrılmıyor**. Bu durum, tam metin kolları aday bulmuş ama embedding düşük ya da bütçesi dolmuş, reranker da kapalı ya da düşükken oluşuyor. Cevap Spec 03 §13'teki yalnız-arama modunda veriliyor: "Şu anda cevap oluşturamıyorum; ilgili kaynaklar:" ve kaynaklar. `refusal_reason = search_only`, bayrak `answerability_unknown`.
     - Gerekçe: reranker isteğe bağlı ve varsayılan kurulumda kapalı. Soruyu geçirseydik, embedding bütçesini dolduran herkes RAG-050'yi kapatabilir ve LLM maliyetini istediği gibi harcatabilirdi.
     - Bunun bedeli: bütçeyi dolduran biri başkalarını yalnız-arama moduna itebilir.
-    - Bunu **sınırlamak** (tamamen önlemek değil) için süreç bütçesinin (`SEARCH_QUERY_EMBEDDINGS_PER_MINUTE`, 120) yanında bot başına bir pay var (`SEARCH_QUERY_EMBEDDINGS_PER_BOT_PER_MINUTE`, 30, süreç bütçesini aşamaz):
+    - Bunu **sınırlamak** (tamamen önlemek değil) için süreç bütçesinin (`SEARCH_QUERY_EMBEDDINGS_PER_MINUTE`, 120) yanında bot başına bir pay var (`SEARCH_QUERY_EMBEDDINGS_PER_BOT_PER_MINUTE`, 30; süreç bütçesinden büyükse ona indiriliyor, başlangıç hatası vermiyor). Süreç bütçesi reddettiğinde botun payından harcanan hak geri veriliyor:
       - payı içindeki bot süreç bütçesinden serbestçe alıyor;
       - payını aşan bot yalnızca süreç bütçesi **yedeğin** (kapasitenin yarısı) üstündeyken alabiliyor.
     - Sonuç: tek başına yoğun bir bot boştaki bütçeyi kullanabiliyor (örneğin kayıt haftası), ama yedeğe dokunamıyor; yedek, payı içindeki diğer botlara kalıyor.

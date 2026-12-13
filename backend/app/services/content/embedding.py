@@ -122,6 +122,11 @@ class TokenBucket:
         self._level -= amount
         return True
 
+    def give_back(self, amount: float) -> None:
+        """Return what `try_take` took for work that then did not happen (never above capacity)."""
+        self._refill()
+        self._level = min(self._capacity, self._level + amount)
+
     async def take(self, amount: float) -> None:
         amount = min(amount, self._capacity)
         async with self._lock:

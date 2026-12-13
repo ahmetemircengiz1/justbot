@@ -240,6 +240,13 @@ async def test_a_take_larger_than_the_bucket_waits_for_a_full_bucket() -> None:
     assert clock.now == pytest.approx(5.0)
 
 
+def test_give_back_returns_tokens_up_to_capacity() -> None:
+    bucket = TokenBucket(1, 2, monotonic=lambda: 0.0)
+    assert bucket.try_take(2) and not bucket.try_take(1)
+    bucket.give_back(5)
+    assert bucket.try_take(2) and not bucket.try_take(1)
+
+
 def test_try_take_can_leave_a_reserve() -> None:
     bucket = TokenBucket(1, 4, monotonic=lambda: 0.0)
     assert bucket.try_take(1, keep=2) and bucket.try_take(1, keep=2) and not bucket.try_take(1, keep=2)

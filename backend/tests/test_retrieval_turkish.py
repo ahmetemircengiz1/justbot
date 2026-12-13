@@ -568,8 +568,9 @@ def test_search_settings_come_from_the_config() -> None:
     mapped = search_settings(settings)
     assert (mapped.query_embeddings_per_minute, mapped.arm_limit, mapped.embedding_timeout_ms) == (7, 11, 333)
     assert search_settings(Settings(_env_file=None, search_query_embeddings_per_bot_per_minute=5)).query_embeddings_per_bot_per_minute == 5
-    with pytest.raises(ValueError, match="PER_BOT"):
-        Settings(_env_file=None, search_query_embeddings_per_minute=10, search_query_embeddings_per_bot_per_minute=11)
+    # An existing process budget below the share's default still boots; the share is clamped.
+    clamped = search_settings(Settings(_env_file=None, search_query_embeddings_per_minute=20))
+    assert (clamped.query_embeddings_per_minute, clamped.query_embeddings_per_bot_per_minute) == (20, 20)
 
 
 async def test_what_postgres_keeps_whole_is_found_whole_and_nothing_is_an_operator(app_db, superuser_conn) -> None:
@@ -630,6 +631,17 @@ async def test_english_question_words_that_are_turkish_once_folded_stay_for_turk
     assert job.ranks["folded"] == 1  # "is" and "yeri" both kept: the job passage matches most
     assert content_words(["is", "can", "deadline"], "en") == ["deadline"]
     assert content_words(["is", "yeri"], "tr") == ["is", "yeri"]
+
+
+async def test_a_question_without_a_vector_spends_no_share(app_db, corpus_bot) -> None:
+    iid, bot, _ = corpus_bot
+    searcher = HybridSearcher(app_db, EMBEDDING, SearchSettings(query_embeddings_per_minute=2, query_embeddings_per_bot_per_minute=2))
+    flood = uuid.uuid4()
+    for _ in range(2):
+        await searcher.search(iid, flood, prepare_query("staj"))  # the process budget is now empty
+    refused = await searcher.search(iid, bot, prepare_query("staj"))
+    assert refused.flags == ["embedding_rate_limited"]
+    assert searcher._bot_budgets[bot].try_take(2)  # the refused question left the bot's share whole
 
 
 def test_the_per_bot_budgets_stay_bounded_and_forget_the_idlest(monkeypatch) -> None:

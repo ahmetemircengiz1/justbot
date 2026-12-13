@@ -326,12 +326,6 @@ class Settings(BaseSettings):
     def _origin_shape(cls, value: str) -> str:
         return check_origin(value)
 
-    @model_validator(mode="after")
-    def _bot_share_within_the_process_budget(self) -> Settings:
-        if self.search_query_embeddings_per_bot_per_minute > self.search_query_embeddings_per_minute:
-            raise ValueError("SEARCH_QUERY_EMBEDDINGS_PER_BOT_PER_MINUTE may not exceed SEARCH_QUERY_EMBEDDINGS_PER_MINUTE")
-        return self
-
     @field_validator("reranker_url")
     @classmethod
     def _reranker_url_is_a_bare_origin(cls, value: str) -> str:

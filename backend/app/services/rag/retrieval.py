@@ -94,7 +94,10 @@ def search_settings(settings) -> SearchSettings:
         ef_search=settings.search_ef_search,
         typo_similarity=settings.search_typo_similarity,
         query_embeddings_per_minute=settings.search_query_embeddings_per_minute,
-        query_embeddings_per_bot_per_minute=settings.search_query_embeddings_per_bot_per_minute,
+        # A share above the process budget means "no share limit": clamped, never a boot error.
+        query_embeddings_per_bot_per_minute=min(
+            settings.search_query_embeddings_per_bot_per_minute, settings.search_query_embeddings_per_minute
+        ),
         embedding_timeout_ms=settings.search_embedding_timeout_ms,
     )
 
@@ -267,7 +270,8 @@ class HybridSearcher:
                 # Only pgvector's own refusal of the vector (SQLSTATE 22000, e.g. "different vector
                 # dimensions", as the vector arm saw): the rows still answer, without similarities.
                 # Any other error, connection and pool ones included, fails once, as an outage.
-                if not query_vector or getattr(error.orig, "sqlstate", None) != PGVECTOR_DATA_EXCEPTION:
+                code = getattr(error.orig, "sqlstate", None) or getattr(error.orig, "pgcode", None)
+                if not query_vector or code != PGVECTOR_DATA_EXCEPTION:
                     raise
                 logger.warning("search_similarity_failed error=%s", type(error).__name__)
                 result.flags.append("similarity_unavailable")
@@ -320,8 +324,11 @@ class HybridSearcher:
             return None
         # Within its share a bot takes from the process budget; past it, only above the reserve.
         # Over budget, the text arms answer at once (no queue).
-        within_share = self._bot_budget(bot_id).try_take(1)
+        share = self._bot_budget(bot_id)
+        within_share = share.try_take(1)
         if not self._budget.try_take(1, keep=0.0 if within_share else self._reserve):
+            if within_share:
+                share.give_back(1)  # no vector, no share spent
             logger.warning("query_embedding_rate_limited")
             result.flags.append("embedding_rate_limited")
             return None
