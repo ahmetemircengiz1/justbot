@@ -12,7 +12,7 @@ Kapıyı (#63) geçen soru LLM'e gidecek. Prompt'un kaynakları önceliğe göre
 
 - **Sürümlü dosyalar:** `backend/app/prompts/answer.v1.md` (sistem talimatı), `answer_conflict.v1.md` (çelişki notu) ve `answer_update.v1.md` (duyuru notu).
   - Yer tutucular `string.Template` ile (`$institution` gibi); eksik yer tutucu hata veriyor.
-  - İzdeki sürüm `answer.v1`; eklenen her not sürüme ekleniyor (`answer.v1+answer_conflict.v1+answer_update.v1`).
+  - İzdeki sürüm `answer.v1`. Eklenen her not kısa bir ek getiriyor: `+c1` çelişki notu v1, `+u1` duyuru notu v1 (`answer.v1+c1+u1`). Kolon 40 karakter; en uzun bileşim testle denetleniyor.
 - **Talimat dili İngilizce:** cevap dili ayrıca belirtiliyor ("Answer in Turkish"). Talimat modelin en iyi izlediği dilde; kullanıcıya görünen bir metin değil.
 - **Katmanlar:**
   - sistem turu talimatı taşıyor;
@@ -21,7 +21,11 @@ Kapıyı (#63) geçen soru LLM'e gidecek. Prompt'un kaynakları önceliğe göre
   - canary M5'te.
 - **Kaynak sırası (RAG-061):** önce kademe (1 → 4); aynı kademede tarihli olan yeniden eskiye, sonra tarihsizler; eşitlikte arama sırası. Numara `[S#]` bu sıraya göre veriliyor. Öncelik kuralı talimatta da yazıyor.
 - **Kaçış:**
-  - Kaynak metni, soru ve öznitelik değerlerinde `&`, `<`, `>` entity'ye çevriliyor. Modelin köşeli parantez sanabileceği benzerler de çevriliyor: tam genişlik, küçük biçim, tek açılı tırnak, CJK açılı parantez.
+  - Kaynak metni, soru ve öznitelik değerlerinde `&`, `<`, `>` adlı entity'ye (`&lt;`) çevriliyor.
+  - Modelin açılı parantez sanabileceği benzerler sayısal referansa (`&#x2329;`) çevriliyor; karakterin anlamı kalıyor ama sayfada parantez olmaktan çıkıyor. Kapsam:
+    - NFKC'nin `<`/`>`'ye indirdiği her kod noktası (tam genişlik, küçük biçim; bir test bütün Unicode'u tarayarak listeyi yeniden çıkarıyor);
+    - indirgenmeyen parantez biçimleri: açılı tırnaklar, matematik, CJK, süslü, hece ve değiştirici harf parantezleri.
+  - Karşılaştırma işaretleri (`≤ ≥ ≪ ≫`) parantez değil; olduğu gibi kalıyor.
   - Öznitelikler tek satıra indiriliyor, uzunlukları sınırlı, `"` kaçışlı.
   - Kontrol ve biçim karakterleri (bidi, sıfır genişlik) atılıyor.
   - Kurum ve bot adı tek satır, böylece talimata satır (sahte kural) ekleyemiyor.

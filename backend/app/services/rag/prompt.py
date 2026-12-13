@@ -38,6 +38,7 @@ CONFLICT_PROMPT_NAME = "answer_conflict"
 CONFLICT_PROMPT_VERSION = 1
 UPDATE_PROMPT_NAME = "answer_update"
 UPDATE_PROMPT_VERSION = 1
+# Notices add a short suffix to the traced version (`answer.v1+c1+u1`): the column holds 40 characters.
 NO_ANSWER = "<<NO_ANSWER>>"
 MODEL_NO_ANSWER = "model_no_answer"
 SHORT_PIPELINE = "j1"
@@ -49,21 +50,28 @@ MAX_ATTRIBUTE_CHARS = 300
 TIER_LABELS = {1: "institution note", 2: "document", 3: "web page", 4: "regulation"}
 LANGUAGE_NAMES: dict[Lang, str] = {"tr": "Turkish", "en": "English"}
 
-# Characters a model may read as angle brackets: each becomes an entity, so neither the source
-# text nor the question can close <source>/<question> or forge a <source> of its own.
-_ESCAPES = {
-    "&": "&amp;",
-    "<": "&lt;",
-    ">": "&gt;",
-    "\uff1c": "&lt;",  # fullwidth
-    "\uff1e": "&gt;",
-    "\ufe64": "&lt;",  # small form
-    "\ufe65": "&gt;",
-    "\u2039": "&lt;",  # single angle quotation marks
-    "\u203a": "&gt;",
-    "\u3008": "&lt;",  # CJK angle brackets
-    "\u3009": "&gt;",
-}
+# Characters a model may read as angle brackets, so neither the source text nor the question can
+# close <source>/<question> or forge a <source> of its own. ASCII brackets and "&" become named
+# entities; every look-alike becomes a numeric reference, which keeps its meaning (a quote mark
+# stays a quote mark) but is no longer a bracket on the page. The look-alikes are the code points
+# that NFKC folds to "<" or ">" (fullwidth, small form) plus the bracket shapes that do not fold: angle quotes, mathematical, CJK, ornamental, syllabics and modifier-letter brackets.
+# Comparison signs (<= >= << >>) are not brackets and stay as they are.
+ANGLE_SHAPES = (
+    "\uff1c\uff1e\ufe64\ufe65"  # the code points NFKC folds to "<" / ">" (a test re-derives them)
+    "\u2039\u203a\u00ab\u00bb\u2329\u232a\u27e8\u27e9\u27ea\u27eb\u3008\u3009\u300a\u300b"
+    "\u02c2\u02c3\u276c\u276d\u276e\u276f\u2770\u2771\u2991\u2992\u2993\u2994\u29fc\u29fd"
+    "\u1438\u1433\u2aa1\u2aa2"
+)
+
+
+def _angle_lookalikes() -> dict[str, str]:
+    table = {"&": "&amp;", "<": "&lt;", ">": "&gt;"}
+    for char in ANGLE_SHAPES:
+        table[char] = f"&#x{ord(char):x};"
+    return table
+
+
+_ESCAPES = _angle_lookalikes()
 _ESCAPE_RE = re.compile("[" + re.escape("".join(_ESCAPES)) + "]")
 _NO_ANSWER_RE = re.compile(r"<<\s*NO[_ ]ANSWER\s*>>", re.IGNORECASE)
 
@@ -218,12 +226,12 @@ def build_answer_prompt(
     if pairs:
         conflict = load_prompt(CONFLICT_PROMPT_NAME, CONFLICT_PROMPT_VERSION)
         system += conflict.render(pairs="; ".join(f"{a} and {b}" for a, b in pairs))
-        version += "+" + conflict.label
+        version += f"+c{CONFLICT_PROMPT_VERSION}"
     updates = _announcements_with_older_sources(numbered)
     if updates:
         update = load_prompt(UPDATE_PROMPT_NAME, UPDATE_PROMPT_VERSION)
         system += update.render(announcements=", ".join(updates))
-        version += "+" + update.label
+        version += f"+u{UPDATE_PROMPT_VERSION}"
     zone = ZoneInfo(generation.timezone)
     sources = "\n".join(render_source(s.sid, s.candidate, zone) for s in numbered)
     user = f"<sources>\n{sources}\n</sources>\n<question>\n{escape(_visible(question_masked))}\n</question>"

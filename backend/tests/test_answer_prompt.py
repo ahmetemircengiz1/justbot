@@ -139,7 +139,16 @@ def test_the_conflict_notice_appears_only_for_a_recorded_pair_among_the_chosen_s
     conflicted = build([a, b, c], conflicts=[(a.chunk_id, b.chunk_id), (b.chunk_id, a.chunk_id), (c.chunk_id, c.chunk_id)])
     assert conflicted.conflict_pairs == (("S1", "S3"),)  # b is S1 (tier 2), a is S3 (tier 3)
     assert "these sources disagree with each other: S1 and S3." in conflicted.request.system
-    assert conflicted.request.prompt_version == "answer.v1+answer_conflict.v1"
+    assert conflicted.request.prompt_version == "answer.v1+c1"
+
+
+def test_the_longest_traced_prompt_version_fits_its_column() -> None:
+    from app.models.chat import QueryTrace
+
+    news, old = src(0, 3, "2026-08-10", is_announcement=True), src(1, 2, "2020-01-01")
+    both = build([news, old], conflicts=[(news.chunk_id, old.chunk_id)])
+    assert both.request.prompt_version == "answer.v1+c1+u1"
+    assert len(both.request.prompt_version) <= QueryTrace.__table__.c.prompt_version.type.length
 
 
 def test_announcement_dates_and_priority_rules_are_in_the_system_turn() -> None:
@@ -184,7 +193,7 @@ def test_an_announcement_with_an_older_source_gets_the_update_notice() -> None:
     regulation = src(1, tier=2, date="2024-01-01")
     prompt = build([news, regulation])
     assert "Announcement notice: these sources are announcements: S2." in prompt.request.system  # tier 2 first: news is S2
-    assert prompt.request.prompt_version == "answer.v1+answer_update.v1"
+    assert prompt.request.prompt_version == "answer.v1+u1"
     undated = build([news, src(2)])
     assert "announcements: S2." in undated.request.system
 
@@ -225,5 +234,19 @@ def test_no_answer_becomes_the_localized_refusal_with_a_storable_reason() -> Non
     assert MODEL_NO_ANSWER in REFUSAL_REASONS
 
 
-def test_escape_is_total_on_the_angle_bracket_lookalikes() -> None:
-    assert escape("<>＜＞﹤﹥‹›〈〉&") == "&lt;&gt;" * 5 + "&amp;"
+@pytest.mark.parametrize("char", list("＜＞﹤﹥‹›«»〈〉⟨⟩⟪⟫〈〉《》˂˃❬❭❮❯❰❱⦑⦒⦓⦔⧼⧽ᐸᐳ⪡⪢"))
+def test_every_angle_bracket_lookalike_becomes_a_numeric_reference(char) -> None:
+    assert escape(char) == f"&#x{ord(char):x};"
+
+
+def test_every_code_point_that_folds_to_an_angle_bracket_is_escaped() -> None:
+    import sys
+    import unicodedata
+
+    folding = [chr(c) for c in range(0x80, sys.maxunicode + 1) if unicodedata.normalize("NFKC", chr(c)) in "<>"]
+    assert folding and all(escape(c) == f"&#x{ord(c):x};" for c in folding)
+
+
+def test_ascii_brackets_are_named_and_comparison_signs_are_kept() -> None:
+    assert escape("<a & b>") == "&lt;a &amp; b&gt;"
+    assert escape("not ≤ 5, ≥ 2, x ≪ y") == "not ≤ 5, ≥ 2, x ≪ y"
