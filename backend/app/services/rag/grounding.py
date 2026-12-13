@@ -71,6 +71,7 @@ _BARE_CITATION_RES = (
     re.compile(r"(?i)according\s+to\s+S\d+"),
 )
 _LONG_ID_RE = re.compile(r"(?i)\[[^\[\]\n]{0,120}?(?<![A-Za-z0-9])S\d{4,}")
+_ENDED_RE = re.compile(r"(?:[.!?\u2026:;)\]]|\n)[\s*_`\"']*\Z")
 _BRACKET_RE = re.compile(r"\[[^\[\]\n]{0,120}\]")
 _ID_RE = re.compile(r"S(\d{1,3})(?:\s*[-\u2013]\s*S(\d{1,3}))?", re.IGNORECASE)
 _SID_RE = re.compile(r"(?<![A-Za-z0-9])S\d{1,3}(?![0-9])", re.IGNORECASE)  # a source id outside a bracket is no fact either
@@ -119,11 +120,18 @@ _TURKISH_LETTERS_RE = re.compile("[\u00e7\u011f\u0131\u00f6\u015f\u00fc\u00c7\u0
 _ISO_DATE_RE = re.compile(r"(?<!\d)(\d{4})-(\d{1,2})-(\d{1,2})(?!\d)")
 _NUM_DATE_RE = re.compile(r"(?<![\d.,/])(\d{1,2})[./](\d{1,2})[./](\d{4}|\d{2})(?![\d])")
 # The year only right after the month ("15 Agustos 2026'da"): "15 Agustos'ta 2100 TL" is an amount.
-_DAY_MONTH_RE = re.compile(rf"(?<!\d)(\d{{1,2}})\s+({_MONTH_ALT})(?![a-z])(?:,?\s+(\d{{4}})(?!\d))?")
-_DAY_RANGE_RE = re.compile(
-    rf"(?<!\d)(\d{{1,2}})\s*[-\u2013]\s*(\d{{1,2}})\s+({_MONTH_ALT})(?![a-z])(?:,?\s+(\d{{4}})(?!\d))?"
+# A Turkish case suffix may follow the month, with or without an apostrophe ("15 Agustosta",
+# "1 Ekim'den"); folded, so dotless and dotted vowels are one. English days may carry an
+# ordinal ("5th of May", "May 5th").
+_MONTH_SUFFIX = r"(?:['\u2019]?(?:n?d[ae]n?|t[ae]n?|n[ae]|y?[ae]|n?[iu]n|y?[iu]))?(?![a-z])"
+_ORDINAL = r"(?:st|nd|rd|th)?"
+_DAY_MONTH_RE = re.compile(
+    rf"(?<!\d)(\d{{1,2}}){_ORDINAL}\s+(?:of\s+)?({_MONTH_ALT}){_MONTH_SUFFIX}(?:,?\s+(\d{{4}})(?!\d))?"
 )
-_MONTH_DAY_RE = re.compile(rf"(?<![a-z])({_MONTH_ALT})\s+(\d{{1,2}})(?!\d)(?:,?\s+(\d{{4}})(?!\d))?")
+_DAY_RANGE_RE = re.compile(
+    rf"(?<!\d)(\d{{1,2}})\s*[-\u2013]\s*(\d{{1,2}})\s+({_MONTH_ALT}){_MONTH_SUFFIX}(?:,?\s+(\d{{4}})(?!\d))?"
+)
+_MONTH_DAY_RE = re.compile(rf"(?<![a-z])({_MONTH_ALT})\s+(\d{{1,2}}){_ORDINAL}(?![\da-z])(?:,?\s+(\d{{4}})(?!\d))?")
 # "2 p.m.", "10:30 am": English answers may convert the source's 24-hour times.
 _AMPM_RE = re.compile(r"(?<![\d.,:])(1[0-2]|0?[1-9])(?:[:.]([0-5]\d))?\s*([ap])\.?\s?m\b\.?")
 # A 4-digit number right after a date is its year unless a unit follows: "2100 TL" is an amount.
@@ -131,6 +139,7 @@ _UNIT_RE = re.compile(r"\s*(?:(?:tl|try|lira|usd|eur|gbp|kisi|ogrenci|adet|kredi
 # Where a source states a year outright: "2026-2027", "2026 yili", "2026 Guz", "academic year 2026".
 _YEAR = r"(?<!\d)(19\d{2}|2[01]\d{2})(?!\d)"
 _YEAR_RANGE_RE = re.compile(rf"{_YEAR}\s*[-\u2013/]\s*{_YEAR}")
+_SHORT_YEAR_RANGE_RE = re.compile(r"(?<!\d)((?:19|20)\d{2})\s*[-\u2013/]\s*(\d{2})(?!\d)")  # "2026-27"
 _YEAR_WORD_RE = re.compile(
     rf"{_YEAR}(?=\s*(?:yil|year|akademik|egitim|ogretim|guz|bahar|yaz|donem|fall|spring|summer|academic))"
     rf"|(?:yil|year)\w*\s+{_YEAR}"
@@ -145,7 +154,10 @@ MIN_RUN_DIGITS = 7
 # written with dots has two-digit parts.
 _DOTTED_RE = re.compile(r"^(\d{2})[.](\d{2})$")
 # A list marker at the start of a line, bare or emphasized ("1.", "2)", "**3.**").
-_LIST_MARKER_RE = re.compile(r"(?m)^(\s*(?:[#>]+\s*)?[*_]{0,2})\d{1,2}[.)]([*_]{0,2})(?=\s)")
+# A list item starts with a capital, a digit or a mark; "3. katta" (a lowercase word) is an ordinal.
+_LIST_MARKER_RE = re.compile(
+    r"(?m)^(\s*(?:[#>]+\s*)?[*_]{0,2})\d{1,2}[.)]([*_]{0,2})(?=\s+[^\sa-z\u00e7\u011f\u0131\u00f6\u015f\u00fc])"
+)
 
 
 # ------------------------------------------------------------------ facts
@@ -166,7 +178,8 @@ class Facts:
     times: set[tuple[int, int]] = field(default_factory=set)
     numbers: list[frozenset[Reading]] = field(default_factory=list)  # each: what the token can mean
     date_choices: list[frozenset[DateFact]] = field(default_factory=list)  # "04/03/2026": 4 March or April 3
-    runs: list[tuple[Decimal, tuple[Decimal, ...]]] = field(default_factory=list)  # (all digits, each group)
+    # (all digits, each group, each group as written: leading zeros kept)
+    runs: list[tuple[Decimal, tuple[Decimal, ...], tuple[str, ...]]] = field(default_factory=list)
     years: set[int] = field(default_factory=set)  # years stated outright (ranges, "2026 yili"), not amounts
 
     def merge(self, other: Facts) -> None:
@@ -245,7 +258,16 @@ def _number_values(token: str, convention: str = "tr") -> frozenset[Reading]:
     return frozenset(readings)
 
 
-def extract_facts(text: str, *, convention: str = "tr", us_dates: bool = False) -> Facts:
+_TIME_WORD_RE = re.compile(r"(?:saat|at|from|until|between|kadar|itibaren)\W{0,3}$")
+
+
+def _time_context(folded: str, start: int, end: int) -> bool:
+    before = folded[max(0, start - 12) : start]
+    after = folded[end : end + 4]
+    return bool(_TIME_WORD_RE.search(before)) or after[:1] in ("'", "\u2019") or bool(re.match(r"\s*[ap]\.?m\b", after))
+
+
+def extract_facts(text: str, *, convention: str = "tr", us_dates: bool = False, source: bool = False) -> Facts:
     """Dates, times and numbers, each span read once: a date is not also three numbers. Numbers
     are read in the writer's `convention`; a slash date may be month first only with `us_dates`
     (an English answer), and a source's slash date is read day first unless that is impossible."""
@@ -253,6 +275,10 @@ def extract_facts(text: str, *, convention: str = "tr", us_dates: bool = False) 
     folded = fold(text)  # length-preserving: spans line up with the text
     for match in _YEAR_RANGE_RE.finditer(folded):
         facts.years.update((int(match[1]), int(match[2])))
+    for match in _SHORT_YEAR_RANGE_RE.finditer(folded):
+        first = int(match[1])
+        if int(match[2]) == (first + 1) % 100:
+            facts.years.update((first, first + 1))
     for match in _YEAR_WORD_RE.finditer(folded):
         facts.years.add(int(match[1] or match[2]))
     taken = [False] * len(folded)
@@ -323,12 +349,16 @@ def extract_facts(text: str, *, convention: str = "tr", us_dates: bool = False) 
     for match in _TIME_RE.finditer(folded):
         if claim(match.start(), match.end()):
             facts.times.add((int(match[1]), int(match[2])))
+            # In a source, "$10.00" or "GPA 3.00" outside a time context is also an amount.
+            if source and "." in match.group() and not _time_context(folded, match.start(), match.end()):
+                token = text[match.start() : match.end()]
+                facts.numbers.append(frozenset({Decimal(f"{match[1]}.{match[2]}").normalize(), ("raw", token)}))
     for match in _RUN_RE.finditer(folded):
         digits = re.findall(r"\d+", match.group())
         if len(digits) == 2 and "-" in match.group():
             continue  # "1500-2000": a range of two numbers, not a phone number
         if len("".join(digits)) >= MIN_RUN_DIGITS and claim(match.start(), match.end()):
-            facts.runs.append((Decimal("".join(digits)).normalize(), tuple(Decimal(g) for g in digits)))
+            facts.runs.append((Decimal("".join(digits)).normalize(), tuple(Decimal(g) for g in digits), tuple(digits)))
     for match in _NUMBER_RE.finditer(folded):
         if claim(match.start(), match.end()):
             facts.numbers.append(_number_values(text[match.start() : match.end()], convention))
@@ -344,7 +374,7 @@ class _Pool:
     times: set[tuple[int, int]] = field(default_factory=set)
     numbers: set[Reading] = field(default_factory=set)
     anchored: set[DateFact] = field(default_factory=set)  # a yearless date with a year of its own source
-    run_digits: set[str] = field(default_factory=set)  # each phone/reference number, its digits joined
+    run_groups: set[tuple[str, ...]] = field(default_factory=set)  # each phone/reference number's groups
 
     def add(self, facts: Facts) -> None:
         # One call is one source: its yearless dates take only the years that source states.
@@ -369,10 +399,11 @@ class _Pool:
             for value in values:
                 if isinstance(value, tuple) and value[0] == "dm":
                     self._add_day_month(value[1], value[2])
-        for joined, groups in facts.runs:
+        for joined, groups, raw in facts.runs:
             self.numbers.add(joined)
             self.numbers.update(groups)
-            self.run_digits.add(format(joined, "f"))
+            self.run_groups.add(raw)
+        self.numbers.update(Decimal(year) for year in facts.years)  # "2026-27" states 2027
         for choices in facts.date_choices:
             self.add(Facts(dates=set(choices)))
 
@@ -404,11 +435,15 @@ class _Pool:
             decimal = Decimal(f"{time[0]}.{time[1]:02d}").normalize() if time[1] else None
             if time not in self.times and _day_month(*time) not in self.numbers and decimal not in self.numbers:
                 return False
-        # A phone or reference number holds only as a whole, or as a contiguous part of one the
-        # sources give ("210 50 00" of "(0312) 210 50 00"); scattered groups ("50", "00") do not.
+        # A phone or reference number holds only as a whole (regrouped freely), or as its local
+        # part: the source's groups from a group boundary to the end ("210 50 00" of
+        # "(0312) 210 50 00"). A cut number ("0312 210 50") or scattered groups do not.
         # A run of years only ("2028 2026 2027") is a list: each year must be there.
-        for joined, groups in facts.runs:
-            if joined in self.numbers or any(format(joined, "f") in digits for digits in self.run_digits):
+        for joined, groups, raw in facts.runs:
+            digits = "".join(raw)
+            if joined in self.numbers or any(
+                digits == "".join(source[k:]) for source in self.run_groups for k in range(len(source))
+            ):
                 continue
             if not (all(1900 <= g <= 2200 for g in groups) and all(g in self.numbers for g in groups)):
                 return False
@@ -417,7 +452,9 @@ class _Pool:
 
 def _source_facts(source: PromptSource, zone: ZoneInfo) -> Facts:
     # The chunk's own text tells its number convention; titles and headers may be in another language.
-    return extract_facts(_source_text(source, zone), convention=source_convention(source.candidate.text))
+    convention = source_convention(source.candidate.text)
+    # A slash date in a source that is not clearly Turkish may be month first (US English).
+    return extract_facts(_source_text(source, zone), convention=convention, us_dates=convention != "tr", source=True)
 
 
 def _source_text(source: PromptSource, zone: ZoneInfo) -> str:
@@ -576,9 +613,13 @@ def _without_citation_ids(sentence: str, *, at_line_start: bool = True) -> str:
     marker is no fact either, but only where a line starts: a sentence in mid-line that begins
     with "45." states the number."""
     stripped = _CITATION_RE.sub(
-        lambda m: " " + _PAGE_NOTE_RE.sub(" ", m.group()[1:-1].replace(m[1], " ")) + " ", sentence
+        lambda m: " " + _PAGE_NOTE_RE.sub(" ", _SID_RE.sub(" ", m.group()[1:-1].replace(m[1], " "))) + " ", sentence
     )
-    stripped = _SID_RE.sub(" ", stripped)
+    # Ids leave only where they cite (brackets, "(S9)", "S9'a gore"): "S205 salonunda" in prose
+    # is a room number, a fact to ground.
+    stripped = _BRACKET_RE.sub(lambda m: _SID_RE.sub(" ", m.group()), stripped)
+    for form in _BARE_CITATION_RES:
+        stripped = form.sub(lambda m: _BARE_ID_RE.sub(" ", m.group()), stripped)
 
     def marker(m: re.Match[str]) -> str:
         if m.start() == 0 and not at_line_start:
@@ -707,7 +748,7 @@ class AnswerVerifier:
                 pool.times |= own.times
                 pool.numbers |= own.numbers
                 pool.anchored |= own.anchored
-                pool.run_digits |= own.run_digits
+                pool.run_groups |= own.run_groups
         else:
             pool = self._pool(None)
         if not pool.holds(facts):
@@ -761,6 +802,8 @@ class AnswerVerifier:
             return self._replace(MODEL_NO_ANSWER)  # also withdraws a half answer that ends in the marker
         sentences, _ = split_sentences(self._buffer, final=True)
         self._buffer = ""
+        if finish_reason in ("max_tokens", "other") and sentences and not _ENDED_RE.search(sentences[-1]):
+            sentences = sentences[:-1]  # cut off mid-sentence ("Harc ucreti 1.5"): not shown, not checked
         events = self._release(sentences)
         if self.closed:
             return events

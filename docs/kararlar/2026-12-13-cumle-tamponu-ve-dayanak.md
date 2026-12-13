@@ -147,3 +147,15 @@ Model çıktısı kullanıcıya gösterilmeden önce cümle cümle doğrulanmal�
 
 - **Köşeli parantez dışındaki atıf biçimleri** de bilinmeyen kimlik denetiminde: "(S9)", "(S1, S2)", "S9'a göre", "according to S9". Düz metindeki "S101 dersliği" yine derslik. Dört haneli kimlik ("[S1000]") her zaman bilinmeyen kaynak; hiçbir prompt o kadar kaynak taşımaz. (İnceleme 4'teki yalnız köşeli parantez kuralını daraltır.)
 - **İşaretçi cevabın ortasında da geçerli:** modelin kendi metnindeki `<<NO_ANSWER>>` nerede olursa olsun cevabı `model_no_answer` retle değiştiriyor ve asla gösterilmiyor. Kaynaklar modele entity olarak ulaştığından, alıntılanan işaretçi bunu tetikleyemiyor (test). Eski "yalnız baş ve sonda" davranışı bununla değişti.
+
+## Ek (inceleme 10)
+
+- **Ay adından sonra Türkçe hâl eki** ("15 Ağustosta", "1 Ekimden") ve İngilizce sıra eki ("15th of August", "October 1st") tarih olarak okunuyor. Büyük harfli "Juniors" gibi sözcükler ay sayılmıyor.
+- **Düz metindeki S-numarası olgu:** "S205 salonunda" denetleniyor. Kimlikler yalnız atıf yerlerinden (köşeli parantez, "(S9)", "S9'a göre") siliniyor. Bu, inceleme 4'teki "derslik kodu atlanır" davranışını sıkılaştırır: kod artık kaynakta olmalı.
+- **Telefon numarası** bütün olarak ya da yalnız grup sınırından sona kadar yerel kısmıyla ("210 50 00") doğrulanıyor. Kesik numara ("0312 210 50") geçmiyor.
+- **Kaynakta zaman bağlamı olmayan "$10.00" / "3.00"** tutar olarak da okunuyor. "saat 10.00'da" yine yalnız saat.
+- **Kısa yıl aralığı** ("2026-27") 2027'yi de bildiriyor.
+- **Satır başındaki sıra sayısı:** ardından küçük harfli sözcük gelen "3. katta" sıra sayısı; olgu olarak denetleniyor. Liste işareti yalnız büyük harf, rakam ya da işaretten önce.
+- **Kesilmiş cevap** (max_tokens/other): cümle ortasında kalan son parça ne gösteriliyor ne denetleniyor. Bitmiş son cümle yine denetleniyor.
+- **İngilizce ya da belirsiz kaynakta eğik çizgili tarih** iki okumayı da tutuyor; Türkçe kaynak gün önce kalıyor.
+- Mutasyon: nottaki kimliklerin açıkça silinmesi eşdeğer (sayfa notu deseni "S3"ü de siliyor); açıklık için kod korunuyor.

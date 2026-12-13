@@ -180,12 +180,17 @@ def test_a_safety_stop_after_text_withdraws_it() -> None:
     assert events[-1].refusal.message == answer_text("refusal_grounding", "tr")
 
 
-def test_a_cut_answer_completes_marked_truncated_with_its_last_part_checked() -> None:
+def test_a_cut_answer_completes_marked_truncated_without_its_unfinished_tail() -> None:
+    # Review round 10: the fragment cut mid-sentence is neither shown nor checked.
     events = streamed("Staj 20 iş günüdür [S1]. Başvuru", 3, finish="max_tokens")
     assert isinstance(events[-1], Completed) and events[-1].truncated
-    assert events[-1].text == "Staj 20 iş günüdür [S1]. Başvuru"
-    bad = streamed("Staj 20 iş günüdür [S1]. Başvuru 99", 3, finish="max_tokens")
-    assert isinstance(bad[-1], Replace)
+    assert events[-1].text == "Staj 20 iş günüdür [S1]."
+    cut_number = streamed("Staj 20 iş günüdür [S1]. Harç ücreti 1.5", 3, finish="max_tokens")
+    assert isinstance(cut_number[-1], Completed) and "1.5" not in cut_number[-1].text
+    finished = streamed("Staj 20 iş günüdür [S1]. Başvuru 99 gündür [S1].", 3, finish="max_tokens")
+    assert isinstance(finished[-1], Replace)  # a finished last sentence is still checked
+    stopped = streamed("Staj 20 iş günüdür [S1]. Başvuru 99", 3, finish="stop")
+    assert isinstance(stopped[-1], Replace)  # a normal stop checks the tail
 
 
 def test_our_entities_are_turned_back_before_showing_and_checking() -> None:
@@ -711,3 +716,69 @@ def test_an_over_long_bracketed_id_is_unknown_even_when_its_digits_are_grounded(
     bin_kisi = source("Harç 1.500 TL, kontenjan 1000 kişidir.")
     done = verdict("Harç 1.500 TL'dir [S1][S1000].", bin_kisi)
     assert isinstance(done, Replace) and done.reason == "grounding_failed"
+
+
+# --- review round 10 ----------------------------------------------------------------------------
+
+
+def test_turkish_case_suffixes_and_english_ordinals_keep_a_date() -> None:
+    agustos = source("Kayıtlar 15 Ağustos 2026 tarihinde sona erer. Dersler 1 Ekim'de başlar.")
+    for text in ("Kayıtlar 15 Ağustosta sona erer [S1].", "Dersler 1 Ekimden itibaren başlar [S1].",
+                 "Registration closes on the 15th of August [S1].", "Classes start on October 1st [S1]."):
+        assert isinstance(verdict(text, agustos, lang="en" if text[0] in "RC" else "tr"), Completed), text
+    assert isinstance(verdict("Kayıtlar 16 Ağustosta sona erer [S1].", agustos), Replace)
+    assert extract_facts("Junior 5 juniors").dates == set()
+
+
+def test_a_room_code_in_prose_is_a_fact_to_ground() -> None:
+    salon = source("Sınav S104 salonunda yapılacak.")
+    assert isinstance(verdict("Sınav S205 salonunda yapılacak [S1].", salon), Replace)
+    assert isinstance(verdict("Sınav S104 salonunda yapılacak [S1].", salon), Completed)
+    assert isinstance(verdict("Sınav S104 salonunda [S1 ve S1].", salon), Completed)  # ids in a note are no facts
+
+
+def test_a_cut_phone_number_is_not_grounded() -> None:
+    tel = source("Telefon (0312) 210 50 00.")
+    assert isinstance(verdict("Telefon: 0312 210 50 [S1].", tel), Replace)
+    assert isinstance(verdict("Telefon: 210 50 00 [S1].", tel), Completed)
+    assert isinstance(verdict("Telefon: 0312 2105000 [S1].", tel), Completed)
+
+
+def test_an_amount_written_like_a_time_in_a_source_is_an_amount() -> None:
+    fee = source("The application fee is $10.00 and the GPA must be 3.00.")
+    assert isinstance(verdict("The fee is $10 and the GPA 3 [S1].", fee, lang="en"), Completed)
+    saat = source("Sınav saat 10.00'da başlar.")
+    assert isinstance(verdict("Sınav 10 gün sürer [S1].", saat), Replace)  # a time context: no amount
+
+
+def test_a_short_academic_year_range_states_both_years() -> None:
+    guz = source("2026-27 Güz dönemi kayıtları başladı.")
+    assert isinstance(verdict("2026-2027 Güz dönemi kayıtları başladı [S1].", guz), Completed)
+    assert isinstance(verdict("2026-2028 Güz dönemi [S1].", guz), Replace)
+
+
+def test_a_line_start_ordinal_is_a_fact() -> None:
+    kat = source("Ofis 5. katta bulunur.")
+    assert isinstance(verdict("Başvuru:\n3. katta bulunan ofise başvurun [S1].", kat), Replace)
+    assert isinstance(verdict("Başvuru:\n5. katta bulunan ofise başvurun [S1].", kat), Completed)
+    assert isinstance(verdict("Belgeler:\n3. Kimlik fotokopisi [S1].", source("Kimlik fotokopisi gerekir.")), Completed)
+
+
+def test_an_english_source_slash_date_may_be_month_first() -> None:
+    deadline = source("Deadline: 04/03/2026 for all applicants.")
+    assert isinstance(verdict("The deadline is April 3, 2026 [S1].", deadline, lang="en"), Completed)
+    assert isinstance(verdict("The deadline is March 4, 2026 [S1].", deadline, lang="en"), Completed)
+    kayit = source("Kayıt tarihi 04/03/2026 olarak belirlendi.")
+    assert isinstance(verdict("Registration is on April 3, 2026 [S1].", kayit, lang="en"), Replace)  # Turkish: day first
+
+
+def test_a_month_prefix_of_a_capitalized_word_is_no_date() -> None:
+    assert extract_facts("Grade 5 Juniors apply.").dates == set()
+    assert extract_facts("Class of 3 Marches").dates == set()
+
+
+def test_ids_named_in_a_note_are_no_numbers() -> None:
+    s1 = source("Sınav A blokta yapılır.")
+    s2 = dataclasses.replace(candidate(1, "Bina A blok."), document_title="Bina")
+    s3 = dataclasses.replace(candidate(2, "Ek bilgi yok."), document_title="Ek")
+    assert isinstance(verdict("Sınav A blokta yapılır [S1 ve S3].", s1, s2, s3), Completed)
