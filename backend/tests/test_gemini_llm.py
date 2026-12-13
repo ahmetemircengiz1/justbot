@@ -264,6 +264,41 @@ async def test_a_failure_mid_stream_carries_the_usage_seen_so_far() -> None:
         with pytest.raises(ProviderError) as caught:
             await collect(llm)
     assert caught.value.kind == ProviderErrorKind.UNAVAILABLE and caught.value.usage == TokenUsage(50, 3)
+    assert caught.value.partial and not caught.value.retryable  # a retry would repeat "ilk"
+
+
+async def test_a_malformed_event_after_text_is_partial() -> None:
+    handler, _ = sse(event("ilk "), b"data: {broken\n\n", event(finish="STOP"))
+    llm, client = adapter(handler)
+    async with client:
+        with pytest.raises(ProviderError) as caught:
+            await collect(llm)
+    assert caught.value.detail == "malformed event" and caught.value.partial and not caught.value.retryable
+
+
+async def test_a_failure_before_any_text_stays_retryable() -> None:
+    class Breaks(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            yield b": keepalive\n"
+            raise httpx.RemoteProtocolError("reset")
+
+    llm, client = adapter(lambda r: httpx.Response(200, stream=Breaks()))
+    async with client:
+        with pytest.raises(ProviderError) as caught:
+            await collect(llm)
+    assert not caught.value.partial and caught.value.retryable
+
+
+async def test_time_the_consumer_holds_the_stream_does_not_count() -> None:
+    handler, _ = sse(event("Bir. "), event("İki. "), event("Üç.", finish="STOP"))
+    client = build_client([HOST], 5, 32 * 1024 * 1024, transport=httpx.MockTransport(handler))
+    llm = GeminiLLM(KEY, MODEL, lambda: client, deadline_s=1.0)
+    events = []
+    async with client:
+        async for e in llm.stream(REQUEST):
+            events.append(e)
+            await asyncio.sleep(0.6)  # a slow client: 1.8 s in total, the provider waited almost none
+    assert events[-1] == Finished("stop", TokenUsage(0, 0)) and len(events) == 4
 
 
 async def test_a_trickling_stream_ends_at_the_deadline() -> None:

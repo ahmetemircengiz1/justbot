@@ -18,7 +18,8 @@ import asyncio
 import json
 import logging
 import re
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable
+from typing import TypeVar
 
 import httpx
 
@@ -27,6 +28,7 @@ from app.providers.llm import Finished, FinishReason, LLMEvent, LLMProvider, LLM
 from app.services.http import OutboundBlocked, ResponseTooLarge, read_capped
 
 logger = logging.getLogger(__name__)
+T = TypeVar("T")
 
 API_BASE = "https://generativelanguage.googleapis.com/v1beta"
 MAX_STREAM_BYTES = 1024 * 1024  # 700 output tokens are a few KB; events repeat little metadata
@@ -83,6 +85,23 @@ def _is_auth_error(body: bytes) -> bool:
         return False
 
 
+class _WaitBudget:
+    """Seconds the call may spend waiting on the provider, in total. Time the consumer spends
+    between events (sentence buffering, a slow client) is not counted: it is not the provider's."""
+
+    def __init__(self, seconds: float) -> None:
+        self.left = seconds
+
+    async def wait(self, awaitable: Awaitable[T]) -> T:
+        """A spent budget times out at the first wait (`wait_for` with a timeout of 0 or less)."""
+        loop = asyncio.get_running_loop()
+        started = loop.time()
+        try:
+            return await asyncio.wait_for(awaitable, self.left)
+        finally:
+            self.left -= loop.time() - started
+
+
 class _Malformed(ValueError):
     pass
 
@@ -129,11 +148,10 @@ class GeminiLLM(LLMProvider):
         url = f"{API_BASE}/models/{self.model_id}:streamGenerateContent?alt=sse"
         headers = {"x-goog-api-key": self._key, "content-type": "application/json", "accept": "text/event-stream"}
         client = self._client()
-        loop = asyncio.get_running_loop()
-        deadline = loop.time() + self._deadline_s  # from before the request: waiting for headers counts too
+        budget = _WaitBudget(self._deadline_s)  # waiting for headers counts too
         try:
             built = client.build_request("POST", url, headers=headers, content=json.dumps(self._body(request)))
-            response = await asyncio.wait_for(client.send(built, stream=True), self._deadline_s)
+            response = await budget.wait(client.send(built, stream=True))
         except TimeoutError:
             raise ProviderError(ProviderErrorKind.TIMEOUT, self.name, "stream deadline") from None
         except httpx.TimeoutException:
@@ -146,8 +164,8 @@ class GeminiLLM(LLMProvider):
             raise ProviderError(ProviderErrorKind.UNAVAILABLE, self.name, type(error).__name__) from None
         try:
             if response.status_code != 200:
-                await self._raise_for_status(response, deadline)
-            async for event in self._events(response, deadline):
+                await self._raise_for_status(response, budget)
+            async for event in self._events(response, budget):
                 yield event
         except ResponseTooLarge:
             raise ProviderError(ProviderErrorKind.UNAVAILABLE, self.name, "response too large") from None
@@ -158,12 +176,11 @@ class GeminiLLM(LLMProvider):
         finally:
             await response.aclose()
 
-    async def _raise_for_status(self, response: httpx.Response, deadline: float) -> None:
+    async def _raise_for_status(self, response: httpx.Response, budget: _WaitBudget) -> None:
         body = b""
-        remaining = max(0.0, deadline - asyncio.get_running_loop().time())
         try:
-            # Read for its error code only, never logged; within what is left of the deadline.
-            body = await asyncio.wait_for(read_capped(response, MAX_ERROR_BYTES), remaining)
+            # Read for its error code only, never logged; within what is left of the budget.
+            body = await budget.wait(read_capped(response, MAX_ERROR_BYTES))
         except (ResponseTooLarge, httpx.HTTPError, TimeoutError):
             pass  # the status decides the error, not whether its body arrived
         kind = _kind_for(response.status_code)
@@ -172,11 +189,11 @@ class GeminiLLM(LLMProvider):
         logger.warning("llm_call_failed provider=%s status=%d kind=%s", self.name, response.status_code, kind.value)
         raise ProviderError(kind, self.name, f"status {response.status_code}", retry_after_s=_retry_after(response))
 
-    async def _events(self, response: httpx.Response, deadline: float) -> AsyncIterator[LLMEvent]:
+    async def _events(self, response: httpx.Response, budget: _WaitBudget) -> AsyncIterator[LLMEvent]:
         """Text as it comes; the finish only once the stream has ended, because the final usage
-        may arrive in an event after the finish reason. The whole stream has one deadline: a
-        peer that trickles bytes slower than the per-read timeout still ends in time."""
-        loop = asyncio.get_running_loop()
+        may arrive in an event after the finish reason. Waiting on the provider has one budget
+        for the whole call: a peer that trickles bytes slower than the per-read timeout still
+        ends in time. An error after text was passed on is marked partial (never retried)."""
         chunks = _with_final_newline(response)
         total = 0
         produced_text = False
@@ -185,11 +202,8 @@ class GeminiLLM(LLMProvider):
         buffer = b""
         try:
             while True:
-                remaining = deadline - loop.time()
-                if remaining <= 0:
-                    raise ProviderError(ProviderErrorKind.TIMEOUT, self.name, "stream deadline")
                 try:
-                    chunk = await asyncio.wait_for(anext(chunks), remaining)
+                    chunk = await budget.wait(anext(chunks))
                 except StopAsyncIteration:
                     break
                 except TimeoutError:
@@ -225,22 +239,24 @@ class GeminiLLM(LLMProvider):
                     raise ProviderError(ProviderErrorKind.UNAVAILABLE, self.name, "event too long")
         except ProviderError as error:
             error.usage = usage  # tokens already billed: the caller still records them
+            error.partial = produced_text
             raise
         except ResponseTooLarge:
-            raise self._with_usage(ProviderErrorKind.UNAVAILABLE, "response too large", usage) from None
+            raise self._with_usage(ProviderErrorKind.UNAVAILABLE, "response too large", usage, produced_text) from None
         except httpx.TimeoutException:
-            raise self._with_usage(ProviderErrorKind.TIMEOUT, "timeout", usage) from None
+            raise self._with_usage(ProviderErrorKind.TIMEOUT, "timeout", usage, produced_text) from None
         except httpx.HTTPError as error:
-            raise self._with_usage(ProviderErrorKind.UNAVAILABLE, type(error).__name__, usage) from None
+            raise self._with_usage(ProviderErrorKind.UNAVAILABLE, type(error).__name__, usage, produced_text) from None
         finally:
             await chunks.aclose()
         if ended is None:
-            raise self._with_usage(ProviderErrorKind.UNAVAILABLE, "stream ended without a finish reason", usage)
+            raise self._with_usage(ProviderErrorKind.UNAVAILABLE, "stream ended without a finish reason", usage, produced_text)
         yield Finished(ended, usage)
 
-    def _with_usage(self, kind: ProviderErrorKind, detail: str, usage: TokenUsage) -> ProviderError:
+    def _with_usage(self, kind: ProviderErrorKind, detail: str, usage: TokenUsage, partial: bool) -> ProviderError:
         error = ProviderError(kind, self.name, detail)
         error.usage = usage  # tokens already billed: the caller still records them
+        error.partial = partial  # text already passed on: a retry would repeat it
         return error
 
     def _line(self, line: bytes) -> tuple[list[str], FinishReason | None, bool, TokenUsage | None] | None:

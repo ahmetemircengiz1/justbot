@@ -49,7 +49,8 @@ Kapıyı (#63) geçen soru LLM'e gidecek. Prompt'un kaynakları önceliğe göre
   - Hiç metin üretmeden biten akış (bütçe düşünmeye gittiyse) `empty` hatası sayılıyor; boş cevap gösterilmiyor. Aynı çağrı aynı biçimde biteceği için `empty` yeniden denenmiyor.
   - Hata durum kodundan geliyor: gövdesi gelmese ya da yarıda kesilse de tür ve `Retry-After` korunuyor.
   - Gemini yanlış ya da iptal edilmiş anahtara 400 dönüyor. Gövdedeki hata kodu (`API_KEY_INVALID`, `UNAUTHENTICATED`, `PERMISSION_DENIED`) `auth` sayılıyor; gövde yalnızca bu kod için okunuyor, loglanmıyor.
-  - Bütün akışın tek bir süre sınırı var (`LLM_STREAM_TIMEOUT_SECONDS`, 30 sn). Süre istekten önce başlıyor: başlıkların beklenmesi ve hata gövdesinin okunması da içinde. İstemcinin okuma başına zaman aşımı, baytları yavaş yavaş gönderen bir karşı tarafı durduramaz.
+  - Sağlayıcıyı beklemenin bütün çağrı için tek bir bütçesi var (`LLM_STREAM_TIMEOUT_SECONDS`, 30 sn). Başlıkların beklenmesi, hata gövdesinin okunması ve her olay için beklenen süre bu bütçeden düşüyor. Tüketicinin olaylar arasında geçirdiği süre (cümle tamponu, yavaş istemci) düşmüyor; o süre sağlayıcının değil.
+  - Metin iletildikten sonraki hata `partial` işaretleniyor ve yeniden denenmiyor; yeniden deneme cevabın başını ikinci kez gönderirdi. İstemcinin okuma başına zaman aşımı, baytları yavaş yavaş gönderen bir karşı tarafı durduramaz.
   - Yarıda biten çağrının (boş cevap, engel, bağlantı kopması) o ana kadar faturalanan token'ları hatayla birlikte (`ProviderError.usage`) dönüyor; bütçe defteri (SEC-063) onları da yazabiliyor.
   - Bitiş, akış kapandıktan sonra bildiriliyor: son kullanım bilgisi bitiş sebebinden sonraki bir olayda gelebilir. Bitişten sonra gelen metin yok sayılıyor.
 - **Tarih karşılaştırması:** saklanan tarihler `timestamptz`. Bölgesi olmayan bir değer UTC sayılıyor, sunucunun saati değil; bölgeli ve bölgesiz değerler birlikte sıralanabiliyor.

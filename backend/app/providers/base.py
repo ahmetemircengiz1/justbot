@@ -36,10 +36,12 @@ class ProviderError(Exception):
         self.retry_after_s = retry_after_s
         # Tokens already billed when a call fails part way (an LLM TokenUsage), for the ledger (SEC-063).
         self.usage: object | None = None
+        # Set when output was already passed on: a retry would repeat it, so the call is not retried.
+        self.partial = False
 
     @property
     def retryable(self) -> bool:
-        return self.kind in RETRYABLE_KINDS
+        return self.kind in RETRYABLE_KINDS and not self.partial
 
 
 def check_model_id(model_id: str) -> str:
