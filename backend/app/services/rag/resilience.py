@@ -66,6 +66,7 @@ class CircuitBreaker:
 # --- routing policy (RAG-081, RAG-082) ------------------------------------------------------------
 
 DEFAULT_PIPELINE = "j2"
+ATTACK_CLASS = "i6"
 MIN_CONFIDENCE = 0.5
 
 
@@ -80,6 +81,8 @@ class RoutingPolicy:
     )
 
     def choose(self, query_class: str | None, confidence: float | None) -> str:
+        if query_class == ATTACK_CLASS:
+            return self.table.get(ATTACK_CLASS, "j5")  # the input guard's verdict needs no confidence
         if query_class is None or confidence is None or not confidence >= MIN_CONFIDENCE:
             return DEFAULT_PIPELINE
         return self.table.get(query_class, DEFAULT_PIPELINE)
@@ -87,7 +90,15 @@ class RoutingPolicy:
 
 # --- per-conversation lock ------------------------------------------------------------------------
 
-LOCK_TTL_MS = 120_000  # longer than any answer stream; a crashed holder frees it at last
+LOCK_TTL_MS = 120_000  # the floor; a crashed holder frees it at last
+LOCK_MARGIN_S = 30.0
+
+
+def conversation_lock_ttl_ms(settings) -> int:
+    """Longer than any one answer may take: two stream attempts, condensing and expansion, and
+    a margin. The lock must never expire while its answer still streams."""
+    seconds = 2 * settings.llm_stream_timeout_seconds + 2 * settings.condense_timeout_ms / 1000 + LOCK_MARGIN_S
+    return max(LOCK_TTL_MS, int(seconds * 1000))
 _RELEASE = "if redis.call('get', KEYS[1]) == ARGV[1] then return redis.call('del', KEYS[1]) end return 0"
 
 

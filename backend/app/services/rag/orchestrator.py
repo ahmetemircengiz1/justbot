@@ -25,7 +25,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import Settings
 from app.db import Database, tenant_session
-from app.models.chat import QueryTrace
+from app.models.chat import QUERY_CLASSES, QueryTrace
 from app.providers.base import ProviderError, ProviderErrorKind
 from app.providers.embedding import EmbeddingProvider
 from app.providers.llm import Finished, LLMProvider, TextDelta, TokenUsage
@@ -243,7 +243,9 @@ class Orchestrator:
 
         # [5] Pipeline from the policy table (RAG-081..083).
         pipeline = self._policy.choose(ask.query_class, ask.confidence)
-        trace.pipeline_j, trace.query_class_i = pipeline, ask.query_class
+        trace.pipeline_j = pipeline
+        # Only a known class is stored (the trace column's check); anything else is no class.
+        trace.query_class_i = ask.query_class if ask.query_class in QUERY_CLASSES else None
         confidence = ask.confidence
         # Stored only as a real number in [0, 1] (the trace column's check); routing already
         # treats anything else as unsure.
@@ -352,37 +354,42 @@ class Orchestrator:
             shown = False
             failure: str | None = None
             retryable = False
+            charged = False
             try:
-                async with asyncio.timeout(self._config.stream_timeout_s):
-                    async with aclosing(self._llm.stream(prompt.request)) as stream:
-                        iterator = aiter(stream)
-                        first = True
-                        while True:
-                            try:
-                                if first:
-                                    async with asyncio.timeout(self._config.ttft_timeout_s):
-                                        event = await anext(iterator)
-                                    first = False
-                                else:
-                                    event = await anext(iterator)
-                            except StopAsyncIteration:
-                                break
-                            if isinstance(event, TextDelta):
-                                out = verifier.feed(event.text)
-                            elif isinstance(event, Finished):
-                                trace.charge(event.usage, True)
-                                out = verifier.finish(event.finish_reason)
-                            else:
-                                continue
-                            for item in out:
-                                if isinstance(item, Delta) and not shown:
-                                    shown = True
-                                    trace.ttft_ms = _ms(started)
-                                    trace.timings_ms["first_sentence"] = _ms(llm_started)
-                                yield item
-                            if verifier.closed:
-                                break
+                # Deadlines bound each read from the provider only, never a yield to the caller:
+                # a slow client must not cancel its own request from inside this generator.
+                loop = asyncio.get_running_loop()
+                deadline = loop.time() + self._config.stream_timeout_s
+                first_deadline = min(deadline, loop.time() + self._config.ttft_timeout_s)
+                async with aclosing(self._llm.stream(prompt.request)) as stream:
+                    iterator = aiter(stream)
+                    first = True
+                    while True:
+                        try:
+                            async with asyncio.timeout_at(first_deadline if first else deadline):
+                                event = await anext(iterator)
+                            first = False
+                        except StopAsyncIteration:
+                            break
+                        if isinstance(event, TextDelta):
+                            out = verifier.feed(event.text)
+                        elif isinstance(event, Finished):
+                            trace.charge(event.usage, True)
+                            charged = True
+                            out = verifier.finish(event.finish_reason)
+                        else:
+                            continue
+                        for item in out:
+                            if isinstance(item, Delta) and not shown:
+                                shown = True
+                                trace.ttft_ms = _ms(started)
+                                trace.timings_ms["first_sentence"] = _ms(llm_started)
+                            yield item
+                        if verifier.closed:
+                            break
                 self.breaker.record(True)
+                if not charged:  # closed early or no Finished event: billed, count unknown
+                    trace.charge(None, True)
                 if not verifier.closed:  # the stream ended without a Finished event
                     for item in verifier.finish("other"):
                         yield item
@@ -455,8 +462,12 @@ class Orchestrator:
                 continue
             lists[f"q{n}"] = other.candidates
         by_id: dict[uuid.UUID, Candidate] = {}
-        for items in lists.values():
+        for name, items in lists.items():
             for candidate in items:
+                if name != "q0" and candidate.chunk_id not in by_id:
+                    # Found only through model-written wording: its similarity is to that wording,
+                    # not to the question, and must not open the answerability gate.
+                    candidate = dataclasses.replace(candidate, similarity=None)
                 by_id.setdefault(candidate.chunk_id, candidate)
         fused = rrf({name: [c.chunk_id for c in items] for name, items in lists.items()})
         return [dataclasses.replace(by_id[chunk_id], score=score, ranks=ranks) for chunk_id, score, ranks in fused]

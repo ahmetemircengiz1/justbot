@@ -80,3 +80,12 @@ M4'ün parçaları ayrı ayrı yazıldı: takip sorusu (#66), önbellek (#67), h
 - **Kendi bütçemizin reddi (`QUOTA`)** çağrı sayılmıyor (`usage_unknown` yok). Genişletmede de `llm_called=False`.
 - **Akış ortasında güvenlik durdurması** başarı sayılıyor (sağlayıcı çalışıyor). Gösterilen metin `Replace(output_guard)` ile geri çekiliyor.
 - **j3 alternatifleri** `Ask.guard`'dan geçiyor (`expansion_guarded`); model çıktısı muhafızsız embedding'e gitmiyor.
+
+## Ek (inceleme 2)
+
+- **Akış süresi yalnız sağlayıcıdan okumayı sınırlıyor:** her okuma için ayrı son tarih (`asyncio.timeout_at`) var; çağırana teslim (yield) sırasında süre işlemiyor. Yavaş okuyan istemci kendi isteğini iptal etmiyor.
+- **Giriş muhafızının i6 kararı güven istemiyor:** her zaman j5 ve `input_guard` reddi. Sınıflandırıcının i5'i hâlâ ≥ 0,5 güven istiyor.
+- **Bilinmeyen sınıf** (i1…i6 dışı) izde `null`.
+- **Erken kapanan ya da `Finished` olmadan biten akış** `usage_unknown` ile işaretleniyor; defter tahmini ücretlendiriyor, sıfır değil.
+- **Konuşma kilidinin ömrü** ayarlardan türetiliyor (`conversation_lock_ttl_ms`): iki akış denemesi, iki yardımcı LLM çağrısı ve 30 sn pay; en az 120 sn. Sohbet uçları kilidi bu değerle kuracak.
+- **j3'te yalnız alternatiflerle bulunan parçaların benzerliği `null`.** Benzerlik model yazımına göre ölçülmüş; cevaplanabilirlik kapısını açamaz.
