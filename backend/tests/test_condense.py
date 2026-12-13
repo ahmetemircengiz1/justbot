@@ -111,11 +111,11 @@ def test_history_and_question_are_escaped_and_clipped() -> None:
 
 
 def test_settings_come_from_the_config_with_the_lowest_thinking_level() -> None:
-    settings = condense_settings(Settings(_env_file=None, condense_timeout_ms=1500, llm_thinking_level="high"))
+    settings = condense_settings(Settings(_env_file=None, condense_timeout_ms=1500, llm_thinking_level="high", llm_model_id="gemini-3-test-flash-001"))
     assert (settings.timeout_ms, settings.thinking_level, settings.max_output_tokens) == (1500, "minimal", 512)
     pro = Settings(_env_file=None, llm_thinking_level="high", llm_model_id="gemini-3-pro-001")
     assert condense_settings(pro).thinking_level == "low"
-    assert condense_settings(Settings(_env_file=None, llm_thinking_level="")).thinking_level == ""
+    assert condense_settings(Settings(_env_file=None, llm_thinking_level="")).thinking_level == ""  # no model set
 
 
 async def test_any_provider_failure_falls_back_and_a_called_llm_is_marked() -> None:
@@ -383,7 +383,7 @@ def test_the_prompt_keeps_the_questions_own_language() -> None:
     assert "question mark" in request.system
 
 
-async def test_a_second_question_before_an_answer_drops_that_pair(app_db, superuser_conn, chat) -> None:
+async def test_an_unanswered_question_costs_no_pair(app_db, superuser_conn, chat) -> None:
     a, _, content, _ = chat
     base = datetime.now(UTC) - timedelta(minutes=10)
     rows = [("user", "U1"), ("assistant", "A1"), ("user", "U2"), ("user", "U3"), ("assistant", "A2"),
@@ -397,7 +397,7 @@ async def test_a_second_question_before_an_answer_drops_that_pair(app_db, superu
         )
     async with tenant_session(app_db, a) as s:
         turns = await load_history(s, a, content.bot, content.conversation, datetime.now(UTC))
-    assert turns == [Turn("U1", "A1"), Turn("U4", "A4")]  # A2 answered U2 or U3: unknown
+    assert turns == [Turn("U1", "A1"), Turn("U3", "A2"), Turn("U4", "A4")]  # one question at a time: U2 failed
 
 
 def test_a_capital_i_lowers_the_turkish_way() -> None:
@@ -409,3 +409,19 @@ async def test_a_question_returned_unchanged_is_no_failure() -> None:
     llm = FakeLLM(responses=[FakeResponse(text="Staj başvurusu nasıl yapılır")])
     result = await condense(llm, "Staj başvurusu nasıl yapılır", HISTORY, "tr", FAST)
     assert result.flags == [] and result.question == "Staj başvurusu nasıl yapılır"
+
+
+def test_english_pointers_match_with_a_capital_i() -> None:
+    history = [Turn("Harç ne kadar?", "5.000 TL [S1].")]
+    assert needs_condensing("It says the fee is due later, when exactly is the payment deadline?", history)
+    assert needs_condensing("WHEN EXACTLY DO WE HAVE TO PAY FOR THIS ONE AT LATEST?", history)
+
+
+def test_the_default_level_still_condenses_at_the_lowest_level() -> None:
+    flash = condense_settings(Settings(_env_file=None, llm_model_id="gemini-3-test-flash-001", llm_thinking_level=""))
+    pro = condense_settings(Settings(_env_file=None, llm_model_id="gemini-3-test-pro-001", llm_thinking_level=""))
+    older = condense_settings(Settings(_env_file=None, llm_model_id="gemini-2.5-flash-001", llm_thinking_level=""))
+    assert (flash.thinking_level, flash.max_output_tokens) == ("minimal", 512)
+    assert (pro.thinking_level, pro.max_output_tokens) == ("low", 1024)
+    assert (older.thinking_level, older.max_output_tokens) == ("", 1024)
+

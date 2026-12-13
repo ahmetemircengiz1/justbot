@@ -77,9 +77,10 @@ class CondenseSettings:
 
 def condense_settings(settings: Settings) -> CondenseSettings:
     """A rewrite needs no deliberation: the lowest thinking level the model takes (Gemini 3 Pro:
-    low; Flash: minimal), whatever the answer pipeline uses. An empty level (a model without
-    thinking levels) stays empty."""
-    if not settings.llm_thinking_level:
+    low; Flash: minimal), whatever the answer pipeline uses, also when the answer runs at the
+    model's default (empty) level. Only a model without thinking levels (not Gemini 3) stays
+    empty."""
+    if not settings.llm_model_id.startswith("gemini-3"):
         level: ThinkingLevel = ""
     elif "-pro" in settings.llm_model_id:
         level = "low"
@@ -160,32 +161,24 @@ async def load_history(
     # to the next answer) is dropped rather than paired wrongly.
     if not rows or not conversation_is_open(rows[0].created_at, conversation.expires_at, now):
         return []
-    # A pair is kept only once the row before its question is an answer (or there is none): a
-    # second question before the answer ("U2, U3, A2") leaves open which one was answered, and
-    # that pair is dropped rather than paired wrongly.
+    # The chat path takes one question at a time per conversation (#68), so the question right
+    # before an answer is the one it answered; an older question without an answer (a failure) is
+    # skipped and costs no pair.
     turns: list[Turn] = []
     answer: tuple[str, str | None] | None = None
-    pending: Turn | None = None
     overlapped = False
     for role, text, refusal_reason, _ in rows:
         if role == "assistant":
-            if pending is not None:
-                turns.append(pending)
-                pending = None
-                if len(turns) == HISTORY_TURNS:
-                    break
             if answer is not None or overlapped:
                 answer, overlapped = None, True  # answers in a row: none of them can be paired
             else:
                 answer = (text, refusal_reason)
             continue
-        if pending is not None:
-            pending = None  # another question before this answer: ambiguous
-        elif answer is not None and answer[1] not in EXCLUDED_REFUSALS:
-            pending = Turn(text, answer[0])
+        if answer is not None and answer[1] not in EXCLUDED_REFUSALS:
+            turns.append(Turn(text, answer[0]))
         answer, overlapped = None, False
-    if pending is not None and len(turns) < HISTORY_TURNS:
-        turns.append(pending)
+        if len(turns) == HISTORY_TURNS:
+            break
     return list(reversed(turns))
 
 
@@ -201,8 +194,10 @@ def needs_condensing(question: str, history: Sequence[Turn], similarity_to_previ
     text = " ".join(words)
     if any(text == s or text.startswith(s + " ") for s in _STARTERS):
         return True
-    lowered = question.replace("I", "\u0131").replace("\u0130", "i").lower()
-    if any(word in _POINTERS for word in _WORD_RE.findall(lowered)):
+    # Turkish lower case ("ONLARIN" -> "onlar\u0131n") and plain lower case ("It" -> "it") both.
+    turkish = question.replace("I", "\u0131").replace("\u0130", "i").lower()
+    words_lowered = {*_WORD_RE.findall(turkish), *_WORD_RE.findall(question.lower())}
+    if words_lowered & _POINTERS:
         return True
     return similarity_to_previous is not None and similarity_to_previous >= SIMILAR_TO_PREVIOUS
 

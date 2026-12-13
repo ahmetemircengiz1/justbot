@@ -80,3 +80,12 @@
   - Kalan risk açık: soru kılığında iddia ("…20 iş günü mü?") şekil denetimiyle yakalanamıyor. Etkisi yalnız arama sorgusuna; cevap yine kaynaklara ve dayanak denetimine bağlı.
 - **Dil:** prompt, konuşma dili yerine kullanıcının son sorusunun yazıldığı dili istiyor.
 - **Eşleştirme:** cevaptan önce ikinci bir soru varsa ("U2, U3, A2") o çift hafızaya alınmıyor; hangi soruyu cevapladığı bilinemez. #68'in konuşma başına tek soru kuralı yine geçerli.
+
+## Ek (inceleme 6)
+
+- **Eşleştirme geri alındı:**
+  - İnceleme 5'teki "cevaptan önce ikinci soru varsa çifti at" kuralı kaldırıldı.
+  - #68 konuşma başına tek soru işlediği için cevaptan hemen önceki soru cevaplanan sorudur.
+  - Cevapsız eski soru (başarısız istek) atlanıyor ve çift kaybettirmiyor. Bu, #68'in sıralama kuralına bağlı; o kural değişirse cevaba soru kimliği eklenmeli.
+- **İşaret sözcükleri** hem Türkçe hem düz küçük harfle karşılaştırılıyor ("It" → "it", "ONLARIN" → "onların").
+- **Düşünme düzeyi:** cevap modelin varsayılan düzeyinde (boş ayar) çalışsa da yeniden yazım en düşük düzeyde (Flash: minimal, Pro: low). Düzeyi olmayan model (Gemini 3 dışı) boş kalıyor.
