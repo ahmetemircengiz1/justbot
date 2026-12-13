@@ -7,7 +7,7 @@ the titles of the two closest documents.
 
 When neither score exists (no reranker answer and no vector similarity: embedding down or over
 its budget, reranker off or down), relevance cannot be judged, so the LLM is not called either:
-the answer is search-only mode (Spec 03 section 13), `refusal_reason = relevance_unknown`. Letting
+the answer is search-only mode (Spec 03 section 13), `refusal_reason = search_only`. Letting
 it through would let anyone who exhausts the embedding budget switch RAG-050 off.
 
 A bot may only raise a threshold above the platform value; lowering one is a platform change
@@ -26,9 +26,10 @@ from app.services.rag.rerank import RerankResult
 from app.services.rag.retrieval import Candidate
 
 LOW_RELEVANCE = "low_relevance"
-RELEVANCE_UNKNOWN = "relevance_unknown"  # answered in search-only mode
+SEARCH_ONLY = "search_only"  # no score to judge by: answered in search-only mode
+REASONS = (LOW_RELEVANCE, SEARCH_ONLY)  # both in models.chat.REFUSAL_REASONS
 MAX_SUGGESTIONS = 2  # low_relevance: the two closest documents (RAG-051)
-MAX_SEARCH_ONLY = 3  # relevance_unknown: the best three chunks with an excerpt (Spec 03 section 13)
+MAX_SEARCH_ONLY = 3  # search_only: the best three chunks with an excerpt (Spec 03 section 13)
 EXCERPT_CHARS = 240
 
 
@@ -65,18 +66,19 @@ class Verdict:
     flags: tuple[str, ...] = ()
 
 
-def judge(reranked: RerankResult, fused: Sequence[Candidate], config: GateSettings) -> Verdict:
-    """`reranked` is the rerank step's result; `fused` every fused candidate (the vector arm's best
-    similarity may sit outside the top_k)."""
-    if not fused:
+def judge(reranked: RerankResult, config: GateSettings) -> Verdict:
+    """Judged on what the LLM would see: `reranked.candidates`, the top_k. A close chunk that did
+    not make the context must not let the LLM answer from the ones that did."""
+    chosen = reranked.candidates
+    if not chosen:
         return Verdict(False, "none", None, None, LOW_RELEVANCE)
     if not reranked.skipped and reranked.scores:
-        best = max(reranked.scores.values())
+        best = max(reranked.scores[c.chunk_id] for c in chosen if c.chunk_id in reranked.scores)
         return _compare("rerank", best, config.rerank_threshold)
-    similarities = [c.similarity for c in fused if c.similarity is not None]
+    similarities = [c.similarity for c in chosen if c.similarity is not None]
     if similarities:
         return _compare("vector", max(similarities), config.vector_threshold)
-    return Verdict(False, "none", None, None, RELEVANCE_UNKNOWN, flags=("answerability_unknown",))
+    return Verdict(False, "none", None, None, SEARCH_ONLY, flags=("answerability_unknown",))
 
 
 def _compare(basis: Literal["rerank", "vector"], best: float, threshold: float) -> Verdict:
@@ -110,10 +112,10 @@ def refusal(candidates: Sequence[Candidate], contact_info: str, lang: Lang, reas
 
     - `low_relevance` (RAG-051): the refusal text, the bot's contact info when it has one, and the
       two closest documents, one entry per document.
-    - `relevance_unknown` (search-only mode, Spec 03 section 13): "cannot answer right now;
+    - `search_only` (Spec 03 section 13): "cannot answer right now;
       related sources:" and the best three chunks with their document title and an excerpt.
     """
-    search_only = reason == RELEVANCE_UNKNOWN
+    search_only = reason == SEARCH_ONLY
     suggestions: list[Suggestion] = []
     seen: set[str] = set()
     for candidate in candidates:

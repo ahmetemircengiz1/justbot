@@ -26,19 +26,21 @@ def test_the_gate_and_the_refusal(rows, skipped, rerank_threshold, vector_thresh
     ]
     scores = {} if skipped else {c.chunk_id: s for c, (_, s, _, _) in zip(fused, rows, strict=True)}
     config = GateSettings(rerank_threshold, vector_threshold)
-    verdict = judge(RerankResult(candidates=fused[:6], scores=scores, skipped=skipped), fused, config)
-    similarities = [c.similarity for c in fused if c.similarity is not None]
-    if not fused:
+    chosen = fused[:6]
+    verdict = judge(RerankResult(candidates=chosen, scores=scores, skipped=skipped), config)
+    similarities = [c.similarity for c in chosen if c.similarity is not None]
+    if not chosen:
         assert not verdict.answerable
     elif scores:
-        assert verdict.basis == "rerank" and verdict.answerable == (max(scores.values()) >= rerank_threshold)
+        best = max(scores[c.chunk_id] for c in chosen)
+        assert verdict.basis == "rerank" and verdict.answerable == (best >= rerank_threshold)
     elif similarities:
         assert verdict.basis == "vector" and verdict.answerable == (max(similarities) >= vector_threshold)
     else:
-        assert not verdict.answerable and verdict.reason == "relevance_unknown"
+        assert not verdict.answerable and verdict.reason == "search_only"
     assert verdict.answerable == (verdict.reason is None)
 
-    unknown = refusal(fused, "", "tr", reason="relevance_unknown")
+    unknown = refusal(fused, "", "tr", reason="search_only")
     assert len(unknown.suggestions) <= 3 and all(s.excerpt is not None for s in unknown.suggestions)
     answer = refusal(fused, "", "tr")
     ids = [s.document_public_id for s in answer.suggestions]

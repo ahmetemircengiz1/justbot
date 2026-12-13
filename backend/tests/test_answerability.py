@@ -29,7 +29,7 @@ def reranked(best: float, others: float = 0.01) -> tuple[RerankResult, list]:
 @pytest.mark.parametrize(("best", "answerable"), [(0.0999, False), (0.1, True), (0.97, True)])
 def test_the_best_rerank_score_decides_even_when_the_vector_looks_close(best, answerable) -> None:
     result, fused = reranked(best)  # vector similarity 0.9 everywhere must not rescue a low rerank
-    verdict = judge(result, fused, GATE)
+    verdict = judge(result, GATE)
     assert (verdict.answerable, verdict.basis, verdict.best, verdict.threshold) == (answerable, "rerank", best, 0.1)
     assert verdict.reason == (None if answerable else "low_relevance")
 
@@ -40,23 +40,34 @@ def test_the_best_rerank_score_decides_even_when_the_vector_looks_close(best, an
 def test_without_the_reranker_the_best_vector_similarity_decides(similarities, answerable, best) -> None:
     fused = [with_similarity(i, s) for i, s in enumerate(similarities)]
     skipped = RerankResult(candidates=fused, skipped=True, flags=["rerank_skipped"])
-    verdict = judge(skipped, fused, GATE)
+    verdict = judge(skipped, GATE)
     assert (verdict.answerable, verdict.basis, verdict.best) == (answerable, "vector", best)
 
 
-def test_the_best_similarity_may_sit_outside_the_top_k() -> None:
+def test_a_close_chunk_outside_the_context_does_not_open_the_gate() -> None:
+    """The LLM sees only the top_k: candidate 8 (0.8) is not among them."""
     fused = [with_similarity(i, 0.2) for i in range(8)] + [with_similarity(8, 0.8)]
     skipped = RerankResult(candidates=fused[:4], skipped=True)
-    assert judge(skipped, fused, GATE).answerable
+    verdict = judge(skipped, GATE)
+    assert not verdict.answerable and verdict.best == 0.2
+    scored = RerankResult(candidates=fused[:2], scores={c.chunk_id: 0.05 for c in fused[:2]} | {fused[8].chunk_id: 0.9})
+    assert judge(scored, GATE).best == 0.05  # a score for a chunk outside the context does not count
+
+
+def test_every_reason_the_gate_gives_can_be_stored() -> None:
+    from app.models.chat import REFUSAL_REASONS
+    from app.services.rag.answerability import REASONS
+
+    assert set(REASONS) <= set(REFUSAL_REASONS)
 
 
 def test_no_score_at_all_is_search_only_and_no_candidate_is_refused() -> None:
     """Exhausting the embedding budget with no reranker must not switch the gate off."""
     fused = [with_similarity(i, None) for i in range(3)]
-    verdict = judge(RerankResult(candidates=fused, skipped=True), fused, GATE)
+    verdict = judge(RerankResult(candidates=fused, skipped=True), GATE)
     assert not verdict.answerable and verdict.basis == "none"
-    assert verdict.reason == "relevance_unknown" and verdict.flags == ("answerability_unknown",)
-    empty = judge(RerankResult(candidates=[]), [], GATE)
+    assert verdict.reason == "search_only" and verdict.flags == ("answerability_unknown",)
+    empty = judge(RerankResult(candidates=[]), GATE)
     assert not empty.answerable and empty.reason == "low_relevance"
 
 
@@ -83,13 +94,13 @@ async def test_with_fake_providers_a_question_found_in_a_long_passage_passes_the
     long = candidate(0, filler + " Bütünleme sınavına dönem sonu sınavında başarısız olan öğrenciler girebilir.")
     unrelated = candidate(1, "Yemekhane menüsü haftalık olarak yayımlanır.")
     result = await rerank(FakeReranker(), prepare_query("Bütünleme sınavına kimler girebilir?"), [long, unrelated], top_k=4, timeout_ms=400)
-    verdict = judge(result, [long, unrelated], GATE)
+    verdict = judge(result, GATE)
     assert verdict.answerable and verdict.basis == "rerank" and result.candidates[0].chunk_id == long.chunk_id
     # A long unrelated passage shares common words ("kadar", trigrams) and must still be refused.
     regulation = candidate(2, filler + " Başvurular dönem sonuna kadar öğrenci işlerine yapılır; belgeler elden teslim edilir.")
     for passage in (unrelated, regulation):
         off_topic = await rerank(FakeReranker(), prepare_query("Kampüste otopark ücreti ne kadar?"), [passage], top_k=4, timeout_ms=400)
-        assert not judge(off_topic, [passage], GATE).answerable
+        assert not judge(off_topic, GATE).answerable
 
 
 def test_the_refusal_names_the_contact_and_two_distinct_closest_documents() -> None:
@@ -113,7 +124,7 @@ def test_search_only_mode_shows_the_best_three_chunks_with_excerpts() -> None:
                         text=("Uzun bir madde metni " * 30) if i == 0 else f"Kısa metin {i}.")
         for i in range(5)
     ]
-    answer = refusal(chunks, "bilgi@example.edu.tr", "en", reason="relevance_unknown")
+    answer = refusal(chunks, "bilgi@example.edu.tr", "en", reason="search_only")
     assert answer.message == answer_text("search_only", "en") and answer.suggestions_heading is None
     assert answer.contact_info == "bilgi@example.edu.tr"
     assert [(s.document_public_id, s.excerpt) for s in answer.suggestions][1:] == [("doc_0", "Kısa metin 1."), ("doc_1", "Kısa metin 2.")]

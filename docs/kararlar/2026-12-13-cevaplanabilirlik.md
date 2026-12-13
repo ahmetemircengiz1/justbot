@@ -15,8 +15,9 @@ RAG-050'ye göre en iyi rerank skoru `τ_answerable` altındaysa (reranker yoksa
   - 0,6, `gemini-embedding-001` (768) kosinüs benzerliği için kaba bir orta değer.
 - **Hangi skor karar veriyor:**
   - Reranker cevap verdiyse en iyi rerank skoru karar veriyor. Vektör benzerliği yüksek olsa bile düşük rerank skorunu kurtarmıyor; rerank daha isabetli ölçü.
-  - Reranker atlandıysa, füzyondaki **tüm** adaylar arasındaki en iyi vektör benzerliği karar veriyor. Bu aday `top_k`'nin dışında da kalabilir.
-  - Hiç skor yoksa LLM yine **çağrılmıyor**. Bu durum, tam metin kolları aday bulmuş ama embedding düşük ya da bütçesi dolmuş, reranker da kapalı ya da düşükken oluşuyor. Cevap Spec 03 §13'teki yalnız-arama modunda veriliyor: "Şu anda cevap oluşturamıyorum; ilgili kaynaklar:" ve kaynaklar. `refusal_reason = relevance_unknown`, bayrak `answerability_unknown`.
+  - Reranker atlandıysa en iyi vektör benzerliği karar veriyor.
+  - Her iki durumda da yalnızca LLM'e gidecek adaylara (`top_k`) bakılıyor. Bağlama girmeyen yakın bir chunk, LLM'in bağlamdaki ilgisiz chunk'lardan cevap üretmesine izin vermemeli.
+  - Hiç skor yoksa LLM yine **çağrılmıyor**. Bu durum, tam metin kolları aday bulmuş ama embedding düşük ya da bütçesi dolmuş, reranker da kapalı ya da düşükken oluşuyor. Cevap Spec 03 §13'teki yalnız-arama modunda veriliyor: "Şu anda cevap oluşturamıyorum; ilgili kaynaklar:" ve kaynaklar. `refusal_reason = search_only`, bayrak `answerability_unknown`.
     - Gerekçe: reranker isteğe bağlı ve varsayılan kurulumda kapalı. Soruyu geçirseydik, embedding bütçesini dolduran herkes RAG-050'yi kapatabilir ve LLM maliyetini istediği gibi harcatabilirdi.
   - Hiç aday yoksa soru reddediliyor (`low_relevance`).
 - **Bot bazında ayar:** bot ayarındaki `answerable_rerank_threshold` ve `answerable_vector_threshold` yalnızca **daha sıkıysa** (platform değeri ile 1 arası) platform değerinin yerine geçiyor (ARC-042). Bir bot kapıyı gevşetemiyor; gevşetmek, platform değerini karar kaydıyla değiştirmek demek (EVL-020). Geçersiz değer (aralık dışı, bool, metin, NaN) yok sayılıyor.
@@ -30,7 +31,7 @@ RAG-050'ye göre en iyi rerank skoru `τ_answerable` altındaysa (reranker yoksa
   - en yakın iki **farklı** belgenin başlığı (ve varsa bağlantısı). Sırayı rerank belirliyor, reranker atlandıysa füzyon.
 
   Bütün parçalar botun kendi kayıtlarından geliyor, sorudan ya da modelden değil. İstemci bunları düz metin olarak gösteriyor. Bağlantı yalnızca host'u olan `http(s)` adresiyse geçiyor; `javascript:`, `data:` gibi adresler düşürülüyor.
-- **Yalnız-arama cevabı** (`relevance_unknown`): "Şu anda cevap oluşturamıyorum; ilgili kaynaklar:", en iyi üç chunk'ın belge başlığı ve kısa alıntısı (240 karakter), ve botun iletişim bilgisi.
+- **Yalnız-arama cevabı** (`search_only`): "Şu anda cevap oluşturamıyorum; ilgili kaynaklar:", en iyi üç chunk'ın belge başlığı ve kısa alıntısı (240 karakter), ve botun iletişim bilgisi.
 
 ## Alternatifler
 
