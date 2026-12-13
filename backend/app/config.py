@@ -306,6 +306,7 @@ class Settings(BaseSettings):
     llm_max_output_tokens_short: int = Field(default=300, ge=50, le=8192)  # pipeline j1
     llm_thinking_level: Literal["", "minimal", "low", "medium", "high"] = "minimal"
     llm_stream_timeout_seconds: float = Field(default=30.0, ge=1.0, le=600.0)  # the whole answer stream
+    condense_timeout_ms: int = Field(default=2000, ge=100, le=30_000)  # RAG-022: past it, the original question
     # Dates shown to users and to the model (RAG-063) are calendar days in this zone.
     # RAG-070, RAG-072: a cached answer is reused above this cosine similarity, for this long.
     semantic_cache_threshold: float = Field(default=0.95, ge=0.8, le=1.0)
