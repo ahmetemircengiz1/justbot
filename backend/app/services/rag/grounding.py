@@ -22,7 +22,7 @@ from __future__ import annotations
 
 import re
 import unicodedata
-from collections.abc import Iterable, Sequence
+from collections.abc import Collection, Iterable, Sequence
 from dataclasses import dataclass, field
 from decimal import Decimal, InvalidOperation
 from zoneinfo import ZoneInfo
@@ -88,7 +88,8 @@ _SID_RE = re.compile(r"(?<![A-Za-z0-9])S\d{1,3}(?![0-9])", re.IGNORECASE)  # a s
 MAX_ID_RANGE = 20
 _ABBREVIATIONS = frozenset(
     "prof dr doc doç ogr öğr gor gör yrd ars arş vb vs md bkz orn örn no nr tel mah cad sok sk st "
-    "ltd sti şti as aş tc t.c a.ş yy sy s bl blm böl bol mr mrs ms e.g i.e etc vol fig".split()
+    "ltd sti şti as aş tc t.c a.ş yy sy s bl blm böl bol mr mrs ms e.g i.e etc vol fig approx sn "
+    "jan feb mar apr jun jul aug sep sept oct nov dec".split()
 )
 # Also ordinary English words: an abbreviation only when capitalized ("No. 5", "St. Mary") or
 # followed by a digit ("s. 3"); "The answer is no. Fees ..." ends a sentence.
@@ -139,11 +140,19 @@ _DAY_MONTH_RE = re.compile(
     rf"(?<!\d)(\d{{1,2}}){_ORDINAL}\s+(?:of\s+)?({_MONTH_ALT}){_MONTH_SUFFIX}(?:,?\s+(\d{{4}})(?!\d))?"
 )
 _DAY_RANGE_RE = re.compile(
-    rf"(?<!\d)(\d{{1,2}})\s*[-\u2013]\s*(\d{{1,2}})\s+({_MONTH_ALT}){_MONTH_SUFFIX}(?:,?\s+(\d{{4}})(?!\d))?"
+    rf"(?<!\d)(\d{{1,2}})(?:\s*[-\u2013]\s*|\s+(?:ile|ve|and|to)\s+)(\d{{1,2}})\s+({_MONTH_ALT}){_MONTH_SUFFIX}(?:,?\s+(\d{{4}})(?!\d))?"
 )
 _SAAT_RE = re.compile(r"(?<![a-z])saat\s+([01]?\d|2[0-3])(?![\d.,:])")
+# "saat 9'dan 17'ye", "saat 9-17", "saat 9 ile 17 arasi": both are times on the hour.
+_SAAT_RANGE_RE = re.compile(
+    r"(?<![a-z])saat\s+([01]?\d|2[0-3])(?:['\u2019][dt][ae]n\s+|\s*[-\u2013]\s*|\s+(?:ile|ve)\s+)([01]?\d|2[0-3])(?![\d.,:])"
+)
 _MONTH_GENITIVE_RE = re.compile(rf"(?<![a-z])({_MONTH_ALT})['\u2019]?(?:n?[iu]n)\s+(\d{{1,2}})['\u2019]")
-_MONTH_DAY_RE = re.compile(rf"(?<![a-z])({_MONTH_ALT})\s+(\d{{1,2}}){_ORDINAL}(?![\da-z])(?:,?\s+(\d{{4}})(?!\d))?")
+# "October 1-5, 2026", "Oct. 1-5": a month-first range.
+_MONTH_RANGE_RE = re.compile(
+    rf"(?<![a-z])({_MONTH_ALT})\.?\s+(\d{{1,2}})\s*[-\u2013]\s*(\d{{1,2}})(?!\d|[.,:]\d)(?:,?\s+(\d{{4}})(?!\d))?"
+)
+_MONTH_DAY_RE = re.compile(rf"(?<![a-z])({_MONTH_ALT})\.?\s+(\d{{1,2}}){_ORDINAL}(?![\da-z])(?:,?\s+(\d{{4}})(?!\d))?")
 # "2 p.m.", "10:30 am": English answers may convert the source's 24-hour times.
 _AMPM_RE = re.compile(r"(?<![\d.,:])(1[0-2]|0?[1-9])(?:[:.]([0-5]\d))?\s*([ap])\.?\s?m\b\.?")
 # A 4-digit number right after a date is its year unless a unit follows: "2100 TL" is an amount.
@@ -169,7 +178,7 @@ _DOTTED_RE = re.compile(r"^(\d{2})[.](\d{2})$")
 # A list marker at the start of a line, bare or emphasized ("1.", "2)", "**3.**").
 # A list item starts with a capital, a digit or a mark; "3. katta" (a lowercase word) is an ordinal.
 _LIST_MARKER_RE = re.compile(
-    r"(?m)^(\s*(?:[#>]+\s*)?[*_]{0,2})\d{1,2}[.)]([*_]{0,2})(?=\s+[^\sa-z\u00e7\u011f\u0131\u00f6\u015f\u00fc])"
+    r"(?m)^(\s*(?:[#>]+\s*)?[*_]{0,2})(\d{1,2})[.)]([*_]{0,2})(?=\s+[^\sa-z\u00e7\u011f\u0131\u00f6\u015f\u00fc])"
 )
 
 
@@ -343,6 +352,14 @@ def extract_facts(text: str, *, convention: str = "tr", us_dates: bool = False, 
         first, last = _date(int(match[1]), month, year), _date(int(match[2]), month, year)
         if first and last and claim(match.start(), end):
             add_dates(match, 3, {first, last}, (int(match[1]), int(match[2])))
+    for match in _MONTH_RANGE_RE.finditer(folded):
+        if lowercase_english(match, 1):
+            continue
+        month = _MONTHS[match[1]]
+        year, end = year_of(match, 4, match.end(3))
+        first, last = _date(int(match[2]), month, year), _date(int(match[3]), month, year)
+        if first and last and claim(match.start(), end):
+            add_dates(match, 1, {first, last}, (int(match[2]), int(match[3])))
     for match in _ISO_DATE_RE.finditer(folded):
         found = _date(int(match[3]), int(match[2]), int(match[1]))
         if found and claim(match.start(), match.end()):
@@ -372,6 +389,9 @@ def extract_facts(text: str, *, convention: str = "tr", us_dates: bool = False, 
         found = _date(int(match[2]), _MONTHS[match[1]], year)
         if found and claim(match.start(), end):
             add_dates(match, 1, {found}, (int(match[2]),))
+    for match in _SAAT_RANGE_RE.finditer(folded):
+        if claim(match.start(), match.end()):
+            facts.times |= {(int(match[1]), 0), (int(match[2]), 0)}
     for match in _SAAT_RE.finditer(folded):  # "saat 9'da", "saat 14": a time on the hour
         if claim(match.start(), match.end()):
             facts.times.add((int(match[1]), 0))
@@ -531,7 +551,7 @@ def _source_text(source: PromptSource, zone: ZoneInfo) -> str:
 # ------------------------------------------------------------------ sentences
 
 
-def _is_abbreviation(buffer: str, dot: int) -> bool:
+def _is_abbreviation(buffer: str, dot: int, at_line_start: bool = True) -> bool:
     start = dot
     while start > 0 and dot - start < MAX_ABBREVIATION_CHARS and (buffer[start - 1].isalnum() or buffer[start - 1] == "."):
         start -= 1
@@ -543,8 +563,9 @@ def _is_abbreviation(buffer: str, dot: int) -> bool:
         after = buffer[dot + 1 :].lstrip(" \t")
         return not (after and after[0].isupper())
     if word.isdigit():
-        line_start = buffer.rfind("\n", 0, start) + 1
-        if not buffer[line_start:start].strip(" \t*_#>"):
+        newline = buffer.rfind("\n", 0, start)
+        # The buffer may begin mid-line, after a sentence already released ("... [S2]. 20.").
+        if (newline != -1 or at_line_start) and not buffer[newline + 1 : start].strip(" \t*_#>"):
             return True  # "1. Yurt ..." or "**1.** Yurt" at the start of a line: a list marker
         # "3. sinif", "10. madde": an ordinal unless the next word starts a new sentence.
         rest = buffer[dot + 1 :].lstrip()
@@ -556,7 +577,7 @@ def _is_abbreviation(buffer: str, dot: int) -> bool:
     return word.lower().rstrip(".") in _ABBREVIATIONS
 
 
-def split_sentences(buffer: str, *, final: bool) -> tuple[list[str], str]:
+def split_sentences(buffer: str, *, final: bool, at_line_start: bool = True) -> tuple[list[str], str]:
     """Complete sentences from the front of `buffer`, and the rest. Joined, they give back the
     buffer exactly. A boundary is a newline, or an end mark followed by whitespace; a citation
     written after the end mark ("... gunudur. [S1]") stays with its sentence. Without `final`, a
@@ -625,7 +646,7 @@ def split_sentences(buffer: str, *, final: bool) -> tuple[list[str], str]:
                 if glued and not cited:
                     i += 1  # ".[1]" or ".[" still open: no boundary here
                     continue
-                if char == "." and not cited and _is_abbreviation(buffer, i):
+                if char == "." and not cited and _is_abbreviation(buffer, i, at_line_start):
                     if k == n and final:
                         end = n
                     else:
@@ -682,7 +703,9 @@ def cited_ids(sentence: str) -> list[str]:
     return ids
 
 
-def _without_citation_ids(sentence: str, *, at_line_start: bool = True) -> str:
+def _without_citation_ids(
+    sentence: str, *, at_line_start: bool = True, markers: Collection[int] | None = None
+) -> str:
     """The ids are not facts; a note inside the bracket ("duyuru 10.08.2026") still is. A list
     marker is no fact either, but only where a line starts: a sentence in mid-line that begins
     with "45." states the number."""
@@ -698,7 +721,9 @@ def _without_citation_ids(sentence: str, *, at_line_start: bool = True) -> str:
     def marker(m: re.Match[str]) -> str:
         if m.start() == 0 and not at_line_start:
             return m.group()
-        return m[1] + " " + m[2]
+        if markers is not None and int(m[2]) not in markers:
+            return m.group()  # "25. Agustos" out of the list's order: a fact to ground
+        return m[1] + " " + m[3]
 
     return _LIST_MARKER_RE.sub(marker, stripped)
 
@@ -796,6 +821,7 @@ class AnswerVerifier:
         self._shown: list[str] = []
         self._cited: list[str] = []
         self._spacing = ""  # whitespace between sentences, sent with the next sentence
+        self._last_marker = 0  # the last list item number seen at a line start
         self.closed = False
         self.reason: str | None = None
 
@@ -813,7 +839,9 @@ class AnswerVerifier:
             self._pools[sid] = pool
         return self._pools[sid]
 
-    def check(self, sentence: str, *, at_line_start: bool = True) -> SentenceCheck:
+    def check(
+        self, sentence: str, *, at_line_start: bool = True, markers: Collection[int] | None = None
+    ) -> SentenceCheck:
         ids = cited_ids(sentence)
         # Every source id inside brackets ("[S9 madde 4]", "[bkz. S9]") must exist; "S101 dersligi"
         # in prose is a room, not a source.
@@ -828,7 +856,7 @@ class AnswerVerifier:
             return SentenceCheck(False, tuple(ids), "unknown_source")
         # "(S2)", "S2'ye gore", "[kaynak: S2]" cite S2 as much as "[S2]": the sentence is held to it.
         ids = list(dict.fromkeys([*ids, *mentioned]))
-        facts = extract_facts(_without_citation_ids(_visible(sentence), at_line_start=at_line_start), convention=self._lang, us_dates=self._lang == "en")
+        facts = extract_facts(_without_citation_ids(_visible(sentence), at_line_start=at_line_start, markers=markers), convention=self._lang, us_dates=self._lang == "en")
         if ids:
             pool = _Pool()
             for sid in dict.fromkeys(ids):
@@ -864,11 +892,17 @@ class AnswerVerifier:
                 return self._replace(MODEL_NO_ANSWER)  # mid-reply: never shown as answer text
             at_line_start = not self._raw or self._raw[-1].rstrip(" \t").endswith("\n")
             self._raw.append(raw)
-            text = _visible(unescape_model_text(raw))  # what is checked is exactly what is shown
+            # What is checked is exactly what is shown; NFC, as sources are (a decomposed "g" with a breve is one letter).
+            text = unicodedata.normalize("NFC", _visible(unescape_model_text(raw)))
             if not text.strip():
                 self._spacing += text
                 continue
-            verdict = self.check(text, at_line_start=at_line_start)
+            # A list item's number is no fact only in order: 1, or one past the last item.
+            markers = {1, self._last_marker + 1}
+            verdict = self.check(text, at_line_start=at_line_start, markers=markers)
+            item = _LIST_MARKER_RE.match(text) if at_line_start else None
+            if item and int(item[2]) in markers:
+                self._last_marker = int(item[2])
             if not verdict.ok:
                 return self._replace(GROUNDING_FAILED)
             self._cited.extend(sid for sid in verdict.cited if sid not in self._cited)
@@ -877,11 +911,14 @@ class AnswerVerifier:
             events.append(Delta(text))
         return events
 
+    def _at_line_start(self) -> bool:
+        return not self._raw or self._raw[-1].rstrip(" \t").endswith("\n")
+
     def feed(self, delta: str) -> list[AnswerEvent]:
         if self.closed:
             return []
         self._buffer += delta
-        sentences, self._buffer = split_sentences(self._buffer, final=False)
+        sentences, self._buffer = split_sentences(self._buffer, final=False, at_line_start=self._at_line_start())
         return self._release(sentences)
 
     def finish(self, finish_reason: str) -> list[AnswerEvent]:
@@ -892,7 +929,7 @@ class AnswerVerifier:
             return self._replace(OUTPUT_BLOCKED)
         if is_no_answer("".join(self._raw) + self._buffer):
             return self._replace(MODEL_NO_ANSWER)  # also withdraws a half answer that ends in the marker
-        sentences, _ = split_sentences(self._buffer, final=True)
+        sentences, _ = split_sentences(self._buffer, final=True, at_line_start=self._at_line_start())
         self._buffer = ""
         if finish_reason in ("max_tokens", "other"):
             while sentences and not sentences[-1].strip():

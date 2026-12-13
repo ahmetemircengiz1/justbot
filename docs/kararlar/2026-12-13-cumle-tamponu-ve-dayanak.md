@@ -197,3 +197,12 @@ Model çıktısı kullanıcıya gösterilmeden önce cümle cümle doğrulanmal�
 - **Türkçe hâl ekli birimler** ("2000 kişiye", "30 kredilik") tutar; tarihin yılı sayılmıyor.
 - **Aralıkta yayımlanan kaynakta** yılsız "15 Ocak" sonraki yılı da alabiliyor. Bu ek yıl yalnız bağlama için; olgu sayılmıyor.
 - **Atıf notundaki sayfa** ("[S1, s12]", "[S1, S. 12]") kaynak kimliği değil. İlk kimlikten sonra yalnız büyük "S" yeni kimlik başlatıyor.
+
+## Ek (inceleme 15)
+
+- **Liste numarası yalnız sırasındaysa olgu sayılmıyor:** 1 ya da bir önceki maddenin bir fazlası. "25. Ağustos'ta" veya "**99.** Gün" sırasız olduğu için denetleniyor. Sırasız numaralı başlık ("## 7. Belgeler") da denetleniyor. Bedeli nadir bir yanlış ret.
+- **Satır başı bilgisi** akış parçalarından bağımsız: tampon satır ortasında başlıyorsa "20." liste işareti sayılmıyor. Akış ve önbellek tekrarı aynı kararı veriyor.
+- **İngilizce ay kısaltmaları** ("Aug.", "Sept.") ve "approx", "sn" kısaltma sayılıyor; "Aug. 10" tarih.
+- **Ay önce yazılan aralık** ("October 1-5, 2026", "Oct. 1-5") ve sözlü aralık ("1 ile 5 Ekim") iki tarih.
+- **Sözlü saat aralığı** ("saat 9'dan 17'ye", "saat 9-17", "saat 9 ile 17") iki tam saat.
+- **Model metni NFC'ye çevriliyor** (kaynaklar gibi). Ayrışık harfli "Ağustos" tanınıyor; gösterilen metin de NFC.

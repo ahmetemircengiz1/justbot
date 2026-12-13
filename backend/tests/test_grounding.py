@@ -612,8 +612,10 @@ def test_a_hyphenated_pair_is_a_range_of_two_numbers() -> None:
 
 def test_a_numbered_markdown_heading_is_a_list_marker() -> None:
     belge = source("Gerekli belgeler kimlik ve diplomadır.")
-    done = verdict("## 7. Belgeler\nGerekli belgeler kimlik ve diplomadır [S1].", belge)
+    done = verdict("## 1. Belgeler\nGerekli belgeler kimlik ve diplomadır [S1].", belge)
     assert isinstance(done, Completed)
+    # Review round 15: out of order ("## 7." with no 1-6) the number is a fact to ground.
+    assert isinstance(verdict("## 7. Belgeler\nGerekli belgeler kimlik ve diplomadır [S1].", belge), Replace)
     sentences, _ = split_sentences("> 3. Not\nx. ", final=True)
     assert sentences[0] == "> 3. Not\n"
 
@@ -762,7 +764,7 @@ def test_a_line_start_ordinal_is_a_fact() -> None:
     kat = source("Ofis 5. katta bulunur.")
     assert isinstance(verdict("Başvuru:\n3. katta bulunan ofise başvurun [S1].", kat), Replace)
     assert isinstance(verdict("Başvuru:\n5. katta bulunan ofise başvurun [S1].", kat), Completed)
-    assert isinstance(verdict("Belgeler:\n3. Kimlik fotokopisi [S1].", source("Kimlik fotokopisi gerekir.")), Completed)
+    assert isinstance(verdict("Belgeler:\n1. Kimlik fotokopisi [S1].", source("Kimlik fotokopisi gerekir.")), Completed)
 
 
 def test_an_english_source_slash_date_may_be_month_first() -> None:
@@ -966,3 +968,53 @@ def test_a_page_note_is_no_source_id() -> None:
         events = verify_answer(prompt(staj), text, "", "tr", ZONE)
         assert isinstance(events[-1], Completed) and [c.id for c in events[-1].citations] == ["S1"], text
     assert isinstance(verdict("Staj 20 gündür [S1, S12].", staj), Replace)  # a capital S12 is an id
+
+
+# --- review round 15 ----------------------------------------------------------------------------
+
+
+def test_a_line_start_number_out_of_list_order_is_a_fact() -> None:
+    staj = source("Staj 20 iş günüdür. Başvurular 10 Ağustos'ta kapanır.")
+    for text in ("Staj 20 iş günüdür [S1].\n25. Ağustos'ta başvurular kapanır [S1].",
+                 "Staj 20 iş günüdür [S1].\n**99.** Gün staj biter [S1]."):
+        assert isinstance(verdict(text, staj), Replace), text
+    listed = "Adımlar:\n1. Staj 20 iş günüdür [S1].\n2. Başvurular 10 Ağustos'ta kapanır [S1].\n3. Belge verilir [S1]."
+    assert isinstance(verdict(listed, staj), Completed)
+
+
+def test_the_verdict_does_not_depend_on_chunking() -> None:
+    text = "Yurt 300 kişiliktir [S2]. 20. Kontenjan 300 kişidir [S2]."
+    whole = type(run(text)[-1])
+    for size in (1, 3, 7):
+        assert type(streamed(text, size)[-1]) is whole, size
+
+
+def test_english_month_abbreviations_keep_a_date_whole() -> None:
+    kapanis = source("Başvurular 10 Ağustos 2026 tarihinde kapanır. Yurt 5 Eylül'de açılır.")
+    assert isinstance(verdict("Applications close Aug. 10 [S1].", kapanis, lang="en"), Completed)
+    assert isinstance(verdict("Dorms open on Sept. 5 [S1].", kapanis, lang="en"), Completed)
+    assert isinstance(verdict("Dorms open on Sept. 6 [S1].", kapanis, lang="en"), Replace)
+
+
+def test_month_first_and_worded_day_ranges_are_dates() -> None:
+    kayit = source("Kayıt 1-5 Ekim 2026 tarihleri arasındadır.")
+    for text, lang in (("Registration runs October 1-5, 2026 [S1].", "en"), ("Kayıt 1 ile 5 Ekim arasındadır [S1].", "tr"),
+                       ("Registration runs Oct. 1-5 [S1].", "en")):
+        assert isinstance(verdict(text, kayit, lang=lang), Completed), text
+    assert isinstance(verdict("Registration runs October 1-6, 2026 [S1].", kayit, lang="en"), Replace)
+
+
+def test_spoken_hour_ranges_are_times() -> None:
+    ofis = source("Ofis 09:00-17:00 arasında açıktır.")
+    for text in ("Ofis saat 9'dan 17'ye kadar açıktır [S1].", "Ofis saat 9-17 arası açıktır [S1].",
+                 "Ofis saat 9 ile 17 arasında açıktır [S1]."):
+        assert isinstance(verdict(text, ofis), Completed), text
+    assert isinstance(verdict("Ofis saat 9'dan 18'e kadar açıktır [S1].", ofis), Replace)
+
+
+def test_decomposed_letters_are_read_as_composed() -> None:
+    import unicodedata
+    kapanis = source("Başvurular 10 Ağustos 2026 tarihine kadar yapılır.")
+    nfd = unicodedata.normalize("NFD", "Başvurular 10 Ağustos 2026 tarihine kadar yapılır [S1].")
+    done = verdict(nfd, kapanis)
+    assert isinstance(done, Completed) and done.text == unicodedata.normalize("NFC", nfd)
