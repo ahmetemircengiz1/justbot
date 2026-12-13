@@ -49,6 +49,8 @@ def call(url: str, secret: str, body: bytes) -> tuple[int, float]:
             status = response.status
     except urllib.error.HTTPError as error:
         status = error.code
+    except (urllib.error.URLError, OSError):  # timeout, refused, reset: a failure, never a crash
+        status = 0
     return status, (time.perf_counter() - start) * 1000
 
 
@@ -74,6 +76,8 @@ def main() -> None:
         else:
             failures += 1
     print(f"passages={count} words~{words} runs={runs} failures={failures}")
+    if not times:
+        raise SystemExit("no successful call: check the URL, the secret and the passage count")
     print(f"p50={statistics.median(times):.0f} ms  p95={percentile(times, 0.95):.0f} ms  "
           f"p99={percentile(times, 0.99):.0f} ms  max={max(times):.0f} ms")
     busy = 0
