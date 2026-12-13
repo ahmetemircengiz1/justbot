@@ -183,3 +183,21 @@ async def test_fake_llm_failure_on_last_chunk_still_raises() -> None:
 def test_normalize_rejects_nan_anywhere() -> None:
     with pytest.raises(ValueError):
         l2_normalize([1.0, float("nan")])
+
+
+async def test_fake_llm_follows_the_real_error_contract() -> None:
+    # covers: ARC-001 (fakes behave like the real adapter)
+    early = ProviderError(ProviderErrorKind.TIMEOUT, "fake-llm")
+    llm = FakeLLM(responses=[FakeResponse(text="abcd", chunk_chars=2, fail_after_chunks=0, error=early)])
+    with pytest.raises(ProviderError) as exc:
+        await llm.generate(request())
+    assert exc.value.retryable and not exc.value.partial
+    late = ProviderError(ProviderErrorKind.TIMEOUT, "fake-llm")
+    llm = FakeLLM(responses=[FakeResponse(text="abcd", chunk_chars=2, fail_after_chunks=1, error=late)])
+    with pytest.raises(ProviderError) as exc:
+        await llm.generate(request())
+    assert exc.value.partial and not exc.value.retryable  # text was out: never retried
+    blank = FakeLLM(responses=[FakeResponse(text="  \n ", chunk_chars=2)])
+    with pytest.raises(ProviderError) as exc:
+        await blank.generate(request())
+    assert exc.value.kind is ProviderErrorKind.EMPTY and not exc.value.retryable

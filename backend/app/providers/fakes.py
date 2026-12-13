@@ -153,10 +153,15 @@ class FakeLLM(LLMProvider):
             raise error
         size = max(1, response.chunk_chars)
         chunks = [response.text[i:i + size] for i in range(0, len(response.text), size)]
+        produced_text = False
         for n, chunk in enumerate(chunks, 1):
             yield TextDelta(chunk)
+            produced_text = produced_text or bool(chunk.strip())
             if response.fail_after_chunks is not None and n >= response.fail_after_chunks:
+                error.partial = produced_text  # the same contract as the real adapter: not retried
                 raise error
+        if not produced_text:
+            raise ProviderError(ProviderErrorKind.EMPTY, self.name, f"no text, finish {response.finish_reason}")
             if response.chunk_delay_s:
                 await asyncio.sleep(response.chunk_delay_s)
         prompt_text = request.system + "".join(m.text for m in request.messages)
