@@ -782,3 +782,59 @@ def test_ids_named_in_a_note_are_no_numbers() -> None:
     s2 = dataclasses.replace(candidate(1, "Bina A blok."), document_title="Bina")
     s3 = dataclasses.replace(candidate(2, "Ek bilgi yok."), document_title="Ek")
     assert isinstance(verdict("Sınav A blokta yapılır [S1 ve S3].", s1, s2, s3), Completed)
+
+
+# --- review round 11 ----------------------------------------------------------------------------
+
+
+def test_an_ascii_source_comma_group_keeps_both_readings() -> None:
+    not_ort = source("Not ortalamasi en az 2,500 olmali.")
+    assert isinstance(verdict("Not ortalaması en az 2,5 olmalı [S1].", not_ort), Completed)
+    assert isinstance(verdict("Not ortalaması en az 2500 olmalı [S1].", not_ort), Completed)
+
+
+def test_a_cut_reply_drops_a_last_piece_without_a_citation() -> None:
+    cut = streamed("Staj 20 iş günüdür [S1]. Harç ücreti 1.", 3, finish="max_tokens")
+    assert isinstance(cut[-1], Completed) and cut[-1].text == "Staj 20 iş günüdür [S1]."
+    kept = streamed("Staj 20 iş günüdür [S1]. Ücret yoktur [S1].", 3, finish="max_tokens")
+    assert isinstance(kept[-1], Completed) and kept[-1].text.endswith("Ücret yoktur [S1].")
+
+
+def test_spoken_hours_and_genitive_dates_are_times_and_dates() -> None:
+    ders = source("Dersler 09.00'da başlar. Kayıt 15 Ağustos'ta biter.")
+    assert isinstance(verdict("Dersler saat 9'da başlar [S1].", ders), Completed)
+    assert isinstance(verdict("Dersler saat 10'da başlar [S1].", ders), Replace)
+    assert isinstance(verdict("Kayıt Ağustos'un 15'inde biter [S1].", ders), Completed)
+    assert isinstance(verdict("Kayıt Ağustos'un 16'sında biter [S1].", ders), Replace)
+
+
+def test_a_marker_split_across_lines_is_never_shown() -> None:
+    verifier = AnswerVerifier(prompt(source("Harç 1.500 TL'dir.")), "", "tr", ZONE)
+    text = "Harç 1.500 TL'dir [S1].\n<<NO\nANSWER>>\nDiğer [S1]."
+    events = [e for i in range(0, len(text), 2) for e in verifier.feed(text[i : i + 2])] + verifier.finish("stop")
+    assert not any(isinstance(e, Delta) and "<<" in e.text for e in events)
+    assert isinstance(events[-1], Replace) and events[-1].reason == MODEL_NO_ANSWER
+
+
+def test_a_long_sentence_is_not_split_inside_a_fact() -> None:
+    long = "Kayıt " + "çok " * (MAX_SENTENCE_CHARS // 4 - 2) + "15 Ağustos'ta biter [S1]. "
+    sentences, _ = split_sentences(long, final=True)
+    assert not any(s.rstrip().endswith("15") for s in sentences)
+    assert isinstance(verdict(long, source("Kayıt 15 Ağustos'ta biter.")), Completed)
+
+
+def test_a_course_code_before_gore_is_no_citation() -> None:
+    prog = source("Sınav programı S205'e göre düzenlenmiştir.")
+    assert isinstance(verdict("Sınav programı S205'e göre düzenlenmiştir [S1].", prog), Completed)
+    assert isinstance(verdict("Sınav programı S9'a göre düzenlenmiştir [S1].", prog), Replace)
+
+
+def test_snippets_keep_line_breaks_as_spaces() -> None:
+    assert snippet("Kayıt tarihleri\n15 Ağustos\tson") == "Kayıt tarihleri 15 Ağustos son"
+    assert snippet("a​b\u0007c") == "abc"
+
+
+def test_an_all_digit_blob_is_released_at_three_times_the_bound() -> None:
+    blob = "7" * (3 * MAX_SENTENCE_CHARS + 50)
+    sentences, rest = split_sentences(blob, final=False)
+    assert sentences and len(sentences[0]) <= 3 * MAX_SENTENCE_CHARS + 1 and "".join(sentences) + rest == blob

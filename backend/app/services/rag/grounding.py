@@ -66,12 +66,15 @@ _CITATION_RE = re.compile(
 _PAGE_NOTE_RE = re.compile(r"(?i)\b(?:s|sf|sayfa|p|pp|page|pages)\.?\s*\d+(?:\s*[-\u2013]\s*\d+)?")
 _BARE_ID_RE = re.compile(r"(?i)(?<![A-Za-z0-9])S(\d+)")
 _BARE_CITATION_RES = (
-    re.compile(r"(?i)\(\s*S\d+(?:\s*[,;]\s*S\d+)*\s*\)"),
-    re.compile(r"(?i)(?<![A-Za-z0-9])S\d+['\u2019]?\w*\s+(?:g\u00f6re|gore)\b"),
-    re.compile(r"(?i)according\s+to\s+S\d+"),
+    # Up to two digits: a prompt holds a few sources; "S205'e gore" is a room or a course.
+    re.compile(r"(?i)\(\s*S\d{1,2}(?:\s*[,;]\s*S\d{1,2})*\s*\)"),
+    re.compile(r"(?i)(?<![A-Za-z0-9])S\d{1,2}(?!\d)['\u2019]?\w*\s+(?:g\u00f6re|gore)\b"),
+    re.compile(r"(?i)according\s+to\s+S\d{1,2}(?!\d)"),
 )
 _LONG_ID_RE = re.compile(r"(?i)\[[^\[\]\n]{0,120}?(?<![A-Za-z0-9])S\d{4,}")
-_ENDED_RE = re.compile(r"(?:[.!?\u2026:;)\]]|\n)[\s*_`\"']*\Z")
+# A cut reply keeps its last piece only if it closes with a citation ("... [S1]." ) or a line
+# break: "Harc ucreti 1." may be "1.500" cut at the dot.
+_ENDED_RE = re.compile(r"(?:\][.!?\u2026:;]?|\n)[\s*_`\"']*\Z")
 _BRACKET_RE = re.compile(r"\[[^\[\]\n]{0,120}\]")
 _ID_RE = re.compile(r"S(\d{1,3})(?:\s*[-\u2013]\s*S(\d{1,3}))?", re.IGNORECASE)
 _SID_RE = re.compile(r"(?<![A-Za-z0-9])S\d{1,3}(?![0-9])", re.IGNORECASE)  # a source id outside a bracket is no fact either
@@ -131,6 +134,8 @@ _DAY_MONTH_RE = re.compile(
 _DAY_RANGE_RE = re.compile(
     rf"(?<!\d)(\d{{1,2}})\s*[-\u2013]\s*(\d{{1,2}})\s+({_MONTH_ALT}){_MONTH_SUFFIX}(?:,?\s+(\d{{4}})(?!\d))?"
 )
+_SAAT_RE = re.compile(r"(?<![a-z])saat\s+([01]?\d|2[0-3])(?![\d.,:])")
+_MONTH_GENITIVE_RE = re.compile(rf"(?<![a-z])({_MONTH_ALT})['\u2019]?(?:n?[iu]n)\s+(\d{{1,2}})['\u2019]")
 _MONTH_DAY_RE = re.compile(rf"(?<![a-z])({_MONTH_ALT})\s+(\d{{1,2}}){_ORDINAL}(?![\da-z])(?:,?\s+(\d{{4}})(?!\d))?")
 # "2 p.m.", "10:30 am": English answers may convert the source's 24-hour times.
 _AMPM_RE = re.compile(r"(?<![\d.,:])(1[0-2]|0?[1-9])(?:[:.]([0-5]\d))?\s*([ap])\.?\s?m\b\.?")
@@ -240,7 +245,7 @@ def _number_values(token: str, convention: str = "tr") -> frozenset[Reading]:
         elif len(seps) == 1:
             if len(digits[1]) == 3 and (seps[0] == thousands or convention == "any"):
                 values.add(Decimal(digits[0] + digits[1]))
-            if len(digits[1]) != 3 or seps[0] != thousands:
+            if len(digits[1]) != 3 or seps[0] != thousands or convention == "any":
                 values.add(Decimal(f"{digits[0]}.{digits[1]}"))
         elif all(len(group) == 3 for group in digits[1:]) and len(set(seps)) == 1:
             values.add(Decimal("".join(digits)))
@@ -341,6 +346,15 @@ def extract_facts(text: str, *, convention: str = "tr", us_dates: bool = False, 
         year, end = year_of(match, 3, match.end(2))
         found = _date(int(match[2]), _MONTHS[match[1]], year)
         if found and claim(match.start(), end):
+            facts.dates.add(found)
+    for match in _SAAT_RE.finditer(folded):  # "saat 9'da", "saat 14": a time on the hour
+        if claim(match.start(), match.end()):
+            facts.times.add((int(match[1]), 0))
+    for match in _MONTH_GENITIVE_RE.finditer(folded):  # "Agustos'un 15'i"
+        if lowercase_english(match, 1):
+            continue
+        found = _date(int(match[2]), _MONTHS[match[1]], None)
+        if found and claim(match.start(), match.end()):
             facts.dates.add(found)
     for match in _AMPM_RE.finditer(folded):
         hour = int(match[1]) % 12 + (12 if match[3] == "p" else 0)
@@ -575,8 +589,14 @@ def split_sentences(buffer: str, *, final: bool) -> tuple[list[str], str]:
                         continue
                 if end is None:
                     end = j
-        if end is None and i - start >= MAX_SENTENCE_CHARS and (char.isspace() or i - start >= 2 * MAX_SENTENCE_CHARS):
-            end = i + 1  # no end mark for too long: release at a space, or anywhere past twice the bound
+        if end is None and i - start >= MAX_SENTENCE_CHARS:
+            # No end mark for too long: release at a space that does not split a fact ("15
+            # Agustos"), past twice the bound at any non-digit, past three times anywhere.
+            near_digit = buffer[i - 1].isdigit() or (i + 1 < n and buffer[i + 1].isdigit())
+            if (char.isspace() and not near_digit) or (
+                i - start >= 2 * MAX_SENTENCE_CHARS and not char.isdigit() and not near_digit
+            ) or i - start >= 3 * MAX_SENTENCE_CHARS:
+                end = i + 1
         if end is not None:
             sentences.append(buffer[start:end])
             start = end
@@ -672,7 +692,9 @@ AnswerEvent = Delta | Replace | Completed
 
 def snippet(text: str, limit: int = SNIPPET_CHARS) -> str:
     """At most `limit` characters of the chunk, on one line, cut at a word boundary."""
-    flat = " ".join("".join(c for c in text if unicodedata.category(c) not in ("Cc", "Cf")).split())
+    # A line break or tab is a space ("Madde 4\nOgrenciler"); other control and format characters go.
+    kept = "".join(c for c in text if c in "\n\t\r" or unicodedata.category(c) not in ("Cc", "Cf"))
+    flat = " ".join(kept.split())
     if len(flat) <= limit:
         return flat
     cut = flat[: limit - 1]
@@ -768,7 +790,9 @@ class AnswerVerifier:
             # reply it is caught here; at the end, in finish().
             if not "".join(self._raw).strip() and raw.strip() and is_no_answer(raw):
                 return self._replace(MODEL_NO_ANSWER)
-            if has_no_answer_marker(raw):
+            if has_no_answer_marker(raw) or "<<" in raw:
+                # The model's own "<<" can only start the marker (sources reach it as entities):
+                # a marker split across lines ("<<NO" / "ANSWER>>") is caught at its first half.
                 return self._replace(MODEL_NO_ANSWER)  # mid-reply: never shown as answer text
             at_line_start = not self._raw or self._raw[-1].rstrip(" \t").endswith("\n")
             self._raw.append(raw)

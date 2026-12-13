@@ -159,3 +159,16 @@ Model çıktısı kullanıcıya gösterilmeden önce cümle cümle doğrulanmal�
 - **Kesilmiş cevap** (max_tokens/other): cümle ortasında kalan son parça ne gösteriliyor ne denetleniyor. Bitmiş son cümle yine denetleniyor.
 - **İngilizce ya da belirsiz kaynakta eğik çizgili tarih** iki okumayı da tutuyor; Türkçe kaynak gün önce kalıyor.
 - Mutasyon: nottaki kimliklerin açıkça silinmesi eşdeğer (sayfa notu deseni "S3"ü de siliyor); açıklık için kod korunuyor.
+
+## Ek (inceleme 11)
+
+- **Belirsiz gelenekli kaynakta virgül** de iki okumayı tutuyor ("2,500" → 2,5 ve 2500).
+- **Kesilmiş cevapta son parça** yalnız atıf ya da satır sonuyla bitiyorsa kalıyor; "Harç ücreti 1." (1.500'ün kesiği) düşüyor.
+- **Konuşma dilindeki saat ve tarih:** "saat 9'da" saat (9:00), "Ağustos'un 15'i" tarih olarak okunuyor.
+- **Modelin kendi metnindeki `<<`** her zaman işaretçi girişimi sayılıyor ve cevap `model_no_answer` ile çekiliyor. Satırlara bölünmüş işaretçi ("<<NO" / "ANSWER>>") ilk yarısında yakalanıyor. Kaynaklar modele entity olarak geldiği için meşru bir `<<` yok.
+- **Uzun cümlenin zorla bölünmesi** bir olguyu ("15 Ağustos") ortadan bölmüyor: rakam yanındaki boşluk atlanıyor. 2 katta rakam dışı bir yerden, 3 katta her yerden bölünüyor.
+- **Çıplak atıf biçimleri** yalnız iki haneli kimliklerde ("S9'a göre"). "S205'e göre" bir ders ya da derslik kodu ve olgu olarak denetleniyor.
+- **Atıf özetinde** satır sonu ve sekme boşluk oluyor; sözcükler yapışmıyor.
+- **Kabul edilen, düzeltilmeyen iki bulgu:**
+  - **Boşluksuz virgüllü liste** ("1,2 ve 3. maddeler"): ondalık sayı olarak okunmaya devam ediyor. Parçaları ayrı sayı saymak, ondalık bir cevabın ilgisiz tam sayılarla doğrulanmasına yol açardı (P2). Bedeli nadir bir yanlış ret.
+  - **Sayfa numarası:** prompt sayfa numarasını göstermiyor (`render_source`). Cevaptaki sayfa numarası modelin uydurmasıdır ve reddedilmesi doğru. Atıf notundaki sayfa notu (inceleme 6) yine olgu değil.
