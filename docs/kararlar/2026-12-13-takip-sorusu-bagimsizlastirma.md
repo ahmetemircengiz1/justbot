@@ -37,3 +37,11 @@
 ## Sonuçlar
 
 - Sezgiselin yanlış pozitifleri (kısa ama bağımsız sorular) yalnız bir ek LLM çağrısına mal oluyor. M8'de dev setiyle ölçülecek.
+
+## Ek (inceleme 1)
+
+- **Düşünme düzeyi:** bağımsızlaştırma, cevap hattının düzeyinden bağımsız olarak modelin kabul ettiği en düşük düzeyle çalışıyor (Flash: `minimal`, Gemini 3 Pro: `low`; boşsa boş). Düşünme token'ları çıktı sınırından düştüğü için sınır 512.
+- **Her hata geri dönüş:** sağlayıcı hatası, süre aşımı ya da beklenmeyen bir istisna orijinal soruya düşüyor. İptal (`CancelledError`) yayılmaya devam ediyor.
+- **Kullanım:** LLM çağrıldıysa sonuç `llm_called=True` taşıyor. Süre aşımında kullanım `None`, yani bilinmiyor; defter tahmini yazar (sıfır değil).
+- **Hafıza sırası:** aynı transaction'da yazılan soru ve cevap aynı `created_at`'i paylaşabilir. Eşitlikte cevap daha yeni sayılıyor, çift rastgele kimlikle bölünmüyor.
+- **Hafıza penceresi:** cevapsız kalan sorular çiftleri dışarı itmesin diye son 40 mesaj okunuyor.

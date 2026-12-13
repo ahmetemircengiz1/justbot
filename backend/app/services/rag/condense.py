@@ -41,6 +41,7 @@ MAX_CONDENSED_CHARS = 300
 SHORT_QUESTION_WORDS = 6
 SIMILAR_TO_PREVIOUS = 0.6
 MAX_HISTORY_CHARS = 600  # each question and answer in the condense prompt
+HISTORY_ROWS = 40  # newest messages read to find three answered pairs past unanswered questions
 CONDENSE_FAILED = "condense_failed"
 
 # RAG-021: a question that starts with a conjunction or holds a pointing word leans on the
@@ -63,16 +64,21 @@ class Turn:
 class CondenseSettings:
     temperature: float = 1.0
     thinking_level: ThinkingLevel = "minimal"
-    max_output_tokens: int = 256
+    max_output_tokens: int = 512  # thinking tokens count against it too
     timeout_ms: int = 2000
 
 
 def condense_settings(settings: Settings) -> CondenseSettings:
-    return CondenseSettings(
-        temperature=settings.llm_temperature,
-        thinking_level=settings.llm_thinking_level,
-        timeout_ms=settings.condense_timeout_ms,
-    )
+    """A rewrite needs no deliberation: the lowest thinking level the model takes (Gemini 3 Pro:
+    low; Flash: minimal), whatever the answer pipeline uses. An empty level (a model without
+    thinking levels) stays empty."""
+    if not settings.llm_thinking_level:
+        level: ThinkingLevel = ""
+    elif "-pro" in settings.llm_model_id:
+        level = "low"
+    else:
+        level = "minimal"
+    return CondenseSettings(temperature=settings.llm_temperature, thinking_level=level, timeout_ms=settings.condense_timeout_ms)
 
 
 @dataclass
@@ -80,8 +86,9 @@ class Condensed:
     question: str
     condensed: bool = False  # True: the LLM's rewrite is used
     flags: list[str] = field(default_factory=list)
-    usage: TokenUsage | None = None
+    usage: TokenUsage | None = None  # with llm_called: None means unknown, charged at the estimate
     prompt_version: str | None = None
+    llm_called: bool = False
 
 
 def conversation_is_open(last_activity_at: datetime, expires_at: datetime, now: datetime) -> bool:
@@ -117,8 +124,10 @@ async def load_history(
                 Message.institution_id == institution_id,
                 Message.bot_id == bot_id,
             )
-            .order_by(Message.created_at.desc(), Message.id.desc())
-            .limit(HISTORY_TURNS * 2 + 1)
+            # A question and its answer may share created_at (one transaction): the answer sorts
+            # as the newer one, so a pair is never split by the random id.
+            .order_by(Message.created_at.desc(), (Message.role == "assistant").desc(), Message.id.desc())
+            .limit(HISTORY_ROWS)
         )
     ).all()
     turns: list[Turn] = []
@@ -198,16 +207,25 @@ async def condense(
     if not needs_condensing(question, history, similarity_to_previous):
         return Condensed(question)
     request = build_condense_request(question, history, lang, settings)
+    failed = Condensed(question, flags=[CONDENSE_FAILED], prompt_version=request.prompt_version, llm_called=True)
     try:
         async with asyncio.timeout(settings.timeout_ms / 1000):
             result = await llm.generate(request)
-    except (ProviderError, TimeoutError) as error:
-        kind = getattr(error, "kind", "timeout")
-        logger.warning("condense_failed reason=%s", getattr(kind, "value", kind))
-        usage = getattr(error, "usage", None)
-        return Condensed(question, flags=[CONDENSE_FAILED], usage=usage, prompt_version=request.prompt_version)
+    except ProviderError as error:
+        logger.warning("condense_failed reason=%s", error.kind.value)
+        failed.usage = error.usage if isinstance(error.usage, TokenUsage) else None
+        return failed
+    except TimeoutError:
+        logger.warning("condense_failed reason=timeout")
+        return failed  # usage unknown: the provider may still bill the call
+    except Exception as error:  # RAG-022: any failure falls back to the question; cancellation still propagates
+        logger.warning("condense_failed reason=%s", type(error).__name__)
+        return failed
+    failed.usage = result.usage
     rewrite = accept_rewrite(result.text) if result.finish_reason == "stop" else None
     if rewrite is None:
         logger.warning("condense_failed reason=rejected_output")
-        return Condensed(question, flags=[CONDENSE_FAILED], usage=result.usage, prompt_version=request.prompt_version)
-    return Condensed(rewrite, condensed=True, usage=result.usage, prompt_version=request.prompt_version)
+        return failed
+    return Condensed(
+        rewrite, condensed=True, usage=result.usage, prompt_version=request.prompt_version, llm_called=True
+    )

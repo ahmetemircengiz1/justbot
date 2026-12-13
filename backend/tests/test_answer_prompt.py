@@ -63,6 +63,7 @@ def test_every_prompt_file_renders_with_its_known_placeholders() -> None:
         "answer": {"institution", "bot_name", "max_words", "answer_language", "canary"},
         "answer_conflict": {"pairs"},
         "answer_update": {"announcements"},
+        "condense": {"language"},
     }
     for name, version in available():
         text = (PROMPT_DIR / f"{name}.v{version}.md").read_text(encoding="utf-8")

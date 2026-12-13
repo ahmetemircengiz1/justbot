@@ -110,9 +110,27 @@ def test_history_and_question_are_escaped_and_clipped() -> None:
     assert "English" in request.system
 
 
-def test_settings_come_from_the_config() -> None:
-    settings = condense_settings(Settings(_env_file=None, condense_timeout_ms=1500, llm_thinking_level="low"))
-    assert (settings.timeout_ms, settings.thinking_level) == (1500, "low")
+def test_settings_come_from_the_config_with_the_lowest_thinking_level() -> None:
+    settings = condense_settings(Settings(_env_file=None, condense_timeout_ms=1500, llm_thinking_level="high"))
+    assert (settings.timeout_ms, settings.thinking_level, settings.max_output_tokens) == (1500, "minimal", 512)
+    pro = Settings(_env_file=None, llm_thinking_level="high", llm_model_id="gemini-3-pro-001")
+    assert condense_settings(pro).thinking_level == "low"
+    assert condense_settings(Settings(_env_file=None, llm_thinking_level="")).thinking_level == ""
+
+
+async def test_any_provider_failure_falls_back_and_a_called_llm_is_marked() -> None:
+    class Broken(FakeLLM):
+        async def generate(self, request):
+            raise RuntimeError("stream ended without a Finished event")
+
+    result = await condense(Broken(), "Peki ya yaz?", HISTORY, "tr", FAST)
+    assert result.flags == [CONDENSE_FAILED] and result.question == "Peki ya yaz?" and result.llm_called
+    slow = FakeLLM(responses=[FakeResponse(text="Yaz okulunda staj kaç gün?", first_token_delay_s=5)])
+    timed_out = await condense(slow, "Peki ya yaz?", HISTORY, "tr", CondenseSettings(timeout_ms=100))
+    assert timed_out.llm_called and timed_out.usage is None  # unknown: charged at the estimate
+    assert not (await condense(FakeLLM(), "Yatay geçiş başvurusu için gereken not ortalaması nedir?", HISTORY, "tr", FAST)).llm_called
+    ok = await condense(FakeLLM(responses=[FakeResponse(text="Yaz okulunda staj kaç gün?")]), "Peki ya yaz?", HISTORY, "tr", FAST)
+    assert ok.llm_called and ok.condensed
 
 
 def test_a_conversation_closes_after_thirty_idle_minutes_or_at_expiry() -> None:
@@ -174,3 +192,31 @@ async def test_another_tenants_or_bots_conversation_brings_nothing(app_db, chat)
         assert await load_history(s, a, content.bot, content.conversation, datetime.now(UTC)) == []  # RLS
     async with tenant_session(app_db, a) as s:
         assert await load_history(s, a, other.bot, content.conversation, datetime.now(UTC)) == []
+
+
+async def test_a_pair_written_in_one_transaction_stays_a_pair(app_db, superuser_conn, chat) -> None:
+    a, _, content, _ = chat
+    await superuser_conn.execute("DELETE FROM messages WHERE conversation_id = $1", content.conversation)
+    base = datetime.now(UTC) - timedelta(minutes=10)
+    for n in range(6):  # each pair shares created_at; the answer's id sorts first, so ids decide nothing
+        at = base + timedelta(minutes=n)
+        answer_id, question_id = sorted([uuid.uuid4(), uuid.uuid4()])
+        for row_id, role, text in ((question_id, "user", f"soru {n}"), (answer_id, "assistant", f"cevap {n}")):
+            await superuser_conn.execute(
+                "INSERT INTO messages (id, public_id, conversation_id, institution_id, bot_id, role, text_masked, created_at)"
+                " VALUES ($1, $2, $3, $4, $5, $6, $7, $8)",
+                row_id, public("msg"), content.conversation, a, content.bot, role, text, at,
+            )
+    async with tenant_session(app_db, a) as s:
+        turns = await load_history(s, a, content.bot, content.conversation, datetime.now(UTC))
+    assert turns == [Turn("soru 3", "cevap 3"), Turn("soru 4", "cevap 4"), Turn("soru 5", "cevap 5")]
+
+
+async def test_unanswered_questions_do_not_push_pairs_out_of_memory(app_db, superuser_conn, chat) -> None:
+    a, _, content, _ = chat
+    for n in range(8):  # eight failed questions after the five pairs and the pending one
+        await _message(superuser_conn, content, a, "user", f"cevapsız {n}", 21 + n)
+    async with tenant_session(app_db, a) as s:
+        turns = await load_history(s, a, content.bot, content.conversation, datetime.now(UTC))
+    assert turns == [Turn("soru 2", "cevap 2"), Turn("soru 3", "cevap 3"), Turn("soru 4", "cevap 4")]
+
