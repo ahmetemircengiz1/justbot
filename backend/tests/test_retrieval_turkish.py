@@ -444,16 +444,42 @@ async def test_only_pgvector_refusing_the_vector_is_retried(app_db, corpus_bot, 
     assert raised.value.status == 503 and calls == [True]
 
 
-async def test_a_busy_bot_uses_spare_budget_but_not_the_reserve_of_the_others(app_db, corpus_bot) -> None:
-    """Process budget 8 (reserve 4), share 2: the busy bot gets its 2, then 2 more from the spare
-    budget, then stops at the reserve; another bot within its share is still answered from it."""
+async def test_a_busy_bot_uses_spare_budget_but_not_the_reserve_of_an_active_bot(app_db, corpus_bot) -> None:
+    """Process budget 8 (reserve 4), share 2. Another bot asked a moment ago: the busy bot gets
+    its 2, then the spare budget down to the reserve, then stops; the other bot is still answered."""
     iid, bot, _ = corpus_bot
     searcher = HybridSearcher(app_db, EMBEDDING, SearchSettings(query_embeddings_per_minute=8, query_embeddings_per_bot_per_minute=2))
+    assert (await searcher.search(iid, bot, prepare_query("staj"))).flags == []  # 8 -> 7, the bot is active
     busy = uuid.uuid4()
-    flags = [(await searcher.search(iid, busy, prepare_query("staj"))).flags for _ in range(6)]
-    assert flags == [[], [], [], [], ["embedding_rate_limited"], ["embedding_rate_limited"]]
+    flags = [(await searcher.search(iid, busy, prepare_query("staj"))).flags for _ in range(5)]
+    assert flags == [[], [], [], ["embedding_rate_limited"], ["embedding_rate_limited"]]  # 7 -> 4 = reserve
     other = await searcher.search(iid, bot, prepare_query("zorunlu staj kaç iş günü"))
     assert other.flags == [] and "vector" in other.candidates[0].ranks
+
+
+async def test_a_lone_busy_bot_may_use_the_whole_budget(app_db, corpus_bot) -> None:
+    iid, _, _ = corpus_bot
+    searcher = HybridSearcher(app_db, EMBEDDING, SearchSettings(query_embeddings_per_minute=8, query_embeddings_per_bot_per_minute=2))
+    lone = uuid.uuid4()
+    flags = [(await searcher.search(iid, lone, prepare_query("staj"))).flags for _ in range(9)]
+    assert flags == [[]] * 8 + [["embedding_rate_limited"]]
+
+
+def test_a_bot_quiet_for_a_minute_no_longer_holds_the_reserve() -> None:
+    searcher = HybridSearcher(None, EMBEDDING)
+    now = [100.0]
+    searcher._monotonic = lambda: now[0]
+    a, b = uuid.UUID(int=1), uuid.UUID(int=2)
+    searcher._bot_budget(a)
+    searcher._bot_budget(b)
+    assert searcher._another_bot_active(b)
+    now[0] += 59.9
+    assert searcher._another_bot_active(b)
+    now[0] += 0.2
+    assert not searcher._another_bot_active(b) and not searcher._another_bot_active(uuid.UUID(int=3))
+    searcher._bot_budget(a)  # a asks again: active from now on, whenever it first asked
+    now[0] += 59.0
+    assert searcher._another_bot_active(b)
 
 
 def test_every_lexeme_is_quoted_and_question_words_go_last() -> None:

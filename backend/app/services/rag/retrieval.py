@@ -67,6 +67,7 @@ MAX_LEXEMES = 32
 
 
 MAX_BOT_BUDGETS = 10_000
+ACTIVE_WINDOW_SECONDS = 60.0  # a bot that asked within this window keeps the reserve held for it
 PGVECTOR_DATA_EXCEPTION = "22000"  # pgvector raises its vector errors as data_exception
 
 @dataclass(frozen=True)
@@ -199,6 +200,8 @@ class HybridSearcher:
         self._budget = TokenBucket(per_minute / 60, per_minute)
         self._reserve = per_minute / 2  # held back for bots still within their share
         self._bot_budgets: OrderedDict[uuid.UUID, TokenBucket] = OrderedDict()  # least recently used first
+        self._bot_seen: dict[uuid.UUID, float] = {}  # monotonic time of each bot's last question
+        self._monotonic = time.monotonic
 
     async def search(
         self,
@@ -314,19 +317,31 @@ class HybridSearcher:
             per_minute = self._config.query_embeddings_per_bot_per_minute
             bucket = TokenBucket(per_minute / 60, per_minute)
             if len(self._bot_budgets) >= MAX_BOT_BUDGETS:  # bounded memory: forget the idlest bot
-                self._bot_budgets.popitem(last=False)
+                idlest, _ = self._bot_budgets.popitem(last=False)
+                self._bot_seen.pop(idlest, None)
         self._bot_budgets[bot_id] = bucket
+        self._bot_seen[bot_id] = self._monotonic()
         return bucket
+
+    def _another_bot_active(self, bot_id: uuid.UUID) -> bool:
+        """Did any other bot ask within the last minute? The table is in recency order, so the
+        most recent other bot is the only one to look at."""
+        for other in reversed(self._bot_budgets):
+            if other != bot_id:
+                return self._monotonic() - self._bot_seen.get(other, float("-inf")) < ACTIVE_WINDOW_SECONDS
+        return False
 
     async def _query_vector(self, bot_id: uuid.UUID, query: PreparedQuery, result: SearchResult) -> list[float] | None:
         if self._embedding is None:
             result.flags.append("embedding_unavailable")
             return None
-        # Within its share a bot takes from the process budget; past it, only above the reserve.
-        # Over budget, the text arms answer at once (no queue).
+        # Within its share a bot takes from the process budget; past it, only above the reserve,
+        # and only while another bot is active (a lone busy bot may use the whole budget). Over
+        # budget, the text arms answer at once (no queue).
         share = self._bot_budget(bot_id)
         within_share = share.try_take(1)
-        if not self._budget.try_take(1, keep=0.0 if within_share else self._reserve):
+        hold_reserve = not within_share and self._another_bot_active(bot_id)
+        if not self._budget.try_take(1, keep=self._reserve if hold_reserve else 0.0):
             if within_share:
                 share.give_back(1)  # no vector, no share spent
             logger.warning("query_embedding_rate_limited")

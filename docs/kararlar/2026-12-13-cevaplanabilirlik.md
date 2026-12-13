@@ -28,8 +28,11 @@ RAG-050'ye göre en iyi rerank skoru `τ_answerable` altındaysa (reranker yoksa
     - Bunun bedeli: bütçeyi dolduran biri başkalarını yalnız-arama moduna itebilir.
     - Bunu **sınırlamak** (tamamen önlemek değil) için süreç bütçesinin (`SEARCH_QUERY_EMBEDDINGS_PER_MINUTE`, 120) yanında bot başına bir pay var (`SEARCH_QUERY_EMBEDDINGS_PER_BOT_PER_MINUTE`, 30; süreç bütçesinden büyükse ona indiriliyor, başlangıç hatası vermiyor). Süreç bütçesi reddettiğinde botun payından harcanan hak geri veriliyor:
       - payı içindeki bot süreç bütçesinden serbestçe alıyor;
-      - payını aşan bot yalnızca süreç bütçesi **yedeğin** (kapasitenin yarısı) üstündeyken alabiliyor.
-    - Sonuç: tek başına yoğun bir bot boştaki bütçeyi kullanabiliyor (örneğin kayıt haftası), ama yedeğe dokunamıyor; yedek, payı içindeki diğer botlara kalıyor.
+      - payını aşan bot, son 60 saniyede başka bir bot soru sorduysa, yalnızca süreç bütçesi **yedeğin** (kapasitenin yarısı) üstündeyken alabiliyor.
+    - Sonuç:
+      - tek başına yoğun bir bot bütün bütçeyi kullanabiliyor (örneğin kayıt haftası);
+      - başka botlar etkinken yoğun bot yedeğe dokunamıyor, yedek o botlara kalıyor;
+      - bir taşkından **sonra** ilk kez gelen bot, bütçe dolana kadar (dakikada süreç bütçesi kadar) yalnız-arama modunda kalabiliyor. Kabul edilen bedel bu.
     - Birçok botu aynı anda boğan bir saldırı yine bütçeyi bitirebilir. Buna karşı asıl koruma istemci başına hız sınırı (Spec 04, hız sınırı katmanı). Süreçler arası ortak kota orkestratörde (#68) ele alınacak.
     - NaN benzerlik (pgvector'da sıfır normlu vektör) karşılaştırmaya girmiyor.
   - Hiç aday yoksa soru reddediliyor (`low_relevance`).
