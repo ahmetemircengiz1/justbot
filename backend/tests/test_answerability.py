@@ -1,0 +1,96 @@
+# covers: RAG-050, RAG-051, ARC-042
+"""Answerability gate before the LLM, and the helpful refusal."""
+
+from __future__ import annotations
+
+import dataclasses
+
+import pytest
+
+from app.config import Settings
+from app.i18n.messages import answer_text
+from app.services.rag.answerability import GateSettings, gate_settings, judge, refusal
+from app.services.rag.rerank import RerankResult
+from tests.test_rerank import candidate
+
+GATE = GateSettings(rerank_threshold=0.1, vector_threshold=0.6)
+
+
+def with_similarity(i: int, similarity: float | None, **changes):
+    return dataclasses.replace(candidate(i, f"Metin {i}."), similarity=similarity, **changes)
+
+
+def reranked(best: float, others: float = 0.01) -> tuple[RerankResult, list]:
+    fused = [with_similarity(i, 0.9) for i in range(5)]
+    scores = {c.chunk_id: others for c in fused} | {fused[2].chunk_id: best}
+    return RerankResult(candidates=fused[:4], scores=scores), fused
+
+
+@pytest.mark.parametrize(("best", "answerable"), [(0.0999, False), (0.1, True), (0.97, True)])
+def test_the_best_rerank_score_decides_even_when_the_vector_looks_close(best, answerable) -> None:
+    result, fused = reranked(best)  # vector similarity 0.9 everywhere must not rescue a low rerank
+    verdict = judge(result, fused, GATE)
+    assert (verdict.answerable, verdict.basis, verdict.best, verdict.threshold) == (answerable, "rerank", best, 0.1)
+    assert verdict.reason == (None if answerable else "low_relevance")
+
+
+@pytest.mark.parametrize(("similarities", "answerable", "best"), [
+    ([0.3, None, 0.59], False, 0.59), ([0.3, 0.6, None], True, 0.6), ([None, 0.71], True, 0.71),
+])
+def test_without_the_reranker_the_best_vector_similarity_decides(similarities, answerable, best) -> None:
+    fused = [with_similarity(i, s) for i, s in enumerate(similarities)]
+    skipped = RerankResult(candidates=fused, skipped=True, flags=["rerank_skipped"])
+    verdict = judge(skipped, fused, GATE)
+    assert (verdict.answerable, verdict.basis, verdict.best) == (answerable, "vector", best)
+
+
+def test_the_best_similarity_may_sit_outside_the_top_k() -> None:
+    fused = [with_similarity(i, 0.2) for i in range(8)] + [with_similarity(8, 0.8)]
+    skipped = RerankResult(candidates=fused[:4], skipped=True)
+    assert judge(skipped, fused, GATE).answerable
+
+
+def test_no_score_at_all_goes_on_flagged_and_no_candidate_is_refused() -> None:
+    fused = [with_similarity(i, None) for i in range(3)]
+    verdict = judge(RerankResult(candidates=fused, skipped=True), fused, GATE)
+    assert verdict.answerable and verdict.basis == "none" and verdict.flags == ("answerability_unknown",)
+    empty = judge(RerankResult(candidates=[]), [], GATE)
+    assert not empty.answerable and empty.reason == "low_relevance"
+
+
+def test_thresholds_come_from_the_config_and_a_bot_may_override_them() -> None:
+    settings = Settings(_env_file=None, answerable_rerank_threshold=0.25, answerable_vector_threshold=0.7)
+    assert gate_settings(settings) == GateSettings(0.25, 0.7)
+    assert gate_settings(settings, {"answerable_rerank_threshold": 0.4, "answerable_vector_threshold": 0}) == GateSettings(0.4, 0.0)
+    for bad in (1.5, -0.1, True, "0.3", None, float("nan")):
+        assert gate_settings(settings, {"answerable_rerank_threshold": bad}).rerank_threshold == 0.25
+    for bad in ({"answerable_rerank_threshold": 1.01}, {"answerable_vector_threshold": -0.01}):
+        with pytest.raises(ValueError):
+            Settings(_env_file=None, **bad)
+
+
+def test_the_refusal_names_the_contact_and_two_distinct_closest_documents() -> None:
+    a1 = with_similarity(0, 0.5, document_public_id="doc_a", document_title="Lisans Yönetmeliği", external_url="https://x.edu.tr/y")
+    a2 = with_similarity(1, 0.5, document_public_id="doc_a", document_title="Lisans Yönetmeliği", external_url="https://x.edu.tr/y")
+    untitled = with_similarity(2, 0.5, document_public_id="doc_u", document_title="  ")
+    b = with_similarity(3, 0.5, document_public_id="doc_b", document_title="Staj Yönergesi", external_url=None)
+    c = with_similarity(4, 0.5, document_public_id="doc_c", document_title="Yurt Duyurusu")
+    answer = refusal([a1, a2, untitled, b, c], "  ogrenci@example.edu.tr · 0212 000 00 00 ", "tr")
+    assert answer.message == answer_text("refusal_low_relevance", "tr")
+    assert (answer.contact_heading, answer.contact_info) == (answer_text("refusal_contact", "tr"), "ogrenci@example.edu.tr · 0212 000 00 00")
+    assert [(s.title, s.document_public_id, s.url) for s in answer.suggestions] == [
+        ("Lisans Yönetmeliği", "doc_a", "https://x.edu.tr/y"), ("Staj Yönergesi", "doc_b", None)
+    ]
+    assert answer.suggestions_heading == answer_text("refusal_suggestions", "tr")
+
+
+def test_without_contact_info_or_documents_only_the_refusal_text_remains() -> None:
+    answer = refusal([], "   ", "en")
+    assert answer.message == answer_text("refusal_low_relevance", "en")
+    assert answer.contact_heading is answer.contact_info is answer.suggestions_heading is None and answer.suggestions == []
+
+
+def test_every_answer_text_has_turkish_and_english() -> None:
+    from app.i18n.messages import ANSWER_TEXTS
+
+    assert all(set(texts) == {"tr", "en"} and all(t.strip() for t in texts.values()) for texts in ANSWER_TEXTS.values())

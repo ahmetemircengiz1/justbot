@@ -290,6 +290,12 @@ class Settings(BaseSettings):
     rerank_timeout_ms: int = Field(default=400, ge=50, le=5000)
     rerank_top_k: int = Field(default=6, ge=4, le=10)
 
+    # Answerability gate (RAG-050): below these the LLM is not called. Starting values, not yet
+    # calibrated (M8 dev golden set; decision record 2026-12-13-cevaplanabilirlik). A bot may
+    # override them (ARC-042).
+    answerable_rerank_threshold: float = Field(default=0.1, ge=0.0, le=1.0)
+    answerable_vector_threshold: float = Field(default=0.6, ge=0.0, le=1.0)
+
     @model_validator(mode="after")
     def _providers_match_environment(self) -> Settings:
         if self.provider_mode == "fake" and self.justbot_env not in (Environment.LOCAL, Environment.TEST):
