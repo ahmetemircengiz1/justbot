@@ -116,3 +116,11 @@ Model çıktısı kullanıcıya gösterilmeden önce cümle cümle doğrulanmal�
 - **Yılsız tarihe yıl** yalnız kaynağın açıkça yıl dediği yerlerden geliyor: tarihleri, yıl aralıkları (`2026-2027`) ve yıl sözcükleri (`2026 yılı`, `Güz`, `academic year`). Tutarlar ("2000 TL") yıl sayılmıyor.
 - **Para simgeleri** (`$`, `₺`, `€`) birim olarak tanınıyor; ay adından sonraki tutar yıl sayılmıyor.
 - **İki haneli yıl** 50'de dönüyor: `98` → 1998, `26` → 2026.
+
+## Ek (inceleme 6)
+
+- **Saat:** cevaptaki saat yalnız kaynaktaki saatle (ya da "12.10" gibi bir gün-ay okumasıyla) doğrulanıyor. "10:00" artık kaynaktaki "10 gün"ün 10'u ile eşleşmiyor.
+- **Gün-ay okuması** yalnız iki haneli çiftlerde ("12.10", "02.05"). "2.5 saat" ya da "1.5 kredi" tarih sayılmıyor; tarih de onları doğrulamıyor.
+- **Tireli çift aralıktır:** "1500-2000" iki ayrı sayı, telefon numarası değil.
+- **Markdown başlığı ve alıntıdaki sıra numarası** ("## 7. Belgeler", "> 3. Not") liste işareti sayılıyor.
+- **Atıftaki sayfa notu** ("[S1, s. 3]") olgu değil; atıf chunk'ın kendi sayfasını gösteriyor. Madde numarası olgu olarak kalıyor.

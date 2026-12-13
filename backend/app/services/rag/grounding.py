@@ -54,6 +54,9 @@ _CLOSERS = "\"'”’)»*_"
 _ID_ITEM = r"S\d{1,3}(?:\s*[-\u2013]\s*S\d{1,3})?"
 # "[S1]", "[S1, S3]", "[S1 S2]", "[S1-S3]", and a note after a comma or a space: "[S1, madde 4]", "[S1 s. 3]".
 _CITATION_RE = re.compile(rf"\[\s*({_ID_ITEM}(?:\s*[,;]?\s*{_ID_ITEM})*)(?:\s*[,\s][^\[\]\n]{{0,80}})?\s*\]")
+# A page in a citation note ("[S1, s. 3]", "[S1 p. 3-4]") points into the document; the citation
+# shows the chunk's own pages, so it is no fact to ground.
+_PAGE_NOTE_RE = re.compile(r"(?i)\b(?:s|sf|sayfa|p|pp|page|pages)\.?\s*\d+(?:\s*[-\u2013]\s*\d+)?")
 _BRACKET_RE = re.compile(r"\[[^\[\]\n]{0,120}\]")
 _ID_RE = re.compile(r"S(\d{1,3})(?:\s*[-\u2013]\s*S(\d{1,3}))?")
 _SID_RE = re.compile(r"(?<![A-Za-z0-9])S\d{1,3}(?![0-9])")  # a source id outside a bracket is no fact either
@@ -119,9 +122,11 @@ _NUMBER_RE = re.compile(r"(?<![\d])\d+(?:[.,]\d+)*")
 # Digit groups of a phone or reference number, regrouped freely by writers: "(0312) 210 50 00".
 _RUN_RE = re.compile(r"(?<![\d.,])(?:\(\d{3,4}\)|\d{3,4})(?:[ -]\d{2,8}){1,3}(?!\d|[.,]\d)")  # a sentence's end mark may follow
 MIN_RUN_DIGITS = 7
-_DOTTED_RE = re.compile(r"^(\d{1,2})[.](\d{1,2})$")  # "12.10": a time, a decimal or a day.month
+# "12.10" or "02.05": a time, a decimal or a day.month. "2.5" or "1.5" is a decimal only: a date
+# written with dots has two-digit parts.
+_DOTTED_RE = re.compile(r"^(\d{2})[.](\d{2})$")
 # A list marker at the start of a line, bare or emphasized ("1.", "2)", "**3.**").
-_LIST_MARKER_RE = re.compile(r"(?m)^(\s*[*_]{0,2})\d{1,2}[.)]([*_]{0,2})(?=\s)")
+_LIST_MARKER_RE = re.compile(r"(?m)^(\s*(?:[#>]+\s*)?[*_]{0,2})\d{1,2}[.)]([*_]{0,2})(?=\s)")
 
 
 # ------------------------------------------------------------------ facts
@@ -296,6 +301,8 @@ def extract_facts(text: str, *, convention: str = "tr", us_dates: bool = False) 
             facts.times.add((int(match[1]), int(match[2])))
     for match in _RUN_RE.finditer(folded):
         digits = re.findall(r"\d+", match.group())
+        if len(digits) == 2 and "-" in match.group():
+            continue  # "1500-2000": a range of two numbers, not a phone number
         if len("".join(digits)) >= MIN_RUN_DIGITS and claim(match.start(), match.end()):
             facts.runs.append((Decimal("".join(digits)).normalize(), tuple(Decimal(g) for g in digits)))
     for match in _NUMBER_RE.finditer(folded):
@@ -366,8 +373,9 @@ class _Pool:
         if not all(any(self._holds_date(date) for date in choices) for choices in facts.date_choices):
             return False
         for time in facts.times:
-            readings = {Decimal(f"{time[0]}.{time[1]:02d}").normalize(), _day_month(*time)}
-            if time not in self.times and not readings & self.numbers:
+            # A source time is always read as one ("10.30"); "10:00" is never the bare number "10".
+            # A time like "12.10" may be a day and month the source gives.
+            if time not in self.times and _day_month(*time) not in self.numbers:
                 return False
         # A phone or reference number holds only as a whole, or as a contiguous part of one the
         # sources give ("210 50 00" of "(0312) 210 50 00"); scattered groups ("50", "00") do not.
@@ -416,7 +424,7 @@ def _is_abbreviation(buffer: str, dot: int) -> bool:
         return False
     if word.isdigit():
         line_start = buffer.rfind("\n", 0, start) + 1
-        if not buffer[line_start:start].strip(" \t*_"):
+        if not buffer[line_start:start].strip(" \t*_#>"):
             return True  # "1. Yurt ..." or "**1.** Yurt" at the start of a line: a list marker
         # "3. sinif", "10. madde": an ordinal unless the next word starts a new sentence.
         rest = buffer[dot + 1 :].lstrip()
@@ -536,7 +544,9 @@ def _without_citation_ids(sentence: str, *, at_line_start: bool = True) -> str:
     """The ids are not facts; a note inside the bracket ("duyuru 10.08.2026") still is. A list
     marker is no fact either, but only where a line starts: a sentence in mid-line that begins
     with "45." states the number."""
-    stripped = _CITATION_RE.sub(lambda m: " " + m.group()[1:-1].replace(m[1], " ") + " ", sentence)
+    stripped = _CITATION_RE.sub(
+        lambda m: " " + _PAGE_NOTE_RE.sub(" ", m.group()[1:-1].replace(m[1], " ")) + " ", sentence
+    )
     stripped = _SID_RE.sub(" ", stripped)
 
     def marker(m: re.Match[str]) -> str:

@@ -575,3 +575,43 @@ def test_two_digit_years_pivot_at_fifty() -> None:
     assert isinstance(verdict("Yönetmelik 1 Eylül 1998'de yürürlüğe girdi [S1].", eski), Completed)
     yeni = source("Kayıt 01.09.26 tarihinde.")
     assert isinstance(verdict("Kayıt 1 Eylül 2026'da [S1].", yeni), Completed)
+
+
+# --- review round 6 -----------------------------------------------------------------------------
+
+
+def test_a_bare_hour_in_the_source_is_no_clock_time() -> None:
+    gun = source("Başvurular 10 gün içinde yapılır.")
+    assert isinstance(verdict("Başvurular saat 10:00'da başlar [S1].", gun), Replace)
+    saat = source("Başvurular saat 10.30'da başlar.")
+    assert isinstance(verdict("Başvurular 10:30'da başlar [S1].", saat), Completed)
+
+
+def test_a_short_decimal_is_no_day_and_month() -> None:
+    ders = source("Ders 2.5 saat sürer ve 1.5 kredidir.")
+    assert isinstance(verdict("Son başvuru 2 Mayıs [S1].", ders), Replace)
+    mayis = source("Son başvuru 2 Mayıs.")
+    assert isinstance(verdict("Ders 2.5 saat sürer [S1].", mayis), Replace)
+    ekim = source("Kayıtlar 12 Ekim'de başlar.")
+    assert isinstance(verdict("Kayıtlar 12.10 tarihinde başlar [S1].", ekim), Completed)
+
+
+def test_a_hyphenated_pair_is_a_range_of_two_numbers() -> None:
+    ucret = source("Ücret 1500 TL ile 2000 TL arasındadır.")
+    assert isinstance(verdict("Ücret 1500-2000 TL arasındadır [S1].", ucret), Completed)
+    assert isinstance(verdict("Ücret 1500-2500 TL arasındadır [S1].", ucret), Replace)
+
+
+def test_a_numbered_markdown_heading_is_a_list_marker() -> None:
+    belge = source("Gerekli belgeler kimlik ve diplomadır.")
+    done = verdict("## 7. Belgeler\nGerekli belgeler kimlik ve diplomadır [S1].", belge)
+    assert isinstance(done, Completed)
+    sentences, _ = split_sentences("> 3. Not\nx. ", final=True)
+    assert sentences[0] == "> 3. Not\n"
+
+
+def test_a_page_note_in_a_citation_is_no_fact() -> None:
+    devam = source("Devam zorunluluğu %70'tir.")
+    assert isinstance(verdict("Devam zorunluluğu %70'tir [S1, s. 3].", devam), Completed)
+    assert isinstance(verdict("Devam zorunluluğu %70'tir [S1 p. 3-4].", devam), Completed)
+    assert isinstance(verdict("Devam zorunluluğu %70'tir [S1, madde 9].", devam), Replace)  # an article is checked
