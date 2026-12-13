@@ -1,8 +1,10 @@
 """Reranker latency (RAG-041: 400 ms for 20 candidates). Measures a running reranker over HTTP.
 
 Usage: RERANKER_SECRET=... python loadtest/rerank_bench.py http://127.0.0.1:18800 [runs] [passages]
-Prints p50/p95/p99 of the whole call and the busy (503) rate of two calls at once. The secret
-comes from the environment only and is never printed.
+Prints p50/p95/p99 of the whole call and the busy (503) rate of two calls at once. A failed timed
+call (an error, or no answer within BENCH_TIMEOUT_S, default 120) stops the run: percentiles of
+the successful calls alone would hide the slow tail. The secret comes from the environment only
+and is never printed.
 """
 
 from __future__ import annotations
@@ -37,6 +39,9 @@ def passage(i: int, words: int) -> str:
     return text.strip()
 
 
+TIMEOUT_S = float(os.environ.get("BENCH_TIMEOUT_S", "120"))
+
+
 def call(url: str, secret: str, body: bytes) -> tuple[int, float]:
     request = urllib.request.Request(
         url + "/rerank", data=body, method="POST",
@@ -44,7 +49,7 @@ def call(url: str, secret: str, body: bytes) -> tuple[int, float]:
     )
     start = time.perf_counter()
     try:
-        with urllib.request.urlopen(request, timeout=30) as response:
+        with urllib.request.urlopen(request, timeout=TIMEOUT_S) as response:
             response.read()
             status = response.status
     except urllib.error.HTTPError as error:
@@ -68,16 +73,14 @@ def main() -> None:
     body = json.dumps({"query": QUERY, "passages": [passage(i, words) for i in range(count)]}).encode()
     for _ in range(3):  # warm-up
         call(url, secret, body)
-    times, failures = [], 0
-    for _ in range(runs):
+    times = []
+    for run in range(runs):
         status, ms = call(url, secret, body)
-        if status == 200:
-            times.append(ms)
-        else:
-            failures += 1
-    print(f"passages={count} words~{words} runs={runs} failures={failures}")
-    if not times:
-        raise SystemExit("no successful call: check the URL, the secret and the passage count")
+        if status != 200:
+            reason = "no answer in time or no connection" if status == 0 else f"HTTP {status}"
+            raise SystemExit(f"timed call {run + 1} failed after {ms:.0f} ms ({reason}); no percentiles")
+        times.append(ms)
+    print(f"passages={count} words~{words} runs={runs} timeout_s={TIMEOUT_S:g}")
     print(f"p50={statistics.median(times):.0f} ms  p95={percentile(times, 0.95):.0f} ms  "
           f"p99={percentile(times, 0.99):.0f} ms  max={max(times):.0f} ms")
     busy = 0
