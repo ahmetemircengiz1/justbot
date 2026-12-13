@@ -70,7 +70,7 @@ class TextDelta:
 @dataclass(frozen=True)
 class Finished:
     finish_reason: FinishReason
-    usage: TokenUsage
+    usage: TokenUsage | None  # None = the provider reported no count: the ledger charges its estimate, never zero
 
 
 LLMEvent = TextDelta | Finished
@@ -80,7 +80,7 @@ LLMEvent = TextDelta | Finished
 class LLMResult:
     text: str
     finish_reason: FinishReason
-    usage: TokenUsage
+    usage: TokenUsage | None
 
 
 class LLMProvider(ABC):

@@ -51,7 +51,7 @@ Kapıyı (#63) geçen soru LLM'e gidecek. Prompt'un kaynakları önceliğe göre
   - Gemini yanlış ya da iptal edilmiş anahtara 400 dönüyor. Gövdedeki hata kodu (`API_KEY_INVALID`, `UNAUTHENTICATED`, `PERMISSION_DENIED`) `auth` sayılıyor; gövde yalnızca bu kod için okunuyor, loglanmıyor.
   - Sağlayıcıyı beklemenin bütün çağrı için tek bir bütçesi var (`LLM_STREAM_TIMEOUT_SECONDS`, 30 sn). Başlıkların beklenmesi, hata gövdesinin okunması ve her olay için beklenen süre bu bütçeden düşüyor. Tüketicinin olaylar arasında geçirdiği süre (cümle tamponu, yavaş istemci) düşmüyor; o süre sağlayıcının değil.
   - Metin iletildikten sonraki hata `partial` işaretleniyor ve yeniden denenmiyor; yeniden deneme cevabın başını ikinci kez gönderirdi. İstemcinin okuma başına zaman aşımı, baytları yavaş yavaş gönderen bir karşı tarafı durduramaz.
-  - Yarıda biten çağrının (boş cevap, engel, bağlantı kopması) o ana kadar faturalanan token'ları hatayla birlikte (`ProviderError.usage`) dönüyor; bütçe defteri (SEC-063) onları da yazabiliyor.
+  - Yarıda biten çağrının (boş cevap, engel, bağlantı kopması) o ana kadar faturalanan token'ları hatayla birlikte (`ProviderError.usage`) dönüyor; bütçe defteri (SEC-063) onları da yazabiliyor. Sağlayıcı sayı bildirmemişse değer `None` (bilinmiyor), sıfır değil; başarılı bitişte (`Finished.usage`) de aynı. Defter o zaman tahminini yazar.
   - Bitiş, akış kapandıktan sonra bildiriliyor: son kullanım bilgisi bitiş sebebinden sonraki bir olayda gelebilir. Bitişten sonra gelen metin yok sayılıyor.
 - **Tarih karşılaştırması:** saklanan tarihler `timestamptz`. Bölgesi olmayan bir değer UTC sayılıyor, sunucunun saati değil; bölgeli ve bölgesiz değerler birlikte sıralanabiliyor.
   - `zoneinfo`'nun Windows'ta sistem bölge veritabanı yok; `tzdata` bağımlılığı eklendi (Apache-2.0).
@@ -77,3 +77,16 @@ Kapıyı (#63) geçen soru LLM'e gidecek. Prompt'un kaynakları önceliğe göre
 - Prompt değişikliği = yeni sürüm dosyası; eskisi silinmez.
 - Canlı test ve kalibrasyon kullanıcı onayıyla; parametreler o koşuda sabitlenir.
 - Cümle tamponlu akış ve dayanak kontrolü #65'te, orkestratör ve iz #68'de.
+
+## Ek (inceleme 13–14)
+
+- Kullanım yalnız istem sayısı ve bir çıktı sayısı birlikte bildirildiğinde biliniyor. Yalnız istem sayısı taşıyan erken olay "bilinmiyor" sayılıyor ve son tam bildirim korunuyor.
+- Bitiş olayından sonra yalnız son kullanım bildirimi için okunuyor. Bu sırada bağlantı hatası, süre aşımı ya da boyut aşımı olursa tamamlanmış cevap geri çekilmiyor; `Finished` bilinen kullanımla dönüyor, olay loglanıyor.
+- `LLM_THINKING_LEVEL` bir Gemini 3 parametresi. Model kimliği `gemini-3` ile başlamıyorsa ayarlar yüklenirken hata veriliyor. Boş bırakılırsa alan gönderilmiyor.
+- `FakeLLM` gerçek adaptörün hata sözleşmesine uyuyor: metinden sonraki hata `partial`, metinsiz cevap `EMPTY`; her çağrı kendi hata nesnesini alıyor.
+- Engelleme taşıyan olaydaki metin hiç iletilmiyor; daha önce iletilmiş metin varsa akış `blocked` ile bitiyor.
+- Gemini 3 Pro yalnız `low`/`high` alıyor. Düşünme düzeyi ile model uyumu ayarlar yüklenirken değil, LLM adaptörü kurulurken (`build_llm` → `check_thinking_level`) denetleniyor; LLM çağırmayan süreçler (ingestion worker'ı) uyumsuz bir çift yüzünden açılmaz hale gelmiyor.
+- Açılmış bir akışın içinde gelen hata olayı (`data: {"error": …}`) kodu üzerinden türe çevriliyor (429 → `rate_limited`, anahtar hatası → `auth`, …). Metinden sonra gelirse `partial`.
+- Model hiçbir şey üretmeden reddedilen çağrı (hata durum kodu, bağlantı kurulamaması, giden istek engeli) kullanımı **bilinen sıfır** (`TokenUsage(0, 0)`) taşıyor; faturalanmıyor. İstek gönderildikten sonraki ağ hatası "bilinmiyor" (`None`) olarak kalıyor.
+- Tarihsiz duyuru prompt'ta duyuru olarak işaretlenmiyor: model, elinde olmayan bir tarihi vermeye zorlanmıyor (RAG-063, P2).
+- Spec 03 RAG-062'nin son cümlesi bu kayda göre güncellendi: duyuru notu, çelişki *olabilecekken* ekleniyor.

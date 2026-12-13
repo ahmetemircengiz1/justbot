@@ -63,7 +63,8 @@ ANGLE_SHAPES = (
     "\uff1c\uff1e\ufe64\ufe65"  # the code points NFKC folds to "<" / ">" (a test re-derives them)
     "\u2039\u203a\u00ab\u00bb\u2329\u232a\u27e8\u27e9\u27ea\u27eb\u3008\u3009\u300a\u300b"
     "\u02c2\u02c3\u276c\u276d\u276e\u276f\u2770\u2771\u2991\u2992\u2993\u2994\u29fc\u29fd"
-    "\u1438\u1433\u2aa1\u2aa2"
+    "\u1438\u1433\u2aa1\u2aa2\u02f1\u02f2"
+    "\ufe3d\ufe3e\ufe3f\ufe40"  # vertical forms that NFKC folds to the CJK brackets above
 )
 
 
@@ -194,7 +195,9 @@ def render_source(sid: str, candidate: Candidate, zone: ZoneInfo | None = None) 
         attributes.append(f'section="{escape_attribute(candidate.context_header)}"')
     if candidate.published_at is not None:
         attributes.append(f'date="{_date(candidate.published_at, zone)}"')
-    if candidate.is_announcement:
+    if candidate.is_announcement and candidate.published_at is not None:
+        # An announcement's date is given in the answer (RAG-063); an undated one is shown as an
+        # ordinary source, so the model is never asked for a date it does not have.
         attributes.append('kind="announcement"')
     url = safe_url(candidate.external_url)
     if url:

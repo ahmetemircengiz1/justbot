@@ -15,6 +15,7 @@ from app.i18n.messages import answer_text
 from app.models.chat import REFUSAL_REASONS
 from app.prompts import PROMPT_DIR, available, load_prompt
 from app.services.rag.prompt import (
+    ANGLE_SHAPES,
     MODEL_NO_ANSWER,
     NO_ANSWER,
     GenerationSettings,
@@ -227,6 +228,8 @@ def test_no_update_notice_without_an_older_source(others) -> None:
 def test_an_undated_announcement_or_a_plain_newer_document_gets_no_update_notice() -> None:
     undated_news = src(0, tier=3, is_announcement=True)
     assert "Announcement notice" not in build([undated_news, src(1, 2, "2020-01-01")]).request.system
+    # An undated announcement is not marked as one: the model is never asked for a date it lacks.
+    assert 'kind="announcement"' not in build([undated_news]).request.messages[0].text
     assert "Announcement notice" not in build([src(0, 2, "2026-08-10"), src(1, 2, "2020-01-01")]).request.system
 
 
@@ -264,7 +267,7 @@ def test_no_answer_becomes_the_localized_refusal_with_a_storable_reason() -> Non
     assert MODEL_NO_ANSWER in REFUSAL_REASONS
 
 
-@pytest.mark.parametrize("char", list("＜＞﹤﹥‹›«»〈〉⟨⟩⟪⟫〈〉《》˂˃❬❭❮❯❰❱⦑⦒⦓⦔⧼⧽ᐸᐳ⪡⪢"))
+@pytest.mark.parametrize("char", list("˱˲︽︾︿﹀＜＞﹤﹥‹›«»〈〉⟨⟩⟪⟫〈〉《》˂˃❬❭❮❯❰❱⦑⦒⦓⦔⧼⧽ᐸᐳ⪡⪢"))
 def test_every_angle_bracket_lookalike_becomes_a_numeric_reference(char) -> None:
     assert escape(char) == f"&#x{ord(char):x};"
 
@@ -273,7 +276,9 @@ def test_every_code_point_that_folds_to_an_angle_bracket_is_escaped() -> None:
     import sys
     import unicodedata
 
-    folding = [chr(c) for c in range(0x80, sys.maxunicode + 1) if unicodedata.normalize("NFKC", chr(c)) in "<>"]
+    shapes = set("<>") | set(ANGLE_SHAPES)
+    # Anything that folds to "<", ">" or to a listed bracket shape is itself listed.
+    folding = [chr(c) for c in range(0x80, sys.maxunicode + 1) if unicodedata.normalize("NFKC", chr(c)) in shapes]
     assert folding and all(escape(c) == f"&#x{ord(c):x};" for c in folding)
 
 

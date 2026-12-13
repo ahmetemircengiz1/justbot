@@ -57,7 +57,7 @@ Arama kümesi: botun aktif chunk'ları ∪ botun açtığı platform koleksiyonl
 
 - **RAG-060 (MUST)** Prompt'a giren kaynaklar `[S1]…[Sn]` olarak numaralanır ve her biri meta veri taşır: kademe (`Kurum notu / Belge / Web sayfası / Mevzuat`), belge adı, madde no, tarih (varsa), URL (varsa).
 - **RAG-061 (MUST)** Öncelik: kademe 1 > 2 > 3 > 4; aynı kademede daha yeni tarihli kaynak kazanır.
-- **RAG-062 (MUST)** Seçilen kaynaklar arasında açık bir `conflicts` kaydı varsa ya da tarihli duyuru daha eski bir belgeyle çelişiyorsa, model **iki bilgiyi de tarihleriyle** vermek zorundadır ("…22 Ağustos'a uzatıldı [S1, duyuru 10.08.2026]; yönetmelikteki ilk tarih 15 Ağustos [S2]"). Bu talimat prompt'a yalnızca çelişki varken eklenir.
+- **RAG-062 (MUST)** Seçilen kaynaklar arasında açık bir `conflicts` kaydı varsa ya da tarihli duyuru daha eski bir belgeyle çelişiyorsa, model **iki bilgiyi de tarihleriyle** vermek zorundadır ("…22 Ağustos'a uzatıldı [S1, duyuru 10.08.2026]; yönetmelikteki ilk tarih 15 Ağustos [S2]"). Bu talimat prompt'a yalnızca çelişki olabilecekken eklenir: açık bir `conflicts` kaydı varsa ya da tarihli bir duyuru daha eski veya tarihsiz bir kaynakla birlikte seçildiyse. Duyurunun diğer kaynağı değiştirip değiştirmediği ikisi okunmadan bilinemez; değişiklik yoksa model bundan söz etmez (karar kaydı 2026-12-13-prompt-v1-ve-gemini-llm).
 - **RAG-063 (MUST)** Duyuru kaynaklı her bilgide tarih cevapta gösterilir.
 
 ## 8. Semantik önbellek

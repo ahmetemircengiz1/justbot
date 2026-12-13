@@ -102,7 +102,7 @@ async def test_finish_reasons_map(reason, finish) -> None:
     llm, client = adapter(handler)
     async with client:
         events = await collect(llm)
-    assert events[-1] == Finished(finish, TokenUsage(0, 0))
+    assert events[-1] == Finished(finish, None)
 
 
 async def test_a_chunk_split_inside_a_line_is_joined() -> None:
@@ -116,7 +116,7 @@ async def test_a_chunk_split_inside_a_line_is_joined() -> None:
     llm, client = adapter(lambda r: httpx.Response(200, stream=Split()))
     async with client:
         events = await collect(llm)
-    assert events == [TextDelta("bölünmüş metin"), Finished("stop", TokenUsage(0, 0))]
+    assert events == [TextDelta("bölünmüş metin"), Finished("stop", None)]
 
 
 @pytest.mark.parametrize("reason", ["SAFETY", "RECITATION", "PROHIBITED_CONTENT", "SPII", "BLOCKLIST"])
@@ -143,7 +143,18 @@ async def test_a_block_after_text_ends_the_stream_as_blocked() -> None:
     llm, client = adapter(handler)
     async with client:
         events = await collect(llm)
-    assert events == [TextDelta("Kısmi "), TextDelta("metin"), Finished("blocked", TokenUsage(0, 0))]
+    assert events == [TextDelta("Kısmi "), Finished("blocked", None)]  # the blocked event's text is dropped
+
+
+async def test_text_carried_by_a_blocking_event_is_never_passed_on() -> None:
+    handler, _ = sse(event("alıntılanan metin", finish="RECITATION"))
+    llm, client = adapter(handler)
+    seen: list = []
+    async with client:
+        with pytest.raises(ProviderError) as caught:
+            async for item in llm.stream(REQUEST):
+                seen.append(item)
+    assert caught.value.kind == ProviderErrorKind.BLOCKED and seen == []
 
 
 @pytest.mark.parametrize(
@@ -196,7 +207,16 @@ async def test_a_last_event_without_its_newline_still_counts() -> None:
     llm, client = adapter(handler)
     async with client:
         events = await collect(llm)
-    assert events == [TextDelta("Cevap."), Finished("stop", TokenUsage(0, 0))]
+    assert events == [TextDelta("Cevap."), Finished("stop", None)]
+
+
+async def test_whitespace_only_is_no_answer() -> None:
+    handler, _ = sse(event("\n"), event(" ", finish="MAX_TOKENS"))
+    llm, client = adapter(handler)
+    async with client:
+        with pytest.raises(ProviderError) as caught:
+            await collect(llm)
+    assert caught.value.kind == ProviderErrorKind.EMPTY and not caught.value.partial
 
 
 @pytest.mark.parametrize("reason", ["STOP", "MAX_TOKENS"])
@@ -276,6 +296,21 @@ async def test_a_malformed_event_after_text_is_partial() -> None:
     assert caught.value.detail == "malformed event" and caught.value.partial and not caught.value.retryable
 
 
+async def test_a_failure_before_any_usage_report_leaves_the_usage_unknown() -> None:
+    class Stalls(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            yield b": thinking\n"
+            await asyncio.sleep(30)
+            yield b""
+
+    client = build_client([HOST], 60, 32 * 1024 * 1024, transport=httpx.MockTransport(lambda r: httpx.Response(200, stream=Stalls())))
+    llm = GeminiLLM(KEY, MODEL, lambda: client, deadline_s=1.0)
+    async with client:
+        with pytest.raises(ProviderError) as caught:
+            await collect(llm)
+    assert caught.value.kind == ProviderErrorKind.TIMEOUT and caught.value.usage is None  # unknown, not zero
+
+
 async def test_a_failure_before_any_text_stays_retryable() -> None:
     class Breaks(httpx.AsyncByteStream):
         async def __aiter__(self):
@@ -298,7 +333,7 @@ async def test_time_the_consumer_holds_the_stream_does_not_count() -> None:
         async for e in llm.stream(REQUEST):
             events.append(e)
             await asyncio.sleep(0.6)  # a slow client: 1.8 s in total, the provider waited almost none
-    assert events[-1] == Finished("stop", TokenUsage(0, 0)) and len(events) == 4
+    assert events[-1] == Finished("stop", None) and len(events) == 4
 
 
 async def test_a_trickling_stream_ends_at_the_deadline() -> None:
@@ -478,3 +513,126 @@ async def test_live_a_short_grounded_answer() -> None:
         events = await collect(llm, prompt.request)
     text = "".join(e.text for e in events if isinstance(e, TextDelta))
     assert events[-1].finish_reason == "stop" and "20" in text and "[S1]" in text
+
+
+async def test_a_usage_report_without_an_output_count_is_unknown_not_zero() -> None:
+    class Breaks(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            yield event("ilk", usage={"promptTokenCount": 40, "candidatesTokenCount": 2})
+            yield event(" ikinci", usage={"promptTokenCount": 50})  # output count missing
+            raise httpx.RemoteProtocolError("reset")
+
+    llm, client = adapter(lambda r: httpx.Response(200, stream=Breaks()))
+    async with client:
+        with pytest.raises(ProviderError) as caught:
+            await collect(llm)
+    assert caught.value.usage == TokenUsage(40, 2)  # the last complete report, never (50, 0)
+
+    class PromptOnly(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            yield event("ilk", usage={"promptTokenCount": 50, "candidatesTokenCount": "x"})
+            raise httpx.RemoteProtocolError("reset")
+
+    llm, client = adapter(lambda r: httpx.Response(200, stream=PromptOnly()))
+    async with client:
+        with pytest.raises(ProviderError) as caught:
+            await collect(llm)
+    assert caught.value.usage is None
+
+
+async def test_a_failure_after_the_finish_keeps_the_answer() -> None:
+    class ResetsAfterFinish(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            yield event("Staj 20 gündür.", usage={"promptTokenCount": 9, "candidatesTokenCount": 4})
+            yield event(finish="STOP")
+            raise httpx.RemoteProtocolError("reset")
+
+    llm, client = adapter(lambda r: httpx.Response(200, stream=ResetsAfterFinish()))
+    async with client:
+        events = await collect(llm)
+    assert events[-1] == Finished("stop", TokenUsage(9, 4))
+
+    class StallsAfterFinish(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            yield event("Staj 20 gündür.")
+            yield event(finish="STOP")
+            await asyncio.sleep(30)
+            yield b""
+
+    client = build_client([HOST], 60, 32 * 1024 * 1024, transport=httpx.MockTransport(lambda r: httpx.Response(200, stream=StallsAfterFinish())))
+    llm = GeminiLLM(KEY, MODEL, lambda: client, deadline_s=1.0)
+    async with client:
+        events = await collect(llm)
+    assert events[-1] == Finished("stop", None)
+
+
+def test_a_thinking_level_needs_a_gemini_3_model_when_the_adapter_is_built() -> None:
+    from app.config import Settings
+    from app.providers import build_llm
+    from tests.test_config import HTTPS
+
+    base = HTTPS | {"gemini_api_key": KEY}
+    older = Settings(_env_file=None, **(base | {"llm_model_id": "gemini-2.5-flash-lite-001"}))  # loads: workers boot
+    with pytest.raises(ValueError, match="LLM_THINKING_LEVEL"):
+        build_llm(older, None)
+    assert build_llm(older.model_copy(update={"llm_thinking_level": ""}), None) is not None
+    assert build_llm(Settings(_env_file=None, **(base | {"llm_model_id": MODEL})), None) is not None
+    pro = Settings(_env_file=None, **(base | {"llm_model_id": "gemini-3-pro-001"}))
+    for level in ("minimal", "medium"):
+        with pytest.raises(ValueError, match="Pro"):
+            build_llm(pro.model_copy(update={"llm_thinking_level": level}), None)
+    assert build_llm(pro.model_copy(update={"llm_thinking_level": "low"}), None) is not None
+
+
+@pytest.mark.parametrize(("error", "kind"), [
+    ({"code": 429, "status": "RESOURCE_EXHAUSTED"}, ProviderErrorKind.RATE_LIMITED),
+    ({"code": 503, "status": "UNAVAILABLE"}, ProviderErrorKind.UNAVAILABLE),
+    ({"code": 400, "status": "INVALID_ARGUMENT", "details": [{"reason": "API_KEY_INVALID"}]}, ProviderErrorKind.AUTH),
+    ({"code": 400, "status": "INVALID_ARGUMENT"}, ProviderErrorKind.BAD_REQUEST),
+    ({"code": "x"}, ProviderErrorKind.UNAVAILABLE),
+    ("boom", ProviderErrorKind.UNAVAILABLE),
+])
+async def test_an_error_event_inside_the_stream_keeps_its_kind(error, kind) -> None:
+    handler, _ = sse(b"data: " + json.dumps({"error": error}).encode() + b"\n\n")
+    llm, client = adapter(handler)
+    async with client:
+        with pytest.raises(ProviderError) as caught:
+            await collect(llm)
+    assert caught.value.kind == kind and not caught.value.partial
+
+
+async def test_an_error_event_after_text_is_partial() -> None:
+    handler, _ = sse(event("ilk "), b"data: " + json.dumps({"error": {"code": 429}}).encode() + b"\n\n")
+    llm, client = adapter(handler)
+    async with client:
+        with pytest.raises(ProviderError) as caught:
+            await collect(llm)
+    assert caught.value.kind == ProviderErrorKind.RATE_LIMITED and caught.value.partial and not caught.value.retryable
+
+
+async def test_a_call_refused_before_generation_has_zero_usage_not_unknown() -> None:
+    handler, _ = sse(status=429)
+    llm, client = adapter(handler)
+    async with client:
+        with pytest.raises(ProviderError) as caught:
+            await collect(llm)
+    assert caught.value.kind == ProviderErrorKind.RATE_LIMITED and caught.value.usage == TokenUsage(0, 0)
+
+    def refuses(request):
+        raise httpx.ConnectError("refused")
+
+    llm, client = adapter(refuses)
+    async with client:
+        with pytest.raises(ProviderError) as caught:
+            await collect(llm)
+    assert caught.value.usage == TokenUsage(0, 0)
+
+    def resets(request):
+        raise httpx.RemoteProtocolError("reset after sending")
+
+    llm, client = adapter(resets)
+    async with client:
+        with pytest.raises(ProviderError) as caught:
+            await collect(llm)
+    assert caught.value.usage is None  # the request may have been taken: unknown
+
