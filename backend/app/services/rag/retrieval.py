@@ -43,6 +43,7 @@ from collections import OrderedDict
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
+from types import EllipsisType
 
 from sqlalchemy import and_, case, cast, func, literal, or_, select, text
 from sqlalchemy.dialects.postgresql import TSQUERY
@@ -121,6 +122,9 @@ class Candidate:
     document_title: str
     external_url: str | None
     is_announcement: bool
+    # When the chunk leaves search (an unpinned announcement's end): an answer citing it must
+    # not outlive it in the cache (RAG-072).
+    expires_at: datetime | None = None
 
 
 @dataclass
@@ -203,17 +207,33 @@ class HybridSearcher:
         self._bot_seen: dict[uuid.UUID, float] = {}  # monotonic time of each bot's last question
         self._monotonic = time.monotonic
 
+    @property
+    def config(self) -> SearchSettings:
+        return self._config
+
+    async def question_vector(self, bot_id: uuid.UUID, query: PreparedQuery) -> tuple[list[float] | None, list[str]]:
+        """The question's embedding under the same budget as a search, with its flags: the
+        orchestrator embeds once for the cache and the search (Spec 03 section 8)."""
+        holder = SearchResult(candidates=[])
+        vector = await self._query_vector(bot_id, query, holder)
+        return vector, holder.flags
+
     async def search(
         self,
         institution_id: uuid.UUID,
         bot_id: uuid.UUID,
         query: PreparedQuery,
+        *,
+        vector: list[float] | None | EllipsisType = ...,
     ) -> SearchResult:
+        """With `vector` given (from `question_vector`; None = no embedding), the question is not
+        embedded again."""
         config = self._config
         result = SearchResult(candidates=[])
         started = time.perf_counter()
         arms: dict[str, list[uuid.UUID]] = {}
         query_vector: list[list[float]] = []  # set once the embedding answered
+        given = vector
 
         failures: list[BaseException] = []
 
@@ -225,8 +245,11 @@ class HybridSearcher:
 
         async def vector_arm() -> None:
             # The embedding call runs beside the text arms and holds no connection while it waits.
-            vector = await self._query_vector(bot_id, query, result)
-            result.timings_ms["query_embedding"] = _ms(started)
+            if given is ...:
+                vector = await self._query_vector(bot_id, query, result)
+                result.timings_ms["query_embedding"] = _ms(started)
+            else:
+                vector = given
             if vector is None:
                 return
             query_vector.append(vector)
@@ -305,6 +328,7 @@ class HybridSearcher:
                     document_title=row.title,
                     external_url=row.external_url,
                     is_announcement=row.is_announcement,
+                    expires_at=row.expires_at,
                 )
             )
         return result
@@ -444,6 +468,7 @@ class HybridSearcher:
                 Chunk.page_to,
                 Chunk.tier,
                 Chunk.published_at,
+                case((Chunk.pinned.is_(True), None), else_=Chunk.expires_at).label("expires_at"),
                 Document.public_id.label("document_public_id"),
                 Document.title,
                 Document.external_url,

@@ -151,6 +151,9 @@ class QueryTrace(Base):
             " AND jsonb_typeof(timings_ms) = 'object'",
             name="json",
         ),
+        CheckConstraint(
+            "jsonb_typeof(model_params) = 'object' AND pg_column_size(model_params) <= 2048", name="model_params"
+        ),
         Index("ix_query_traces_bot_id_created_at", "bot_id", "created_at"),
     )
 
@@ -166,6 +169,7 @@ class QueryTrace(Base):
     rerank_scores: Mapped[list[Any]] = mapped_column(JSONB, server_default=sql("'[]'::jsonb"))
     prompt_version: Mapped[str | None] = mapped_column(String(40))
     model_id: Mapped[str | None] = mapped_column(String(80))
+    model_params: Mapped[dict[str, Any]] = mapped_column(JSONB, server_default=sql("'{}'::jsonb"))  # RAG-093
     tokens_in: Mapped[int] = mapped_column(Integer, server_default=sql("0"))
     tokens_out: Mapped[int] = mapped_column(Integer, server_default=sql("0"))
     cost_micro_usd: Mapped[int] = mapped_column(BigInteger, server_default=sql("0"))
