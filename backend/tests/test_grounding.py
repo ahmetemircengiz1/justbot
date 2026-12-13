@@ -1635,3 +1635,63 @@ def test_an_ordinal_with_a_suffix_is_no_link() -> None:
     kat = source("Öğrenci İşleri binanın 5. katındadır, 10. madde uygulanır.")
     assert isinstance(verdict("Öğrenci İşleri binanın 5.kat'ındadır [S1].", kat), Completed)
     assert isinstance(verdict("Bu durumda 10.madde uygulanır [S1].", kat), Completed)
+
+
+# --- review round 32 ----------------------------------------------------------------------------
+
+
+def test_her_iki_is_no_count() -> None:
+    belge = source("Kimlik ve transkript 15 Ağustos'a kadar teslim edilir.")
+    assert isinstance(verdict("Her iki belgeyi de 15 Ağustos'a kadar teslim edin [S1].", belge), Completed)
+
+
+def test_a_sources_footer_is_no_link_definition() -> None:
+    harc = source("Harç 1500 TL'dir. Önlisans Yönetmeliği.")
+    text = "Harç 1500 TL'dir [S1].\nKaynaklar:\n[S1]: Önlisans Yönetmeliği"
+    assert isinstance(verify_answer(prompt(harc), text, "", "tr", ZONE)[-1], Completed)
+    fact = "Harç 1500 TL'dir [S1].\n[S1]: Yönetmelik madde 99"
+    assert isinstance(verify_answer(prompt(harc), fact, "", "tr", ZONE)[-1], Replace)  # its words stay facts
+
+
+def test_an_iso_date_is_no_short_year_range() -> None:
+    yonetmelik = source("Yönetmelik 2011-12-05 tarihinde yürürlüğe girdi. Başvuru 15 Ağustos.")
+    assert isinstance(verdict("Yönetmelik 5 Aralık 2011'de yürürlüğe girdi [S1].", yonetmelik), Completed)
+    assert isinstance(verdict("Başvuru 15 Ağustos 2012'de [S1].", yonetmelik), Replace)
+
+
+def test_a_suffix_glued_after_a_full_stop_is_no_link() -> None:
+    ucret = source("Ücret 1500 TL'dir. Ödeme banka ile yapılır.")
+    assert isinstance(verdict("Ücret 1500 TL'dir.odeme banka ile yapılır [S1].", ucret), Completed)
+
+
+def test_a_month_word_as_a_name_is_no_month() -> None:
+    birim = source("Başvurular öğrenci işlerine yapılır.")
+    assert isinstance(verdict("Kasım Bey'e başvurabilirsiniz [S1].", birim), Completed)
+    assert isinstance(verdict("Nisan Yılmaz başvuruları alır [S1].", birim), Completed)
+    assert isinstance(verdict("Başvurular Kasım'da alınır [S1].", birim), Replace)
+
+
+def test_a_list_end_abbreviation_before_a_capital_ends_the_sentence() -> None:
+    sentences, _ = split_sentences("Belgeler kimlik vb. Harç 9000 TL'dir [S2].", final=True)
+    assert len(sentences) == 2
+    sentences, _ = split_sentences("Kimlik vb. belgeler istenir [S2].", final=True)
+    assert len(sentences) == 1
+
+
+def test_a_hidden_character_in_a_marker_fragment_is_cut() -> None:
+    kayit = source("Kayıt 1 Eylül'de başlar.")
+    events = verify_answer(prompt(kayit), "Kayıt 1 Eylül'de başlar [S1].\n<​<NO", "", "tr", ZONE)
+    assert isinstance(events[-1], Completed) and "<" not in events[-1].text
+
+
+def test_a_count_after_a_small_number_may_be_two_numbers() -> None:
+    madde = source("Madde 4: Program 100 kişilik kontenjan tanır.")
+    assert isinstance(verdict("Madde 4 100 kişilik kontenjan tanır [S1].", madde), Completed)
+
+
+def test_a_labelled_line_keeps_its_facts_and_honorifics_mark_names() -> None:
+    harc = source("Harç 1500 TL'dir.")
+    text = "Harç 1500 TL'dir [S1].\n[Not]: 99 TL ek ücret"
+    assert isinstance(verify_answer(prompt(harc), text, "", "tr", ZONE)[-1], Replace)
+    birim = source("Başvurular öğrenci işlerine yapılır.")
+    assert isinstance(verdict("Başvuruları Kasım hoca alır [S1].", birim), Completed)

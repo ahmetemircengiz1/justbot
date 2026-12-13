@@ -329,3 +329,14 @@ Model çıktısı kullanıcıya gösterilmeden önce cümle cümle doğrulanmal�
 - **Ana makinenin ilk etiketinde harf olmalı:** "5.kat'ında", "10.madde" bağlantı değil.
 - **`_link_problem`** sebebi metin olarak döndürüyor ("ungrounded_link").
 - **Telefon numarası** en çok iki ayırıcıyla bağlanan 7–14 rakam. " - " ile yan yana yazılmış iki numara ayrı okunuyor.
+
+## Ek (inceleme 32)
+
+- **"her iki"** sayı değil.
+- **Referans tanımı** yalnız hedef bağlantıya benziyorsa (şema, "/", "<", noktalı ana makine). "[S1]: Önlisans Yönetmeliği" kaynak satırı; sözcükleri metin ve olgu olarak kalıyor.
+- **ISO tarih** ("2011-12-05") kısa yıl aralığı sayılmıyor.
+- **Kesme işaretinden sonra yapışık nokta** ("TL'dir.odeme") bağlantı değil. ASCII yazılmış iki Türkçe sözcük arasındaki boşluksuz nokta ("belirlenmistir.odeme") hâlâ bağlantı sayılıp reddedilebilir. Güvenlik tarafında kalındı: uydurma alan adını yakalamak daha önemli.
+- **Ay adı kişi adı olarak** ("Kasım Bey", "Kasım hoca", "Nisan Yılmaz") ay sayılmıyor.
+- **"vb.", "vs.", "etc."** büyük harfle başlayan sözcükten önce cümleyi bitiriyor.
+- **Sondaki kırık işaret** görünür metin üzerinden kesiliyor ("<\u200b<NO").
+- **Cevapta para birimi olmayan "4 100 kişilik"** 4100 ya da 4 ile 100 olabilir. Para biriminde ("1 500 TL") tek sayı (inceleme 24).

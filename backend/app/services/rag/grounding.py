@@ -99,6 +99,8 @@ _ABBREVIATIONS = frozenset(
 # Also ordinary English words: an abbreviation only when capitalized ("No. 5", "St. Mary") or
 # followed by a digit ("s. 3"); "The answer is no. Fees ..." ends a sentence.
 _WORD_ABBREVIATIONS = frozenset("no as st ms s tel bol sk".split())  # "yer bol." ends a sentence
+# A list's end ("belgeler vb."): an abbreviation unless a capitalized word follows ("vb. Harc ...").
+_LIST_END_ABBREVIATIONS = frozenset("vb vs etc".split())
 
 _MONTHS = {
     name: number
@@ -169,11 +171,12 @@ _MONTH_DAY_RE = re.compile(rf"(?<![a-z])({_MONTH_ALT})\.?\s+(\d{{1,2}}){_ORDINAL
 _AMPM_RE = re.compile(r"(?<![\d.,:])(1[0-2]|0?[1-9])(?:[:.]([0-5]\d))?\s*([ap])\.?\s?m\b\.?")
 # A 4-digit number right after a date is its year unless a unit follows: "2100 TL" is an amount.
 # Turkish units take case suffixes: "2000 kisiye", "30 kredilik", "5 adette".
+_CURRENCY_AFTER_RE = re.compile(r"\s*(?:(?:tl|try|lira|usd|euros?|eur|gbp|dolar|dollars?)\b|[$\u20ba\u20ac])")
 _UNIT_RE = re.compile(r"\s*(?:(?:tl|try|lira|usd|euros?|eur|gbp|akts|dolar|dollars?)\b|(?:kisi|ogrenci|adet|kredi|sayfa)[a-z]*|[$\u20ba\u20ac])")
 # Where a source states a year outright: "2026-2027", "2026 yili", "2026 Guz", "academic year 2026".
 _YEAR = r"(?<!\d)(19\d{2}|2[01]\d{2})(?!\d)"
 _YEAR_RANGE_RE = re.compile(rf"{_YEAR}\s*[-\u2013/]\s*{_YEAR}")
-_SHORT_YEAR_RANGE_RE = re.compile(r"(?<!\d)((?:19|20)\d{2})\s*[-\u2013/]\s*(\d{2})(?!\d)")  # "2026-27"
+_SHORT_YEAR_RANGE_RE = re.compile(r"(?<!\d)((?:19|20)\d{2})\s*[-\u2013/]\s*(\d{2})(?!\d|[-/.]\d)")  # "2026-27", never "2011-12-05"
 _YEAR_WORD_RE = re.compile(
     rf"{_YEAR}(?=\s*(?:yil|year|akademik|egitim|ogretim|guz|bahar|yaz|donem|fall|spring|summer|academic))"
     rf"|(?:yil|year)\w*\s+{_YEAR}"
@@ -545,6 +548,10 @@ def extract_facts(
         named = text[match.start(1)].isupper() or bool(re.match(r"\s+ay", folded[match.end() :]))
         if word == "may" or not named or (word == "aralik" and not re.match(r"\s+ay", folded[match.end() :])):
             continue
+        honorific = re.match(r"\s+(?:bey|hanim|hoca)\b", folded[match.end() :])
+        surname = re.match(r"\s+[A-Z\u00c7\u011e\u0130\u00d6\u015e\u00dc][a-z\u00e7\u011f\u0131\u00f6\u015f\u00fc]", text[match.end() :])
+        if honorific or surname:
+            continue  # "Kasim Bey", "Nisan Yilmaz": a name, no month
         if claim(match.start(), match.end()):
             facts.months.add(_MONTHS[word])
     if source:
@@ -558,6 +565,8 @@ def extract_facts(
             # "on kisi") or after "yuzde": "yuz yuze", "on Monday", "yemek yedi" are no numbers.
             # Any other lone word is one ("otuz is gunu", "thirty working days").
             word = match.group()
+            if word == "iki" and re.search(r"(?<!\w)her\s+$", lowered[: match.start()]):
+                continue  # "her iki belge": both, no count
             if word in _AMBIGUOUS_NUMBER_WORDS:
                 unit = _TR_UNIT_WORD_RE if word in _TR_NUMBER_WORDS else _EN_UNIT_WORD_RE
                 if not (unit.match(lowered, match.end()) or re.search(r"(?:y\u00fczde|yuzde|%)\s*$", lowered[: match.start()])):
@@ -572,10 +581,11 @@ def extract_facts(
             if source:  # "Madde 5 120 gun" in a source may be two numbers
                 facts.numbers += [frozenset({Decimal(group)}) for group in groups]
             elif " " in match.group() and not (
-                _UNIT_RE.match(folded, match.end()) or _CURRENCY_BEFORE_RE.search(folded, 0, match.start())
+                _CURRENCY_AFTER_RE.match(folded, match.end()) or _CURRENCY_BEFORE_RE.search(folded, 0, match.start())
             ):
-                # An answer's "5 120" with a plain space and no unit: 5120, or 5 and 120. With a
-                # unit ("1 500 TL"), a no-break space or a thin space it is one number only.
+                # An answer's "5 120" with a plain space and no currency: 5120, or 5 and 120
+                # ("Madde 4 100 kisilik"). An amount ("1 500 TL"), a no-break space or a thin
+                # space makes it one number only.
                 facts.numbers.pop()
                 facts.grouped.append((joined, tuple(Decimal(group) for group in groups)))
     for match in _NUMBER_RE.finditer(folded):
@@ -765,6 +775,8 @@ def _is_abbreviation(buffer: str, dot: int, at_line_start: bool = True) -> bool:
         rest = buffer[dot + 1 :].lstrip()
         return bool(rest) and rest[0].islower()
     rest = buffer[dot + 1 :].lstrip(" \t")
+    if word.lower() in _LIST_END_ABBREVIATIONS:
+        return not (rest and rest[0].isupper())
     if word.lower() in _WORD_ABBREVIATIONS or (len(word) == 1 and word.isalpha()):
         # An initial ("A. Yilmaz") or a word abbreviation: capitalized, or before a digit.
         return word[0].isupper() or (bool(rest) and rest[0].isdigit())
@@ -918,13 +930,16 @@ _URL_RE = re.compile(
     rf"|(?<![\w@./-])(?:[a-z0-9-]+\.)+[a-z]{{2,24}}/{_LINK_CHAR}*"  # any host with a path: "bit.ly/x", "a.online/form"
     # Any other lowercase host ("basvuru.university.academy", "x.academy"): a top label of two or
     # more letters keeps "e.g", "i.e" out; capitals keep "Prof.Dr" out.
-    r"|(?<![\w@./-])(?-i:(?=[a-z0-9-]*[a-z])[a-z0-9-]{1,63}(?:\.[a-z0-9-]+)*\.[a-z]{2,24})(?![\w-]|\.[a-z0-9])"
+    r"|(?<![\w@./'\u2019-])(?-i:(?=[a-z0-9-]*[a-z])[a-z0-9-]{1,63}(?:\.[a-z0-9-]+)*\.[a-z]{2,24})(?![\w-]|\.[a-z0-9])"
 )
 
 
 _MD_TARGET_RE = re.compile(r"\]\(\s*<?([^)\s>]+)")
-_REF_DEF_RE = re.compile(r"(?m)^\s{0,3}\[[^\]\n]+\]:\s*<?([^\s>]+)")  # "[1]: https://..."
-_REF_DEF_LINE_RE = re.compile(r"(?m)^\s{0,3}\[[^\]\n]+\]:\s*\S+")
+# A reference definition only where the target looks like a link (a scheme, "/", "<", a dotted
+# host): "[S1]: Onlisans Yonetmeligi" is a sources line, its words stay text and facts.
+_REF_TARGET = r"(?:<|/|[a-zA-Z][a-zA-Z0-9+.-]*:|[\w-]+\.[\w-])"
+_REF_DEF_RE = re.compile(rf"(?m)^\s{{0,3}}\[[^\]\n]+\]:\s*(?={_REF_TARGET})<?([^\s>]+)")  # "[1]: https://..."
+_REF_DEF_LINE_RE = re.compile(rf"(?m)^\s{{0,3}}\[[^\]\n]+\]:\s*(?={_REF_TARGET})\S+")
 _AUTOLINK_RE = re.compile(r"<([a-zA-Z][a-zA-Z0-9+.-]{1,31}:[^>\s]+)>")  # "<https://...>", "<javascript:...>"
 # One number: digits with at most two separators between them ("(0312) 210 50 00"); " - " or "/"
 # between two numbers ends it.
@@ -1321,9 +1336,11 @@ class AnswerVerifier:
         while sentences and not sentences[-1].strip():
             sentences.pop()
         if sentences and _marker_start(_visible(sentences[-1])):
-            sentences[-1] = sentences[-1][: sentences[-1].rfind("<<")]
+            shown = _visible(sentences[-1])  # cut where the check looked: "<\u200b<NO" is "<<NO"
+            sentences[-1] = shown[: shown.rfind("<<")]
         if self._held and not "".join(sentences).strip() and _marker_start(_visible(self._held)):
-            self._held = self._held[: self._held.rfind("<<")]
+            shown = _visible(self._held)
+            self._held = shown[: shown.rfind("<<")]
         if self._held and not sentences:
             sentences = [""]  # a held line with nothing after it is released on its own
         events = self._release(sentences, last=True)
