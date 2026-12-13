@@ -39,12 +39,14 @@ import asyncio
 import logging
 import time
 import uuid
+from collections import OrderedDict
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
 
-from sqlalchemy import and_, cast, func, or_, select, text
+from sqlalchemy import and_, case, cast, func, literal, or_, select, text
 from sqlalchemy.dialects.postgresql import TSQUERY
+from sqlalchemy.exc import DataError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db import Database, tenant_session
@@ -64,6 +66,10 @@ MAX_TYPO_TERMS = 8
 MAX_LEXEMES = 32
 
 
+MAX_BOT_BUDGETS = 10_000
+ACTIVE_WINDOW_SECONDS = 60.0  # a bot that asked within this window keeps the reserve held for it
+PGVECTOR_DATA_EXCEPTION = "22000"  # pgvector raises its vector errors as data_exception
+
 @dataclass(frozen=True)
 class SearchSettings:
     """Starting values of Spec 03 §4; `search_settings(settings)` reads them from the config."""
@@ -74,6 +80,10 @@ class SearchSettings:
     ef_search: int = 80
     typo_similarity: float = 0.45
     query_embeddings_per_minute: int = 120
+    # A bot within this share takes from the process budget freely; past it, only while the
+    # process budget stays above its reserve (half). A lone busy bot can use the spare budget, and
+    # one flooded bot cannot drain the reserve the others answer from (RAG-050 search-only).
+    query_embeddings_per_bot_per_minute: int = 30
     embedding_timeout_ms: int = 1000
 
 
@@ -85,6 +95,10 @@ def search_settings(settings) -> SearchSettings:
         ef_search=settings.search_ef_search,
         typo_similarity=settings.search_typo_similarity,
         query_embeddings_per_minute=settings.search_query_embeddings_per_minute,
+        # A share above the process budget means "no share limit": clamped, never a boot error.
+        query_embeddings_per_bot_per_minute=min(
+            settings.search_query_embeddings_per_bot_per_minute, settings.search_query_embeddings_per_minute
+        ),
         embedding_timeout_ms=settings.search_embedding_timeout_ms,
     )
 
@@ -184,6 +198,10 @@ class HybridSearcher:
         self._config = config or SearchSettings()
         per_minute = self._config.query_embeddings_per_minute
         self._budget = TokenBucket(per_minute / 60, per_minute)
+        self._reserve = per_minute / 2  # held back for bots still within their share
+        self._bot_budgets: OrderedDict[uuid.UUID, TokenBucket] = OrderedDict()  # least recently used first
+        self._bot_seen: dict[uuid.UUID, float] = {}  # monotonic time of each bot's last question
+        self._monotonic = time.monotonic
 
     async def search(
         self,
@@ -195,7 +213,7 @@ class HybridSearcher:
         result = SearchResult(candidates=[])
         started = time.perf_counter()
         arms: dict[str, list[uuid.UUID]] = {}
-        similarities: dict[uuid.UUID, float] = {}
+        query_vector: list[list[float]] = []  # set once the embedding answered
 
         failures: list[BaseException] = []
 
@@ -207,17 +225,17 @@ class HybridSearcher:
 
         async def vector_arm() -> None:
             # The embedding call runs beside the text arms and holds no connection while it waits.
-            vector = await self._query_vector(query, result)
+            vector = await self._query_vector(bot_id, query, result)
             result.timings_ms["query_embedding"] = _ms(started)
             if vector is None:
                 return
+            query_vector.append(vector)
             try:
                 rows = await self._vector(institution_id, bot_id, vector)
             except Exception as error:
                 failed("vector", error)
                 return
             arms["vector"] = [row[0] for row in rows]
-            similarities.update({row[0]: 1.0 - float(row[1]) for row in rows})
 
         async def text_arms() -> None:
             # Both text arms on one connection, each behind a savepoint: a search holds at most
@@ -247,8 +265,20 @@ class HybridSearcher:
 
         fused = rrf(arms, k=config.rrf_k)[: config.fused_limit]
         started = time.perf_counter()
+        ids = [chunk_id for chunk_id, _, _ in fused]
         try:
-            details = await self._details(institution_id, bot_id, [chunk_id for chunk_id, _, _ in fused])
+            try:
+                details = await self._details(institution_id, bot_id, ids, query_vector[0] if query_vector else None)
+            except DataError as error:
+                # Only pgvector's own refusal of the vector (SQLSTATE 22000, e.g. "different vector
+                # dimensions", as the vector arm saw): the rows still answer, without similarities.
+                # Any other error, connection and pool ones included, fails once, as an outage.
+                code = getattr(error.orig, "sqlstate", None) or getattr(error.orig, "pgcode", None)
+                if not query_vector or code != PGVECTOR_DATA_EXCEPTION:
+                    raise
+                logger.warning("search_similarity_failed error=%s", type(error).__name__)
+                result.flags.append("similarity_unavailable")
+                details = await self._details(institution_id, bot_id, ids, None)
         except Exception as error:  # the final read is not optional: an outage
             logger.warning("search_hydrate_failed error=%s", type(error).__name__)
             raise ProblemError(503, "search_unavailable") from error
@@ -262,7 +292,7 @@ class HybridSearcher:
                     chunk_id=chunk_id,
                     score=score,
                     ranks=ranks,
-                    similarity=similarities.get(chunk_id),
+                    similarity=float(row.similarity) if row.similarity is not None else None,
                     text=row.text,
                     context_header=row.context_header,
                     heading_path=tuple(row.heading_path or ()),
@@ -281,11 +311,39 @@ class HybridSearcher:
 
     # --- arms -----------------------------------------------------------------------------------
 
-    async def _query_vector(self, query: PreparedQuery, result: SearchResult) -> list[float] | None:
+    def _bot_budget(self, bot_id: uuid.UUID) -> TokenBucket:
+        bucket = self._bot_budgets.pop(bot_id, None)
+        if bucket is None:
+            per_minute = self._config.query_embeddings_per_bot_per_minute
+            bucket = TokenBucket(per_minute / 60, per_minute)
+            if len(self._bot_budgets) >= MAX_BOT_BUDGETS:  # bounded memory: forget the idlest bot
+                idlest, _ = self._bot_budgets.popitem(last=False)
+                self._bot_seen.pop(idlest, None)
+        self._bot_budgets[bot_id] = bucket
+        self._bot_seen[bot_id] = self._monotonic()
+        return bucket
+
+    def _another_bot_active(self, bot_id: uuid.UUID) -> bool:
+        """Did any other bot ask within the last minute? The table is in recency order, so the
+        most recent other bot is the only one to look at."""
+        for other in reversed(self._bot_budgets):
+            if other != bot_id:
+                return self._monotonic() - self._bot_seen.get(other, float("-inf")) < ACTIVE_WINDOW_SECONDS
+        return False
+
+    async def _query_vector(self, bot_id: uuid.UUID, query: PreparedQuery, result: SearchResult) -> list[float] | None:
         if self._embedding is None:
             result.flags.append("embedding_unavailable")
             return None
-        if not self._budget.try_take(1):  # over budget: answer from the text arms, do not queue
+        # Within its share a bot takes from the process budget; past it, only above the reserve,
+        # and only while another bot is active (a lone busy bot may use the whole budget). Over
+        # budget, the text arms answer at once (no queue).
+        share = self._bot_budget(bot_id)
+        within_share = share.try_take(1)
+        hold_reserve = not within_share and self._another_bot_active(bot_id)
+        if not self._budget.try_take(1, keep=self._reserve if hold_reserve else 0.0):
+            if within_share:
+                share.give_back(1)  # no vector, no share spent
             logger.warning("query_embedding_rate_limited")
             result.flags.append("embedding_rate_limited")
             return None
@@ -361,11 +419,22 @@ class HybridSearcher:
         )
         return list((await s.execute(statement)).scalars())
 
-    async def _details(self, institution_id: uuid.UUID, bot_id: uuid.UUID, ids: list[uuid.UUID]):
+    async def _details(
+        self, institution_id: uuid.UUID, bot_id: uuid.UUID, ids: list[uuid.UUID], vector: list[float] | None
+    ):
+        """The fused candidates' rows. With a question vector, every candidate's exact similarity
+        too, whichever arm found it (the answerability gate judges the LLM's context by it); None
+        only without a vector or for a chunk embedded by another model (ING-052)."""
         if not ids:
             return {}
+        if vector is None:
+            similarity = literal(None).label("similarity")
+        else:
+            same_space = and_(Chunk.embedding.is_not(None), Chunk.embedding_model == embedding_label(self._embedding))
+            similarity = case((same_space, 1.0 - Chunk.embedding.cosine_distance(vector)), else_=None).label("similarity")
         statement = (
             select(
+                similarity,
                 Chunk.id,
                 Chunk.text,
                 Chunk.context_header,

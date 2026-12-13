@@ -129,6 +129,17 @@ async def test_fake_reranker_orders_by_overlap_stably() -> None:
     assert scores[0].score > scores[1].score and scores[1].score == scores[2].score
 
 
+async def test_fake_reranker_scores_content_word_coverage_squared() -> None:
+    """Suffixes match by their first five letters; question words alone match nothing."""
+    rr = FakeReranker()
+    [suffix] = await rr.rerank("Bütünleme sınavına hangi öğrenciler girer?", [RerankCandidate("s", "Bütünleme sınavında başarısız olan öğrencilerin girmesi")])
+    assert suffix.score == 0.5625  # butun, sinav, ogren found by prefix; "girer" not ("girme"); "hangi" is a stopword
+    [only_question_words] = await rr.rerank("Ne nedir nasıl burs?", [RerankCandidate("q", "Ne nedir nasıl")])
+    assert only_question_words.score == 0.0
+    [half] = await rr.rerank("yaz okulu ücreti kampüs", [RerankCandidate("h", "Yaz okulu takvimi")])
+    assert half.score == 0.25
+
+
 async def test_fake_mailer_and_human_check() -> None:
     mailer = FakeMailer()
     await mailer.send(MailMessage(to="a@example.edu", subject="s", text="t", tag="invite"))

@@ -280,6 +280,7 @@ class Settings(BaseSettings):
     search_ef_search: int = Field(default=80, ge=10, le=1000)
     search_typo_similarity: float = Field(default=0.45, ge=0.1, le=0.95)
     search_query_embeddings_per_minute: int = Field(default=120, ge=1, le=100_000)
+    search_query_embeddings_per_bot_per_minute: int = Field(default=30, ge=1, le=100_000)
     search_embedding_timeout_ms: int = Field(default=1000, ge=50, le=30_000)
 
     # Reranker (RAG-040...RAG-042): the internal cross-encoder service. Empty URL = no reranker,
@@ -289,6 +290,12 @@ class Settings(BaseSettings):
     reranker_secret: SecretStr = SecretStr("")
     rerank_timeout_ms: int = Field(default=400, ge=50, le=5000)
     rerank_top_k: int = Field(default=6, ge=4, le=10)
+
+    # Answerability gate (RAG-050): below these the LLM is not called. Starting values, not yet
+    # calibrated (M8 dev golden set; decision record 2026-12-13-cevaplanabilirlik). A bot may
+    # override them (ARC-042).
+    answerable_rerank_threshold: float = Field(default=0.1, ge=0.0, le=1.0)
+    answerable_vector_threshold: float = Field(default=0.6, ge=0.0, le=1.0)
 
     @model_validator(mode="after")
     def _providers_match_environment(self) -> Settings:

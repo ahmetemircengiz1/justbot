@@ -11,6 +11,7 @@ import uuid
 from collections import Counter
 
 import pytest
+from sqlalchemy.exc import DataError
 from sqlalchemy import text
 
 from app.errors import ProblemError
@@ -252,9 +253,9 @@ async def test_a_chunk_that_stops_being_searchable_during_a_search_is_dropped(ap
     searcher = HybridSearcher(app_db, EMBEDDING)
     real_details = searcher._details
 
-    async def deactivate_then_read(institution_id, bot_id, chunk_ids):
+    async def deactivate_then_read(institution_id, bot_id, chunk_ids, vector):
         await superuser_conn.execute("UPDATE chunks SET is_active = false WHERE id = $1", ids["staj"])
-        return await real_details(institution_id, bot_id, chunk_ids)
+        return await real_details(institution_id, bot_id, chunk_ids, vector)
 
     searcher._details = deactivate_then_read
     result = await searcher.search(iid, bot, prepare_query("zorunlu staj defteri"))
@@ -356,6 +357,129 @@ async def test_vectors_of_another_embedding_model_are_never_compared(app_db, sup
     result = await HybridSearcher(app_db, EMBEDDING).search(iid, bot, prepare_query(f"Lisans Yönetmeliği > {heading}\n{body}"))
     staj = next(c for c in result.candidates if c.chunk_id == ids["staj"])  # the text arms still find it
     assert "vector" not in staj.ranks and staj.similarity is None
+
+
+async def test_every_candidate_gets_its_exact_similarity_whichever_arm_found_it(app_db, corpus_bot) -> None:
+    """The answerability gate judges the LLM's context by similarity: a chunk only the text arms
+    found must carry one too, and it is the same value the vector arm would have computed."""
+    iid, bot, _ = corpus_bot
+    question = prepare_query("zorunlu staj kaç iş günü")
+    narrow_searcher = HybridSearcher(app_db, EMBEDDING)
+
+    async def nothing_near(*_args, **_kwargs):
+        return []
+
+    narrow_searcher._vector = nothing_near  # the embedding answered; the vector arm found nothing
+    narrow = await narrow_searcher.search(iid, bot, question)
+    text_only = [c for c in narrow.candidates if "vector" not in c.ranks]
+    assert len(text_only) == len(narrow.candidates)
+    assert text_only and all(c.similarity is not None and -1 <= c.similarity <= 1 for c in text_only)
+    wide = await HybridSearcher(app_db, EMBEDDING).search(iid, bot, question)
+    exact = {c.chunk_id: c.similarity for c in wide.candidates}
+    for c in text_only:
+        if c.chunk_id in exact:
+            assert c.similarity == pytest.approx(exact[c.chunk_id], abs=1e-6)
+
+    searcher = HybridSearcher(app_db, EMBEDDING)
+
+    async def broken(*_args, **_kwargs):
+        raise RuntimeError("vector index")
+
+    searcher._vector = broken  # the embedding answered, only the vector arm's query failed
+    degraded = await searcher.search(iid, bot, question)
+    assert "vector_unavailable" in degraded.flags and all(c.similarity is not None for c in degraded.candidates)
+    # A similarity expression that fails in the final read (a vector pgvector refuses) costs the
+    # similarities, not the answer.
+    flaky = HybridSearcher(app_db, EMBEDDING)
+    real_details = flaky._details
+
+    class PgvectorRefusal(Exception):
+        sqlstate = "22000"
+
+    async def refuses_vectors(institution_id, bot_id, chunk_ids, vector):
+        if vector is not None:
+            raise DataError("SELECT", {}, PgvectorRefusal("different vector dimensions"))
+        return await real_details(institution_id, bot_id, chunk_ids, vector)
+
+    flaky._details = refuses_vectors
+    kept = await flaky.search(iid, bot, question)
+    assert kept.candidates and "similarity_unavailable" in kept.flags and all(c.similarity is None for c in kept.candidates)
+    without = await HybridSearcher(app_db, None).search(iid, bot, question)
+    assert all(c.similarity is None for c in without.candidates)  # no question vector: no score
+
+
+async def test_a_vector_pgvector_refuses_costs_the_similarities_not_the_answer(app_db, corpus_bot) -> None:
+    """A real pgvector error (wrong dimension under the right label): the vector arm fails, the
+    final read retries without similarities, the text arms still answer."""
+    iid, bot, _ = corpus_bot
+
+    class Truncated(FakeEmbedding):
+        async def embed(self, texts, task):
+            return [vector[:3] for vector in await super().embed(texts, task)]
+
+    result = await HybridSearcher(app_db, Truncated()).search(iid, bot, prepare_query("zorunlu staj kaç iş günü"))
+    assert "vector_unavailable" in result.flags and "similarity_unavailable" in result.flags
+    assert result.candidates and all(c.similarity is None for c in result.candidates)
+
+
+@pytest.mark.parametrize("failure", ["pool", "other_data_error"])
+async def test_only_pgvector_refusing_the_vector_is_retried(app_db, corpus_bot, failure) -> None:
+    """A lost connection or any other statement error is one 503, not a second wait."""
+    iid, bot, _ = corpus_bot
+    searcher = HybridSearcher(app_db, EMBEDDING)
+    calls = []
+
+    class InvalidText(Exception):
+        sqlstate = "22P02"
+
+    async def fails(*args):
+        calls.append(args[-1] is not None)
+        if failure == "pool":
+            raise TimeoutError("pool")
+        raise DataError("SELECT", {}, InvalidText("invalid input syntax"))
+
+    searcher._details = fails
+    with pytest.raises(ProblemError) as raised:
+        await searcher.search(iid, bot, prepare_query("zorunlu staj kaç iş günü"))
+    assert raised.value.status == 503 and calls == [True]
+
+
+async def test_a_busy_bot_uses_spare_budget_but_not_the_reserve_of_an_active_bot(app_db, corpus_bot) -> None:
+    """Process budget 8 (reserve 4), share 2. Another bot asked a moment ago: the busy bot gets
+    its 2, then the spare budget down to the reserve, then stops; the other bot is still answered."""
+    iid, bot, _ = corpus_bot
+    searcher = HybridSearcher(app_db, EMBEDDING, SearchSettings(query_embeddings_per_minute=8, query_embeddings_per_bot_per_minute=2))
+    assert (await searcher.search(iid, bot, prepare_query("staj"))).flags == []  # 8 -> 7, the bot is active
+    busy = uuid.uuid4()
+    flags = [(await searcher.search(iid, busy, prepare_query("staj"))).flags for _ in range(5)]
+    assert flags == [[], [], [], ["embedding_rate_limited"], ["embedding_rate_limited"]]  # 7 -> 4 = reserve
+    other = await searcher.search(iid, bot, prepare_query("zorunlu staj kaç iş günü"))
+    assert other.flags == [] and "vector" in other.candidates[0].ranks
+
+
+async def test_a_lone_busy_bot_may_use_the_whole_budget(app_db, corpus_bot) -> None:
+    iid, _, _ = corpus_bot
+    searcher = HybridSearcher(app_db, EMBEDDING, SearchSettings(query_embeddings_per_minute=8, query_embeddings_per_bot_per_minute=2))
+    lone = uuid.uuid4()
+    flags = [(await searcher.search(iid, lone, prepare_query("staj"))).flags for _ in range(9)]
+    assert flags == [[]] * 8 + [["embedding_rate_limited"]]
+
+
+def test_a_bot_quiet_for_a_minute_no_longer_holds_the_reserve() -> None:
+    searcher = HybridSearcher(None, EMBEDDING)
+    now = [100.0]
+    searcher._monotonic = lambda: now[0]
+    a, b = uuid.UUID(int=1), uuid.UUID(int=2)
+    searcher._bot_budget(a)
+    searcher._bot_budget(b)
+    assert searcher._another_bot_active(b)
+    now[0] += 59.9
+    assert searcher._another_bot_active(b)
+    now[0] += 0.2
+    assert not searcher._another_bot_active(b) and not searcher._another_bot_active(uuid.UUID(int=3))
+    searcher._bot_budget(a)  # a asks again: active from now on, whenever it first asked
+    now[0] += 59.0
+    assert searcher._another_bot_active(b)
 
 
 def test_every_lexeme_is_quoted_and_question_words_go_last() -> None:
@@ -464,10 +588,15 @@ def test_search_settings_come_from_the_config() -> None:
     from app.services.rag.retrieval import search_settings
 
     settings = Settings(
-        _env_file=None, search_query_embeddings_per_minute=7, search_arm_limit=11, search_embedding_timeout_ms=333
+        _env_file=None, search_query_embeddings_per_minute=7, search_query_embeddings_per_bot_per_minute=7,
+        search_arm_limit=11, search_embedding_timeout_ms=333,
     )
     mapped = search_settings(settings)
     assert (mapped.query_embeddings_per_minute, mapped.arm_limit, mapped.embedding_timeout_ms) == (7, 11, 333)
+    assert search_settings(Settings(_env_file=None, search_query_embeddings_per_bot_per_minute=5)).query_embeddings_per_bot_per_minute == 5
+    # An existing process budget below the share's default still boots; the share is clamped.
+    clamped = search_settings(Settings(_env_file=None, search_query_embeddings_per_minute=20))
+    assert (clamped.query_embeddings_per_minute, clamped.query_embeddings_per_bot_per_minute) == (20, 20)
 
 
 async def test_what_postgres_keeps_whole_is_found_whole_and_nothing_is_an_operator(app_db, superuser_conn) -> None:
@@ -528,3 +657,27 @@ async def test_english_question_words_that_are_turkish_once_folded_stay_for_turk
     assert job.ranks["folded"] == 1  # "is" and "yeri" both kept: the job passage matches most
     assert content_words(["is", "can", "deadline"], "en") == ["deadline"]
     assert content_words(["is", "yeri"], "tr") == ["is", "yeri"]
+
+
+async def test_a_question_without_a_vector_spends_no_share(app_db, corpus_bot) -> None:
+    iid, bot, _ = corpus_bot
+    searcher = HybridSearcher(app_db, EMBEDDING, SearchSettings(query_embeddings_per_minute=2, query_embeddings_per_bot_per_minute=2))
+    flood = uuid.uuid4()
+    for _ in range(2):
+        await searcher.search(iid, flood, prepare_query("staj"))  # the process budget is now empty
+    refused = await searcher.search(iid, bot, prepare_query("staj"))
+    assert refused.flags == ["embedding_rate_limited"]
+    assert searcher._bot_budgets[bot].try_take(2)  # the refused question left the bot's share whole
+
+
+def test_the_per_bot_budgets_stay_bounded_and_forget_the_idlest(monkeypatch) -> None:
+    import app.services.rag.retrieval as retrieval
+
+    monkeypatch.setattr(retrieval, "MAX_BOT_BUDGETS", 2)
+    searcher = HybridSearcher(None, EMBEDDING)
+    a, b, c = (uuid.UUID(int=i) for i in (1, 2, 3))
+    first_a = searcher._bot_budget(a)
+    searcher._bot_budget(b)
+    assert searcher._bot_budget(a) is first_a  # used again: now the most recent
+    searcher._bot_budget(c)  # evicts b, the idlest
+    assert list(searcher._bot_budgets) == [a, c]

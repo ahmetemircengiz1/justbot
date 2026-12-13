@@ -160,6 +160,25 @@ SOURCE_WARNINGS: dict[str, dict[Lang, str]] = {
 }
 
 
+# Answer-side texts the widget shows as they are (never markup).
+ANSWER_TEXTS: dict[str, dict[Lang, str]] = {
+    "refusal_low_relevance": {
+        "tr": "Bu soruya kaynaklarımda bir cevap bulamadım.",
+        "en": "I could not find an answer to this question in my sources.",
+    },
+    "search_only": {
+        "tr": "Şu anda cevap oluşturamıyorum; ilgili kaynaklar:",
+        "en": "I cannot write an answer right now; related sources:",
+    },
+    "refusal_contact": {"tr": "Bu konuda şuraya başvurabilirsiniz:", "en": "You can contact:"},
+    "refusal_suggestions": {"tr": "Şunlara bakmak isteyebilirsiniz:", "en": "You may want to look at:"},
+}
+
+
+def answer_text(code: str, lang: Lang) -> str:
+    return ANSWER_TEXTS[code][lang]
+
+
 def source_warning(code: str, lang: Lang) -> str:
     return SOURCE_WARNINGS[code][lang]
 

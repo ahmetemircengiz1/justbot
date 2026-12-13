@@ -62,6 +62,20 @@ def _features(text: str) -> list[str]:
     return feats
 
 
+# Frequent Turkish and English function words: shared by almost any two passages, they say nothing
+# about relevance (folded forms).
+_COMMON = frozenset(
+    "kadar gibi olan olarak ile icin daha sonra once veya ancak her bir bu su o ise ayrica "
+    "uzere dair gore olup oldugu edilir yapilir and with for from that this are was were has have".split()
+)
+
+
+def _content_stems(text: str) -> set[str]:
+    from app.services.rag.query import STOPWORDS
+
+    return {w[:5] for w in _WORD.findall(fold(text)) if len(w) >= 3 and w not in STOPWORDS and w not in _COMMON}
+
+
 def _count_tokens(text: str) -> int:
     return max(1, len(text) // 4) if text else 0
 
@@ -186,7 +200,15 @@ class FakeEmbedding(EmbeddingProvider):
 
 @dataclass
 class FakeReranker(Reranker):
-    """Scores by overlap of folded words and trigrams with the query (0..1)."""
+    """Scores like a cross-encoder in shape: the share of the question's content words found in
+    the passage, squared (0..1).
+
+    Content words: folded, 3+ letters, not a question/stop word or a very common function word
+    ("kadar", "gibi", "olan"); a word counts as found when a
+    passage word shares its first five letters (Turkish suffixes). Coverage, not Jaccard, so a long
+    passage that holds the answer scores high; squared, so one common shared word ("kadar") in an
+    unrelated passage stays near zero. The answerability threshold (RAG-050) then means roughly
+    the same in fake mode as with the real model."""
 
     name: str = "fake-reranker"
     injection: _Injection = field(default_factory=_Injection)
@@ -195,11 +217,11 @@ class FakeReranker(Reranker):
     async def rerank(self, query: str, candidates: Sequence[RerankCandidate]) -> list[RerankScore]:
         self.calls += 1
         await self.injection.apply()
-        q = set(_features(query))
+        q = _content_stems(query)
         scores = []
         for c in candidates:
-            p = set(_features(c.text))
-            scores.append(RerankScore(c.id, len(q & p) / len(q | p) if q | p else 0.0))
+            p = _content_stems(c.text)
+            scores.append(RerankScore(c.id, (len(q & p) / len(q)) ** 2 if q else 0.0))
         order = sorted(range(len(scores)), key=lambda i: (-scores[i].score, i))
         return [scores[i] for i in order]
 
