@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import json
 import logging
 import math
 import uuid
@@ -42,6 +43,7 @@ MAX_QUESTION_CHARS = 2000
 MAX_ANSWER_CHARS = 8000
 # Column widths of the scope (migration 014): a scope that does not fit is skipped, never an
 # error inside the caller's transaction.
+MAX_CITATIONS_BYTES = 32_000
 _SCOPE_LIMITS = {"prompt_version": 40, "pipeline": 16, "model_id": 80, "embedding_model": 80}
 PURGE_BATCH = 1000
 PURGE_EVERY = timedelta(hours=1)
@@ -164,6 +166,9 @@ async def store(
     if not _scope_fits(scope) or "\x00" in question_masked + answer_text:
         logger.info("answer_cache_skipped reason=unfit_scope bot_id=%s", scope.bot_id)
         return False
+    if not _citations_fit(citations):
+        logger.info("answer_cache_skipped reason=unfit_citations bot_id=%s", scope.bot_id)
+        return False
     expires_at = now + settings.ttl if not_after is None else min(now + settings.ttl, not_after)
     if expires_at <= now:
         return False
@@ -191,6 +196,18 @@ async def store(
         )
     )
     return True
+
+
+def _citations_fit(citations: object) -> bool:
+    """A JSON list Postgres takes as jsonb: plain JSON values, no NUL (jsonb rejects \\u0000),
+    bounded in size."""
+    if not isinstance(citations, list):
+        return False
+    try:
+        encoded = json.dumps(citations, ensure_ascii=False, allow_nan=False)
+    except (TypeError, ValueError):
+        return False
+    return "\\u0000" not in encoded and "\x00" not in encoded and len(encoded.encode()) <= MAX_CITATIONS_BYTES
 
 
 def _scope_fits(scope: CacheScope) -> bool:

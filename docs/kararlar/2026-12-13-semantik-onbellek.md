@@ -59,3 +59,7 @@ Aynı ya da çok yakın bir soru ikinci kez sorulduğunda LLM'e yeniden gitmek g
 ## Ek (inceleme 3)
 
 - **Sığmayan kapsam hata değil:** `store` kapsamı kilitten önce denetliyor ve sığmayanı yazmadan atlıyor (`False` + log satırı). Denetlenenler: dil, negatif sürüm, kolon genişliğini aşan ya da boş alan, NUL baytı. Önbellek yazımı, çağıranın işlemini (mesaj ve iz satırları) asla düşürmüyor.
+
+## Ek (inceleme 4)
+
+- **Atıflar da denetleniyor:** `citations` jsonb'nin alacağı bir liste olmalı. Şartlar: düz JSON değerleri (tarih, UUID, NaN yok), NUL yok, 32 KB sınırı. Sığmayan atıflı cevap yazılmadan atlanıyor; çağıranın işlemi düşmüyor.

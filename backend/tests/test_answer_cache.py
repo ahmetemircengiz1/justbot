@@ -253,3 +253,22 @@ async def test_a_scope_exactly_at_the_column_widths_is_stored(app_db, scopes) ->
     wide = dataclasses.replace(a, model_id="m" * 80, prompt_version="p" * 40, pipeline="x" * 16, embedding_model="e" * 80)
     assert await put(app_db, wide, unit(0))
     assert await get(app_db, wide, unit(0)) is not None
+
+
+@pytest.mark.parametrize(
+    "citations",
+    [
+        [{"id": "S1", "snippet": "PDF\x00metni"}],
+        [{"id": "S1", "published": datetime(2026, 1, 1, tzinfo=UTC)}],
+        [{"id": "S1", "doc": uuid.uuid4()}],
+        {"id": "S1"},
+        [{"id": "S1", "score": float("nan")}],
+        [{"id": "S1", "snippet": "x" * 40_000}],
+    ],
+)
+async def test_citations_that_jsonb_cannot_take_are_skipped(app_db, scopes, citations) -> None:
+    a, _, _ = scopes
+    async with tenant_session(app_db, a.institution_id) as s:
+        assert not await store(s, a, "Soru?", unit(0), "Cevap [S1].", citations, NOW, SETTINGS)
+        assert await store(s, a, "Soru?", unit(0), "Cevap [S1].", CITES, NOW, SETTINGS)  # the transaction lives on
+
