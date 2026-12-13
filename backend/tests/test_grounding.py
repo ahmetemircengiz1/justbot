@@ -433,7 +433,7 @@ def test_a_yearless_source_date_grounds_only_years_the_source_states() -> None:
 
 
 def test_any_unknown_source_id_in_a_sentence_is_refused() -> None:
-    for text in ("Kontenjan 300 kişidir [S9 madde 4]. Detaylar [S1].", "S9'a göre kontenjan 300 [S2].", "(S9) 300 [S2]."):
+    for text in ("Kontenjan 300 kişidir [S9 madde 4]. Detaylar [S1].", "Kontenjan 300 [S2] [bkz. S9].", "300 [S2; S9]."):
         done = verdict(text)
         assert isinstance(done, Replace) and done.reason == "grounding_failed", text
 
@@ -487,3 +487,38 @@ def test_citation_titles_drop_hidden_characters() -> None:
 def test_a_source_slash_date_impossible_day_first_is_read_month_first() -> None:
     kayit = source("Kayıt tarihi 04/13/2026 olarak belirlendi.")
     assert isinstance(verdict("Kayıt 13 Nisan 2026'da [S1].", kayit), Completed)
+
+
+# --- review round 4 -----------------------------------------------------------------------------
+
+
+def test_a_room_code_in_prose_is_no_source_id() -> None:
+    sinav = source("Sınav S101 dersliğinde yapılacak.")
+    assert isinstance(verdict("Sınav S101 dersliğinde yapılacak [S1].", sinav), Completed)
+
+
+def test_an_ascii_turkish_source_keeps_both_readings() -> None:
+    ucret = source("Yurt ucreti 1.500 TL olarak belirlendi.")
+    assert isinstance(verdict("Yurt ücreti 1500 TL [S1].", ucret), Completed)
+    assert isinstance(verdict("Yurt ücreti 1.500 TL [S1].", ucret), Completed)
+
+
+def test_a_year_anchors_only_a_date_of_its_own_source() -> None:
+    s1 = source("Kayıtlar 15 Ağustos'ta başlar.")
+    s2 = dataclasses.replace(candidate(1, "2025 yılı bütçesi açıklandı."), document_title="Bütçe")
+    assert isinstance(verdict("Kayıtlar 15 Ağustos 2025'te başlar [S1][S2].", s1, s2), Replace)
+    assert isinstance(verdict("Kayıtlar 15 Ağustos 2025'te başlar.", s1, s2), Replace)  # uncited: all sources
+
+
+def test_a_note_after_a_space_is_still_a_citation() -> None:
+    devam = source("Devamsızlık sınırı %30'dur (madde 4).")
+    done = verdict("Devamsızlık sınırı %30'dur [S1 madde 4].", devam)
+    assert isinstance(done, Completed) and [c.id for c in done.citations] == ["S1"]
+    assert cited_ids("x [S1 s. 3] y [S2 S3]") == ["S1", "S2", "S3"]
+
+
+def test_plain_english_words_are_no_abbreviations() -> None:
+    sentences, _ = split_sentences("The answer is no. Fees are 500 TL [S2]. ", final=True)
+    assert [s.strip() for s in sentences if s.strip()] == ["The answer is no.", "Fees are 500 TL [S2]."]
+    kept, _ = split_sentences("See No. 5 and s. 3 for St. Mary. Done. ", final=True)
+    assert [s.strip() for s in kept if s.strip()] == ["See No. 5 and s. 3 for St. Mary.", "Done."]

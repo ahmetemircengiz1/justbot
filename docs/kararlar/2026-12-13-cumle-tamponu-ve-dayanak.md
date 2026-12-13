@@ -96,3 +96,11 @@ Model çıktısı kullanıcıya gösterilmeden önce cümle cümle doğrulanmal�
 - **Alt satırdaki atıf** (`…TL'dir.\n[S1]`) önceki cümleye ait.
 - **Ret önerileri** prompt sırasıyla değil, sıralama (rerank) sırasıyla; orkestratör `ranked` veriyor.
 - **Atıf başlığı ve madde numarası** kontrol ve biçim karakterlerinden arındırılıyor.
+
+## Ek (inceleme 4)
+
+- **Bilinmeyen kimlik denetimi** yalnız köşeli parantez içindeki S-kimliklerine bakıyor (`[S9 madde 4]`, `[bkz. S9]`). Düz metindeki `S101 dersliği` bir derslik, kaynak değil. İnceleme 3'teki `S9'a göre` biçimi bu yüzden denetlenmiyor; prompt atıfı köşeli parantezle istiyor.
+- **Türkçe harfi olmayan kaynak** (ASCII yazılmış Türkçe) "belirsiz" geleneğe düşüyor: tek üç haneli grup iki okumayı da tutuyor. Türkçe harfli kaynak Türkçe okunuyor.
+- **Yılsız tarihe yıl** yalnız aynı kaynağın kendi yılından (tarihleri, sayıları, `2026-2027` gibi koşuları) geliyor; başka kaynağın yılı bağlanmıyor.
+- **Atıf notu** virgülden sonra olduğu gibi boşluktan sonra da gelebiliyor (`[S1 madde 4]`, `[S1 s. 3]`); kimlikler boşlukla da ayrılabiliyor (`[S2 S3]`).
+- **Kısaltma sayılan sözcükler:** sıradan İngilizce sözcük olan kısaltmalar (`no`, `as`, `st`, `ms`, tek harf) ancak büyük harfle ya da ardından rakam gelirse kısaltma; "The answer is no." cümle sonu.

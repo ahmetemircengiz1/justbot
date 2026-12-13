@@ -52,7 +52,9 @@ _CLOSERS = "\"'”’)»*_"
 # A citation bracket: one or more source ids, maybe with a note ("[S1, duyuru 10.08.2026]").
 # A citation bracket: one or more source ids or id ranges ("[S1-S3]"), maybe with a note.
 _ID_ITEM = r"S\d{1,3}(?:\s*[-\u2013]\s*S\d{1,3})?"
-_CITATION_RE = re.compile(rf"\[\s*({_ID_ITEM}(?:\s*[,;]\s*{_ID_ITEM})*)(?:\s*,[^\[\]\n]{{0,80}})?\s*\]")
+# "[S1]", "[S1, S3]", "[S1 S2]", "[S1-S3]", and a note after a comma or a space: "[S1, madde 4]", "[S1 s. 3]".
+_CITATION_RE = re.compile(rf"\[\s*({_ID_ITEM}(?:\s*[,;]?\s*{_ID_ITEM})*)(?:\s*[,\s][^\[\]\n]{{0,80}})?\s*\]")
+_BRACKET_RE = re.compile(r"\[[^\[\]\n]{0,120}\]")
 _ID_RE = re.compile(r"S(\d{1,3})(?:\s*[-\u2013]\s*S(\d{1,3}))?")
 _SID_RE = re.compile(r"(?<![A-Za-z0-9])S\d{1,3}(?![0-9])")  # a source id outside a bracket is no fact either
 MAX_ID_RANGE = 20
@@ -60,6 +62,9 @@ _ABBREVIATIONS = frozenset(
     "prof dr doc doç ogr öğr gor gör yrd ars arş vb vs md bkz orn örn no nr tel mah cad sok sk st "
     "ltd sti şti as aş tc t.c a.ş yy sy s bl blm böl bol mr mrs ms e.g i.e etc vol fig".split()
 )
+# Also ordinary English words: an abbreviation only when capitalized ("No. 5", "St. Mary") or
+# followed by a digit ("s. 3"); "The answer is no. Fees ..." ends a sentence.
+_WORD_ABBREVIATIONS = frozenset("no as st ms s".split())
 
 _MONTHS = {
     name: number
@@ -163,8 +168,9 @@ Reading = Decimal | tuple[str, int, int] | tuple[str, str]
 
 def source_convention(text: str) -> str:
     """How a source writes numbers: Turkish ("1.500" thousands, "1,5" decimal) when it holds
-    Turkish letters, else English ("1,500" thousands, "1.5" decimal)."""
-    return "tr" if _TURKISH_LETTERS_RE.search(text) else "en"
+    Turkish letters; otherwise unknown ("any"): Turkish typed in ASCII is common, so a lone
+    three-digit group keeps both readings."""
+    return "tr" if _TURKISH_LETTERS_RE.search(text) else "any"
 
 
 def _number_values(token: str, convention: str = "tr") -> frozenset[Reading]:
@@ -179,9 +185,9 @@ def _number_values(token: str, convention: str = "tr") -> frozenset[Reading]:
         if not seps:
             values.add(Decimal(token))
         elif len(seps) == 1:
-            if len(digits[1]) == 3 and seps[0] == thousands:
+            if len(digits[1]) == 3 and (seps[0] == thousands or convention == "any"):
                 values.add(Decimal(digits[0] + digits[1]))
-            else:
+            if len(digits[1]) != 3 or seps[0] != thousands:
                 values.add(Decimal(f"{digits[0]}.{digits[1]}"))
         elif all(len(group) == 3 for group in digits[1:]) and len(set(seps)) == 1:
             values.add(Decimal("".join(digits)))
@@ -291,8 +297,16 @@ class _Pool:
     day_months: set[tuple[int, int]] = field(default_factory=set)
     times: set[tuple[int, int]] = field(default_factory=set)
     numbers: set[Reading] = field(default_factory=set)
+    anchored: set[DateFact] = field(default_factory=set)  # a yearless date with a year of its own source
 
     def add(self, facts: Facts) -> None:
+        # One call is one source: its yearless dates take only the years that source states.
+        years = {d.year for d in facts.dates if d.year is not None}
+        stated = [*(v for values in facts.numbers for v in values), *(g for _, groups in facts.runs for g in groups)]
+        years.update(int(v) for v in stated if isinstance(v, Decimal) and v == v.to_integral_value() and 1900 <= v <= 2200)
+        for date in facts.dates:
+            if date.year is None:
+                self.anchored.update(DateFact(date.day, date.month, year) for year in years)
         for date in facts.dates:
             self.dates.add(date)
             self.day_months.add((date.day, date.month))
@@ -327,8 +341,8 @@ class _Pool:
         if date.year is None or date.year in years:
             return True
         # A source date without a year grounds a year the same source states elsewhere ("2026-2027
-        # Guz donemi ... 15 Agustos"), never one it does not mention.
-        return None in years and Decimal(date.year) in self.numbers
+        # Guz donemi ... 15 Agustos"), never one it does not mention or another source's year.
+        return date in self.anchored
 
     def holds(self, facts: Facts) -> bool:
         if not all(self._holds_date(date) for date in facts.dates):
@@ -386,8 +400,10 @@ def _is_abbreviation(buffer: str, dot: int) -> bool:
         # "3. sinif", "10. madde": an ordinal unless the next word starts a new sentence.
         rest = buffer[dot + 1 :].lstrip()
         return bool(rest) and rest[0].islower()
-    if len(word) == 1 and word.isalpha():
-        return True  # an initial: "A. Yilmaz"
+    rest = buffer[dot + 1 :].lstrip(" \t")
+    if word.lower() in _WORD_ABBREVIATIONS or (len(word) == 1 and word.isalpha()):
+        # An initial ("A. Yilmaz") or a word abbreviation: capitalized, or before a digit.
+        return word[0].isupper() or (bool(rest) and rest[0].isdigit())
     return word.lower().rstrip(".") in _ABBREVIATIONS
 
 
@@ -577,8 +593,9 @@ class AnswerVerifier:
 
     def check(self, sentence: str) -> SentenceCheck:
         ids = cited_ids(sentence)
-        # Every source id in the sentence, bracketed or not ("[S9 madde 4]", "S9'a gore"), must exist.
-        mentioned = [f"S{int(m[1:])}" for m in _SID_RE.findall(sentence)]
+        # Every source id inside brackets ("[S9 madde 4]", "[bkz. S9]") must exist; "S101 dersligi"
+        # in prose is a room, not a source.
+        mentioned = [f"S{int(m[1:])}" for b in _BRACKET_RE.findall(sentence) for m in _SID_RE.findall(b)]
         if any(sid not in self._by_id for sid in [*ids, *mentioned]):
             return SentenceCheck(False, tuple(ids), "unknown_source")
         facts = extract_facts(_without_citation_ids(_visible(sentence)), convention=self._lang, us_dates=self._lang == "en")
@@ -590,6 +607,7 @@ class AnswerVerifier:
                 pool.day_months |= own.day_months
                 pool.times |= own.times
                 pool.numbers |= own.numbers
+                pool.anchored |= own.anchored
         else:
             pool = self._pool(None)
         if not pool.holds(facts):
