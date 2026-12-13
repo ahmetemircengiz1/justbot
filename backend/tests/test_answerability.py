@@ -44,6 +44,16 @@ def test_without_the_reranker_the_best_vector_similarity_decides(similarities, a
     assert (verdict.answerable, verdict.basis, verdict.best) == (answerable, "vector", best)
 
 
+def test_a_nan_similarity_neither_wins_nor_hides_a_real_one() -> None:
+    """pgvector gives NaN for a zero-norm vector; max() with NaN first would return NaN."""
+    nan = float("nan")
+    skipped = RerankResult(candidates=[with_similarity(0, nan), with_similarity(1, 0.9)], skipped=True)
+    verdict = judge(skipped, GATE)
+    assert verdict.answerable and verdict.best == 0.9
+    only_nan = judge(RerankResult(candidates=[with_similarity(0, nan)], skipped=True), GATE)
+    assert not only_nan.answerable and only_nan.reason == "search_only"
+
+
 def test_a_close_chunk_outside_the_context_does_not_open_the_gate() -> None:
     """The LLM sees only the top_k: candidate 8 (0.8) is not among them."""
     fused = [with_similarity(i, 0.2) for i in range(8)] + [with_similarity(8, 0.8)]

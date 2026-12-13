@@ -393,9 +393,12 @@ async def test_every_candidate_gets_its_exact_similarity_whichever_arm_found_it(
     flaky = HybridSearcher(app_db, EMBEDDING)
     real_details = flaky._details
 
+    class PgvectorRefusal(Exception):
+        sqlstate = "22000"
+
     async def refuses_vectors(institution_id, bot_id, chunk_ids, vector):
         if vector is not None:
-            raise DataError("SELECT", {}, Exception("different vector dimensions"))
+            raise DataError("SELECT", {}, PgvectorRefusal("different vector dimensions"))
         return await real_details(institution_id, bot_id, chunk_ids, vector)
 
     flaky._details = refuses_vectors
@@ -419,19 +422,36 @@ async def test_a_vector_pgvector_refuses_costs_the_similarities_not_the_answer(a
     assert result.candidates and all(c.similarity is None for c in result.candidates)
 
 
-async def test_a_lost_connection_in_the_final_read_is_one_503_not_a_retry(app_db, corpus_bot) -> None:
+@pytest.mark.parametrize("failure", ["pool", "other_data_error"])
+async def test_only_pgvector_refusing_the_vector_is_retried(app_db, corpus_bot, failure) -> None:
+    """A lost connection or any other statement error is one 503, not a second wait."""
     iid, bot, _ = corpus_bot
     searcher = HybridSearcher(app_db, EMBEDDING)
     calls = []
 
-    async def pool_exhausted(*args):
-        calls.append(args[-1] is not None)
-        raise TimeoutError("pool")
+    class InvalidText(Exception):
+        sqlstate = "22P02"
 
-    searcher._details = pool_exhausted
+    async def fails(*args):
+        calls.append(args[-1] is not None)
+        if failure == "pool":
+            raise TimeoutError("pool")
+        raise DataError("SELECT", {}, InvalidText("invalid input syntax"))
+
+    searcher._details = fails
     with pytest.raises(ProblemError) as raised:
         await searcher.search(iid, bot, prepare_query("zorunlu staj kaç iş günü"))
     assert raised.value.status == 503 and calls == [True]
+
+
+async def test_one_flooded_bot_cannot_use_up_every_bots_question_embeddings(app_db, corpus_bot) -> None:
+    iid, bot, _ = corpus_bot
+    searcher = HybridSearcher(app_db, EMBEDDING, SearchSettings(query_embeddings_per_minute=100, query_embeddings_per_bot_per_minute=2))
+    flooded = uuid.uuid4()
+    flags = [(await searcher.search(iid, flooded, prepare_query("staj"))).flags for _ in range(3)]
+    assert flags == [[], [], ["embedding_rate_limited"]]
+    other = await searcher.search(iid, bot, prepare_query("zorunlu staj kaç iş günü"))
+    assert other.flags == [] and "vector" in other.candidates[0].ranks
 
 
 def test_every_lexeme_is_quoted_and_question_words_go_last() -> None:
@@ -544,6 +564,7 @@ def test_search_settings_come_from_the_config() -> None:
     )
     mapped = search_settings(settings)
     assert (mapped.query_embeddings_per_minute, mapped.arm_limit, mapped.embedding_timeout_ms) == (7, 11, 333)
+    assert search_settings(Settings(_env_file=None, search_query_embeddings_per_bot_per_minute=5)).query_embeddings_per_bot_per_minute == 5
 
 
 async def test_what_postgres_keeps_whole_is_found_whole_and_nothing_is_an_operator(app_db, superuser_conn) -> None:
@@ -604,3 +625,16 @@ async def test_english_question_words_that_are_turkish_once_folded_stay_for_turk
     assert job.ranks["folded"] == 1  # "is" and "yeri" both kept: the job passage matches most
     assert content_words(["is", "can", "deadline"], "en") == ["deadline"]
     assert content_words(["is", "yeri"], "tr") == ["is", "yeri"]
+
+
+def test_the_per_bot_budgets_stay_bounded_and_forget_the_idlest(monkeypatch) -> None:
+    import app.services.rag.retrieval as retrieval
+
+    monkeypatch.setattr(retrieval, "MAX_BOT_BUDGETS", 2)
+    searcher = HybridSearcher(None, EMBEDDING)
+    a, b, c = (uuid.UUID(int=i) for i in (1, 2, 3))
+    first_a = searcher._bot_budget(a)
+    searcher._bot_budget(b)
+    assert searcher._bot_budget(a) is first_a  # used again: now the most recent
+    searcher._bot_budget(c)  # evicts b, the idlest
+    assert list(searcher._bot_budgets) == [a, c]

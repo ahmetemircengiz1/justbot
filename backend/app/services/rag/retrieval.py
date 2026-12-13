@@ -39,13 +39,14 @@ import asyncio
 import logging
 import time
 import uuid
+from collections import OrderedDict
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
 
 from sqlalchemy import and_, case, cast, func, literal, or_, select, text
 from sqlalchemy.dialects.postgresql import TSQUERY
-from sqlalchemy.exc import DataError, ProgrammingError
+from sqlalchemy.exc import DataError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db import Database, tenant_session
@@ -65,6 +66,9 @@ MAX_TYPO_TERMS = 8
 MAX_LEXEMES = 32
 
 
+MAX_BOT_BUDGETS = 10_000
+PGVECTOR_DATA_EXCEPTION = "22000"  # pgvector raises its vector errors as data_exception
+
 @dataclass(frozen=True)
 class SearchSettings:
     """Starting values of Spec 03 §4; `search_settings(settings)` reads them from the config."""
@@ -75,6 +79,9 @@ class SearchSettings:
     ef_search: int = 80
     typo_similarity: float = 0.45
     query_embeddings_per_minute: int = 120
+    # One bot's share of the budget: a flood on one bot cannot leave every other bot without
+    # question vectors (and so in search-only mode, RAG-050).
+    query_embeddings_per_bot_per_minute: int = 30
     embedding_timeout_ms: int = 1000
 
 
@@ -86,6 +93,7 @@ def search_settings(settings) -> SearchSettings:
         ef_search=settings.search_ef_search,
         typo_similarity=settings.search_typo_similarity,
         query_embeddings_per_minute=settings.search_query_embeddings_per_minute,
+        query_embeddings_per_bot_per_minute=settings.search_query_embeddings_per_bot_per_minute,
         embedding_timeout_ms=settings.search_embedding_timeout_ms,
     )
 
@@ -185,6 +193,7 @@ class HybridSearcher:
         self._config = config or SearchSettings()
         per_minute = self._config.query_embeddings_per_minute
         self._budget = TokenBucket(per_minute / 60, per_minute)
+        self._bot_budgets: OrderedDict[uuid.UUID, TokenBucket] = OrderedDict()  # least recently used first
 
     async def search(
         self,
@@ -208,7 +217,7 @@ class HybridSearcher:
 
         async def vector_arm() -> None:
             # The embedding call runs beside the text arms and holds no connection while it waits.
-            vector = await self._query_vector(query, result)
+            vector = await self._query_vector(bot_id, query, result)
             result.timings_ms["query_embedding"] = _ms(started)
             if vector is None:
                 return
@@ -252,12 +261,12 @@ class HybridSearcher:
         try:
             try:
                 details = await self._details(institution_id, bot_id, ids, query_vector[0] if query_vector else None)
-            except (DataError, ProgrammingError) as error:
-                if not query_vector:
+            except DataError as error:
+                # Only pgvector's own refusal of the vector (SQLSTATE 22000, e.g. "different vector
+                # dimensions", as the vector arm saw): the rows still answer, without similarities.
+                # Any other error, connection and pool ones included, fails once, as an outage.
+                if not query_vector or getattr(error.orig, "sqlstate", None) != PGVECTOR_DATA_EXCEPTION:
                     raise
-                # A statement-level error from the similarity expression (a vector pgvector refuses,
-                # as the vector arm did): the rows still answer, without similarities. Connection,
-                # pool and timeout errors are not retried: they fail once, as an outage.
                 logger.warning("search_similarity_failed error=%s", type(error).__name__)
                 result.flags.append("similarity_unavailable")
                 details = await self._details(institution_id, bot_id, ids, None)
@@ -293,11 +302,22 @@ class HybridSearcher:
 
     # --- arms -----------------------------------------------------------------------------------
 
-    async def _query_vector(self, query: PreparedQuery, result: SearchResult) -> list[float] | None:
+    def _bot_budget(self, bot_id: uuid.UUID) -> TokenBucket:
+        bucket = self._bot_budgets.pop(bot_id, None)
+        if bucket is None:
+            per_minute = self._config.query_embeddings_per_bot_per_minute
+            bucket = TokenBucket(per_minute / 60, per_minute)
+            if len(self._bot_budgets) >= MAX_BOT_BUDGETS:  # bounded memory: forget the idlest bot
+                self._bot_budgets.popitem(last=False)
+        self._bot_budgets[bot_id] = bucket
+        return bucket
+
+    async def _query_vector(self, bot_id: uuid.UUID, query: PreparedQuery, result: SearchResult) -> list[float] | None:
         if self._embedding is None:
             result.flags.append("embedding_unavailable")
             return None
-        if not self._budget.try_take(1):  # over budget: answer from the text arms, do not queue
+        # The bot's share first, then the process budget: over either, the text arms answer at once.
+        if not self._bot_budget(bot_id).try_take(1) or not self._budget.try_take(1):
             logger.warning("query_embedding_rate_limited")
             result.flags.append("embedding_rate_limited")
             return None

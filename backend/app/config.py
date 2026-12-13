@@ -280,6 +280,7 @@ class Settings(BaseSettings):
     search_ef_search: int = Field(default=80, ge=10, le=1000)
     search_typo_similarity: float = Field(default=0.45, ge=0.1, le=0.95)
     search_query_embeddings_per_minute: int = Field(default=120, ge=1, le=100_000)
+    search_query_embeddings_per_bot_per_minute: int = Field(default=30, ge=1, le=100_000)
     search_embedding_timeout_ms: int = Field(default=1000, ge=50, le=30_000)
 
     # Reranker (RAG-040...RAG-042): the internal cross-encoder service. Empty URL = no reranker,

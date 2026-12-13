@@ -17,6 +17,7 @@ with a decision record (EVL-020).
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
+import math
 import unicodedata
 from urllib.parse import urlsplit
 from dataclasses import dataclass, field
@@ -76,7 +77,8 @@ def judge(reranked: RerankResult, config: GateSettings) -> Verdict:
     scores = [reranked.scores[c.chunk_id] for c in chosen if c.chunk_id in reranked.scores]
     if not reranked.skipped and scores:
         return _compare("rerank", max(scores), config.rerank_threshold)
-    similarities = [c.similarity for c in chosen if c.similarity is not None]
+    # A zero-norm vector has NaN similarity in pgvector: only real numbers are compared.
+    similarities = [c.similarity for c in chosen if c.similarity is not None and math.isfinite(c.similarity)]
     if similarities:
         return _compare("vector", max(similarities), config.vector_threshold)
     return Verdict(False, "none", None, None, SEARCH_ONLY, flags=("answerability_unknown",))
