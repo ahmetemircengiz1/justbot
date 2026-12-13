@@ -34,7 +34,9 @@ class ProviderError(Exception):
         self.provider = provider
         self.detail = detail
         self.retry_after_s = retry_after_s
-        # Tokens already billed when a call fails part way (an LLM TokenUsage), for the ledger (SEC-063).
+        # Tokens already billed when a call fails part way (an LLM TokenUsage), for the ledger
+        # (SEC-063). None = unknown: the call may have been billed, the provider said nothing yet;
+        # the ledger charges its estimate then, never zero.
         self.usage: object | None = None
         # Set when output was already passed on: a retry would repeat it, so the call is not retried.
         self.partial = False

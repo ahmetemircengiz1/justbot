@@ -285,6 +285,21 @@ async def test_a_malformed_event_after_text_is_partial() -> None:
     assert caught.value.detail == "malformed event" and caught.value.partial and not caught.value.retryable
 
 
+async def test_a_failure_before_any_usage_report_leaves_the_usage_unknown() -> None:
+    class Stalls(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            yield b": thinking\n"
+            await asyncio.sleep(30)
+            yield b""
+
+    client = build_client([HOST], 60, 32 * 1024 * 1024, transport=httpx.MockTransport(lambda r: httpx.Response(200, stream=Stalls())))
+    llm = GeminiLLM(KEY, MODEL, lambda: client, deadline_s=1.0)
+    async with client:
+        with pytest.raises(ProviderError) as caught:
+            await collect(llm)
+    assert caught.value.kind == ProviderErrorKind.TIMEOUT and caught.value.usage is None  # unknown, not zero
+
+
 async def test_a_failure_before_any_text_stays_retryable() -> None:
     class Breaks(httpx.AsyncByteStream):
         async def __aiter__(self):

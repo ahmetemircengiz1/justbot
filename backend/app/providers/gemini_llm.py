@@ -198,7 +198,7 @@ class GeminiLLM(LLMProvider):
         total = 0
         produced_text = False
         ended: FinishReason | None = None
-        usage = TokenUsage(0, 0)
+        usage: TokenUsage | None = None  # unknown until the provider reports it
         buffer = b""
         try:
             while True:
@@ -251,9 +251,9 @@ class GeminiLLM(LLMProvider):
             await chunks.aclose()
         if ended is None:
             raise self._with_usage(ProviderErrorKind.UNAVAILABLE, "stream ended without a finish reason", usage, produced_text)
-        yield Finished(ended, usage)
+        yield Finished(ended, usage or TokenUsage(0, 0))
 
-    def _with_usage(self, kind: ProviderErrorKind, detail: str, usage: TokenUsage, partial: bool) -> ProviderError:
+    def _with_usage(self, kind: ProviderErrorKind, detail: str, usage: TokenUsage | None, partial: bool) -> ProviderError:
         error = ProviderError(kind, self.name, detail)
         error.usage = usage  # tokens already billed: the caller still records them
         error.partial = partial  # text already passed on: a retry would repeat it

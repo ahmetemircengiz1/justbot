@@ -51,7 +51,7 @@ Kapıyı (#63) geçen soru LLM'e gidecek. Prompt'un kaynakları önceliğe göre
   - Gemini yanlış ya da iptal edilmiş anahtara 400 dönüyor. Gövdedeki hata kodu (`API_KEY_INVALID`, `UNAUTHENTICATED`, `PERMISSION_DENIED`) `auth` sayılıyor; gövde yalnızca bu kod için okunuyor, loglanmıyor.
   - Sağlayıcıyı beklemenin bütün çağrı için tek bir bütçesi var (`LLM_STREAM_TIMEOUT_SECONDS`, 30 sn). Başlıkların beklenmesi, hata gövdesinin okunması ve her olay için beklenen süre bu bütçeden düşüyor. Tüketicinin olaylar arasında geçirdiği süre (cümle tamponu, yavaş istemci) düşmüyor; o süre sağlayıcının değil.
   - Metin iletildikten sonraki hata `partial` işaretleniyor ve yeniden denenmiyor; yeniden deneme cevabın başını ikinci kez gönderirdi. İstemcinin okuma başına zaman aşımı, baytları yavaş yavaş gönderen bir karşı tarafı durduramaz.
-  - Yarıda biten çağrının (boş cevap, engel, bağlantı kopması) o ana kadar faturalanan token'ları hatayla birlikte (`ProviderError.usage`) dönüyor; bütçe defteri (SEC-063) onları da yazabiliyor.
+  - Yarıda biten çağrının (boş cevap, engel, bağlantı kopması) o ana kadar faturalanan token'ları hatayla birlikte (`ProviderError.usage`) dönüyor; bütçe defteri (SEC-063) onları da yazabiliyor. Sağlayıcı henüz sayı bildirmemişse değer `None` (bilinmiyor), sıfır değil; defter o zaman tahminini yazar.
   - Bitiş, akış kapandıktan sonra bildiriliyor: son kullanım bilgisi bitiş sebebinden sonraki bir olayda gelebilir. Bitişten sonra gelen metin yok sayılıyor.
 - **Tarih karşılaştırması:** saklanan tarihler `timestamptz`. Bölgesi olmayan bir değer UTC sayılıyor, sunucunun saati değil; bölgeli ve bölgesiz değerler birlikte sıralanabiliyor.
   - `zoneinfo`'nun Windows'ta sistem bölge veritabanı yok; `tzdata` bağımlılığı eklendi (Apache-2.0).
