@@ -19,6 +19,7 @@ class ProviderErrorKind(StrEnum):
     BLOCKED = "blocked"  # provider safety filter refused the content
     QUOTA = "quota"  # our own budget/ledger refused the call (SEC-063)
     AUTH = "auth"
+    EMPTY = "empty"  # the model finished without any answer text; the same call would end the same way
 
 
 RETRYABLE_KINDS = frozenset({ProviderErrorKind.TIMEOUT, ProviderErrorKind.RATE_LIMITED, ProviderErrorKind.UNAVAILABLE})
@@ -33,10 +34,16 @@ class ProviderError(Exception):
         self.provider = provider
         self.detail = detail
         self.retry_after_s = retry_after_s
+        # Tokens already billed when a call fails part way (an LLM TokenUsage), for the ledger
+        # (SEC-063). None = unknown: the call may have been billed, the provider said nothing yet;
+        # the ledger charges its estimate then, never zero.
+        self.usage: object | None = None
+        # Set when output was already passed on: a retry would repeat it, so the call is not retried.
+        self.partial = False
 
     @property
     def retryable(self) -> bool:
-        return self.kind in RETRYABLE_KINDS
+        return self.kind in RETRYABLE_KINDS and not self.partial
 
 
 def check_model_id(model_id: str) -> str:

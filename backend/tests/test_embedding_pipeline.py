@@ -324,7 +324,7 @@ def test_wiring_picks_the_adapter_by_mode() -> None:
     assert build_embedding(fake, providers) is providers.embedding
     assert build_embedding(fake, None) is None
     real = Settings(
-        justbot_env=Environment.LOCAL, provider_mode="real", gemini_api_key="k", llm_model_id="test-llm-001",
+        justbot_env=Environment.LOCAL, provider_mode="real", gemini_api_key="k", llm_model_id="gemini-3-test-llm-001",
         embedding_model_id="gemini-embedding-001", embedding_requests_per_minute=7, embedding_tokens_per_minute=8,
         embedding_batch_tokens=9,
     )

@@ -61,6 +61,23 @@ def build_embedding(settings: Settings, providers: Providers | None) -> Embeddin
     return providers.embedding if providers is not None else None
 
 
+def build_llm(settings: Settings, providers: Providers | None) -> LLMProvider | None:
+    """The Gemini adapter in real mode (key and pinned model checked at settings load); the fake in
+    fake mode. Calls go through the shared outbound client, looked up per call (SEC-080)."""
+    if settings.provider_mode == "real":
+        from app.providers.gemini_llm import GeminiLLM, check_thinking_level
+        from app.services.http import shared_client
+
+        check_thinking_level(settings.llm_model_id, settings.llm_thinking_level)
+        return GeminiLLM(
+            settings.gemini_api_key.get_secret_value(),
+            settings.llm_model_id,
+            shared_client,
+            deadline_s=settings.llm_stream_timeout_seconds,
+        )
+    return providers.llm if providers is not None else None
+
+
 def build_reranker(settings: Settings, providers: Providers | None) -> Reranker | None:
     """The reranker service adapter in real mode when RERANKER_URL is set, else none (the fusion
     order is used, RAG-041); the fake in fake mode. The caller closes the adapter's client."""
