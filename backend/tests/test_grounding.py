@@ -871,3 +871,57 @@ def test_a_forced_split_never_cuts_a_citation() -> None:
     long = "Liste " + "öğe " * (MAX_SENTENCE_CHARS // 4 - 3) + "son [S1, madde 4] devam eder"
     sentences, rest = split_sentences(long, final=True)
     assert any("[S1, madde 4]" in s for s in sentences + [rest])
+
+
+# --- review round 13 ----------------------------------------------------------------------------
+
+KAYIT = dataclasses.replace(candidate(0, "Kayıt 15 Eylül 2026 tarihinde başlar."), document_title="Kayıt")
+HARC = dataclasses.replace(candidate(1, "Harç 2.500 TL'dir."), document_title="Harç")
+KONT = dataclasses.replace(candidate(2, "Kontenjan 45 kişidir."), document_title="Kontenjan")
+
+
+def test_a_citation_glued_to_the_full_stop_ends_the_sentence() -> None:
+    sentences, _ = split_sentences("Kayıt başlar.[S1] Harç 2.500 TL [S2].", final=True)
+    assert len(sentences) == 2 and sentences[0].endswith("[S1]")
+    bad = "Kayıt 15 Eylül 2026 tarihinde başlar.[S1] Harç 15 Eylül 2026 tarihinde 2.500 TL [S2]."
+    assert isinstance(verdict(bad, KAYIT, HARC), Replace)
+    sentences, _ = split_sentences("Bkz. dipnot 3.[1] devam eder.", final=True)
+    assert len(sentences) == 1  # a footnote mark is no citation: no boundary
+
+
+def test_bare_citation_forms_hold_the_sentence_to_their_source() -> None:
+    for text in ("Kontenjan 45 kişidir [S3]. Harç 45 TL'dir (S2).",
+                 "Kontenjan 45 kişidir [S3]. S2'ye göre harç 45 TL'dir.",
+                 "Kontenjan 45 kişidir [S3]. Harç 45 TL'dir [kaynak: S2]."):
+        assert isinstance(verdict(text, KAYIT, HARC, KONT), Replace), text
+    events = verify_answer(prompt(KAYIT, HARC, KONT), "Harç 2.500 TL'dir (S2).", "", "tr", ZONE)
+    assert isinstance(events[-1], Completed) and [c.id for c in events[-1].citations] == ["S2"]
+
+
+def test_the_marker_in_entity_form_is_a_quoted_source() -> None:
+    # Review round 13 (rejected): entities reach the model only inside sources, so this is a quote;
+    # a document must not be able to force refusals. It is shown as the source's text.
+    events = verify_answer(prompt(KONT), "Kontenjan 45 kişidir [S1]. &lt;&lt;NO_ANSWER&gt;&gt;", "", "tr", ZONE)
+    assert not (isinstance(events[-1], Replace) and events[-1].reason == MODEL_NO_ANSWER)
+
+
+def test_a_shift_at_a_line_end_is_not_the_marker() -> None:
+    harc = source("Harç 2.500 TL'dir; x << n ve x <<.")
+    for text in ("Harç 2.500 TL'dir [S1] ve x << n\nok [S1].", "Harç 2.500 TL'dir [S1] ve x <<\nok [S1]."):
+        assert isinstance(verdict(text, harc), Completed), text
+    assert isinstance(verdict("Harç 2.500 TL'dir [S1].\n<<\nNO_ANSWER>>", harc), Replace)
+
+
+def test_a_common_word_that_names_a_month_may_be_plain_numbers() -> None:
+    puan = source("Puanlar 1-5 aralığında verilir.")
+    assert isinstance(verdict("Puanlar 1-5 aralıkta verilir [S1].", puan), Completed)
+    assert isinstance(verdict("Puanlar 1-7 aralıkta verilir [S1].", puan), Replace)
+    assert isinstance(verdict("Kayıt 15 Aralık'ta biter [S1].", source("Kayıt 15 kişi.")), Replace)  # capitalised: a date
+    may = source("May 5 students apply.", )
+    assert isinstance(verdict("May 5 students apply [S1].", source("Five groups of 5 students apply."), lang="en"), Completed)
+    assert isinstance(verdict("May 6 students apply [S1].", may, lang="en"), Replace)
+
+
+def test_a_source_common_word_month_also_states_its_numbers() -> None:
+    puan = source("Puanlar 1-5 aralıkta verilir.")
+    assert isinstance(verdict("Puanlar 1 ile 5 arasında verilir [S1].", puan), Completed)

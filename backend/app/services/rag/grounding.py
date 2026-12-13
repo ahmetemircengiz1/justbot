@@ -186,6 +186,9 @@ class Facts:
     # (all digits, each group, each group as written: leading zeros kept)
     runs: list[tuple[Decimal, tuple[Decimal, ...], tuple[str, ...]]] = field(default_factory=list)
     years: set[int] = field(default_factory=set)  # years stated outright (ranges, "2026 yili"), not amounts
+    # A month word that is also a common word ("1-5 aralikta": interval; "May 5 students"): held
+    # as the dates, or as the plain day numbers.
+    loose: list[tuple[frozenset[DateFact], tuple[Decimal, ...]]] = field(default_factory=list)
 
     def merge(self, other: Facts) -> None:
         self.dates |= other.dates
@@ -194,6 +197,7 @@ class Facts:
         self.runs.extend(other.runs)
         self.date_choices.extend(other.date_choices)
         self.years |= other.years
+        self.loose.extend(other.loose)
 
 
 def _year(raw: str | None) -> int | None:
@@ -310,6 +314,16 @@ def extract_facts(text: str, *, convention: str = "tr", us_dates: bool = False, 
     def lowercase_english(match: re.Match[str], group: int) -> bool:
         return match[group] in _ENGLISH_MONTHS and not text[match.start(group)].isupper()
 
+    def ambiguous(match: re.Match[str], group: int) -> bool:
+        word = match[group]
+        return word == "may" or (word == "aralik" and not text[match.start(group)].isupper())
+
+    def add_dates(match: re.Match[str], group: int, found: set[DateFact], days: tuple[int, ...]) -> None:
+        if ambiguous(match, group):
+            facts.loose.append((frozenset(found), tuple(Decimal(day) for day in days)))
+        else:
+            facts.dates |= found
+
     for match in _DAY_RANGE_RE.finditer(folded):
         if lowercase_english(match, 3):
             continue
@@ -317,7 +331,7 @@ def extract_facts(text: str, *, convention: str = "tr", us_dates: bool = False, 
         year, end = year_of(match, 4, match.end(3))
         first, last = _date(int(match[1]), month, year), _date(int(match[2]), month, year)
         if first and last and claim(match.start(), end):
-            facts.dates |= {first, last}
+            add_dates(match, 3, {first, last}, (int(match[1]), int(match[2])))
     for match in _ISO_DATE_RE.finditer(folded):
         found = _date(int(match[3]), int(match[2]), int(match[1]))
         if found and claim(match.start(), match.end()):
@@ -339,14 +353,14 @@ def extract_facts(text: str, *, convention: str = "tr", us_dates: bool = False, 
         year, end = year_of(match, 3, match.end(2))
         found = _date(int(match[1]), _MONTHS[match[2]], year)
         if found and claim(match.start(), end):
-            facts.dates.add(found)
+            add_dates(match, 2, {found}, (int(match[1]),))
     for match in _MONTH_DAY_RE.finditer(folded):
         if lowercase_english(match, 1):
             continue
         year, end = year_of(match, 3, match.end(2))
         found = _date(int(match[2]), _MONTHS[match[1]], year)
         if found and claim(match.start(), end):
-            facts.dates.add(found)
+            add_dates(match, 1, {found}, (int(match[2]),))
     for match in _SAAT_RE.finditer(folded):  # "saat 9'da", "saat 14": a time on the hour
         if claim(match.start(), match.end()):
             facts.times.add((int(match[1]), 0))
@@ -421,6 +435,9 @@ class _Pool:
         self.numbers.update(Decimal(year) for year in facts.years)  # "2026-27" states 2027
         for choices in facts.date_choices:
             self.add(Facts(dates=set(choices)))
+        for dates, days in facts.loose:  # a source's "1-5 aralikta": both readings are there
+            self.add(Facts(dates=set(dates)))
+            self.numbers.update(days)
 
     def _add_day_month(self, day: int, month: int) -> None:
         if (reading := _day_month(day, month)) is not None:
@@ -442,6 +459,9 @@ class _Pool:
             return False
         if not all(any(self._holds_date(date) for date in choices) for choices in facts.date_choices):
             return False
+        for dates, days in facts.loose:
+            if not (all(self._holds_date(d) for d in dates) or all(day in self.numbers for day in days)):
+                return False
         for time in facts.times:
             # A source time is always read as one ("10.30"); "10:00" is never the bare number "10".
             # A time like "12.10" may be a day and month the source gives.
@@ -541,8 +561,9 @@ def split_sentences(buffer: str, *, final: bool) -> tuple[list[str], str]:
                 if not final:
                     break
                 end = n
-            elif buffer[j].isspace():
+            elif buffer[j].isspace() or buffer[j] == "[":
                 cited = False  # a citation right after the end mark closes the sentence, abbreviation or not
+                glued = buffer[j] == "["  # "basla.[S1] Harc": a citation with no space before it
                 k = j
                 while k < n and buffer[k] in " \t":
                     k += 1
@@ -584,6 +605,9 @@ def split_sentences(buffer: str, *, final: bool) -> tuple[list[str], str]:
                             j = more + 1
                         if stalled:
                             break
+                if glued and not cited:
+                    i += 1  # ".[1]" or ".[" still open: no boundary here
+                    continue
                 if char == "." and not cited and _is_abbreviation(buffer, i):
                     if k == n and final:
                         end = n
@@ -701,7 +725,10 @@ def _marker_start(raw: str) -> bool:
     if at == -1:
         return False
     tail = re.sub(r"[\s\\_*`]", "", raw[at + 2 :]).upper()
-    return "NOANSWER>>".startswith(tail)
+    if not tail:  # "<<" must stand alone on its line: "x <<" at a line end is an operator
+        line = raw[: at].rsplit("\n", 1)[-1]
+        return not line.strip(" \t*_`>")
+    return tail.startswith("NO") and "NOANSWER>>".startswith(tail)
 
 
 def snippet(text: str, limit: int = SNIPPET_CHARS) -> str:
@@ -774,6 +801,8 @@ class AnswerVerifier:
             return SentenceCheck(False, tuple(ids), "unknown_source")  # "[S1000]": no prompt has that many
         if any(sid not in self._by_id for sid in [*ids, *mentioned]):
             return SentenceCheck(False, tuple(ids), "unknown_source")
+        # "(S2)", "S2'ye gore", "[kaynak: S2]" cite S2 as much as "[S2]": the sentence is held to it.
+        ids = list(dict.fromkeys([*ids, *mentioned]))
         facts = extract_facts(_without_citation_ids(_visible(sentence), at_line_start=at_line_start), convention=self._lang, us_dates=self._lang == "en")
         if ids:
             pool = _Pool()

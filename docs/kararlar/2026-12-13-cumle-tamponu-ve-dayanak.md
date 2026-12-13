@@ -180,3 +180,11 @@ Model çıktısı kullanıcıya gösterilmeden önce cümle cümle doğrulanmal�
 - **Kısaltmanın noktasından hemen sonra atıf** geliyorsa ("2 p.m. [S1]", "vb. [S1]") cümle orada bitiyor. Böylece iki cümlenin kaynakları birleşmiyor.
 - **Yılsız tarih**, kaynağın belirsiz eğik çizgili tarihinin yılını da alıyor.
 - **Zorla bölme** açık bir atıf parantezinin içinde yapılmıyor ("[S1, madde 4]" bütün kalıyor). 3 kat sınırında ise her durumda bölünüyor.
+
+## Ek (inceleme 13)
+
+- **Noktaya bitişik atıf** ("başlar.[S1] Harç...") cümleyi orada bitiriyor. Böylece iki cümlenin kaynakları birleşmiyor. Atıf olmayan bitişik köşeli parantez ("3.[1]") sınır değil.
+- **Çıplak atıf biçimleri** ("(S2)", "S2'ye göre", "[kaynak: S2]") artık gerçek atıf sayılıyor. Cümle o kaynağa karşı denetleniyor ve kaynak atıf listesine giriyor. Önceden bu biçimler yalnız bilinmeyen kimlik denetiminde kullanılıyordu.
+- **İşaretçi başlangıcı daha sıkı:** kuyruk en az "NO" ile başlamalı. Yalın "<<" ancak kendi satırında tek başınaysa sayılıyor. "x << n" ya da satır sonundaki "x <<" metin.
+- **İki anlamlı ay sözcükleri:** küçük harfli "aralık" ("1-5 aralıkta") ve İngilizce "May" ya tarih ya da düz gün sayıları olarak doğrulanabiliyor. Büyük harfli "Aralık" tarih olarak kalıyor.
+- **Reddedilen bulgu:** entity biçimli işaretçi ("&lt;&lt;NO_ANSWER&gt;&gt;"). Entity'ler modele yalnız kaynak metni içinde ulaşıyor; bu biçim bir alıntı. Bir belgenin cevapları zorla geri çektirebilmesi (inceleme 9 kararı) daha büyük risk. Bu nedenle kaynağın metni olarak gösteriliyor.
