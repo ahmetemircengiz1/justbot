@@ -218,3 +218,11 @@ async def test_fake_llm_errors_do_not_leak_between_calls_and_delays_apply() -> N
     with pytest.raises(TimeoutError):
         async with asyncio.timeout(0.3):
             await slow.generate(request())
+
+
+async def test_fake_llm_blocked_without_text_is_blocked_like_the_real_adapter() -> None:
+    llm = FakeLLM(responses=[FakeResponse(text=" ", finish_reason="blocked")])
+    with pytest.raises(ProviderError) as exc:
+        await llm.generate(request())
+    assert exc.value.kind is ProviderErrorKind.BLOCKED
+

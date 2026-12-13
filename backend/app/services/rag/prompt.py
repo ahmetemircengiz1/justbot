@@ -195,7 +195,9 @@ def render_source(sid: str, candidate: Candidate, zone: ZoneInfo | None = None) 
         attributes.append(f'section="{escape_attribute(candidate.context_header)}"')
     if candidate.published_at is not None:
         attributes.append(f'date="{_date(candidate.published_at, zone)}"')
-    if candidate.is_announcement:
+    if candidate.is_announcement and candidate.published_at is not None:
+        # An announcement's date is given in the answer (RAG-063); an undated one is shown as an
+        # ordinary source, so the model is never asked for a date it does not have.
         attributes.append('kind="announcement"')
     url = safe_url(candidate.external_url)
     if url:
