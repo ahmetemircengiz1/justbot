@@ -19,7 +19,7 @@ from app.services.rag.rerank import rerank
 from tests.test_rerank import FUSED
 
 json_values = st.recursive(
-    st.none() | st.booleans() | st.integers() | st.floats() | st.text(max_size=10),
+    st.none() | st.booleans() | st.integers() | st.integers(min_value=10**300) | st.floats() | st.text(max_size=10),
     lambda inner: st.lists(inner, max_size=4) | st.dictionaries(st.sampled_from(["scores", "x"]), inner, max_size=2),
     max_leaves=12,
 )
@@ -27,6 +27,7 @@ bodies = (
     st.binary(max_size=200)
     | json_values.map(lambda v: json.dumps(v, allow_nan=True).encode())
     | st.lists(st.floats(allow_nan=True, allow_infinity=True), max_size=4).map(lambda s: json.dumps({"scores": s}).encode())
+    | st.integers(0, 3).map(lambda n: json.dumps({"scores": [0.5] * 3, "pad": "x" * (n * 30_000)}).encode())
 )
 CANDIDATES = [RerankCandidate(c, c.upper()) for c in "abc"]
 

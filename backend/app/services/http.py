@@ -108,6 +108,9 @@ def build_client(
     )
 
 
+INTERNAL_KEEPALIVE_SECONDS = 2.0
+
+
 def build_internal_client(
     base_url: str,
     timeout_seconds: float,
@@ -128,8 +131,10 @@ def build_internal_client(
             logger.warning("internal_blocked host=%s scheme=%s", url.host, url.scheme)
             raise OutboundBlocked(f"internal request to {url.host!r} is not allowed")
 
+    # Idle connections are dropped well before the service's own 5 s idle timeout, so a request
+    # never lands on a socket the server is closing at that same moment.
     inner = transport or httpx.AsyncHTTPTransport(
-        limits=httpx.Limits(max_connections=50, max_keepalive_connections=20),
+        limits=httpx.Limits(max_connections=50, max_keepalive_connections=20, keepalive_expiry=INTERNAL_KEEPALIVE_SECONDS),
         trust_env=False,
     )
     return httpx.AsyncClient(

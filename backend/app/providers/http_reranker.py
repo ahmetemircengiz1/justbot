@@ -14,6 +14,7 @@ import httpx
 
 from app.providers.base import ProviderError, ProviderErrorKind
 from app.providers.reranker import RerankCandidate, Reranker, RerankScore
+from app.services.http import OutboundBlocked, ResponseTooLarge, build_internal_client
 
 MODEL_NAME = "bge-reranker-v2-m3@int8"
 
@@ -37,8 +38,6 @@ def build_http_reranker(settings, transport: httpx.AsyncBaseTransport | None = N
     """
     if not settings.reranker_url:
         return None
-    from app.services.http import build_internal_client
-
     client = build_internal_client(
         settings.reranker_url, settings.rerank_timeout_ms / 1000, MAX_RESPONSE_BYTES, transport=transport
     )
@@ -68,7 +67,7 @@ class HttpReranker(Reranker):
             response = await self._client.post("/rerank", json=body, headers=self._headers)
         except httpx.TimeoutException as error:
             raise ProviderError(ProviderErrorKind.TIMEOUT, self.name, type(error).__name__) from error
-        except httpx.HTTPError as error:
+        except (httpx.HTTPError, ResponseTooLarge, OutboundBlocked) as error:
             raise ProviderError(ProviderErrorKind.UNAVAILABLE, self.name, type(error).__name__) from error
         if response.status_code != 200:
             kind = _STATUS_KINDS.get(response.status_code, ProviderErrorKind.UNAVAILABLE)
@@ -87,7 +86,8 @@ def _scores(response: httpx.Response, expected: int) -> list[float]:
     if (
         not isinstance(scores, list)
         or len(scores) != expected
-        or not all(isinstance(s, int | float) and not isinstance(s, bool) and math.isfinite(s) and 0 <= s <= 1 for s in scores)
+        # Range before isfinite: a huge JSON integer is out of range, not an OverflowError.
+        or not all(isinstance(s, int | float) and not isinstance(s, bool) and 0 <= s <= 1 and math.isfinite(s) for s in scores)
     ):
         raise ProviderError(ProviderErrorKind.UNAVAILABLE, MODEL_NAME, "invalid scores")
     return [float(s) for s in scores]

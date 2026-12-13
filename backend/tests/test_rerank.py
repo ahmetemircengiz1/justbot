@@ -134,6 +134,14 @@ def adapter(handler) -> HttpReranker:
     return HttpReranker(client, "s" * 40)
 
 
+async def test_a_blocked_target_is_a_provider_error_too() -> None:
+    client = build_internal_client("http://reranker:8800", 1.0, 1000, transport=httpx.MockTransport(lambda r: httpx.Response(200)))
+    client.base_url = "http://elsewhere:8800"
+    with pytest.raises(ProviderError) as failed:
+        await HttpReranker(client, "s" * 40).rerank("q", [RerankCandidate("a", "A")])
+    assert failed.value.kind is ProviderErrorKind.UNAVAILABLE
+
+
 async def test_the_adapter_sends_the_secret_and_sorts_the_answer() -> None:
     seen = {}
 
@@ -159,6 +167,8 @@ async def test_the_adapter_sends_the_secret_and_sorts_the_answer() -> None:
         (200, {"scores": [0.5, True]}, ProviderErrorKind.UNAVAILABLE),
         (200, {"scores": [0.5, "0.4"]}, ProviderErrorKind.UNAVAILABLE),
         (200, ["not", "an", "object"], ProviderErrorKind.UNAVAILABLE),
+        (200, {"scores": [10**400, 0.5]}, ProviderErrorKind.UNAVAILABLE),  # no OverflowError
+        (200, {"scores": [0.5, "x" * 70_000]}, ProviderErrorKind.UNAVAILABLE),  # over the response cap
     ],
 )
 async def test_the_adapter_trusts_only_one_score_in_zero_to_one_per_passage(status, body, kind) -> None:
@@ -182,6 +192,13 @@ async def test_the_adapter_maps_transport_failures() -> None:
         assert failed.value.kind is kind
     with pytest.raises(ProviderError):
         await adapter(lambda r: httpx.Response(200, content=b"{")).rerank("q", [RerankCandidate("a", "A")])
+
+
+def test_idle_internal_connections_expire_before_the_service_drops_them() -> None:
+    from app.services.http import INTERNAL_KEEPALIVE_SECONDS
+
+    pool = build_internal_client("http://reranker:8800", 1.0, 1000)._transport._inner._pool
+    assert pool._keepalive_expiry == INTERNAL_KEEPALIVE_SECONDS < 5  # reranker read_timeout_seconds
 
 
 async def test_the_internal_client_reaches_only_its_service_and_follows_no_redirect() -> None:
