@@ -110,6 +110,11 @@ class Refusal:
     suggestions: list[Suggestion] = field(default_factory=list)
 
 
+# A refusal after the model answered (grounding check, provider safety stop) says the answer could
+# not be trusted; the others say the sources hold no answer.
+_MESSAGES = {SEARCH_ONLY: "search_only", "grounding_failed": "refusal_grounding", "output_guard": "refusal_grounding"}
+
+
 def refusal(candidates: Sequence[Candidate], contact_info: str, lang: Lang, reason: str = LOW_RELEVANCE) -> Refusal:
     """The answer without the LLM, best candidates first. Every part comes from the bot's own rows,
     none from the question or a model.
@@ -134,7 +139,7 @@ def refusal(candidates: Sequence[Candidate], contact_info: str, lang: Lang, reas
             break
     contact = contact_info.strip()
     return Refusal(
-        message=answer_text("search_only" if search_only else "refusal_low_relevance", lang),
+        message=answer_text(_MESSAGES.get(reason, "refusal_low_relevance"), lang),
         contact_heading=answer_text("refusal_contact", lang) if contact else None,
         contact_info=contact or None,
         suggestions_heading=answer_text("refusal_suggestions", lang) if suggestions and not search_only else None,

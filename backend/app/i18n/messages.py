@@ -170,6 +170,10 @@ ANSWER_TEXTS: dict[str, dict[Lang, str]] = {
         "tr": "Şu anda cevap oluşturamıyorum; ilgili kaynaklar:",
         "en": "I cannot write an answer right now; related sources:",
     },
+    "refusal_grounding": {
+        "tr": "Bu soruya kaynaklarıma dayanan güvenilir bir cevap oluşturamadım.",
+        "en": "I could not write a reliable answer to this question from my sources.",
+    },
     "refusal_contact": {"tr": "Bu konuda şuraya başvurabilirsiniz:", "en": "You can contact:"},
     "refusal_suggestions": {"tr": "Şunlara bakmak isteyebilirsiniz:", "en": "You may want to look at:"},
 }

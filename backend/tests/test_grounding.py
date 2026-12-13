@@ -1,0 +1,223 @@
+# covers: RAG-094, RAG-100, RAG-101, RAG-102, RAG-103
+"""Sentence-buffered answers and the deterministic grounding check."""
+
+from __future__ import annotations
+
+import dataclasses
+from datetime import UTC, datetime
+
+import pytest
+
+from app.i18n.messages import answer_text
+from app.models.chat import REFUSAL_REASONS
+from app.services.rag.grounding import (
+    GROUNDING_FAILED,
+    OUTPUT_BLOCKED,
+    SNIPPET_CHARS,
+    AnswerVerifier,
+    Completed,
+    Delta,
+    Replace,
+    extract_facts,
+    shown_text,
+    snippet,
+    split_sentences,
+    verify_answer,
+)
+from app.services.rag.prompt import MODEL_NO_ANSWER, GenerationSettings, build_answer_prompt
+from tests.test_rerank import candidate
+
+ZONE = "Europe/Istanbul"
+STAJ = dataclasses.replace(
+    candidate(0, "Zorunlu staj süresi 20 iş günüdür. Başvurular 10 Ağustos 2026 tarihine kadar yapılır. "
+                 "Staj ücreti 1.500 TL olup %20'si ilk ay ödenir. Sınavlar saat 14.30'da başlar."),
+    document_title="Staj Yönergesi", article_no="7", page_from=3,
+    published_at=datetime(2026, 8, 1, 9, 0, tzinfo=UTC), external_url="https://www.yildiz.edu.tr/staj",
+)
+YURT = dataclasses.replace(candidate(1, "Yurt başvuruları 5 Eylül'de başlar ve 300 kişilik kontenjan vardır."),
+                           document_title="Yurt Duyurusu", document_public_id="doc_y")
+
+
+def prompt(*sources):
+    return build_answer_prompt(
+        institution="YTÜ", bot_name="Öğrenci İşleri", question_masked="Staj?", candidates=list(sources or (STAJ, YURT)),
+        lang="tr", pipeline="j2", generation=GenerationSettings(),
+    )
+
+
+def run(text: str, finish: str = "stop", *sources):
+    return verify_answer(prompt(*sources), text, "oidb@yildiz.edu.tr", "tr", ZONE, finish)
+
+
+def streamed(text: str, size: int = 1, finish: str = "stop"):
+    verifier = AnswerVerifier(prompt(), "", "tr", ZONE)
+    events = []
+    for i in range(0, len(text), size):
+        events += verifier.feed(text[i:i + size])
+    return events + verifier.finish(finish)
+
+
+GOOD = "Zorunlu staj süresi 20 iş günüdür [S1]. Başvurular 10.08.2026 tarihine kadar yapılır [S1]."
+
+
+def test_a_grounded_answer_streams_sentence_by_sentence_and_completes() -> None:
+    events = run(GOOD)
+    assert [type(e) for e in events] == [Delta, Delta, Completed]
+    assert shown_text(events) == GOOD and events[-1].text == GOOD and not events[-1].truncated
+    (citation,) = events[-1].citations
+    assert (citation.id, citation.title, citation.article_no, citation.page, citation.date, citation.url) == (
+        "S1", "Staj Yönergesi", "7", 3, "2026-08-01", "https://www.yildiz.edu.tr/staj")
+    assert citation.snippet.startswith("Zorunlu staj süresi 20 iş günüdür.")
+
+
+@pytest.mark.parametrize("size", [1, 2, 7, 1000])
+def test_any_delta_size_shows_the_same_sentences(size) -> None:
+    events = streamed(GOOD, size)
+    assert [e.text for e in events if isinstance(e, Delta)] == [
+        "Zorunlu staj süresi 20 iş günüdür [S1].", " Başvurular 10.08.2026 tarihine kadar yapılır [S1]."]
+    assert isinstance(events[-1], Completed)
+
+
+def test_an_invented_source_id_replaces_the_answer() -> None:
+    events = run("Staj 20 iş günüdür [S1]. Ayrıca harç yoktur [S9].")
+    assert isinstance(events[0], Delta) and isinstance(events[-1], Replace)
+    assert events[-1].reason == GROUNDING_FAILED
+    assert events[-1].refusal.message == answer_text("refusal_grounding", "tr")
+    assert [s.title for s in events[-1].refusal.suggestions] == ["Staj Yönergesi", "Yurt Duyurusu"]
+
+
+@pytest.mark.parametrize("bad", [
+    "Başvurular 15.08.2026 tarihine kadar yapılır [S1].",  # a date the source does not have
+    "Başvurular 10.08.2025 tarihine kadar yapılır [S1].",  # right day, wrong year
+    "Staj süresi 25 iş günüdür [S1].",  # a number the source does not have
+    "Staj ücreti 2.000 TL'dir [S1].",
+    "Sınavlar 15:30'da başlar [S1].",
+    "Yurt kontenjanı 300 kişidir [S1].",  # true, but not in the source it cites
+])
+def test_a_fact_missing_from_the_cited_source_replaces_the_answer(bad) -> None:
+    events = run(bad)
+    assert not any(isinstance(e, Delta) for e in events)  # the sentence is never shown
+    assert isinstance(events[-1], Replace) and events[-1].reason == GROUNDING_FAILED
+
+
+@pytest.mark.parametrize("good", [
+    "Başvuru son günü 10 Ağustos'tur [S1].",  # day and month, written out
+    "Son gün 10/08/2026 [S1].",
+    "Son gün 2026-08-10 [S1].",
+    "Staj ücreti 1500 TL'dir [S1].",  # 1.500 in the source
+    "Ücretin yüzde 20'si ilk ay ödenir [S1].",
+    "Sınavlar 14:30'da başlar [S1].",
+    "Yönerge 2026 yılında yayımlandı [S1].",  # the year of a date in the source
+    "Yönergenin 7. maddesi stajı düzenler [S1].",  # the article number is part of the source
+    "Yurt başvuruları 5 Eylül'de başlar [S2]. Staj 20 iş günüdür [S1].",
+])
+def test_normalized_facts_found_in_the_cited_source_pass(good) -> None:
+    events = run(good)
+    assert isinstance(events[-1], Completed), events
+
+
+def test_a_sentence_without_a_citation_is_checked_against_every_source() -> None:
+    assert isinstance(run("Staj 20 iş günüdür [S1]. Kontenjan 300 kişidir.")[-1], Completed)
+    assert isinstance(run("Staj 20 iş günüdür [S1]. Kontenjan 400 kişidir.")[-1], Replace)
+
+
+def test_an_answer_without_any_valid_citation_is_replaced() -> None:
+    events = run("Staj yirmi iş günüdür.")
+    assert isinstance(events[0], Delta) and events[-1] == Replace(events[-1].refusal, GROUNDING_FAILED)
+
+
+def test_a_later_violation_withdraws_the_sentences_already_shown() -> None:
+    events = streamed("Staj 20 iş günüdür [S1].\nBaşvuru 99 gün sürer [S1].\n", 5)
+    assert [type(e) for e in events] == [Delta, Replace]
+
+
+def test_whitespace_between_sentences_goes_with_the_next_sentence() -> None:
+    text = "Staj 20 iş günüdür [S1].\n\n- Başvuru 10.08.2026 [S1]."
+    events = streamed(text, 4)
+    assert [e.text for e in events if isinstance(e, Delta)] == ["Staj 20 iş günüdür [S1].", "\n\n- Başvuru 10.08.2026 [S1]."]
+    assert events[-1].text == text
+
+
+def test_no_answer_alone_becomes_the_refusal_without_showing_anything() -> None:
+    for text in ["<<NO_ANSWER>>", "  **<<NO_ANSWER>>**", "<<NO_ANSWER>>."]:
+        events = streamed(text, 3)
+        assert events == [Replace(events[0].refusal, MODEL_NO_ANSWER)], text
+        assert events[0].refusal.message == answer_text("refusal_low_relevance", "tr")
+
+
+def test_a_half_answer_ending_in_no_answer_is_withdrawn() -> None:
+    events = streamed("Staj 20 iş günüdür [S1]. <<NO_ANSWER>>", 4)
+    assert isinstance(events[0], Delta) and isinstance(events[-1], Replace) and events[-1].reason == MODEL_NO_ANSWER
+
+
+def test_a_safety_stop_after_text_withdraws_it() -> None:
+    events = streamed("Staj 20 iş günüdür [S1]. Ayrıca", 4, finish="blocked")
+    assert isinstance(events[-1], Replace) and events[-1].reason == OUTPUT_BLOCKED
+    assert events[-1].refusal.message == answer_text("refusal_grounding", "tr")
+
+
+def test_a_cut_answer_completes_marked_truncated_with_its_last_part_checked() -> None:
+    events = streamed("Staj 20 iş günüdür [S1]. Başvuru", 3, finish="max_tokens")
+    assert isinstance(events[-1], Completed) and events[-1].truncated
+    assert events[-1].text == "Staj 20 iş günüdür [S1]. Başvuru"
+    bad = streamed("Staj 20 iş günüdür [S1]. Başvuru 99", 3, finish="max_tokens")
+    assert isinstance(bad[-1], Replace)
+
+
+def test_our_entities_are_turned_back_before_showing_and_checking() -> None:
+    source = dataclasses.replace(STAJ, text="Ar-Ge & İnovasyon Ofisi «Staj» işlerini yürütür; not < 50 ise tekrar.")
+    events = run("Ar-Ge & İnovasyon Ofisi &#xab;Staj&#xbb; işlerini yürütür [S1]. Not &lt; 50 ise tekrar [S1].",
+                 "stop", source)
+    assert shown_text(events) == "Ar-Ge & İnovasyon Ofisi «Staj» işlerini yürütür [S1]. Not < 50 ise tekrar [S1]."
+
+
+def test_refusal_reasons_are_storable() -> None:
+    assert {GROUNDING_FAILED, OUTPUT_BLOCKED, MODEL_NO_ANSWER} <= set(REFUSAL_REASONS)
+
+
+def test_a_closed_verifier_ignores_more_text() -> None:
+    verifier = AnswerVerifier(prompt(), "", "tr", ZONE)
+    assert isinstance(verifier.feed("Harç yoktur [S9].\n")[-1], Replace)
+    assert verifier.feed("Daha fazla.") == [] and verifier.finish("stop") == []
+
+
+@pytest.mark.parametrize(("buffer", "sentences", "rest"), [
+    ("Prof. Dr. A. Yılmaz bölüm başkanıdır. Sonra", ["Prof. Dr. A. Yılmaz bölüm başkanıdır."], " Sonra"),
+    ("3. sınıf öğrencileri staj yapar. ", [], "3. sınıf öğrencileri staj yapar. "),  # a citation may follow
+    ("3. sınıf öğrencileri staj yapar.\nSonra", ["3. sınıf öğrencileri staj yapar.", "\n"], "Sonra"),
+    ("Not ortalaması 2.5 olmalıdır! Evet", ["Not ortalaması 2.5 olmalıdır!"], " Evet"),
+    ("Staj 20 gündür. [S1] Sonra", ["Staj 20 gündür. [S1]"], " Sonra"),
+    ("Staj 20 gündür. [S1", [], "Staj 20 gündür. [S1"),  # the bracket may still close
+    ("Staj 20 gündür.", [], "Staj 20 gündür."),  # a citation may still follow
+    ("- birinci\n- ikinci\n", ["- birinci\n", "- ikinci\n"], ""),
+    ("vb. gibi şeyler", [], "vb. gibi şeyler"),
+    ('"Kayıt yapılır." Sonra', ['"Kayıt yapılır."'], " Sonra"),
+])
+def test_sentence_boundaries(buffer, sentences, rest) -> None:
+    got, left = split_sentences(buffer, final=False)
+    assert (got, left) == (sentences, rest)
+    assert "".join(got) + left == buffer
+
+
+def test_final_flushes_everything() -> None:
+    assert split_sentences("Staj 20 gündür. Ve", final=True) == (["Staj 20 gündür.", " Ve"], "")
+
+
+def test_a_sentence_without_an_end_mark_is_released_when_too_long() -> None:
+    long = "kelime " * 300
+    sentences, rest = split_sentences(long, final=False)
+    assert sentences and all(len(s) <= 1210 for s in sentences) and "".join(sentences) + rest == long
+
+
+def test_facts_are_read_once() -> None:
+    facts = extract_facts("10.08.2026 tarihinde saat 14:30'da, 1.500 TL ve %20; Madde 3")
+    assert {(d.day, d.month, d.year) for d in facts.dates} == {(10, 8, 2026)}
+    assert facts.times == {(14, 30)}
+    assert len(facts.numbers) == 3  # 1.500, 20, 3: the date and time are not also numbers
+
+
+def test_snippet_is_at_most_300_characters_from_the_chunk() -> None:
+    long = "Kelime " * 100
+    cut = snippet(long)
+    assert len(cut) <= SNIPPET_CHARS and cut.endswith("…") and long.startswith(cut[:-1].rstrip())
+    assert snippet("kısa\n metin​") == "kısa metin"
