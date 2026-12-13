@@ -995,6 +995,9 @@ _URL_RE = re.compile(
 
 
 _MD_TARGET_RE = re.compile(r"\]\(\s*<?([^)\s>]+)")
+# "(<https://uni.edu.tr/x evil/path>)": an angle-bracket target may hold blanks, and the whole of it
+# is the link. Only its first word would be checked, so any blank in one fails.
+_ANGLE_BLANK_RE = re.compile(r"(?m)(?:\]\(|^\s{0,3}\[[^\]\n]+\]:)\s*<[^>\n]*\s[^>\n]*>")
 # A reference definition only where the target looks like a link (a scheme, "/", "<", a dotted
 # host): "[S1]: Onlisans Yonetmeligi" is a sources line, its words stay text and facts.
 _REF_TARGET = r"(?:<|/|[a-zA-Z][a-zA-Z0-9+.-]*:|[\w-]+\.[\w-])"
@@ -1260,6 +1263,8 @@ class AnswerVerifier:
         """A link or an e-mail address must come from a source or the contact details: never made up."""
         known = self._known_links()
         # Every Markdown link target too: a relative "(/basvuru)" or any target no source gives.
+        if _ANGLE_BLANK_RE.search(visible):
+            return "ungrounded_link"
         raw_targets = [*_MD_TARGET_RE.findall(visible), *_REF_DEF_RE.findall(visible), *_AUTOLINK_RE.findall(visible)]
         targets = set()
         for target in raw_targets:

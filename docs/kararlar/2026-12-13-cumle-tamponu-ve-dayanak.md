@@ -384,3 +384,7 @@ Model çıktısı kullanıcıya gösterilmeden önce cümle cümle doğrulanmal�
 - **Bilinen bağlantı ve telefonlar** artık modelin gördüğü kaynak metninin tamamından (metin, belge başlığı, bölüm başlığı, madde no) okunuyor; olgu havuzuyla aynı.
 - **Nokta sonrası sık sözcük ve dosya uzantısı** ("card.the", "Node.js", "form.pdf", "UZM.DR") alan adı sayılmıyor; yollu biçim ("x.js/...") hâlâ bağlantı.
 - **Diğer dilin sayı sözcükleri** de denetleniyor (İngilizce cevapta "otuz iş günü"). Tek sözcük yalnız kendi dilinin birimiyle sayı sayılıyor ("ten rengi" sayı değil). "iş günü" Türkçe birimlere eklendi.
+
+## Ek (inceleme 41)
+
+- **Açılı ayraçlı bağlantı hedefinde boşluk** ("[x](<https://uni.edu.tr/x evil/path>)", ayrıca başvuru tanımında) bilinmeyen bağlantı sayılıyor. Hedefin tamamı bağlantıdır; yalnız ilk sözcüğünü denetlemek uydurma sayfaya izin verirdi.

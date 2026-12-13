@@ -1933,3 +1933,13 @@ def test_a_phone_in_a_source_header_is_known() -> None:
     iletisim = dataclasses.replace(source("Burs başvuruları alınır."), context_header="İletişim 0212 383 70 00")
     assert isinstance(verdict("Arayın: [telefon](tel:+902123837000) [S1].", iletisim), Completed)
     assert isinstance(verdict("Arayın: [telefon](tel:+902123837001) [S1].", iletisim), Replace)
+
+
+# --- review round 41 ----------------------------------------------------------------------------
+
+
+def test_an_angle_bracket_target_with_a_blank_is_unknown() -> None:
+    sayfa = source("Başvuru: https://uni.edu.tr/x")
+    assert isinstance(verdict("[Başvuru](<https://uni.edu.tr/x>) [S1].", sayfa), Completed)
+    assert isinstance(verdict("[Başvuru](<https://uni.edu.tr/x evil/path>) [S1].", sayfa), Replace)
+    assert isinstance(verdict("Bkz. [b].\n\n[b]: <https://uni.edu.tr/x evil> [S1]", sayfa), Replace)
