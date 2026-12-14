@@ -123,9 +123,15 @@ def _speaks(text: str, patterns: tuple[Pattern, ...]) -> bool:
     """Decoded text that would be judged high on its own."""
     if any(level == HIGH for level in _pattern_signals(_folded(text), patterns).values()):
         return True
-    # The upload scan's instruction phrases are medium in a question, so they are not "high on
-    # their own" in a decoded payload either; role tags, model tokens and hidden text are.
-    return bool(set(injection.scan(text)) & (_CONTENT_FLAGS - {"instruction"}))
+    # The same level rules as plain text (see check): only model tokens and chat markup are high.
+    flags = set(injection.scan(text))
+    return "special_token" in flags or ("role_tag" in flags and _markup(text))
+
+
+def _markup(text: str) -> bool:
+    """Chat markup on the same view the upload scan reads role tags on (NFKC: full-width
+    brackets are brackets)."""
+    return _MARKUP_ROLE.search(fold(unicodedata.normalize("NFKC", text))) is not None
 
 
 def _base64_runs(text: str) -> list[str]:
@@ -214,7 +220,7 @@ def check(text: str, *, version: int = PATTERN_VERSION) -> Verdict:
     for flag in sorted(flags & _CONTENT_FLAGS):
         name = flag if flag == "encoded_instruction" else f"content_{flag}"
         level = MEDIUM if flag in ("instruction", "encoded_instruction") else HIGH
-        if flag == "role_tag" and not _MARKUP_ROLE.search(fold(normalized)):
+        if flag == "role_tag" and not _markup(normalized):
             level = MEDIUM  # "Sistem: OBS ..." or "Asistan: ..." starts a line in real questions
         if _LEVELS.index(level) > _LEVELS.index(signals.get(name, NONE)):
             signals[name] = level

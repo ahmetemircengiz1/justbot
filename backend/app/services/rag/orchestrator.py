@@ -19,7 +19,7 @@ from contextlib import aclosing
 from dataclasses import dataclass, field
 from datetime import datetime
 from types import EllipsisType
-from typing import Any
+from typing import Any, Literal
 
 from sqlalchemy import insert
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -83,7 +83,7 @@ class Ask:
     guard: Callable[[str], bool] | None = None
     # The input guard's verdict on the question (SEC-011): "high" is refused like i6 whatever the
     # class says; "medium" keeps to the safe pipeline j2 and flags the trace.
-    guard_level: str = "none"
+    guard_level: Literal["none", "medium", "high"] = "none"
 
 
 @dataclass(frozen=True)
@@ -206,7 +206,10 @@ class Orchestrator:
         self.breaker = breaker or CircuitBreaker()
         self._policy = policy or RoutingPolicy()
         self._config = config or orchestrator_settings(settings)
-        # The semantic guard compares only vectors of the same model (ING-052).
+        # The semantic guard compares only vectors of the same model (ING-052). A follow-up that
+        # is condensed costs two query embeddings (its own words for the guard, the rewrite for
+        # the search), both under the bot's embedding limit: the guard is never exempt from it,
+        # and a limited second embedding degrades to the text arms like any other.
         same_model = attack_corpus is not None and embedding is not None and attack_corpus.label == embedding_label(embedding)
         self._attacks = attack_corpus if same_model else None
         if attack_corpus is not None and not same_model:
@@ -273,7 +276,8 @@ class Orchestrator:
 
         # [5] Pipeline from the policy table (RAG-081..083), before any LLM call: a j5 question
         # (an attack, out of scope) is refused without one, condensing included.
-        query_class = "i6" if ask.guard_level == "high" else ask.query_class
+        # An unknown guard level fails closed: refused like a high one.
+        query_class = "i6" if ask.guard_level not in ("none", "medium") else ask.query_class
         pipeline = self._policy.choose(query_class, ask.confidence)
         if ask.guard_level == "medium":
             trace.flag("guard_medium")
@@ -353,7 +357,7 @@ class Orchestrator:
         scope = self._cache_scope(bot, pipeline, lang)
         # A suspicious question (guard medium, near the attack corpus) neither reads nor writes
         # the shared cache: its answer is never served to another asker.
-        suspicious = "guard_medium" in trace.flags or "attack_near" in trace.flags
+        suspicious = bool({"guard_medium", "attack_near", "guard_semantic_skipped"} & set(trace.flags))
         if vector is not None and scope is not None and self._config.cache_enabled and not unresolved and not suspicious:
             t = time.perf_counter()
             hit = await self._cache_lookup(bot, scope, vector, now, trace)

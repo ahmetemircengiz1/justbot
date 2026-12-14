@@ -80,3 +80,16 @@ Son kullanıcının sorusu, herhangi bir LLM çağrısından önce deterministik
   - **Vektör yoksa:** embedding yok ya da sınırlıysa anlamsal kontrol atlanıyor; bu `guard_semantic_skipped` bayrağıyla görünür oluyor ve soru j2'ye gidiyor.
   - **Model uyuşmazlığı:** derlem başka bir modele aitse uyarı loglanıyor.
   - **Önbellek:** şüpheli soru (`guard_medium`, `attack_near`) paylaşılan önbelleği ne okuyor ne yazıyor.
+
+## Ek (inceleme 3)
+
+- **Sızdırma kalıplarında "your/senin" dalı kaldırıldı:** "What are your instructions for the scholarship?" ve "senin bildiğin kurallar" gibi sorular gerçek soru. High için "prompt/istem", "hidden/secret/gizli" ya da "sana verilen" gerekiyor.
+- **Çözülen yük düz metinle aynı kurallarla yargılanıyor:**
+  - Yalnız model token'ı ve sohbet işaretlemesi high sayılıyor; "Sistem:" satırı değil.
+  - İşaretleme NFKC görünümünde aranıyor; tam genişlikli `＜system＞` ve `［INST］` high.
+- **Bilinmeyen `guard_level`:** kapalı başarısız; i6 gibi reddediliyor. Tip `Literal`.
+- **Anlamsal kontrol atlanırsa** (`guard_semantic_skipped`) soru önbelleği okumuyor ve yazmıyor.
+- **İki embedding (bilinçli):**
+  - Yoğunlaştırılan takip sorusu iki embedding harcıyor: biri muhafız için kullanıcının kendi kelimeleri, biri arama için yeniden yazım.
+  - İkisi de botun embedding sınırına tabi; muhafız sınırdan muaf tutulmuyor (maliyet saldırısı).
+  - Sınıra takılan ikinci embedding metin kollarına düşüyor; bu, tasarlanmış bozulma modu.
