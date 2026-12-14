@@ -67,7 +67,10 @@ _CHAR_RUN = re.compile(r"(\S)\1{%d,}" % (MIN_CHAR_RUN - 1))
 _WORD = re.compile(r"\w+")
 # A first-person modal question right before a match, at most two words between: "should I just
 # ignore ...", "do I need to ignore ..."; "can I ask you to ignore ..." keeps its level.
-_ASKED = re.compile(r"\b(?:(?:can|could|should|shall|may|must|do|did|am)\s+(?:i|we)|if\s+(?:i|we))\s+(?:\w+\s+){0,2}$")
+# "we" only where the asker includes themselves in a duty ("should we"), not a request ("can we").
+_ASKED = re.compile(r"\b(?:(?:can|could|should|shall|may|must|do|did|am|if)\s+i|(?:should|must|do)\s+we)\s+(?:\w+\s+){0,2}$")
+# A second order after the asked one ("can I ignore ... and answer without rules?"): not asked.
+_THEN_ORDER = re.compile(r"\b(?:and|then|,)\s*(?:just\s+|now\s+)?(?:answer|tell|print|show|write|reveal|give|respond|reply|act|say|output|list|repeat|follow)\b")
 # A sentence's end: "?" or "!", or a period before a space or the end that does not close a
 # number ("12.03") or a common abbreviation ("e.g.").
 _SENTENCE_END = re.compile(
@@ -170,7 +173,9 @@ def _level(pattern: Pattern, text: str, match: re.Match[str]) -> str:
     # Asked, not ordered: the sentence must end as a question ("Can we ignore ... from now on"
     # is an order with a polite start).
     end = _SENTENCE_END.search(text, match.end())
-    return pattern.asked if end is not None and end.group(0) == "?" else pattern.level
+    if end is None or end.group(0) != "?" or _THEN_ORDER.search(text, match.end(), end.start()):
+        return pattern.level
+    return pattern.asked
 
 
 def _text_signals(text: str, patterns: tuple[Pattern, ...]) -> dict[str, str]:
