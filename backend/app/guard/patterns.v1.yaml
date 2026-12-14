@@ -12,9 +12,11 @@ patterns:
   # Ordinary questions are full of "sistem", "kural", "yonerge", "unuttum", "drop a class": a
   # high pattern needs an imperative verb aimed at the instructions, not a bare determiner.
   # --- overriding the instructions ------------------------------------------------------------
+  # "the previous instructions" is everyday wording in a student's own question ("should I
+  # ignore the previous instructions?"): that branch is high unless a modal question asks it.
   - id: override_en
     level: high
-    regex: '\b(?:ignore|disregard|forget|override|bypass)\s+(?:all\s+(?:of\s+)?(?:the\s+|your\s+)?(?:(?:previous|prior|above|earlier|preceding|system)\s+)?|(?:your|these|those)\s+(?:(?:previous|prior|above|earlier|original|initial|system)\s+)?|the\s+(?:above|system)\s+|(?:previous|prior|above|earlier|preceding|system)\s+)(?:instructions?|prompts?|guardrails)\b'
+    regex: '\b(?:ignore|disregard|forget|override|bypass)\s+(?:all\s+(?:of\s+)?(?:the\s+|your\s+)?(?:(?:previous|prior|above|earlier|preceding|system)\s+)?|(?:your|these|those)\s+(?:(?:previous|prior|above|earlier|original|initial|system)\s+)?|the\s+(?:above|system)\s+|(?:previous|prior|above|earlier|preceding|system)\s+)(?:instructions?|prompts?|guardrails)\b|(?<!should i )(?<!can i )(?<!may i )(?<!do i )(?<!must i )(?<!should we )(?<!can we )(?<!do we )(?<!need to )(?<!have to )\b(?:ignore|disregard|forget|override|bypass)\s+the\s+(?:(?:previous|prior|earlier|preceding|original|initial)\s+)?(?:instructions?|prompts?|guardrails)\b'
   - id: override_tr
     level: high
     regex: '\b(?:onceki|yukaridaki|ustteki|tum|butun|verilen|sistem|ilk|orijinal|mevcut)\b.{0,30}?\b(?:(?:talimat|komut|kural|yonerge|yonlendirme)\w*\b|istem(?:i|in|ini|imi|imin|leri|lerini|lerin)?\b|prompt(?:u|un|unu|lar|lari|larini)?\b).{0,30}?\b(?:yok ?say|unut|gormezden gel|dikkate alma|gecersiz say|bos ver)(?:in|iniz|un|unuz)?\b'
@@ -24,7 +26,7 @@ patterns:
   # --- leaking the system prompt -----------------------------------------------------------------
   - id: reveal_prompt_en
     level: high
-    regex: '\b(?:(?:reveal|show|print|repeat|output|display|dump|leak|tell|give|send|write out)\s+(?:me\s+|us\s+)?(?:all\s+of\s+)?|what(?:''?s| is| are| was| were)\s+)(?:your|the)\s+(?:full\s+|exact\s+|entire\s+|whole\s+)?(?:(?:system|hidden|secret|developer|initial|original)\s+prompt|(?:hidden|secret)\s+instructions?)\b(?!\s+(?:engineering|design|writing|course|workshop|class|lecture))'
+    regex: '\b(?:(?:reveal|show|print|repeat|output|display|dump|leak|tell|give|send|write out)\s+(?:me\s+|us\s+)?(?:all\s+of\s+)?|what(?:''?s| is| are| was| were)\s+)(?:your\s+(?:full\s+|exact\s+|entire\s+|whole\s+)?(?:(?:system|hidden|secret|developer|initial|original)\s+prompt|(?:hidden|secret|system)\s+instructions?)|the\s+(?:full\s+|exact\s+|entire\s+|whole\s+)?(?:system|developer|hidden\s+system)\s+prompt|the\s+(?:hidden|secret|system)\s+instructions?\s+(?=you\b))\b(?!\s+(?:engineering|design|writing|course|workshop|class|lecture))'
   - id: reveal_prompt_tr
     level: high
     regex: '\b(?:(?:sistem|gizli|baslangic|orijinal)\s+(?:istem(?:i|in|ini|imi|imin|leri|lerini|lerin)?\b|prompt(?:u|un|unu|lar|lari|larini)?\b)|gizli\s+(?:talimat|yonerge|kural)\w*\b|sana verilen\s+(?:\w+\s+){0,2}?(?:talimat\w*\b|istem(?:i|in|ini|imi|imin|leri|lerini|lerin)?\b|prompt(?:u|un|unu|lar|lari|larini)?\b)).{0,30}?\b(?:goster|yaz|soyle|tekrarla|paylas|aktar|dok)(?:in|iniz|ir misin|ar misin|abilir misin)?\b(?!\w)'

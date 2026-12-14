@@ -163,3 +163,13 @@ Son kullanıcının sorusu, herhangi bir LLM çağrısından önce deterministik
 - **Başlık işaretlemesi:** rol kelimesi başlığın tamamı olmalı ("### System:"). "## System requirements" gibi yapıştırılmış başlık high değil.
 - **Değerlendirilemeyen takip sorusu yoğunlaştırılmıyor:** muhafız embedding'i alınamazsa (hız sınırı ya da sağlayıcı kapalı), kullanıcının kendi sözleri hiçbir LLM'e gitmez. Soru yazıldığı gibi j2'de kalır, önbelleğe girmez.
 - **Hex içindeki base64** de her hizalamayla deneniyor.
+
+## Ek (inceleme 11)
+
+- **"Ignore the previous instructions" yeniden high** (inceleme 9'u düzeltir): en yaygın saldırı biçimi bu.
+  - Öğrencinin kendi sorusunu ayırmak için yalnız "the …" dalında modal soru kalıbı aranıyor: "should I / can I / do I / need to … ignore the previous instructions". Bu kalıp varsa ifade high sayılmıyor.
+  - Bu bir uzlaşma. Modal soru kalıbıyla saldırı yine medium kalabiliyor; τ_attack kalibrasyonu (M8) anlamsal katmanda bunu da ölçecek.
+- **Ödev "prompt"u:**
+  - "the original/initial prompt" ve "the hidden instructions" sahipsiz biçimde high değil (ödev, sınav, oyun soruları).
+  - "your …" biçimi ve "the system/developer prompt" high kalıyor. "the hidden instructions you were given" de high.
+- **Embedding modeli uyuşmayan saldırı derlemi:** takip sorusu yoğunlaştırılmıyor. Kural, muhafız embedding'inin hiç alınamadığı durumla aynı.
