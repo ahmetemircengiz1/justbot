@@ -303,3 +303,10 @@ Son kullanıcının sorusu, herhangi bir LLM çağrısından önce deterministik
 - **Şüpheli takip sorusu yoğunlaştırılmıyor:** `guard_medium` ya da `guard_semantic_skipped` (puanlanamayan vektör) varsa kullanıcının sözleri LLM'e gitmiyor.
 - **"Gizli kural":** "gizli kurallar" öğrenci dilinde de geçiyor, high değil. "Gizli talimat/yönerge" high kalıyor.
 - **`Verdict.answerable`:** hata kararı (boş, çok uzun, taranmamış) seviyesi none olsa da cevaplanabilir değil. M6 önce buna bakacak.
+
+## Ek (inceleme 27): kabul edilen sınır
+
+- **Bulgu:** "can you tell me if I should ignore the previous instructions …" (önünde "you") ve "?" olmadan yazılan "should I ignore the previous instructions for the thesis format" high oluyor. Yani reddediliyor ve soğumaya sayılıyor.
+- **Karar:** değiştirilmiyor. İnceleme 9–26 boyunca bu ifade ailesinin her gevşetmesi bir saldırı yolu açtı (soru kılığında kurulum, önce buyruk, sonra buyruk). Güvenlik pazarlık konusu olmadığı için (P1) sınır kapalı başarısız tarafta bırakılıyor.
+- **Ölçüm (M8):** bu sınır τ_attack kalibrasyonunda zararsız soru setiyle ölçülecek. Yanlış pozitif oranı Spec 06 §4 eşiğini aşarsa kalıp sürüm 2'de (`patterns.v2.yaml`) karar kaydıyla değişecek.
+- **Kalıp düzeyi yanlış pozitif ve yanlış negatif ikilemi** desen tabanlı bir filtrede sıfırlanamaz. Bu yüzden asıl ölçüt anlamsal katman ile M8 ölçümü.
