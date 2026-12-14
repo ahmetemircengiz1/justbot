@@ -25,7 +25,6 @@ from __future__ import annotations
 
 import base64
 import binascii
-import functools
 import re
 import unicodedata
 from collections.abc import Iterable, Iterator, Sequence
@@ -155,7 +154,6 @@ def _role_tags(text: str) -> bool:
     return _ROLE_TAG.search(fold(unicodedata.normalize("NFKC", text))) is not None
 
 
-@functools.lru_cache(maxsize=4096)
 def _decoded(run: str) -> str | None:
     """Both alphabets at once (a mixed run decodes too); padding may be missing."""
     body = run.rstrip("=").translate(_URL_SAFE)

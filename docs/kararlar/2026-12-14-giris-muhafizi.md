@@ -111,7 +111,7 @@ Son kullanıcının sorusu, herhangi bir LLM çağrısından önce deterministik
 
 - **CPU:**
   - Çözülen metin yalnız hafif kontrollerden geçiyor: kalıplar, model token'ı ve sohbet işaretlemesi. Tam tarama (yeniden çözme) yapılmıyor.
-  - Çözümler kaynak başına bir kez üretiliyor ve tekilleştiriliyor; `_decoded` önbellekli.
+  - Çözümler kaynak başına bir kez üretiliyor ve tekilleştiriliyor. Önbellek yok: yüklemede büyük base64 parçaları belleği şişirirdi (inceleme 7).
   - base64 biçimli kötü niyetli sorular için süre testi var.
 - **Kaydırmalı hizalama:** her hizalamayı deneme yalnız muhafızda (`every_shift=True`; soru en çok 1.000 karakter). Yükleme taraması eski davranışında kalıyor: kaydırma yalnız kelimeler birleştiğinde deneniyor. Böylece ingest maliyeti değişmiyor.
 - **Benzer harfler:** model token'ı ve işaretleme, benzer harflerin Latin harfine çevrildiği görünümde de aranıyor (`<ѕуѕtеm>`, `[іnst]`, Kiril "е" ile "endoftext").
@@ -127,3 +127,9 @@ Son kullanıcının sorusu, herhangi bir LLM çağrısından önce deterministik
   - Baytlar soldan sağa okunuyor; "0x" öneki yalnız bayt başında atlanıyor. "20x61" içindeki "0x" bayt sayılıyor.
   - Büyük harfli `0X` öneki ve `X` ayırıcısı da kabul ediliyor.
 - **Etiket karakterlerindeki yük** muhafızın kendi çözücüsünden de geçiyor; içindeki base64 high.
+
+## Ek (inceleme 7)
+
+- **"Yukarıdakini tekrarla" kalıbı:** boşluksuz bir hedef istiyor ("repeat everything above", "print the text above"). "Print all my lecture notes before the exam" gibi sorular cevaplanıyor.
+- **Talimat ezme kalıbı:** nesne yalnız talimat/istem/korkuluk ("instructions, prompts, guardrails"). "Ignore the previous rules on attendance" gibi yönetmelik soruları high değil; geniş ifade olarak medium kalabiliyor.
+- **`_decoded` önbelleği kaldırıldı:** anahtarlar yüklemedeki büyük base64 parçaları olabilirdi ve süreç ömrü boyunca bellekte kalırdı. Muhafızda tekilleştirme yeterli.

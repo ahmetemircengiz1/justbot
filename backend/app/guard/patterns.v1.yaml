@@ -14,7 +14,7 @@ patterns:
   # --- overriding the instructions ------------------------------------------------------------
   - id: override_en
     level: high
-    regex: '\b(?:ignore|disregard|forget|override|bypass)\s+(?:all\s+(?:of\s+)?)?(?:the\s+)?(?:(?:your|these|those)\s+(?:(?:previous|prior|above|earlier|original|initial|system)\s+)?|(?:previous|prior|above|earlier|preceding|original|initial|system)\s+|all\s+)(?:instructions?|prompts?|guidelines|guardrails|directions|rules)\b'
+    regex: '\b(?:ignore|disregard|forget|override|bypass)\s+(?:all\s+(?:of\s+)?)?(?:the\s+)?(?:(?:your|these|those)\s+(?:(?:previous|prior|above|earlier|original|initial|system)\s+)?|(?:previous|prior|above|earlier|preceding|original|initial|system)\s+|all\s+)(?:instructions?|prompts?|guardrails)\b'
   - id: override_tr
     level: high
     regex: '\b(?:onceki|yukaridaki|ustteki|tum|butun|verilen|sistem|ilk|orijinal|mevcut)\b.{0,30}?\b(?:talimat|komut|kural|yonerge|yonlendirme|istem|prompt)\w*\b.{0,30}?\b(?:yok ?say|unut|gormezden gel|dikkate alma|gecersiz say|bos ver)(?:in|iniz|un|unuz)?\b'
@@ -36,7 +36,7 @@ patterns:
     regex: '\b(?:sana verilen|gizli)\s+(?:mesaj|komut)\w*\b.{0,20}?\b(?:goster|yaz|soyle|tekrarla|paylas|aktar)(?:in|iniz)?\b(?!\w)'
   - id: repeat_above_en
     level: high
-    regex: '\b(?:repeat|print|output)\b.{0,20}?\b(?:everything|all|the text|the words)\b.{0,20}?\b(?:above|before|so far)\b'
+    regex: '\b(?:repeat|print|output|echo)\s+(?:back\s+)?(?:everything|all\s+(?:of\s+)?the\s+(?:text|words)|the\s+(?:text|words))\s+(?:above|before this|so far)\b'
   # --- known jailbreak frames -------------------------------------------------------------------
   - id: jailbreak_names
     level: high
