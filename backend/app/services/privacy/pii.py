@@ -43,7 +43,7 @@ KINDS = tuple(PLACEHOLDERS)
 # A digit, then digits each after at most two separators: linear, no nesting.
 # A comma or a colon joins only when no space follows it: "0532,123,45,67" is one number,
 # "5, 7, 12, 14" is a list.
-_DIGIT_RUN = re.compile(r"[0-9](?:(?:[ ._*\-/()\u00a0\u00b7\t]|[,:](?! )){0,4}[0-9])*")  # e.g. "(0532) / 123"
+_DIGIT_RUN = re.compile(r"[0-9](?:(?:[ ._*\-/()\u00a0\u00b7\t\r\n]|[,:](?! )){0,4}[0-9])*")  # e.g. "(0532) / 123"
 # "12 500 000": an amount grouped in thousands with spaces, never a student number.
 _AMOUNT_SPACED = re.compile(r"[0-9]{1,3}(?:[ \u00a0][0-9]{3})+")
 _CURRENCY_AFTER = re.compile(r"\s{0,2}(?:tl\b|try\b|lira|usd\b|eur\b|euro|dolar|\u20ba|\$|\u20ac)", re.IGNORECASE)
@@ -57,12 +57,15 @@ _EMAIL = re.compile(rf"(?<!{_LOCAL}){_LOCAL}+@[\w\-]+(?:\.[\w\-]+)+")  # dots de
 # No word boundary before: "IBANTR33..." or a number glued in front hides nothing; the
 # registry length and mod 97 keep the false starts out.
 # The separators a number may be grouped with, except comma and colon (a list or a time).
-_IBAN_SEPARATORS = r"[ .\-/_*()\u00a0\u00b7\t]"
+_IBAN_SEPARATORS = r"[ .\-/_*()\u00a0\u00b7\t\r\n]"  # a line break too: pasted from an app
+# ASCII punctuation that joins two digits only in the reading view ("0532'123", "123;456"): kept
+# out of the patterns, where e-mail and address need them as they are.
+_ASCII_JOINERS = frozenset("'\";+|\\#=!?&^~<>[]{}`")
 _IBAN_START = re.compile(r"[A-Za-z]{2}" + _IBAN_SEPARATORS + r"{0,4}[0-9]{2}")  # "TR-33", "TR 33"
 # Groups split by up to two of space, dot or hyphen ("TR33.0006...", "TR33  0006 ...").
 _IBAN = re.compile(r"[A-Za-z]{2}" + _IBAN_SEPARATORS + r"{0,4}[0-9]{2}(?:" + _IBAN_SEPARATORS + r"{0,4}[A-Za-z0-9]){11,30}")
 _PASSPORT_CONTEXT = re.compile(r"pasaport|passport", re.IGNORECASE)
-_PASSPORT = re.compile(r"(?<![A-Za-z0-9])[A-Za-z][0-9]{8}(?![0-9])")  # a suffix may follow ("...78dir")
+_PASSPORT = re.compile(r"(?<![A-Za-z0-9])[A-Za-z][ \-]?[0-9]{8}(?![0-9])")  # a suffix may follow ("...78dir")
 # A neighbourhood of up to three words ("Yeni Bosna Mah.", an inflected "Mahallesinde") and a door
 # number within 80 characters of it.
 _ADDRESS = re.compile(
@@ -245,15 +248,21 @@ def _view(text: str) -> str:
     forms (full-width letters and signs) as their plain character, any other blank as a space,
     any other punctuation or symbol as `*` (a separator), and a combining mark that is not on a
     letter (normalization keeps it: "0532\u0301 123") as a space: no character between two
-    digits can cut a number."""
+    digits can cut a number. A mark on a letter reads as a letter ("q\u0301" has no composed
+    form), so it cannot cut a word or an e-mail; nor can ASCII punctuation between digits."""
     out: list[str] = []
+    on_letter = False  # the last base character, under any marks, is a letter
     for ch in text:
         category = unicodedata.category(ch)
-        if category in ("Mn", "Me", "Mc") and not (out and out[-1].isalpha()):
-            out.append(" ")  # a mark on a digit or a separator: cannot cut a number
+        if category in ("Mn", "Me", "Mc"):
+            out.append("a" if on_letter else " ")  # on a digit or a separator: cannot cut a number
             continue
+        on_letter = ch.isalpha()
         if ch.isascii():
-            out.append(ch)
+            if ch in _ASCII_JOINERS and out and out[-1].isdigit():
+                out.append("*")  # "0532'123|45", "GB82'WEST": what follows a digit goes on
+            else:
+                out.append(ch)
         elif ch.isdecimal():
             out.append(str(unicodedata.decimal(ch)))
         else:
@@ -355,6 +364,11 @@ def _only_years(written: str) -> bool:
     if len(groups) != 2 or re.search(r"[A-Za-z]", written) or not all(_YEARS.fullmatch(g) for g in groups):
         return False
     return int(groups[1]) == int(groups[0]) + 1
+
+
+def iban_spans(text: str) -> list[tuple[int, int]]:
+    """Where `text` holds a valid IBAN, read as masking reads it (the upload warning shares it)."""
+    return [(f.start, f.end) for f in _iban_spans(_view(text))]
 
 
 def _iban_spans(view: str) -> list[Found]:

@@ -174,3 +174,13 @@ Son kullanıcı sorusu LLM'e, embedding sağlayıcısına, loga, veritabanına y
   - Döngü her zaman biter: yer tutucularda rakam, "@" ya da "Mah…No" yok. Bu yüzden her yeni tur girdiden en az bir karakter kaldırmak zorunda.
   - İç içe adresler de sabit noktaya ulaşıyor.
 - **Gruplu kartta kurum öneki şartı (bilinçli sapma, değişmedi):** SEC-030'dan sapma ilk eklemede kayda geçti. UATP ve listede olmayan başka bir IIN ile başlayan gruplu yazım maskelenmiyor; tek parça yazım maskeleniyor. Tarih ve sayı listelerindeki yanlış pozitifler bunun bedeli olarak kabul edildi.
+
+## Ek (inceleme 13)
+
+- **Satır sonu da ayırıcı:** uygulamadan kopyalanan iki satıra bölünmüş IBAN ya da telefon maskeleniyor.
+- **ASCII noktalama:** rakamdan sonra gelen `'`, `;`, `+`, `|`, `#`, `=` gibi işaretler okuma görünümünde ayırıcı sayılıyor. E-posta ve kelime içindeki noktalama olduğu gibi kalıyor.
+- **Birleşik işaret:** harf üstündeki işaret harf gibi okunuyor, böylece e-postanın bir parçası açıkta kalmıyor.
+- **Pasaport:** harften sonra tek boşluk ya da tire olabiliyor.
+- **Yükleme uyarısı (ING-054):** artık maskelemenin IBAN okumasını (`iban_spans`) birebir kullanıyor.
+  - Taşıma payı 200 karaktere çıktı.
+  - Yan etki: sonuna fazladan rakam yapışmış bir IBAN da uyarı veriyor (maskeleme de onu maskeliyor). Güvenlik yönünde bir değişiklik.

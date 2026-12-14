@@ -17,15 +17,13 @@ from __future__ import annotations
 
 import re
 
-from app.services.privacy.pii import iban_valid, tckn_valid
+from app.services.privacy.pii import iban_spans, iban_valid, tckn_valid
 
 __all__ = ["KINDS", "PersonalDataScanner", "iban_valid", "scan", "tckn_valid"]
 
 KINDS = ("iban", "tckn")
-_CARRY = 64  # longer than any match below, spaces included
+_CARRY = 200  # longer than any match below: 34 IBAN characters with up to four separators between
 _TCKN = re.compile(r"(?<![0-9])[1-9][0-9]{10}(?![0-9])")
-# Country code, two check digits, then 11-30 letters or digits, optionally in groups of four.
-_IBAN = re.compile(r"(?<![A-Za-z0-9])[A-Z]{2}[0-9]{2}(?: ?[A-Z0-9]{4}){2,7}(?: ?[A-Z0-9]{1,4})?(?![A-Za-z0-9])", re.IGNORECASE)
 
 
 class PersonalDataScanner:
@@ -45,7 +43,7 @@ class PersonalDataScanner:
         ):
             self._found.add("tckn")
         if "iban" not in self._found and any(
-            m.start() >= skip and iban_valid(m.group(0)) for m in _IBAN.finditer(window)
+            start >= skip for start, _ in iban_spans(window)
         ):
             self._found.add("iban")
         tail = window[-(_CARRY + 1) :]

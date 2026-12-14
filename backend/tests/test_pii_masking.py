@@ -598,3 +598,40 @@ def test_nested_addresses_reach_a_fixed_point() -> None:
         text = f"Ali Mah. {'x' * 60} {text} No: {i + 1}"
     once = mask(text)
     assert mask(once.text).text == once.text and "Mah" not in once.text
+
+
+# --- review round 13 ---------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("text", ["IBAN:\nTR33 0006 1005\n1978 6457 8413 26", "IBAN:\r\nTR33 0006 1005\r\n1978 6457 8413 26"])
+def test_an_iban_over_two_lines(text: str) -> None:
+    assert mask(text).text == "IBAN:\n[IBAN]"
+
+
+def test_a_phone_over_two_lines() -> None:
+    assert mask("0532\n123 45 67").text == "[TELEFON]"
+
+
+@pytest.mark.parametrize("sep", ["'", ";", "+", "|", "\\", '"', "#", "=", "!", "?", "&", "~", "`"])
+def test_ascii_punctuation_between_digits(sep: str) -> None:
+    assert mask(sep.join(["0532", "123", "45", "67"])).text == "[TELEFON]"
+    assert mask(f"{TCKN[:3]}{sep}{TCKN[3:6]}{sep}{TCKN[6:]}").text == "[TCKN]"
+
+
+def test_ascii_punctuation_stays_in_words_and_mails() -> None:
+    assert mask("o'brien+ders@itu.edu.tr").text == "[EPOSTA]"
+    assert mask("2+2=4 ve 5'te").text == "2+2=4 ve 5'te"
+
+
+@pytest.mark.parametrize("text", ["ahmetq\u0301veli@x.com", "ahmetq\u0301\u0302veli@x.com"])
+def test_a_mark_on_a_letter_keeps_the_mail_whole(text: str) -> None:
+    assert mask(text).text == "[EPOSTA]"
+
+
+@pytest.mark.parametrize("written", ["U 12345678", "U-12345678"])
+def test_a_spaced_passport(written: str) -> None:
+    assert mask(f"Pasaport numaram {written}").text == "Pasaport numaram [PASAPORT]"
+
+
+def test_ascii_punctuation_before_letters_of_an_iban() -> None:
+    assert mask("IBAN GB82'WEST 1234'5698'7654'32").text == "IBAN [IBAN]"
