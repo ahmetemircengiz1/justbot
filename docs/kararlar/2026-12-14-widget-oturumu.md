@@ -82,3 +82,14 @@ Eşdeğer mutant: yenilemede zincir sınırı denetimini kaldırmak. Token'ın �
 ## Ek inceleme 3
 
 Üçüncü turda tek bulgu çıktı ve düzeltildi. İkinci turdaki düzeltme yalnız `localhost` ve `127.0.0.1` için http'ye izin veriyordu; staging'de başka bir host üzerinden http ile sunulan sohbet origin'i (ör. `http://chat.staging.internal:8081`) API'yi açılışta yine çökertiyordu. Artık prod dışında platformun kendi sohbet origin'i her hostta http olabiliyor. Gömen site origin'leri için kural değişmedi: http yalnız localhost'ta kabul ediliyor.
+
+## Ek inceleme 4
+
+Dördüncü turda tek bulgu çıktı ve düzeltildi. `location.ancestorOrigins` olmayan tarayıcılarda (Firefox) sohbet sayfası gömen siteyi `document.referrer`'dan okur. Bu değer hiçbir zaman çıplak origin değildir: en az `https://uni.edu/`, gevşek politikalarda tam URL, doğrudan açılışta da boş dizgedir. Bu yüzden oturum açılamıyordu.
+
+Düzeltme:
+- Sunucu gelen değeri origin'e indiriyor: şema, host ve port kalıyor.
+- Kimlik bilgisi taşıyan ya da ayrıştırılamayan değer olduğu gibi `canonical_origin`'e gidiyor ve reddediliyor.
+- Boş dizge doğrudan erişim sayılıyor, yani yalnız `direct_access` açıksa geçiyor.
+
+Başka sitenin yolunda geçen bir host adı ya da benzer görünen bir alan adı yine reddediliyor.

@@ -69,7 +69,8 @@ class SessionIn(BaseModel):
     key: str = Field(min_length=1, max_length=64)
     # The embedding page's origin (`location.ancestorOrigins` / `document.referrer`); null when
     # the hosted page is opened directly (link, QR, mobile WebView).
-    embed_origin: str | None = Field(default=None, max_length=255)
+    # The embedding page's origin, or its `document.referrer` URL (reduced to the origin).
+    embed_origin: str | None = Field(default=None, max_length=2048)
     subject_id: str = Field(min_length=1, max_length=64)
     human_check_token: str = Field(min_length=1, max_length=2048)
 

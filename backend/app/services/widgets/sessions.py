@@ -45,7 +45,7 @@ from app.models import Institution, Widget
 from app.services.limits.human import HumanGate
 from app.services.limits.sliding_window import SlidingWindowLimiter
 from app.services.limits.tiers import AllowanceSettings, TieredLimiter, address_key, allowance_left, subject_key
-from app.services.widgets.fields import canonical_origin
+from app.services.widgets.fields import canonical_origin, origin_of_page
 from app.services.widgets.keys import PublishableKeys
 
 logger = logging.getLogger(__name__)
@@ -304,12 +304,12 @@ class WidgetSessionService:
 
     def _embedding(self, embed_origin: str | None, widget) -> str | None:
         """The embedding page's canonical origin, or None for direct access (SEC-092 layers 2, 3)."""
-        if embed_origin is None:
+        if not embed_origin:  # absent, or an empty referrer: the page was opened directly
             if not widget.direct_access:
                 raise _refused("origin_not_allowed", 403, "direct_access_off")
             return None
         try:
-            origin = canonical_origin(embed_origin, allow_local_http=True)
+            origin = canonical_origin(origin_of_page(embed_origin), allow_local_http=True)
         except ProblemError:
             raise _refused("origin_not_allowed", 403, "embed_origin_malformed") from None
         if origin not in widget.allowed_origins:

@@ -99,7 +99,8 @@ async def test_a_session_opens_with_every_proof(panel_app, http, clock, superuse
         ({"origin": None}, 403, "origin_not_allowed"),
         ({"origin": "https://www.ytu.edu.tr"}, 403, "origin_not_allowed"),
         ({"embed": "https://evil.example"}, 403, "origin_not_allowed"),
-        ({"embed": "https://www.ytu.edu.tr/sayfa"}, 403, "origin_not_allowed"),
+        ({"embed": "https://evil.example/www.ytu.edu.tr"}, 403, "origin_not_allowed"),
+        ({"embed": "http://www.ytu.edu.tr/sayfa"}, 403, "origin_not_allowed"),
         ({"embed": "http://www.ytu.edu.tr"}, 403, "origin_not_allowed"),
         ({"embed": None}, 403, "origin_not_allowed"),
         ({"token": "fake-wrong"}, 403, "human_check_failed"),
@@ -458,3 +459,28 @@ def test_the_two_turnstile_widgets_must_differ(strong_secrets, field) -> None:
     }
     with pytest.raises(ValidationError):
         Settings(justbot_env=Environment.TEST, **same, **strong_secrets)
+
+
+# --- review round 4 ----------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("referrer", ["https://www.ytu.edu.tr/", "https://www.ytu.edu.tr/bolum/sayfa?x=1#y", "https://WWW.ytu.edu.tr:443/a"])
+async def test_a_referrer_url_counts_as_its_origin(panel_app, http, clock, superuser_conn, redis_client, referrer) -> None:
+    _, _, created = await widget(http, panel_app, clock, superuser_conn)
+    human(panel_app, redis_client, "fake-a")
+    assert (await open_session(http, panel_app, created["key"], token="fake-a", embed=referrer)).status_code == 201
+
+
+@pytest.mark.parametrize("bad", ["https://evil.example/www.ytu.edu.tr", "https://user@www.ytu.edu.tr/", "https://www.ytu.edu.tr.evil.example/"])
+async def test_a_referrer_of_another_site_is_refused(panel_app, http, clock, superuser_conn, redis_client, bad) -> None:
+    _, _, created = await widget(http, panel_app, clock, superuser_conn)
+    human(panel_app, redis_client, "fake-a")
+    assert_problem(await open_session(http, panel_app, created["key"], token="fake-a", embed=bad), 403)
+
+
+async def test_an_empty_referrer_is_direct_access(panel_app, http, clock, superuser_conn, redis_client) -> None:
+    _, _, closed = await widget(http, panel_app, clock, superuser_conn)
+    _, _, direct = await widget(http, panel_app, clock, superuser_conn, direct_access=True)
+    human(panel_app, redis_client, "fake-a", "fake-b")
+    assert_problem(await open_session(http, panel_app, closed["key"], token="fake-a", embed=""), 403)
+    assert (await open_session(http, panel_app, direct["key"], token="fake-b", embed="")).status_code == 201

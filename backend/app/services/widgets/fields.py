@@ -76,6 +76,25 @@ def canonical_origin(value: str, *, allow_local_http: bool, allow_any_http: bool
     return f"{scheme}://{shown_host}{port}"
 
 
+def origin_of_page(value: str) -> str:
+    """The origin part of a page address as the chat page reports it: `ancestorOrigins` gives
+    a bare origin, `document.referrer` a URL with a path (`https://uni.edu/` at least). Only the
+    scheme, host and port are kept; a URL carrying credentials or anything unparseable gives
+    the value unchanged, so `canonical_origin` refuses it."""
+    if not isinstance(value, str) or not value.isascii() or any(c.isspace() or c in "*\\" for c in value):
+        return value
+    try:
+        url = httpx.URL(value)
+    except (httpx.InvalidURL, ValueError):
+        return value
+    if url.userinfo or not url.raw_host:
+        return value
+    host = url.raw_host.decode("ascii")
+    shown_host = f"[{host}]" if ":" in host else host
+    port = f":{url.port}" if url.port is not None else ""
+    return f"{url.scheme}://{shown_host}{port}"
+
+
 def canonical_origins(values: list[str], *, allow_local_http: bool) -> list[str]:
     if len(values) > MAX_ALLOWED_ORIGINS:
         raise _invalid()
