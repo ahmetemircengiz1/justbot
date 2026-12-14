@@ -43,22 +43,29 @@ KINDS = tuple(PLACEHOLDERS)
 # A digit, then digits each after at most two separators: linear, no nesting.
 _DIGIT_RUN = re.compile(r"[0-9](?:[ .,_*:\-/()\u00a0\u00b7\t]{0,4}[0-9])*")  # e.g. "(0532) / 123"
 # Starts only where no local-part character precedes: one attempt per word, linear.
-_EMAIL = re.compile(r"(?<![\w.%+\-])[\w.%+\-]+@[\w\-]+(?:\.[\w\-]+)+")  # dots delimit: linear
+# The local part takes every RFC 5322 atext character and the typographic apostrophe a phone
+# keyboard types ("o\u2019brien"); it starts only where no such character precedes: linear.
+_LOCAL = r"[\w.!#$%&'*+/=?^`{|}~\-\u2019]"
+_EMAIL = re.compile(rf"(?<!{_LOCAL}){_LOCAL}+@[\w\-]+(?:\.[\w\-]+)+")  # dots delimit: linear
 # No word boundary before: "IBANTR33..." or a number glued in front hides nothing; the
 # registry length and mod 97 keep the false starts out.
 _IBAN_START = re.compile(r"[A-Za-z]{2} ?[0-9]{2}")
 # Groups split by up to two of space, dot or hyphen ("TR33.0006...", "TR33  0006 ...").
 _IBAN = re.compile(r"[A-Za-z]{2} ?[0-9]{2}(?:[ .\-]{0,2}[A-Za-z0-9]){11,30}")
 _PASSPORT_CONTEXT = re.compile(r"pasaport|passport", re.IGNORECASE)
-_PASSPORT = re.compile(r"(?<![A-Za-z0-9])[A-Za-z][0-9]{8}(?![A-Za-z0-9])")
-# A neighbourhood ("... Mah.", "Mahallesi") and a door number within 80 characters of it.
+_PASSPORT = re.compile(r"(?<![A-Za-z0-9])[A-Za-z][0-9]{8}(?![0-9])")  # a suffix may follow ("...78dir")
+# A neighbourhood of up to three words ("Yeni Bosna Mah.", an inflected "Mahallesinde") and a door
+# number within 80 characters of it.
 _ADDRESS = re.compile(
-    r"(?<!\w)\w{2,40}\s+(?:mah(?:\.|alles?i\b|alesi\b|\b)|mh\.)[^\n]{0,80}?\bno\s*[:.]?\s*[0-9]{1,5}(?:\s*/\s*[0-9]{1,5})?",
+    r"(?<!\w)(?:\w{2,40}\s+){1,3}?(?:mah(?:alle\w*|ale\w*|\.|\b)|mh\.)[^\n]{0,80}?\bno\s*[:.]?\s*[0-9]{1,5}(?:\s*/\s*[0-9]{1,5})?",
     re.IGNORECASE,
 )
 # ISO 13616 registry (SWIFT IBAN registry, 2025 release): an IBAN has its country's fixed length (a random code passes mod 97
 # once in 97 tries, at one length only).
 _IBAN_LENGTHS = {
+    # Countries using IBANs outside the SWIFT registry (partial IBAN users), so an upload or a
+    # question holding one is still flagged and masked.
+    "IR": 26, "DZ": 26, "MA": 28, "AO": 25, "BF": 28, "BJ": 28, "CI": 28, "CM": 27, "CV": 25, "GA": 27, "GQ": 27, "KM": 27, "MG": 27, "ML": 28, "MZ": 25, "NE": 28, "SN": 28, "TD": 27, "TG": 28, "CF": 27, "CG": 27, "GW": 25,
     "RU": 33, "LY": 25, "SD": 18, "OM": 23, "MN": 20, "NI": 28, "YE": 30, "SO": 23, "FK": 18, "DJ": 27, "BI": 27, "HN": 28,
     "AD": 24, "AE": 23, "AL": 28, "AT": 20, "AZ": 28, "BA": 20, "BE": 16, "BG": 22, "BH": 22, "BR": 29,
     "BY": 28, "CH": 21, "CR": 22, "CY": 28, "CZ": 24, "DE": 22, "DK": 18, "DO": 28, "EE": 20, "EG": 29,
@@ -69,6 +76,7 @@ _IBAN_LENGTHS = {
     "RO": 24, "RS": 22, "SA": 24, "SC": 31, "SE": 24, "SI": 19, "SK": 24, "SM": 27, "ST": 25, "SV": 28,
     "TL": 23, "TN": 24, "TR": 26, "UA": 29, "VA": 22, "VG": 24, "XK": 20,
 }
+MAX_PASSES = 4  # each pass only shortens the text; real input settles in two
 MIN_DIGITS, MAX_DIGITS = 10, 19  # a bare mobile number .. the longest card number
 _FORMAT_CHARS = re.compile(r"[#A-Za-z0-9./\-]{1,32}")  # the table's check, too
 MAX_FORMAT_CHARS = 32
@@ -175,7 +183,11 @@ def compile_student_format(spec: str) -> re.Pattern[str]:
         # Between two places of the template a user may group ("20211 23456").
         if i + 1 < len(spec) and ch in "#A" and spec[i + 1] in "#A":
             parts.append(_STUDENT_GAP)
-    return re.compile(r"(?<![A-Za-z0-9])" + "".join(parts) + r"(?![A-Za-z0-9])")
+    # A number may be glued to a Turkish suffix ("2021123456dir"): a digit place at an end only
+    # needs no digit beside it; a letter place needs no letter or digit.
+    before = r"(?<![0-9])" if spec[0] == "#" else r"(?<![A-Za-z0-9])"
+    after = r"(?![0-9])" if spec[-1] == "#" else r"(?![A-Za-z0-9])"
+    return re.compile(before + "".join(parts) + after)
 
 
 # --- detection -----------------------------------------------------------------------------------
@@ -332,13 +344,22 @@ def detect(text: str, *, student_format: re.Pattern[str] | None = None) -> list[
 
 
 def mask(text: str, *, student_format: re.Pattern[str] | None = None) -> Masked:
-    """The normalized text with each personal-data span replaced by its placeholder."""
-    normalized = normalize_text(text)
-    spans = detect(normalized, student_format=student_format)
-    out, last = [], 0
-    for span in spans:
-        out.append(normalized[last : span.start])
-        out.append(PLACEHOLDERS[span.kind])
-        last = span.end
-    out.append(normalized[last:])
-    return Masked("".join(out), tuple(sorted({s.kind for s in spans})))
+    """The normalized text with each personal-data span replaced by its placeholder, repeated
+    until nothing more is found: a placeholder is shorter than what it hides, so an address
+    whose gap held an e-mail fits its 80 characters on the next pass. The result is a fixed
+    point, so masking is idempotent."""
+    current = normalize_text(text)
+    kinds: set[str] = set()
+    for _ in range(MAX_PASSES):
+        spans = detect(current, student_format=student_format)
+        if not spans:
+            break
+        out, last = [], 0
+        for span in spans:
+            out.append(current[last : span.start])
+            out.append(PLACEHOLDERS[span.kind])
+            last = span.end
+        out.append(current[last:])
+        current = "".join(out)
+        kinds.update(s.kind for s in spans)
+    return Masked(current, tuple(sorted(kinds)))

@@ -115,3 +115,15 @@ Son kullanıcı sorusu LLM'e, embedding sağlayıcısına, loga, veritabanına y
 - **Öğrenci no ve yıl:** yalnız ardışık iki yıl ("2024 2025", akademik yıl) atlanıyor. Başka bir yıl çifti ("2020 2015") öğrencinin numarası olabilir, maskeleniyor.
 - **IBAN:** her başlangıçta tek kesim yapılıyor; harf-rakam sayısı o ülkenin kayıt uzunluğuna ulaştığı yerde kesiliyor. "ab12ab12…" gibi girdilerde karesel iş yok.
 - **Öğrenci no şablonu artık `re.IGNORECASE` kullanmıyor:** yalnız şablondaki sabit harfler büyük-küçük harf ayrımı yapmıyor. `ı`/`İ`/`ſ` ASCII harf sayılmıyor; kesmesiz Türkçe ek ("20211234ın") numaranın maskelenmesini engellemiyor.
+
+## Ek (inceleme 7)
+
+- **Rakama yapışmış ek:**
+  - Öğrenci no şablonu `#` ile bitiyorsa sonunda yalnız rakam aranmıyor ("2021123456dir" maskeleniyor). Harfle biten şablon sınır istiyor.
+  - Pasaportta da aynı kural geçerli.
+- **E-posta yerel kısmı:** RFC 5322 atext karakterlerinin hepsi kabul ediliyor, telefon klavyesinin tipografik kesmesi (U+2019) de dahil. Kısmi maskeleme kalmıyor ("o'[EPOSTA]" olmuyor).
+- **Adres:**
+  - Mahalle adı en çok üç kelime olabiliyor ("Yeni Bosna Mah.").
+  - Ek almış biçimler de kabul ("Mahallesinde", "Mahallesindeki").
+- **IBAN:** kayıt dışı kısmi IBAN kullanan ülkeler eklendi (IR, DZ, MA ve Batı/Orta Afrika). Yükleme uyarısı bunları yine yakalıyor.
+- **Maskeleme sabit noktaya kadar tekrarlanıyor (en çok 4 tur):** yer tutucu, gizlediği metinden kısa. Arasında e-posta ya da telefon olan bir adres, 80 karakter sınırına ikinci turda sığıyor. Sonuç sabit nokta olduğu için idempotentlik garanti; property testi adres içine PII gömüyor.

@@ -79,3 +79,10 @@ def test_any_text_is_masked_without_error_and_idempotently(text: str) -> None:
 @given(tckn=tckns(), iban=ibans(), card=cards())
 def test_generators_make_valid_values(tckn: str, iban: str, card: str) -> None:
     assert tckn_valid(tckn) and iban_valid(iban) and luhn_valid(card)
+
+
+@settings(max_examples=200, deadline=None)
+@given(value=values, street=st.sampled_from(["Gül Sok.", "Atatürk Cad.", "Lale Sk."]), door=st.integers(1, 999))
+def test_personal_data_inside_an_address(value: str, street: str, door: int) -> None:
+    once = mask(f"Kızılay Mah. {street} {value} No: {door}")
+    assert once.text == "[ADRES]" and mask(once.text).text == once.text

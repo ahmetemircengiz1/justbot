@@ -412,3 +412,50 @@ def test_a_grouped_rupay_card() -> None:
     card = next("8200" + "0" * 11 + str(d) for d in range(10) if luhn_valid("8200" + "0" * 11 + str(d)))
     written = " ".join(card[i : i + 4] for i in range(0, 16, 4))
     assert mask(f"kart {written}").text == "kart [KART]"
+
+
+# --- review round 7 ----------------------------------------------------------------------------------
+
+
+def test_a_suffix_glued_to_a_number() -> None:
+    fmt = compile_student_format("##########")
+    assert mask("öğrenci numaram 2021123456dir", student_format=fmt).text == "öğrenci numaram [OGRENCI_NO]dir"
+    assert mask("öğrenci numaram 12021123456", student_format=fmt).text == "öğrenci numaram 12021123456"
+    assert mask("pasaport no U12345678dir").text == "pasaport no [PASAPORT]dir"
+    fmt = compile_student_format("######AB")
+    assert mask("no 123456abc", student_format=fmt).text == "no 123456abc"  # a letter end needs a boundary
+
+
+@pytest.mark.parametrize("local", ["o'brien", "o\u2019brien", "ali&veli", "a!b", "x#y", "a=b", "t~ilde"])
+def test_rfc_local_parts(local: str) -> None:
+    assert mask(f"{local}@itu.edu.tr yaz").text == "[EPOSTA] yaz"
+
+
+@pytest.mark.parametrize(
+    ("text", "masked"),
+    [
+        ("Kızılay Mahallesinde Atatürk Cad. No: 5 oturuyorum", "[ADRES] oturuyorum"),
+        ("Yeni Bosna Mah. Gül Sok. No: 3", "[ADRES]"),
+        ("Bahçelievler Mahallesindeki Gül Sk. No 7", "[ADRES]"),
+    ],
+)
+def test_more_address_forms(text: str, masked: str) -> None:
+    assert mask(text).text == masked
+
+
+def test_partial_iban_countries() -> None:
+    assert iban_valid("IR062960000000100324200001")
+    assert mask("IR06 2960 0000 0010 0324 2000 01").text == "[IBAN]"
+
+
+def test_an_address_holding_other_data_is_masked_at_once() -> None:
+    text = "Kızılay Mah. Gül Sok. iletişim uzun.ogrenci.adresi@ogrenci.universite.edu.tr tel 0532 123 45 67 Apt No: 5"
+    once = mask(text)
+    assert once.text == "[ADRES]" and mask(once.text).text == once.text
+    assert set(once.kinds) >= {"address", "email", "phone"}
+
+
+def test_a_letter_start_needs_a_boundary() -> None:
+    fmt = compile_student_format("AB######")
+    assert mask("no xab123456", student_format=fmt).text == "no xab123456"
+    assert mask("no 1ab123456", student_format=fmt).text == "no 1ab123456"
