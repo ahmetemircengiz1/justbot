@@ -31,6 +31,7 @@ from app.models.widget import MAX_WIDGET_BOTS
 from app.security.cursor import CursorCodec, Position
 from app.services.audit.chain import record as audit_record
 from app.services.content.bots import EDITOR_UP, BotService, clean_text
+from app.services.identity.invites import Actor
 from app.services.identity.members import Page, TenantPrincipal, _paged
 from app.services.widgets.fields import ON_PRIMARY, Theme, UsageLimit, canonical_origins, privacy_url
 from app.services.widgets.keys import PublishableKeys
@@ -125,6 +126,7 @@ class PublicConfig:
     privacy_url: str
     auto_routing: bool
     direct_access: bool
+    human_check_mode: str
     languages: list[str]
     bots: list[BotCard]
 
@@ -281,6 +283,31 @@ class WidgetService:
             await s.execute(delete(Widget).where(Widget.id == row.id, Widget.institution_id == ctx.institution_id))
             await self._audit(s, ctx, "widget.deleted", widget_public_id, {}, ip_hash)
 
+    async def set_human_check_mode(
+        self, staff: Actor, institution_id: uuid.UUID, widget_public_id: str, mode: str, *, ip_hash: str | None
+    ) -> str:
+        """Platform staff switch a widget to "always ask" under suspicious traffic, and back
+        (SEC-064). Not a panel action: the institution cannot turn it off. Returns the mode."""
+        if mode not in ("invisible", "always"):
+            raise _invalid()
+        async with tenant_session(self._db, institution_id) as s:
+            row = await self._row(s, institution_id, widget_public_id, lock=True)
+            if row.human_check_mode != mode:
+                await s.execute(
+                    update(Widget).where(Widget.id == row.id).values(human_check_mode=mode, updated_at=self._clock())
+                )
+                await audit_record(
+                    s,
+                    institution_id=institution_id,
+                    actor_type="staff",
+                    actor_id=staff.public_id,
+                    action="widget.human_check_mode",
+                    target=widget_public_id,
+                    metadata={"mode": mode},
+                    ip_hash=ip_hash,
+                )
+        return mode
+
     # --- public -----------------------------------------------------------------------------
 
     async def public_config(self, widget_public_id: str) -> PublicConfig:
@@ -328,6 +355,7 @@ class WidgetService:
             row.privacy_url,
             row.auto_routing,
             row.direct_access,
+            row.human_check_mode,
             languages,
             cards,
         )

@@ -89,6 +89,28 @@ return {1, tightest, least, reset}
 """
 
 
+# The same counting without recording: KEYS and ARGV as in _HIT (the member is unused).
+_PEEK = """
+local now = tonumber(ARGV[1])
+local tightest, least, reset = 1, nil, 0
+for i = 1, #KEYS do
+  local window = tonumber(ARGV[2 + 2 * i])
+  local limit = tonumber(ARGV[3 + 2 * i])
+  local count = redis.call('ZCOUNT', KEYS[i], now - window + 1, '+inf')
+  local left = limit - count
+  if least == nil or left < least then
+    local reset_at = window
+    if count > 0 then
+      local oldest = redis.call('ZRANGEBYSCORE', KEYS[i], now - window + 1, '+inf', 'WITHSCORES', 'LIMIT', 0, 1)
+      reset_at = tonumber(oldest[2]) + window - now
+    end
+    tightest, least, reset = i, left, reset_at
+  end
+end
+return {1, tightest, least, reset}
+"""
+
+
 @dataclass(frozen=True)
 class Tier:
     name: TierName
@@ -116,10 +138,19 @@ class TieredLimiter:
     def __init__(self, redis: Redis, clock: Clock) -> None:
         self._clock = clock
         self._script = redis.register_script(_HIT)
+        self._peek = redis.register_script(_PEEK)
 
     async def hit(self, tiers: Sequence[Tier]) -> TierDecision:
         """Record one request in every tier if none is full; else record nothing and name the
         first full tier."""
+        return await self._run(self._script, "tiered_limit_hit", tiers)
+
+    async def peek(self, tiers: Sequence[Tier]) -> TierDecision:
+        """What `hit` would leave, without recording anything: the tightest tier's remaining
+        count and when its oldest entry leaves (`allowed` is always true)."""
+        return await self._run(self._peek, "tiered_limit_peek", tiers)
+
+    async def _run(self, script: Any, event: str, tiers: Sequence[Tier]) -> TierDecision:
         if not 1 <= len(tiers) <= MAX_TIERS:
             raise ValueError("between 1 and 10 tiers")
         if len({t.name for t in tiers}) != len(tiers):
@@ -135,7 +166,7 @@ class TieredLimiter:
         # Ids are hashed: a session token or an address never stands in a Redis key name.
         keys = [f"{KEY_PREFIX}{t.name}:{hashlib.sha256(t.key.encode()).hexdigest()[:32]}" for t in tiers]
         allowed, index, remaining, reset_ms = await call_redis(
-            "tiered_limit_hit", self._script(keys=keys, args=[now_ms, member, CLEANUP_SLACK_MS, *args])
+            event, script(keys=keys, args=[now_ms, member, CLEANUP_SLACK_MS, *args])
         )
         tier = tiers[int(index) - 1]
         return TierDecision(bool(allowed), tier.name, tier.limit, max(0, int(remaining)), max(0, int(reset_ms)))
@@ -323,6 +354,27 @@ class AllowanceExhausted(ProblemError):
         self.resets_at = resets_at
 
 
+def _allowance_tiers(
+    subject: str, ip: str, widget_id: str, bot_id: str, allowance: tuple[int, timedelta], ip_factor: int
+) -> list[Tier]:
+    questions, window = allowance
+    return [
+        Tier("subject", f"{widget_id}:{subject}", questions, window),
+        # Per bot, across its widgets: an id cleared to start over meets one ceiling (SEC-061).
+        Tier("subject_ip", f"{bot_id}:{address_key(ip)}", questions * ip_factor, window),
+    ]
+
+
+async def allowance_left(
+    limiter: TieredLimiter, clock: Clock, *, subject: str, widget_id: str, allowance: tuple[int, timedelta]
+) -> Allowance:
+    """The questions the subject has left on the widget, counting nothing (the session answer).
+    Only the subject's own tier: the address ceiling is per bot and no bot is chosen yet."""
+    questions, window = allowance
+    decision = await limiter.peek([Tier("subject", f"{widget_id}:{subject}", questions, window)])
+    return Allowance(decision.remaining, clock() + timedelta(milliseconds=decision.reset_ms))
+
+
 async def spend_question(
     limiter: TieredLimiter,
     clock: Clock,
@@ -337,13 +389,7 @@ async def spend_question(
 ) -> Allowance:
     """Count one question against the subject and its IP; raise `AllowanceExhausted` when
     either has none left (nothing is counted then)."""
-    questions, window = allowance
-    tiers = [
-        Tier("subject", f"{widget_id}:{subject}", questions, window),
-        # Per bot, across its widgets: an id cleared to start over meets one ceiling (SEC-061).
-        Tier("subject_ip", f"{bot_id}:{address_key(ip)}", questions * ip_factor, window),
-    ]
-    decision = await limiter.hit(tiers)
+    decision = await limiter.hit(_allowance_tiers(subject, ip, widget_id, bot_id, allowance, ip_factor))
     resets_at = clock() + timedelta(milliseconds=decision.reset_ms)
     if not decision.allowed:
         raise AllowanceExhausted(resets_at, zone, decision.reset_ms, clock())
@@ -353,6 +399,7 @@ async def spend_question(
 __all__ = [
     "Allowance",
     "AllowanceExhausted",
+    "allowance_left",
     "AllowanceSettings",
     "IP_ALLOWANCE_FACTOR",
     "RateSettings",

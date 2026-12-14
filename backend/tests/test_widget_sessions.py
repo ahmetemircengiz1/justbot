@@ -1,0 +1,302 @@
+# covers: SEC-092, SEC-061, SEC-064, SEC-065, SEC-090, API-003
+"""Widget sessions: opening, renewal, bindings and refusals (#94)."""
+
+from __future__ import annotations
+
+import json
+import uuid
+from datetime import timedelta
+
+import httpx
+import pytest
+
+from app.providers.fakes import FakeHumanCheck
+from app.services.limits.human import HumanGate
+from app.services.widgets.sessions import MAX_CHAIN, SESSION_TTL, TOKEN_LENGTH, origin_digest
+from tests.test_members import join, new_institution, req
+from tests.test_platform_invites import gate_open  # noqa: F401  (fixture)
+from tests.test_panel_sessions import (  # noqa: F401  (fixtures)
+    CSRF,
+    assert_problem,
+    clock,
+    cookies,
+    http,
+    panel_app,
+)
+
+pytestmark = [pytest.mark.db, pytest.mark.redis]
+
+EMBED = "https://www.ytu.edu.tr"
+SUBJECT = "s" * 22
+
+
+def chat_origin(panel_app) -> str:
+    return panel_app.state.widget_sessions._rules.chat_origin
+
+
+def human(panel_app, redis_client, *tokens: str) -> FakeHumanCheck:
+    """A fake Turnstile accepting `tokens`, solved on the chat page's host."""
+    host = httpx.URL(chat_origin(panel_app)).host
+    check = FakeHumanCheck(valid_tokens=frozenset(tokens), hostname=host)
+    panel_app.state.widget_sessions._gate = HumanGate(check, redis_client)
+    return check
+
+
+async def widget(http, panel_app, clock, superuser_conn, **body) -> tuple[uuid.UUID, str, dict]:
+    iid, pid = await new_institution(superuser_conn)
+    owner = await join(panel_app, http, clock, superuser_conn, iid, "owner")
+    created = (await req(http, "POST", f"/{pid}/widgets", owner, {"name": "W", "allowed_origins": [EMBED], **body})).json()
+    return iid, pid, created
+
+
+async def open_session(http, panel_app, key: str, *, token: str = "fake-ok", embed: str | None = EMBED,
+                       subject: str = SUBJECT, origin: str | None = "chat") -> httpx.Response:
+    headers = {}
+    if origin == "chat":
+        headers["Origin"] = chat_origin(panel_app)
+    elif origin is not None:
+        headers["Origin"] = origin
+    body = {"key": key, "embed_origin": embed, "subject_id": subject, "human_check_token": token}
+    return await http.post("/v1/widget/sessions", json=body, headers=headers)
+
+
+async def refresh(http, panel_app, token: str, origin: str | None = "chat") -> httpx.Response:
+    headers = {"Authorization": f"Bearer {token}"}
+    if origin:
+        headers["Origin"] = chat_origin(panel_app) if origin == "chat" else origin
+    return await http.post("/v1/widget/sessions/refresh", headers=headers)
+
+
+# --- opening -------------------------------------------------------------------------------------------
+
+
+async def test_a_session_opens_with_every_proof(panel_app, http, clock, superuser_conn, redis_client) -> None:
+    _, _, created = await widget(http, panel_app, clock, superuser_conn, usage_limit={"question_allowance": 7})
+    check = human(panel_app, redis_client, "fake-ok")
+    response = await open_session(http, panel_app, created["key"])
+    assert response.status_code == 201, response.text
+    assert response.headers["cache-control"] == "no-store"
+    body = response.json()
+    assert len(body["session_token"]) == TOKEN_LENGTH and body["usage"]["remaining"] == 7
+    claims = panel_app.state.widget_sessions._codec.decode(body["session_token"], now=clock())
+    assert claims.expires_at - claims.issued_at == SESSION_TTL and claims.origin == origin_digest(EMBED)
+    assert SUBJECT.encode() not in bytes.fromhex(claims.subject_hex) and check.calls == ["widget_session"]
+    assert SUBJECT not in response.text and created["key"] not in response.text
+
+
+@pytest.mark.parametrize(
+    ("change", "status", "code"),
+    [
+        ({"origin": None}, 403, "origin_not_allowed"),
+        ({"origin": "https://www.ytu.edu.tr"}, 403, "origin_not_allowed"),
+        ({"embed": "https://evil.example"}, 403, "origin_not_allowed"),
+        ({"embed": "https://www.ytu.edu.tr/sayfa"}, 403, "origin_not_allowed"),
+        ({"embed": "http://www.ytu.edu.tr"}, 403, "origin_not_allowed"),
+        ({"embed": None}, 403, "origin_not_allowed"),
+        ({"token": "fake-wrong"}, 403, "human_check_failed"),
+        ({"subject": "short"}, 400, "invalid_request"),
+        ({"subject": "s" * 21 + "!"}, 400, "invalid_request"),
+    ],
+)
+async def test_each_missing_proof_refuses(panel_app, http, clock, superuser_conn, redis_client, change, status, code) -> None:
+    _, _, created = await widget(http, panel_app, clock, superuser_conn)
+    human(panel_app, redis_client, "fake-ok")
+    response = await open_session(http, panel_app, created["key"], **change)
+    assert_problem(response, status)
+    assert response.json()["code"] == code
+
+
+async def test_bad_keys_are_one_generic_401(panel_app, http, clock, superuser_conn, redis_client) -> None:
+    from app.services.widgets.keys import PublishableKeys
+
+    _, _, created = await widget(http, panel_app, clock, superuser_conn)
+    human(panel_app, redis_client, "fake-ok")
+    stranger = PublishableKeys(b"x" * 32, live=False).new()[0]  # well formed, never issued
+    live = PublishableKeys(b"x" * 32, live=True).new()[0]
+    typo = created["key"][:-1] + ("A" if created["key"][-1] != "A" else "B")
+    bodies = set()
+    for key in (stranger, live, typo, "pk_test_x", "sk_live_" + "a" * 28):
+        response = await open_session(http, panel_app, key)
+        assert_problem(response, 401)
+        body = response.json()
+        body.pop("request_id", None)
+        bodies.add(json.dumps(body, sort_keys=True))
+    assert len(bodies) == 1
+
+
+async def test_direct_access_needs_the_widget_setting(panel_app, http, clock, superuser_conn, redis_client) -> None:
+    iid, pid, created = await widget(http, panel_app, clock, superuser_conn)
+    human(panel_app, redis_client, "fake-a", "fake-b")
+    assert_problem(await open_session(http, panel_app, created["key"], embed=None, token="fake-a"), 403)
+    await superuser_conn.execute("UPDATE widgets SET direct_access = true WHERE public_id = $1", created["widget"]["id"])
+    response = await open_session(http, panel_app, created["key"], embed=None, token="fake-b")
+    assert response.status_code == 201, response.text
+    claims = panel_app.state.widget_sessions._codec.decode(response.json()["session_token"], now=clock())
+    assert claims.origin == origin_digest(None)
+
+
+async def test_a_disabled_widget_or_suspended_institution_opens_nothing(panel_app, http, clock, superuser_conn, redis_client) -> None:
+    iid, _, created = await widget(http, panel_app, clock, superuser_conn)
+    human(panel_app, redis_client, "fake-a", "fake-b")
+    await superuser_conn.execute("UPDATE widgets SET status = 'disabled' WHERE public_id = $1", created["widget"]["id"])
+    assert_problem(await open_session(http, panel_app, created["key"], token="fake-a"), 401)
+    await superuser_conn.execute("UPDATE widgets SET status = 'active' WHERE public_id = $1", created["widget"]["id"])
+    await superuser_conn.execute("UPDATE institutions SET status = 'suspended' WHERE id = $1", iid)
+    assert_problem(await open_session(http, panel_app, created["key"], token="fake-b"), 401)
+
+
+async def test_no_human_check_configured_is_503(panel_app, http, clock, superuser_conn) -> None:
+    _, _, created = await widget(http, panel_app, clock, superuser_conn)
+    panel_app.state.widget_sessions._gate = None
+    assert_problem(await open_session(http, panel_app, created["key"]), 503)
+
+
+async def test_session_opening_is_limited_per_address(panel_app, http, clock, superuser_conn, redis_client) -> None:
+    from dataclasses import replace
+
+    _, _, created = await widget(http, panel_app, clock, superuser_conn)
+    human(panel_app, redis_client, "fake-a", "fake-b", "fake-c")
+    service = panel_app.state.widget_sessions
+    service._rules = replace(service._rules, open_ip_limit_per_minute=2)
+    assert (await open_session(http, panel_app, created["key"], token="fake-a")).status_code == 201
+    assert (await open_session(http, panel_app, created["key"], token="fake-b")).status_code == 201
+    limited = await open_session(http, panel_app, created["key"], token="fake-c")
+    assert_problem(limited, 429)
+    assert "retry-after" in limited.headers
+
+
+async def test_the_session_reports_what_the_subject_has_left(panel_app, http, clock, superuser_conn, redis_client) -> None:
+    from app.services.limits.tiers import spend_question
+
+    _, _, created = await widget(http, panel_app, clock, superuser_conn, usage_limit={"question_allowance": 3})
+    human(panel_app, redis_client, "fake-a", "fake-b")
+    first = (await open_session(http, panel_app, created["key"], token="fake-a")).json()
+    service = panel_app.state.widget_sessions
+    claims = service._codec.decode(first["session_token"], now=clock())
+    await spend_question(
+        service._tiers, clock, subject=claims.subject_hex, ip="198.51.100.20", widget_id=created["widget"]["id"],
+        bot_id="bot_x", allowance=(3, timedelta(hours=6)), zone="Europe/Istanbul",
+    )
+    second = (await open_session(http, panel_app, created["key"], token="fake-b")).json()
+    assert second["usage"]["remaining"] == 2
+    other = (await refresh(http, panel_app, first["session_token"])).json()
+    assert other["usage"]["remaining"] == 2
+
+
+# --- renewal and use ---------------------------------------------------------------------------------------
+
+
+async def test_a_session_renews_silently_with_its_bindings(panel_app, http, clock, superuser_conn, redis_client) -> None:
+    _, _, created = await widget(http, panel_app, clock, superuser_conn)
+    check = human(panel_app, redis_client, "fake-a")
+    token = (await open_session(http, panel_app, created["key"], token="fake-a")).json()["session_token"]
+    codec = panel_app.state.widget_sessions._codec
+    before = codec.decode(token, now=clock())
+    clock.advance(timedelta(minutes=10))
+    renewed = await refresh(http, panel_app, token)
+    assert renewed.status_code == 201, renewed.text
+    after = codec.decode(renewed.json()["session_token"], now=clock())
+    assert (after.widget_id, after.subject, after.origin, after.started_at) == (
+        before.widget_id, before.subject, before.origin, before.started_at
+    )
+    assert after.expires_at > before.expires_at and check.calls == ["widget_session"]
+
+
+async def test_renewal_refuses_expired_forged_and_foreign_origin_tokens(panel_app, http, clock, superuser_conn, redis_client) -> None:
+    _, _, created = await widget(http, panel_app, clock, superuser_conn)
+    human(panel_app, redis_client, "fake-a")
+    token = (await open_session(http, panel_app, created["key"], token="fake-a")).json()["session_token"]
+    assert_problem(await refresh(http, panel_app, token, origin="https://www.ytu.edu.tr"), 403)
+    assert_problem(await refresh(http, panel_app, token, origin=None), 403)
+    tampered = token[:10] + ("A" if token[10] != "A" else "B") + token[11:]
+    assert_problem(await refresh(http, panel_app, tampered), 401)
+    assert_problem(await http.post("/v1/widget/sessions/refresh", headers={"Origin": chat_origin(panel_app)}), 401)
+    clock.advance(SESSION_TTL + timedelta(seconds=1))
+    assert_problem(await refresh(http, panel_app, token), 401)
+
+
+async def test_a_renewal_chain_ends_after_the_cap(panel_app, http, clock, superuser_conn, redis_client) -> None:
+    _, _, created = await widget(http, panel_app, clock, superuser_conn)
+    human(panel_app, redis_client, "fake-a")
+    token = (await open_session(http, panel_app, created["key"], token="fake-a")).json()["session_token"]
+    codec = panel_app.state.widget_sessions._codec
+    started = codec.decode(token, now=clock()).started_at
+    while True:
+        clock.advance(SESSION_TTL - timedelta(minutes=1))
+        response = await refresh(http, panel_app, token)
+        if response.status_code != 201:
+            break
+        token = response.json()["session_token"]
+        assert codec.decode(token, now=clock()).expires_at <= started + MAX_CHAIN
+    assert_problem(response, 401)
+    assert clock() - started <= MAX_CHAIN + SESSION_TTL
+
+
+async def test_a_session_ends_when_its_widget_is_disabled(panel_app, http, clock, superuser_conn, redis_client) -> None:
+    _, _, created = await widget(http, panel_app, clock, superuser_conn)
+    human(panel_app, redis_client, "fake-a")
+    token = (await open_session(http, panel_app, created["key"], token="fake-a")).json()["session_token"]
+    await superuser_conn.execute("UPDATE widgets SET status = 'disabled' WHERE public_id = $1", created["widget"]["id"])
+    assert_problem(await refresh(http, panel_app, token), 401)
+
+
+async def test_a_rotated_key_keeps_running_sessions_but_opens_no_new_one(panel_app, http, clock, superuser_conn, redis_client) -> None:
+    iid, pid, created = await widget(http, panel_app, clock, superuser_conn)
+    human(panel_app, redis_client, "fake-a", "fake-b")
+    token = (await open_session(http, panel_app, created["key"], token="fake-a")).json()["session_token"]
+    new_hash = panel_app.state.widgets._keys.digest(panel_app.state.widgets._keys.new()[0])
+    await superuser_conn.execute("UPDATE widgets SET key_hash = $1 WHERE public_id = $2", new_hash, created["widget"]["id"])
+    assert_problem(await open_session(http, panel_app, created["key"], token="fake-b"), 401)
+    assert (await refresh(http, panel_app, token)).status_code == 201
+
+
+# --- config and the platform switch -------------------------------------------------------------------------
+
+
+async def test_config_tells_the_page_how_to_run_the_human_check(panel_app, http, clock, superuser_conn) -> None:
+    _, _, created = await widget(http, panel_app, clock, superuser_conn)
+    body = (await http.get(f"/v1/widget/{created['widget']['id']}/config")).json()
+    assert body["human_check"] == {"mode": "invisible", "site_key": panel_app.state.settings.turnstile_site_key}
+
+
+@pytest.mark.parametrize("role", ["admin", "support"])
+async def test_only_platform_admins_switch_always_ask(panel_app, http, clock, superuser_conn, gate_open, role) -> None:
+    from tests.test_platform_invites import call, make_staff
+
+    iid, pid, created = await widget(http, panel_app, clock, superuser_conn)
+    staff = await make_staff(panel_app, http, clock, superuser_conn, role)
+    wid = created["widget"]["id"]
+    response = await call(http, "PUT", f"/institutions/{pid}/widgets/{wid}/human-check", staff.access, {"mode": "always"})
+    mode = await superuser_conn.fetchval("SELECT human_check_mode FROM widgets WHERE public_id = $1", wid)
+    if role == "admin":
+        assert response.status_code == 200, response.text
+        assert mode == "always"
+        config = (await http.get(f"/v1/widget/{wid}/config")).json()
+        assert config["human_check"]["mode"] == "always"
+        actions = await superuser_conn.fetch(
+            "SELECT actor_type, metadata FROM audit_log WHERE institution_id = $1 AND action = 'widget.human_check_mode'", iid
+        )
+        assert [(r["actor_type"], json.loads(r["metadata"])) for r in actions] == [("staff", {"mode": "always"})]
+    else:
+        assert_problem(response, 403)
+        assert mode == "invisible"
+
+
+async def test_the_panel_cannot_switch_always_ask(panel_app, http, clock, superuser_conn) -> None:
+    iid, pid = await new_institution(superuser_conn)
+    owner = await join(panel_app, http, clock, superuser_conn, iid, "owner")
+    wid = (await req(http, "POST", f"/{pid}/widgets", owner, {"name": "W"})).json()["widget"]["id"]
+    response = await req(http, "PATCH", f"/{pid}/widgets/{wid}", owner, {"human_check_mode": "invisible"})
+    assert response.status_code in (400, 422)
+
+
+async def test_a_foreign_widget_cannot_be_switched_through_another_institution(panel_app, http, clock, superuser_conn, gate_open) -> None:
+    from tests.test_platform_invites import call, make_staff
+
+    _, pid, _ = await widget(http, panel_app, clock, superuser_conn)
+    _, _, other = await widget(http, panel_app, clock, superuser_conn)
+    staff = await make_staff(panel_app, http, clock, superuser_conn)
+    response = await call(
+        http, "PUT", f"/institutions/{pid}/widgets/{other['widget']['id']}/human-check", staff.access, {"mode": "always"}
+    )
+    assert_problem(response, 404)

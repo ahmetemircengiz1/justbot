@@ -145,6 +145,9 @@ class Settings(BaseSettings):
     # embedding site reads it, and a campus leaves through a few NAT addresses, so the bound is
     # loose: it stops a flood, not a busy campus. A shared cache in front (M11) carries the rest.
     widget_config_ip_limit_per_minute: int = Field(default=1200, ge=1, le=100_000)
+    # Widget sessions opened per client address (SEC-092). A page opens one on the visitor's
+    # first click and renews it silently, so far fewer than config reads; NAT still shares it.
+    widget_session_ip_limit_per_minute: int = Field(default=300, ge=1, le=100_000)
     # Chat request tiers (SEC-062): requests per sliding minute. A request is checked against
     # every tier it has an id for, widest first; the first full tier answers 429.
     # The whole platform: far above one institution's tier, so a few clients that fill their own

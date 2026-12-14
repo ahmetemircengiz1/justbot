@@ -46,6 +46,7 @@ from app.security.keys import (
     TOTP_SECRET_PURPOSE,
     IpHasher,
     derive_key,
+    resolve_secret,
     MissingSecretError,
     resolve_session_secret,
 )
@@ -56,7 +57,8 @@ from app.services.auth.login import LoginService
 from app.services.auth.passwords import PasswordService
 from app.services.auth.sessions import SessionService
 from app.services.limits import AccountLockout, SlidingWindowLimiter
-from app.services.limits.tiers import TieredLimiter
+from app.services.limits.human import HumanGate
+from app.services.limits.tiers import AllowanceSettings, TieredLimiter
 from app.providers import build_mailer, build_object_store
 from app.security.cursor import CursorCodec
 from app.security.platform_auth import parse_networks
@@ -66,7 +68,15 @@ from app.services.identity.members import MemberService
 from app.services.audit.log import AuditLogService
 from app.services.content.bots import BotService
 from app.services.widgets.keys import PublishableKeys
+from app.services.widgets.fields import canonical_origin
 from app.services.widgets.service import WidgetRules, WidgetService
+from app.services.widgets.sessions import (
+    SESSION_PURPOSE,
+    SUBJECT_PURPOSE,
+    SessionCodec,
+    WidgetSessionRules,
+    WidgetSessionService,
+)
 from app.services.content.jobs import JobQueue, JobService
 from app.services.content.documents import DocumentService
 from app.services.content.review import ReviewService
@@ -265,6 +275,24 @@ def _build_auth(app: FastAPI, settings: Settings, resources: AsyncExitStack) -> 
     app.state.members = MemberService(app.state.db, list_cursors, clock)
     app.state.audit = AuditLogService(app.state.db, list_cursors, clock)
     app.state.bots = BotService(app.state.db, list_cursors, clock, app.state.object_store)
+    local = settings.justbot_env in (Environment.LOCAL, Environment.TEST)
+    widget_secret = resolve_secret(settings, "widget_token_secret")
+    human_check = getattr(app.state, "human_check", None)
+    app.state.widget_sessions = WidgetSessionService(
+        app.state.db,
+        SessionCodec(derive_key(widget_secret, SESSION_PURPOSE)),
+        PublishableKeys.from_settings(settings),
+        derive_key(widget_secret, SUBJECT_PURPOSE),
+        HumanGate(human_check, app.state.redis) if human_check is not None else None,
+        app.state.limiter,
+        app.state.tiered_limiter,
+        WidgetSessionRules(
+            chat_origin=canonical_origin(settings.public_chat_origin, allow_local_http=local),
+            open_ip_limit_per_minute=settings.widget_session_ip_limit_per_minute,
+            allowance=AllowanceSettings.from_settings(settings),
+        ),
+        clock,
+    )
     app.state.widgets = WidgetService(
         app.state.db,
         list_cursors,

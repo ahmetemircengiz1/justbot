@@ -4,6 +4,7 @@ Kullanıcıya dönük her değişiklik `## Yayımlanmamış` altına tek satır 
 
 ## Yayımlanmamış
 
+- Widget oturumu: `pk_`, sohbet origin'i, gömen site ve Turnstile ile 15 dakikalık oturum, sessiz yenileme (en çok 12 saat), oturumda kalan soru hakkı; platform yöneticisi widget'ı "her zaman sor" moduna alabiliyor (#94).
 - Widget'lar: panelden oluşturma, düzenleme, `pk_` anahtarı (bir kez gösterilir, HMAC'li saklanır, döndürülebilir), izinli origin'ler, tema (kontrast denetimli), soru hakkı ve botlar; herkese açık widget config ucu (#93).
 - İnsan doğrulaması hazır: widget oturumu açılırken Cloudflare Turnstile token'ı sunucuda doğrulanıyor; token tek kullanımlık, başka sayfada çözülen ya da doğrulanamayan token reddediliyor (SEC-064; widget oturum ucuna M6'da bağlanacak).
 - Kota defteri: her LLM ve embedding çağrısından önce bot (günlük), kurum (aylık) ve platform (günlük) bütçesinden token ayrılıyor, çağrıdan sonra gerçek kullanımla düzeltiliyor; bütçe dolunca çağrı yapılmıyor, %80'de kurum Owner'larına bir kez e-posta gidiyor (SEC-063). Belge yüklemesi deftere bağlı; sohbet M6'da bağlanacak.

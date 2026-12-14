@@ -154,3 +154,30 @@ async def invite_first_owner(
         internal_id, body.email, "owner", staff.actor, first_owner_only=True, ip=client_ip(request)
     )
     return InviteOut(id=created.public_id, expires_at=created.expires_at)
+
+
+class HumanCheckModeIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    mode: Literal["invisible", "always"]
+
+
+class HumanCheckModeOut(BaseModel):
+    widget_id: str
+    mode: Literal["invisible", "always"]
+
+
+@router.put("/institutions/{institution_id}/widgets/{widget_id}/human-check", responses=ERRORS)
+async def set_widget_human_check(
+    request: Request,
+    institution_id: InstitutionId,
+    widget_id: Annotated[str, Field(min_length=1, max_length=40)],
+    body: HumanCheckModeIn,
+    staff: PlatformAdmin,
+) -> HumanCheckModeOut:
+    """SEC-064: "always ask" for a widget under suspicious traffic; platform admins only."""
+    internal_id = await request.app.state.institutions.resolve(staff.actor, institution_id)
+    mode = await request.app.state.widgets.set_human_check_mode(
+        staff.actor, internal_id, widget_id, body.mode, ip_hash=_ip_hash(request)
+    )
+    return HumanCheckModeOut(widget_id=widget_id, mode=mode)  # type: ignore[arg-type]

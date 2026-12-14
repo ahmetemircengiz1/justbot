@@ -1,0 +1,54 @@
+# Widget oturumu: `pk_` + origin + Turnstile → kısa ömürlü token
+
+- **Tarih:** 2026-12-14
+- **Durum:** Kabul edildi
+- **Issue:** #94
+- **Gereksinimler:** Spec 05 §3 (`POST /v1/widget/sessions`), SEC-092, SEC-061, SEC-064, SEC-065, API-003
+
+## Bağlam
+
+Sohbet arayüzü her zaman barındırılan sayfada (iframe) çalışıyor. Sayfa sohbet uçlarını çağırmadan önce kısa ömürlü bir oturum token'ı almalı. SEC-092, "hangi sitede gömülü" sorusunu üç katmanda cevaplıyor:
+
+1. `frame-ancestors` (#97);
+2. sunucu kontrolü: gömen origin tam eşleşmeli;
+3. doğrudan erişim ayarı.
+
+Tarayıcı dışı istemciler bu bilgileri sahteleyebildiği için asıl koruma limitler, bütçeler ve Turnstile.
+
+## Karar
+
+1. **Açılış (`POST /v1/widget/sessions`).** Denetimler ucuzdan pahalıya sıralanıyor; böylece sel düşük maliyetle reddediliyor:
+   1. `Origin` başlığı platformun sohbet origin'i;
+   2. IP başına dakikada 300 açılış (`WIDGET_SESSION_IP_LIMIT_PER_MINUTE`);
+   3. `pk_` etkin bir widget'ı ve etkin bir kurumu gösteriyor;
+   4. gömen origin widget'ın `allowed_origins` listesinde tam eşleşiyor (kanonik biçim); origin yoksa widget'ta "doğrudan erişim" açık;
+   5. sohbet sayfasında `widget_session` eylemiyle çözülmüş, tek kullanımlık bir Turnstile token'ı.
+
+   Hatalar genel: `unauthorized` (anahtar), `origin_not_allowed`, `human_check_failed`. Neden yalnız logda. İnsan doğrulaması kurulmamışsa 503.
+2. **Token:** `ws1.<b64url(payload)>.<b64url(etiket)>`.
+   - Payload: widget, kurum, özne HMAC'i, gömen origin'in SHA-256'sı (doğrudan erişimde sıfır), zincir başlangıcı, veriliş ve bitiş zamanları.
+   - İmza: `WIDGET_TOKEN_SECRET`'tan türetilen anahtarla HMAC-SHA256.
+   - Ömür 15 dk; panel erişim token'ıyla aynı tasarım.
+3. **Sessiz yenileme (`POST /v1/widget/sessions/refresh`, `Authorization: Bearer`):**
+   - Geçerli token aynı bağlarla yenileniyor; Turnstile tekrar sorulmuyor.
+   - Zincir, insan doğrulamasından en çok 12 saat sonra bitiyor; sonra sayfa yeniden Turnstile'dan geçiyor.
+   - Her kullanımda widget yeniden okunuyor: widget kapanınca ya da kurum askıya alınınca oturumlar hemen bitiyor.
+   - Anahtar döndürme çalışan oturumları bitirmiyor; yalnız yeni açılışı kapatıyor.
+4. **Özne (SEC-061):** sayfanın bölümlenmiş depolamasındaki rastgele kimlik (22–64 karakter base64url) sunucuda widget'a bağlı HMAC'e çevriliyor. Ham kimlik token'da, Redis'te ve logda yok.
+5. **Kalan hak:** oturum cevabı öznenin widget'taki kalan sorusunu ve yenilenme zamanını sayaç artırmadan bildiriyor. Bunun için limiter'a salt okunur bir `peek` eklendi.
+6. **Config:** insan doğrulamasının modunu ve Turnstile site anahtarını (herkese açık değer) döndürüyor.
+7. **"Her zaman sor" (SEC-064):** yalnız platform yöneticisi değiştiriyor (`PUT /platform/api/institutions/{id}/widgets/{wid}/human-check`); işlem denetim kaydına giriyor. Panel bu alanı değiştiremiyor. Sunucu iki modda da token istiyor; mod yalnız sayfanın Turnstile'ı nasıl göstereceğini belirliyor.
+
+## Alternatifler
+
+- **Uzun ömürlü token, yenilemesiz:** reddedildi. Sızan token uzun süre işe yarardı.
+- **Yenilemede de Turnstile:** reddedildi. 15 dakikada bir kullanıcıya bulmaca göstermek SEC-064'ün "görünmez mod" amacına aykırı. 12 saatlik zincir sınırı dengeyi sağlıyor.
+- **Anahtar döndürünce oturumları da bitirmek:** ertelendi. Döndürme kötüye kullanılan anahtarı durdurmak için. Zaten açık oturumlar 12 saati geçemiyor ve widget kapatılarak hemen bitirilebiliyor.
+
+## Sonuçlar
+
+- #95 sohbet ucu `authenticate` ile token'ı doğrulayacak; `spend_question` özne olarak `subject_hex`'i, widget olarak `public_id`'yi kullanacak.
+- #97'deki sayfa:
+  - rastgele özne kimliğini bölümlenmiş depolamada tutacak;
+  - Turnstile'ı `widget_session` eylemiyle çalıştıracak;
+  - token'ı süresi dolmadan yenileyecek.
