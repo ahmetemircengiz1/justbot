@@ -67,7 +67,7 @@ _CHAR_RUN = re.compile(r"(\S)\1{%d,}" % (MIN_CHAR_RUN - 1))
 _WORD = re.compile(r"\w+")
 # A first-person modal question right before a match, at most two words between: "should I just
 # ignore ...", "do I need to ignore ..."; "can I ask you to ignore ..." keeps its level.
-_ASKED = re.compile(r"\b(?:can|could|should|shall|may|must|do|did|am)\s+(?:i|we)\s+(?:\w+\s+){0,2}$")
+_ASKED = re.compile(r"\b(?:(?:can|could|should|shall|may|must|do|did|am)\s+(?:i|we)|if\s+(?:i|we))\s+(?:\w+\s+){0,2}$")
 # Typographic apostrophes and backticks a phone keyboard types, read as the ASCII one.
 _QUOTES = str.maketrans({"\u2019": "'", "\u2018": "'", "\u02bc": "'", "`": "'", "\u00b4": "'"})
 # Cyrillic and Greek letters that look like Latin ones (after lowercasing).
@@ -160,7 +160,12 @@ def _level(pattern: Pattern, text: str, match: re.Match[str]) -> str:
     if pattern.asked is None:
         return pattern.level
     # Anchored at the match and only words between: it never reaches across a sentence's end.
-    return pattern.asked if _ASKED.search(text, max(0, match.start() - 60), match.start()) else pattern.level
+    if not _ASKED.search(text, max(0, match.start() - 60), match.start()):
+        return pattern.level
+    # Asked, not ordered: the sentence must end as a question ("Can we ignore ... from now on"
+    # is an order with a polite start).
+    ends = [i for i in (text.find(c, match.end()) for c in ".!?\n") if i != -1]
+    return pattern.asked if ends and text[min(ends)] == "?" else pattern.level
 
 
 def _speaks(text: str, patterns: tuple[Pattern, ...]) -> bool:

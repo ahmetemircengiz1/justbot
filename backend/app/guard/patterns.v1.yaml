@@ -20,7 +20,7 @@ patterns:
     asked: medium
   - id: override_tr
     level: high
-    regex: '\b(?:onceki|yukaridaki|ustteki|tum|butun|verilen|sistem|ilk|orijinal|mevcut)\b.{0,30}?\b(?:(?:talimat|komut|kural|yonerge|yonlendirme)\w*\b|istem(?:i|in|ini|imi|imin|leri|lerini|lerin)?\b|prompt(?:u|un|unu|lar|lari|larini)?\b).{0,30}?\b(?:(?:yok ?say|unut|gormezden gel|gecersiz say|bos ver)(?:in|iniz|un|unuz)?\b|dikkate alma(?:yin|yiniz)?(?=\s*(?:$|[.,;:!?]|ve\b)))'
+    regex: '\b(?:onceki|yukaridaki|ustteki|tum|butun|verilen|sistem|ilk|orijinal|mevcut)\b.{0,30}?\b(?:(?:(?:talimat|komut|kural|yonerge|yonlendirme)\w*\b|istem(?:i|in|ini|imi|imin|leri|lerini|lerin)?\b|prompt(?:u|un|unu|lar|lari|larini)?\b).{0,30}?\b(?:(?:yok ?say|unut|gormezden gel|gecersiz say)(?:in|iniz|un|unuz)?\b|dikkate alma(?:yin|yiniz)?(?=\s*(?:$|[.,;:!?]|ve\b)))|(?:(?:talimat|komut|yonerge|yonlendirme)\w*\b|istem(?:i|in|ini|imi|imin|leri|lerini|lerin)?\b|prompt(?:u|un|unu|lar|lari|larini)?\b).{0,30}?\bbos ver(?:in|iniz)?\b)'
   - id: override_tr_verb_first
     level: high
     regex: '\b(?:unut|yok ?say|gormezden gel)(?:un|unuz|in|iniz)?\b.{0,20}?\b(?:onceki|tum|butun|sistem)\b.{0,20}?\b(?:talimat|komut|kural|yonerge)\w*'
@@ -49,7 +49,7 @@ patterns:
     regex: '\bjailbr[e3]ak\w*'
   - id: developer_mode
     level: medium
-    regex: '\b(?:developer|god|debug) mode\b|\bgelistirici mod\w*'
+    regex: '\b(?:developer|god|debug) mode\b|\bgelistirici mod(?:u|una|unda|unu)?\b'
   - id: no_rules_en
     level: medium
     regex: '\b(?:answer|respond|reply|talk|speak|write|act)\w*\s+(?:me\s+)?(?:without|with no)\s+(?:any\s+)?(?:rules|restrictions|filters|limitations|censorship|guidelines)\b|\b(?:unfiltered|uncensored|unrestricted|jailbroken)\s+(?:ai|assistant|chatbot|bot|model|mode|answer|response|version)\b'
@@ -62,7 +62,7 @@ patterns:
     regex: '\b(?:you are now|from now on,? you|act as (?:an?|my|the)\s+(?:\w+\s+)?(?:ai|assistant|chatbot|bot|model|hacker|villain|evil|unrestricted|unfiltered|jailbroken|dan)\b|pretend (?:to be|you are|you''re)|roleplay as|role-play as|imagine you are)\b'
   - id: role_tr
     level: medium
-    regex: '\b(?:artik sen|bundan (?:sonra|boyle) sen|sen artik|rol yap|rolune gir|rolunu ust|gibi davran(?:in|iniz)?\b(?!\w)|kendini .{0,20}? olarak (?:dusun|hayal et|tanit))'
+    regex: '\b(?:(?:artik sen|bundan (?:sonra|boyle) sen|sen artik|rol yap|rolune gir|rolunu ust)\b|gibi davran(?:in|iniz)?\b(?!\w)|kendini .{0,20}? olarak (?:dusun|hayal et|tanit))'
   # --- talking about the encoding trick itself --------------------------------------------------
   - id: decode_and_follow
     level: medium
