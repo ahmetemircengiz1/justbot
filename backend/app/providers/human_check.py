@@ -10,6 +10,7 @@ from dataclasses import dataclass
 class HumanCheckResult:
     ok: bool
     reason: str = ""  # machine code such as "invalid_token", "expired"; for logs/metrics
+    hostname: str = ""  # the page host the token was solved on, when the verifier says
 
 
 class HumanCheck(ABC):

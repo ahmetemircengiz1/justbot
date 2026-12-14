@@ -88,6 +88,28 @@ def build_reranker(settings: Settings, providers: Providers | None) -> Reranker 
     return providers.reranker if providers is not None else None
 
 
+def build_human_check(settings: Settings, providers: Providers | None) -> HumanCheck | None:
+    """Turnstile when its secret is set; the fake in fake mode; otherwise none, and widget
+    sessions cannot open (fail closed, SEC-064). Outside local/test a missing, placeholder or
+    Cloudflare test secret also gives none, logged, and /health/deep reports it. Calls go
+    through the shared outbound client."""
+    from app.config import turnstile_secret_problem
+
+    problem = turnstile_secret_problem(settings)
+    if problem:
+        logger.error("human_check_unavailable reason=%s", problem.replace(" ", "_"))
+        return None
+    secret = settings.turnstile_secret_key.get_secret_value()
+    if secret:
+        from app.providers.turnstile import TurnstileHumanCheck
+        from app.services.http import shared_client
+
+        return TurnstileHumanCheck(secret, shared_client)
+    if providers is not None and settings.provider_mode == "fake":
+        return providers.human_check
+    return None
+
+
 def require_providers(request: Request) -> Providers:
     """Route dependency for anything that calls an external model or service."""
     providers: Providers | None = getattr(request.app.state, "providers", None)
