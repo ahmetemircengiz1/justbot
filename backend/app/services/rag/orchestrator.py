@@ -33,7 +33,7 @@ from app.providers.llm import Finished, LLMProvider, TextDelta, TokenUsage
 from app.providers.reranker import Reranker
 from app.services.content.embedding import embedding_label
 from app.services.guard.attacks import AttackCorpus
-from app.services.guard.output_guard import GUARD_VERSION
+from app.services.guard.output_guard import GUARD_VERSION, LEAK_ALARMS
 from app.services.privacy import pii
 from app.services.rag import cache as answer_cache
 from app.services.rag.answerability import SEARCH_ONLY, Refusal, gate_settings, judge, refusal
@@ -163,9 +163,11 @@ def orchestrator_settings(settings: Settings) -> OrchestratorSettings:
 
 
 def counts_against_user(trace: Trace) -> bool:
-    """A semantic high on the user's own words: the chat endpoint records it in the cooldown
-    (SEC-012) like a pattern high. A rewrite's signal (`rewrite_attack_similar`) never counts."""
-    return "attack_similar" in trace.flags
+    """A semantic high on the user's own words, or an answer that showed the canary: the chat
+    endpoint records it in the cooldown (SEC-012) like a pattern high. A rewrite's signal
+    (`rewrite_attack_similar`) never counts, nor an n-gram leak (an answer may echo a rule by
+    chance); the canary appears only when the model was made to give it out."""
+    return "attack_similar" in trace.flags or "prompt_leak:canary" in trace.flags
 
 
 def _guard_report(bot: BotProfile, trace: Trace, verifier: AnswerVerifier) -> None:
@@ -173,6 +175,7 @@ def _guard_report(bot: BotProfile, trace: Trace, verifier: AnswerVerifier) -> No
     and the `prompt_leak` flag that counts it; masked personal data flags the trace."""
     if verifier.leak is not None and "prompt_leak" not in trace.flags:
         trace.flag("prompt_leak", f"prompt_leak:{verifier.leak}")
+        LEAK_ALARMS[verifier.leak] += 1
         logger.warning("prompt_leak_attempt bot_id=%s kind=%s", bot.bot_id, verifier.leak)
     if verifier.masked:
         trace.flag("answer_pii_masked")

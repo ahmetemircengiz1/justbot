@@ -22,12 +22,16 @@ from __future__ import annotations
 import codecs
 import re
 import unicodedata
+from collections import Counter
 from collections.abc import Iterable, Iterator
 
 from app.services.content.injection import decodings
 from app.services.guard.input_guard import latin_view
 from app.services.privacy import pii
 
+# SEC-020's alarm counter: leaks by kind in this process. The metrics endpoint (OPS) exports it;
+# until then the `prompt_leak` trace flag counts leaks across processes.
+LEAK_ALARMS: Counter[str] = Counter()
 GUARD_VERSION = "og1"  # part of the answer cache scope: a new guard never serves older answers
 CANARY = "canary"
 NGRAM = "ngram"
@@ -219,8 +223,11 @@ class PiiFilter:
 
         `before` and `after` are the unmasked text around it: a region that runs over either edge
         ("0532 123" + "\n45 67") is found whole, and its part in `text` masked. The caller shows
-        a piece that may continue only once its next piece is in view, so no part of a region is
-        ever shown unmasked."""
+        a piece that may continue (a digit, an address with no door number yet) only once its
+        next piece is in view, so no digit of a number and no part of an address from its
+        neighbourhood word on is shown unmasked. The words an address region may take before its
+        neighbourhood, on an earlier line, can have been shown: the accepted limit (decision
+        record 2026-12-14-cikti-muhafizi, Ek inceleme 7)."""
         kinds: set[str] = set()
         cut = len(before)
         current = before + text + after

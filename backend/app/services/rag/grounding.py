@@ -202,8 +202,6 @@ _PII_CONTEXT_CHARS = 512
 # An address begun on the piece's last line, with no door number after it yet.
 _OPEN_ADDRESS_RE = re.compile(r"(?i)(?<!\w)(?:mah(?:alle\w*|ale\w*)?|mh)(?!\w)\.?(?P<rest>[^\n]{0,80})$")
 _DOOR_RE = re.compile(r"(?i)\bno[ \t]{0,3}[:.]?[ \t]{0,3}[0-9]")
-# Text that continues a number, on the same view: maybe separators, then a digit.
-_CONTINUES_RE = re.compile(r"[\s.,:/()+*\-]*[0-9]")
 _CITATION_BRACKET_RE = re.compile(r"\[\s*S[0-9]{1,3}(?:\s*[,;-]\s*S[0-9]{1,3})*\s*\]")
 
 
@@ -1297,6 +1295,7 @@ class AnswerVerifier:
         # are read on it.
         self._shown_tail = ""
         self._pending: list[_Piece] = []  # checked pieces waiting to be shown
+        self._cut_follows = False  # finish: text after the last piece was cut off unshown
         self._raw_any = False
         self._cited: list[str] = []
         self._spacing = ""  # whitespace between sentences, sent with the next sentence
@@ -1500,7 +1499,9 @@ class AnswerVerifier:
             text, self._spacing = self._spacing + text, ""
             piece = _Piece(text, self._shown_tail[-_PII_CONTEXT_CHARS:], verdict.cited)
             self._shown_tail = (self._shown_tail + text)[-_TAIL_CHARS:]
-            final = last and index == len(sentences) - 1
+            # The last piece of a stream that was cut off is no last piece: what it holds may run on
+            # into the text that was cut.
+            final = last and index == len(sentences) - 1 and not self._cut_follows
             if _may_go_on(text) and not final:
                 # A piece that ends in a digit (any script), a number's separator or an address
                 # with no door number yet may hold the start of personal data that goes on
@@ -1543,14 +1544,12 @@ class AnswerVerifier:
         self._shown.append(text)
         return Delta(text)
 
-    def _flush(self, cut: str = "") -> list[AnswerEvent]:
-        """The held pieces, when no next piece comes. `cut` is the model's text a truncated
-        stream left unshown: if the held text's number runs on into it, the held pieces are
-        never shown, as the cut sentence is not (fail closed). A piece ends at a line break or a
-        sentence end, so nothing else in the cut text continues a held region."""
-        # Read as it would be shown: hidden characters dropped, entities turned back.
-        shown = pii.number_view(_visible(unescape_model_text(cut)))
-        if self._pending and _CONTINUES_RE.match(shown):
+    def _flush(self) -> list[AnswerEvent]:
+        """The held pieces, when no next piece comes. If a truncated stream left text unshown
+        (`_cut_follows`), a held piece may end inside a number or an address that runs on
+        into it, so when any text was cut the held pieces are never shown, as the cut sentence
+        is not (fail closed)."""
+        if self._pending and self._cut_follows:
             self._pending = []
             return []
         return self._release_pending("")
@@ -1606,10 +1605,12 @@ class AnswerVerifier:
             self._held, sentences = shown[: shown.rfind("<<")], []
         if self._held and not sentences:
             sentences = [""]  # a held line with nothing after it is released on its own
+        # Read as it would be shown: hidden characters alone are no text.
+        self._cut_follows = bool(_visible(unescape_model_text(cut)).strip())
         events = self._release(sentences, last=True)
         if self.closed:
             return events
-        events += self._flush(cut)
+        events += self._flush()
         if not self._cited:
             return events + self._replace(GROUNDING_FAILED)  # RAG-100: at least one valid citation
         self.closed = True

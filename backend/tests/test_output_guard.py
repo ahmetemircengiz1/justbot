@@ -26,7 +26,7 @@ from app.services.rag.grounding import (
 from app.providers.fakes import FakeEmbedding
 from app.services.privacy import pii
 from app.services.rag import orchestrator as orchestrator_module
-from app.services.rag.orchestrator import OrchestratorSettings, Refused
+from app.services.rag.orchestrator import OrchestratorSettings, Refused, Trace, counts_against_user
 from app.services.rag.prompt import GenerationSettings, build_answer_prompt
 from tests.test_orchestrator import BOT, orchestrator, run
 from tests.test_rerank import candidate
@@ -487,10 +487,51 @@ def test_a_held_number_cut_by_the_end_of_the_stream_is_never_shown(finish: str) 
     assert events[-1].truncated
 
 
-def test_a_held_line_before_cut_prose_is_shown() -> None:
+def test_held_lines_before_any_cut_text_are_never_shown() -> None:
     verifier = AnswerVerifier(prompt(), "", "tr", ZONE)
     events = verifier.feed("Staj süresi 20 iş günüdür [S1].\nSüre 20\nDevam ed") + verifier.finish("max_tokens")
+    assert isinstance(events[-1], Completed) and shown_text(events) == "Staj süresi 20 iş günüdür [S1]."
+
+
+@pytest.mark.parametrize("finish", ["max_tokens", "other"])
+def test_the_last_whole_piece_before_cut_text_is_held_too(finish: str) -> None:
+    verifier = AnswerVerifier(prompt(CODES), "", "tr", ZONE)
+    events = verifier.feed("Kodlar verilir [S1].\nBize (0532)\n123\n45 67 numarasından ula") + verifier.finish(finish)
+    assert isinstance(events[-1], Completed) and shown_text(events) == "Kodlar verilir [S1]."
+
+
+def test_a_last_whole_sentence_left_in_the_buffer_before_cut_text_is_held() -> None:
+    # The splitter can leave more than one sentence for finish (white-box: the buffer as such).
+    verifier = AnswerVerifier(prompt(CODES), "", "tr", ZONE)
+    events = verifier.feed("Kodlar verilir [S1].")
+    verifier._buffer += "\nBize (0532)\n123\n45 6"
+    events += verifier.finish("max_tokens")
+    assert isinstance(events[-1], Completed) and "0532" not in shown_text(events) and "123" not in shown_text(events)
+
+
+def test_hidden_characters_alone_are_no_cut_text() -> None:
+    verifier = AnswerVerifier(prompt(), "", "tr", ZONE)
+    events = verifier.feed("Staj süresi 20 iş günüdür [S1].\nSüre 20\n\u200b") + verifier.finish("max_tokens")
+    assert isinstance(events[-1], Completed) and "Süre 20" in shown_text(events)
+
+
+def test_an_open_address_before_cut_text_is_never_shown() -> None:
+    verifier = AnswerVerifier(prompt(), "", "tr", ZONE)
+    events = verifier.feed("Staj süresi 20 iş günüdür [S1].\nAdres: Yeni Mah.\nGül Sk. No") + verifier.finish("max_tokens")
+    assert isinstance(events[-1], Completed) and "Yeni" not in shown_text(events)
+
+
+def test_a_stream_that_ends_cleanly_shows_its_held_lines() -> None:
+    verifier = AnswerVerifier(prompt(), "", "tr", ZONE)
+    events = verifier.feed("Staj süresi 20 iş günüdür [S1].\nSüre 20\n") + verifier.finish("max_tokens")
     assert isinstance(events[-1], Completed) and shown_text(events).endswith("Süre 20\n")
+
+
+def test_words_before_the_neighbourhood_on_an_earlier_line_are_the_accepted_limit() -> None:
+    # Decision record, Ek inceleme 5 and 7: lead-in words alone are no personal data; the rest
+    # of the region from the neighbourhood word on is masked.
+    events, verifier = stream("Kampüs Atatürk Bulvarı\nYeni Mah. No 5 [S1].")
+    assert "Kampüs Atatürk Bulvarı" in shown_text(events) and "Yeni Mah" not in shown_text(events)
 
 
 def test_a_held_pieces_citations_count_only_once_shown() -> None:
@@ -606,6 +647,19 @@ async def test_a_leak_is_withdrawn_flagged_and_never_traced() -> None:
     assert trace.refusal_reason == OUTPUT_BLOCKED
     assert {"prompt_leak", "prompt_leak:canary"} <= set(trace.flags)
     assert canary not in repr(trace) and not any(canary in repr(e) for e in events)
+
+
+async def test_a_leak_raises_the_alarm_counter_and_a_canary_counts_against_the_user() -> None:
+    before = output_guard.LEAK_ALARMS["canary"]
+    events, trace = await run(orchestrator(FakeLLM(responder=_leaking)))
+    assert output_guard.LEAK_ALARMS["canary"] == before + 1
+    assert counts_against_user(trace)
+
+
+def test_an_ngram_leak_alone_does_not_count_against_the_user() -> None:
+    trace = Trace()
+    trace.flag("prompt_leak", "prompt_leak:ngram")
+    assert not counts_against_user(trace)
 
 
 async def test_masked_personal_data_flags_the_trace() -> None:

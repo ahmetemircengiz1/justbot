@@ -122,3 +122,14 @@ Altıncı tur 4 bulgu verdi, hepsi düzeltildi.
 2. **Kesilen metin gösterileceği gibi okunuyor:** gizli karakterler düşüyor, varlıklar geri çevriliyor. Öyle değerlendiriliyor.
 3. **Sabit noktaya ulaşılamazsa** parçadaki her bölge ve her rakam gidiyor. Bölge kenardan taşsa da hiçbir rakamı kalmıyor.
 4. **E-posta anahtarı yalnız NFKC ve harf büyüklüğünü katlıyor.** "ayşe@" ile "ayse@" ya da Kiril "а" farklı adres.
+
+## Ek inceleme 7
+
+Yedinci tur 4 bulgu verdi.
+
+1. **Kesilen akışın son tam parçası artık son sayılmıyor.** Kesilen metinle sürebileceği için o da bekletiliyor.
+2. **Akış kesildiğinde bekleyen her parça düşüyor.** Görünür bir metin kesildiyse bekleyen parçalar gösterilmiyor; rakam ya da adres ayrımı yapılmıyor (kapalı başarısızlık). Kesilen cevap bir satır kısalabilir.
+3. **Kabul edilen sınır (Ek 5) netleşti.** Bir adres bölgesi mahalle sözcüğünden önce beş kelimeye kadar alıyor. Bu kelimeler önceki bir satırdaysa gösterilmiş olabiliyor. Harfle biten her parçayı bekletmek akışı cümle başına bir parça geciktirirdi; bu kelimeler kendi başına kişisel veri de değil. Mahalle sözcüğünden kapı numarasına kadar her şey maskeleniyor. Davranış testle sabitlendi, `PiiFilter.mask` belgesi sınırı açıkça yazıyor.
+4. **Alarm sayacı eklendi.** `output_guard.LEAK_ALARMS` süreç içi bir sayaç; sızıntılar türüne göre sayılıyor. Metrik ucu (OPS) gelince dışa verilecek; süreçler arası sayım şimdilik `prompt_leak` iz bayrağıyla.
+   - Canary sızıntısı `counts_against_user` ile kullanıcının soğuma sayacına da sayılıyor.
+   - N-gram sızıntısı sayılmıyor: bir cevap bir kuralı tesadüfen tekrar edebilir.
