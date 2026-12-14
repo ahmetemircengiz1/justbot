@@ -128,6 +128,12 @@ class AnswerPrompt:
     canary: str
     sources: tuple[PromptSource, ...]  # S# -> chunk, for citations and grounding (#65)
     conflict_pairs: tuple[tuple[str, str], ...]
+    # The system turn's identity phrase ('<institution> for "<bot>"'): an answer may name its
+    # institution and bot, so the output guard reads no leak across it.
+    names: tuple[str, ...] = ()
+    # The conflict and announcement notices: they tell the model how to word an answer, so their
+    # words in an answer are no leak.
+    notices: tuple[str, ...] = ()
 
     def trace_params(self) -> dict[str, object]:
         return self.request.config.trace_params()
@@ -266,14 +272,17 @@ def build_answer_prompt(
         canary=canary,
     )
     version = load_prompt(PROMPT_NAME, PROMPT_VERSION).label
+    notices: list[str] = []
     if pairs:
         conflict = load_prompt(CONFLICT_PROMPT_NAME, CONFLICT_PROMPT_VERSION)
-        system += conflict.render(pairs="; ".join(f"{a} and {b}" for a, b in pairs))
+        notices.append(conflict.render(pairs="; ".join(f"{a} and {b}" for a, b in pairs)))
+        system += notices[-1]
         version += f"+c{CONFLICT_PROMPT_VERSION}"
     updates = _announcements_with_older_sources(numbered)
     if updates:
         update = load_prompt(UPDATE_PROMPT_NAME, UPDATE_PROMPT_VERSION)
-        system += update.render(announcements=", ".join(updates))
+        notices.append(update.render(announcements=", ".join(updates)))
+        system += notices[-1]
         version += f"+u{UPDATE_PROMPT_VERSION}"
     zone = ZoneInfo(generation.timezone)
     sources = "\n".join(render_source(s.sid, s.candidate, zone) for s in numbered)
@@ -284,7 +293,8 @@ def build_answer_prompt(
         thinking_level=generation.thinking_level,
     )
     request = LLMRequest(system=system, messages=(LLMMessage("user", user),), config=config, prompt_version=version)
-    return AnswerPrompt(request, canary, numbered, pairs)
+    identity = f'{_one_line(institution)} for "{_one_line(bot_name)}"'
+    return AnswerPrompt(request, canary, numbered, pairs, (identity,), tuple(notices))
 
 
 # One left-to-right pass: "&amp;lt;" gives "&" and then the plain text "lt;", never "<".

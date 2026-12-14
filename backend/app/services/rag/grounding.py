@@ -14,8 +14,10 @@ citation. The model's `<<NO_ANSWER>>` becomes the localized refusal
 (`model_no_answer`). Citations leave as structured data with a snippet of at
 most 300 characters from the chunk (RAG-103).
 
-The output guard (canary, n-gram leak; Spec 04 section 5) is M5; it plugs in
-where a sentence is released.
+The output guard (canary, n-gram leak, personal data; Spec 04 section 5,
+`services/guard/output_guard.py`) reads each sentence before it is released: a
+leak withdraws the answer (`output_guard`, `leak` names its kind), and personal
+data no source holds is masked in what is shown.
 """
 
 from __future__ import annotations
@@ -24,10 +26,13 @@ import re
 import unicodedata
 from collections.abc import Collection, Iterable, Sequence
 from dataclasses import dataclass, field, fields
+from itertools import accumulate
 from decimal import Context, Decimal, InvalidOperation
 from zoneinfo import ZoneInfo
 
 from app.i18n.messages import Lang
+from app.services.guard.output_guard import LeakGuard, PiiFilter
+from app.services.privacy import pii
 from app.services.rag.answerability import Refusal, refusal, safe_url
 from app.services.rag.retrieval import Candidate
 from app.services.rag.prompt import (
@@ -44,7 +49,8 @@ from app.services.rag.prompt import (
 from app.services.text.normalize import fold, lower_tr
 
 GROUNDING_FAILED = "grounding_failed"
-OUTPUT_BLOCKED = "output_guard"  # the provider's own safety filter stopped the answer part way
+# The provider's safety filter stopped the answer, or the output guard found a leak (`leak`).
+OUTPUT_BLOCKED = "output_guard"
 SNIPPET_CHARS = 300
 MAX_SENTENCE_CHARS = 1200  # a "sentence" longer than this is released at a space, so the buffer stays small
 MAX_ABBREVIATION_CHARS = 16  # how far back a word before a dot is read
@@ -187,6 +193,36 @@ _YEAR_RANGE_RE = re.compile(rf"{_YEAR}\s*[-\u2013/]\s*{_YEAR}")
 # to the same value.
 _EXACT = Context(prec=400)
 _TAIL_CHARS = 2000  # a link or a marker spans far less; a list's intro line too
+# On `pii.number_view` (digits of any script as ASCII, any dash or other punctuation as "-" or
+# "*"): a digit, maybe followed by what may join it to more digits ("0532 (", "123\u2013").
+_DIGIT_END_RE = re.compile(r"[0-9][\s.,:/()+*\-]*$")
+_PENDING_CHARS = 4 * MAX_SENTENCE_CHARS
+# The text read around a piece for personal data: an address region is at most five words of
+# 40 characters, the neighbourhood word, 80 characters and a door number (about 400).
+_PII_CONTEXT_CHARS = 512
+# An address begun on the piece's last line, with no door number after it yet.
+_OPEN_ADDRESS_RE = re.compile(r"(?i)(?<!\w)(?:mah(?:alle\w*|ale\w*)?|mh)(?!\w)\.?(?P<rest>[^\n]{0,80})$")
+_DOOR_RE = re.compile(r"(?i)\bno[ \t]{0,3}[:.]?[ \t]{0,3}[0-9]")
+_CITATION_BRACKET_RE = re.compile(r"\[\s*S[0-9]{1,3}(?:\s*[,;-]\s*S[0-9]{1,3})*\s*\]")
+
+
+def _may_go_on(text: str) -> bool:
+    """The piece may end inside personal data that goes on in the next piece."""
+    # A citation ends a digit run, as its letter does for `pii.detect`: "No 5 [S1]." ends a
+    # sentence, not a number.
+    if _DIGIT_END_RE.search(pii.number_view(_CITATION_BRACKET_RE.sub("S", text))):
+        return True
+    address = _OPEN_ADDRESS_RE.search(text)
+    return address is not None and _DOOR_RE.search(address["rest"]) is None
+
+
+@dataclass(frozen=True)
+class _Piece:
+    """A checked piece of the answer: its text, the unmasked text before it, its citations."""
+
+    text: str
+    before: str
+    cited: tuple[str, ...]
 
 
 def _from_word(tail: str) -> str:
@@ -1235,9 +1271,12 @@ class AnswerVerifier:
         lang: Lang,
         timezone: str,
         ranked: Sequence[Candidate] | None = None,
+        *,
+        student_format: re.Pattern[str] | None = None,
     ) -> None:
         """`ranked`: the candidates best first (rerank order), for the refusal's suggestions; the
-        prompt orders its sources by tier and date instead."""
+        prompt orders its sources by tier and date instead. `student_format`: the bot's student
+        number format, so the output guard masks one too."""
         self._prompt = prompt
         self._ranked = list(ranked) if ranked is not None else [s.candidate for s in prompt.sources]
         self._contact = contact_info
@@ -1253,15 +1292,26 @@ class AnswerVerifier:
         # Bounded tails of the released text: each new piece is checked against a window, never
         # against the whole answer again (linear work per piece, not quadratic).
         self._raw_tail = ""
+        # The checked text, unmasked (in memory only): links and personal data spanning pieces
+        # are read on it.
         self._shown_tail = ""
+        self._pending: list[_Piece] = []  # checked pieces waiting to be shown
+        self._cut = ""  # finish: the text after the last piece a truncated stream left unshown
         self._raw_any = False
         self._cited: list[str] = []
         self._spacing = ""  # whitespace between sentences, sent with the next sentence
         self._last_marker = 0  # the last list item number seen at a line start
         self._scan = 0  # where the next split resumes in the buffer
         self._held = ""  # a line that ends like the marker's start ("<<NO"), waiting for the next
+        # The output guard (SEC-020...022): what the model saw of the sources and the contact
+        # details may be repeated; the system turn and personal data from elsewhere may not.
+        known = [contact_info, *(_link_text(source) for source in prompt.sources)]
+        self._leaks = LeakGuard(prompt.request.system, prompt.canary, [*known, *prompt.notices], prompt.names)
+        self._pii = PiiFilter(known, student_format=student_format)
         self.closed = False
         self.reason: str | None = None
+        self.leak: str | None = None  # "canary" | "ngram": the kind only, never the canary
+        self.masked: set[str] = set()  # the personal-data kinds masked in the shown answer
 
     # pools are built on first use: most sentences cite one or two sources
     def _pool(self, sid: str | None) -> _Pool:
@@ -1411,6 +1461,12 @@ class AnswerVerifier:
             if not text.strip():
                 self._spacing += text
                 continue
+            # The leak check comes first: a leaking sentence is withdrawn as a leak, whatever else
+            # is wrong with it.
+            leak = self._leaks.check(text)
+            if leak is not None:
+                self.leak = leak
+                return self._replace(OUTPUT_BLOCKED)
             # A list item's number is no fact only in order: 1, or one past the last item.
             # Every line-start item number of the text, in order: 1, or one past the last.
             # Before a lowercase word ("1. kimlik fotokopisi") an item counts only in a list: the
@@ -1441,12 +1497,69 @@ class AnswerVerifier:
             # as a whole is checked too.
             if self._link_problem(_from_word(self._shown_tail) + self._spacing + text):
                 return self._replace(GROUNDING_FAILED)
-            self._cited.extend(sid for sid in verdict.cited if sid not in self._cited)
             text, self._spacing = self._spacing + text, ""
-            self._shown.append(text)
+            piece = _Piece(text, self._shown_tail[-_PII_CONTEXT_CHARS:], verdict.cited)
             self._shown_tail = (self._shown_tail + text)[-_TAIL_CHARS:]
-            events.append(Delta(text))
+            # The last piece of a stream that was cut off is no last piece: what it holds may run on
+            # into the text that was cut.
+            final = last and index == len(sentences) - 1 and not self._cut
+            if _may_go_on(text) and not final:
+                # A piece that ends in a digit (any script), a number's separator or an address
+                # with no door number yet may hold the start of personal data that goes on
+                # ("(0532)\n123\n45 67", "Yeni Mh. Gul Sk. No 5"). Checked as it stands, it is
+                # shown only once a piece arrives that ends none, with the pieces after it in
+                # view, so personal data is masked whole, never shown in part (SEC-022).
+                self._pending.append(piece)
+                events += self._release_oldest()
+                continue
+            events += self._release_pending(text)
+            events.append(self._emit(piece))
         return events
+
+    def _release_pending(self, following: str) -> list[AnswerEvent]:
+        """The held pieces, each masked with every piece after it in view."""
+        events: list[AnswerEvent] = []
+        pending, self._pending = self._pending, []
+        for n, piece in enumerate(pending):
+            after = "".join(p.text for p in pending[n + 1 :]) + following
+            events.append(self._emit(piece, after=after[:_PII_CONTEXT_CHARS]))
+        return events
+
+    def _release_oldest(self) -> list[AnswerEvent]:
+        """Held text is bounded: past the bound the oldest pieces go out, with the rest in view;
+        the newest piece, whose number may go on, stays held."""
+        events: list[AnswerEvent] = []
+        while len(self._pending) > 1 and sum(len(p.text) for p in self._pending) > _PENDING_CHARS:
+            piece = self._pending.pop(0)
+            after = "".join(p.text for p in self._pending)
+            events.append(self._emit(piece, after=after[:_PII_CONTEXT_CHARS]))
+        return events
+
+    def _emit(self, piece: _Piece, after: str = "") -> Delta:
+        """A checked piece as shown: personal data no source holds is masked, read with the text
+        around it, so a region cut by the sentence split is found whole. Its citations count
+        only once it is shown."""
+        text, kinds = self._pii.mask(piece.text, before=piece.before, after=after)
+        self.masked.update(kinds)
+        self._cited.extend(sid for sid in piece.cited if sid not in self._cited)
+        self._shown.append(text)
+        return Delta(text)
+
+    def _flush(self) -> list[AnswerEvent]:
+        """The held pieces, when no next piece comes. If a truncated stream left text unshown
+        (`_cut`), the held pieces a number running on into it reaches are never shown, nor the
+        newest if it opens an address, as the cut sentence is not (fail closed). The others go
+        out with the rest, cut text included, in view."""
+        if not self._pending or not self._cut:
+            return self._release_pending("")
+        combined = "".join(p.text for p in self._pending) + self._cut
+        reach = pii.open_number(combined)
+        ends = list(accumulate(len(p.text) for p in self._pending))
+        keep = sum(1 for end in ends if reach is None or end <= reach)
+        if keep == len(self._pending) and _OPEN_ADDRESS_RE.search(self._pending[-1].text):
+            keep -= 1  # the newest opens an address the cut text may go on with
+        self._pending = self._pending[:keep]
+        return self._release_pending(combined[ends[keep - 1] :] if keep else "")
 
     def _at_line_start(self) -> bool:
         last = self._held or (self._raw[-1] if self._raw else "\n")  # a held line comes before the buffer
@@ -1472,16 +1585,18 @@ class AnswerVerifier:
             return self._replace(MODEL_NO_ANSWER)  # also withdraws a half answer that ends in the marker
         sentences, _ = split_sentences(self._buffer, final=True, at_line_start=self._at_line_start())
         self._buffer = ""
+        cut = ""  # the model's text a truncated stream leaves unshown
         if finish_reason in ("max_tokens", "other"):
             if self._held:
                 # A held marker start or a long piece cut for length: the text after it in the
                 # buffer is its continuation, never shown without it.
+                cut = self._held + "".join(sentences)
                 self._held = ""
                 sentences = []
             while sentences and not sentences[-1].strip():
                 sentences.pop()  # trailing blanks hide the cut piece before them
             if sentences and not _ENDED_RE.search(sentences[-1]):
-                sentences.pop()  # cut off mid-sentence ("Harc ucreti 1.5"): not shown, not checked
+                cut = sentences.pop()  # cut off mid-sentence ("Harc ucreti 1.5"): not shown, not checked
         # "<<NO_ANS" at the very end, held or still in the buffer: a broken marker, never shown.
         while sentences and not sentences[-1].strip():
             sentences.pop()
@@ -1497,9 +1612,13 @@ class AnswerVerifier:
             self._held, sentences = shown[: shown.rfind("<<")], []
         if self._held and not sentences:
             sentences = [""]  # a held line with nothing after it is released on its own
+        # Read as it would be shown: hidden characters alone are no text.
+        shown_cut = _visible(unescape_model_text(cut))
+        self._cut = shown_cut if shown_cut.strip() else ""
         events = self._release(sentences, last=True)
         if self.closed:
             return events
+        events += self._flush()
         if not self._cited:
             return events + self._replace(GROUNDING_FAILED)  # RAG-100: at least one valid citation
         self.closed = True

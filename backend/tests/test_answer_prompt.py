@@ -160,6 +160,15 @@ def test_the_longest_traced_prompt_version_fits_its_column() -> None:
     assert len(both.request.prompt_version) <= QueryTrace.__table__.c.prompt_version.type.length
 
 
+def test_the_notices_are_kept_apart_for_the_output_guard() -> None:
+    news, old = src(0, 3, "2026-08-10", is_announcement=True), src(1, 2, "2020-01-01")
+    both = build([news, old], conflicts=[(news.chunk_id, old.chunk_id)])
+    conflict, update = both.notices
+    assert conflict.lstrip().startswith("Conflict notice") and update.lstrip().startswith("Announcement notice")
+    assert both.request.system.endswith(conflict + update)
+    assert build([src(0)]).notices == ()
+
+
 def test_announcement_dates_and_priority_rules_are_in_the_system_turn() -> None:
     system = build([src(0)]).request.system
     assert "announcement's date" in system and "lower tier number wins" in system

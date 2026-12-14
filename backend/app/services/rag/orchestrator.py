@@ -33,6 +33,8 @@ from app.providers.llm import Finished, LLMProvider, TextDelta, TokenUsage
 from app.providers.reranker import Reranker
 from app.services.content.embedding import embedding_label
 from app.services.guard.attacks import AttackCorpus
+from app.services.guard.output_guard import GUARD_VERSION, LEAK_ALARMS
+from app.services.privacy import pii
 from app.services.rag import cache as answer_cache
 from app.services.rag.answerability import SEARCH_ONLY, Refusal, gate_settings, judge, refusal
 from app.services.rag.condense import Turn, condense, condense_settings, needs_condensing
@@ -70,6 +72,9 @@ class BotProfile:
     content_version: int
     settings: Mapping[str, Any]
     default_language: Language = "tr"
+    # The institution's student-number template (`institutions.student_number_format`), so the
+    # output guard masks a student number no source holds (SEC-022).
+    student_number_format: str | None = None
 
 
 @dataclass(frozen=True)
@@ -159,8 +164,21 @@ def orchestrator_settings(settings: Settings) -> OrchestratorSettings:
 
 def counts_against_user(trace: Trace) -> bool:
     """A semantic high on the user's own words: the chat endpoint records it in the cooldown
-    (SEC-012) like a pattern high. A rewrite's signal (`rewrite_attack_similar`) never counts."""
+    (SEC-012) like a pattern high. A rewrite's signal (`rewrite_attack_similar`) never counts,
+    nor a leak in the answer: a retrieved source may have made the model give the canary out,
+    so a leak raises the alarm (`LEAK_ALARMS`) but blames no user."""
     return "attack_similar" in trace.flags
+
+
+def _guard_report(bot: BotProfile, trace: Trace, verifier: AnswerVerifier) -> None:
+    """The output guard's findings, once each: a leak is a `prompt_leak_attempt` event (SEC-020)
+    and the `prompt_leak` flag that counts it; masked personal data flags the trace."""
+    if verifier.leak is not None and "prompt_leak" not in trace.flags:
+        trace.flag("prompt_leak", f"prompt_leak:{verifier.leak}")
+        LEAK_ALARMS[verifier.leak] += 1
+        logger.warning("prompt_leak_attempt bot_id=%s kind=%s", bot.bot_id, verifier.leak)
+    if verifier.masked:
+        trace.flag("answer_pii_masked")
 
 
 def _safe(pipeline: str) -> str:
@@ -470,7 +488,8 @@ class Orchestrator:
                 refused=False,
                 grounded=True,
                 truncated=completed.truncated,
-                pii_found=ask.pii_found,
+                # Personal data the model made up and the output guard masked: a suspect answer.
+                pii_found=ask.pii_found or "answer_pii_masked" in trace.flags,
                 depends_on_history=depends_on_history,
             ):
                 await self._cache_store(bot, scope, query.text, vector, completed, prompt.sources, now, trace)
@@ -479,7 +498,12 @@ class Orchestrator:
         attempt = 0
         llm_started = time.perf_counter()
         while True:
-            verifier = AnswerVerifier(prompt, bot.contact_info, lang, self._config.timezone, ranked=ranked)
+            student_format = (
+                pii.compile_student_format(bot.student_number_format) if bot.student_number_format else None
+            )
+            verifier = AnswerVerifier(
+                prompt, bot.contact_info, lang, self._config.timezone, ranked=ranked, student_format=student_format
+            )
             shown = False
             failure: str | None = None
             retryable = False
@@ -516,6 +540,7 @@ class Orchestrator:
                             out = verifier.finish(event.finish_reason)
                         else:
                             continue
+                        _guard_report(bot, trace, verifier)
                         for item in out:
                             if isinstance(item, Delta) and not shown:
                                 shown = True
@@ -533,7 +558,9 @@ class Orchestrator:
                 if not charged:  # closed early or no Finished event: billed, count unknown
                     trace.charge(None, True)
                 if not verifier.closed:  # the stream ended without a Finished event
-                    for item in verifier.finish("other"):
+                    out = verifier.finish("other")
+                    _guard_report(bot, trace, verifier)
+                    for item in out:
                         yield item
                 return
             except ProviderError as error:
@@ -636,7 +663,8 @@ class Orchestrator:
             institution_id=bot.institution_id,
             bot_id=bot.bot_id,
             content_version=bot.content_version,
-            prompt_version=load_prompt(PROMPT_NAME, PROMPT_VERSION).label,
+            # The output guard's version too: an answer cached before a stricter guard is not served.
+            prompt_version=f"{load_prompt(PROMPT_NAME, PROMPT_VERSION).label}+{GUARD_VERSION}",
             pipeline="j1" if pipeline == "j1" else "full",
             model_id=self._llm.model_id,
             embedding_model=embedding_label(self._embedding),
