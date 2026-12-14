@@ -191,6 +191,7 @@ _YEAR_RANGE_RE = re.compile(rf"{_YEAR}\s*[-\u2013/]\s*{_YEAR}")
 # to the same value.
 _EXACT = Context(prec=400)
 _TAIL_CHARS = 2000  # a link or a marker spans far less; a list's intro line too
+_DIGIT_END_RE = re.compile(r"[0-9]\s*$")
 _PII_BEFORE_CHARS = 300  # an address region spans five words and 80 characters at most
 
 
@@ -1271,7 +1272,7 @@ class AnswerVerifier:
         # The output guard (SEC-020...022): what the model saw of the sources and the contact
         # details may be repeated; the system turn and personal data from elsewhere may not.
         known = [contact_info, *(_link_text(source) for source in prompt.sources)]
-        self._leaks = LeakGuard(prompt.request.system, prompt.canary, known, prompt.names)
+        self._leaks = LeakGuard(prompt.request.system, prompt.canary, [*known, *prompt.notices], prompt.names)
         self._pii = PiiFilter(known, student_format=student_format)
         self.closed = False
         self.reason: str | None = None
@@ -1413,6 +1414,16 @@ class AnswerVerifier:
                     self._held = raw
                     continue
                 # No end in sight: checked as it stands, never shown unchecked.
+            elif (
+                _DIGIT_END_RE.search(seen)
+                and not (last and index == len(sentences) - 1)
+                and len(raw) <= 4 * MAX_SENTENCE_CHARS
+            ):
+                # A line that ends in digits may hold the start of a number that goes on in the
+                # next line ("0532 123\n45 67"): shown with it, so personal data is masked whole,
+                # never shown in part (SEC-022).
+                self._held = raw
+                continue
             at_line_start = not self._raw or self._raw[-1].rstrip(" \t").endswith("\n")
             prev_tail = self._raw_tail
             self._raw.append(raw)

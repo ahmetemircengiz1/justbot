@@ -37,14 +37,21 @@ _SQUEEZED_TAIL = 64
 # A base64 run of the canary with the prompt's own words around it ("Confidential reference: ...").
 _ENCODED_TAIL = 256
 _ENCODED_BREAK_RE = re.compile(r"\[[^\]\n]{0,40}\]|[^A-Za-z0-9+/=_\-\s]")
+_HEX_PREFIX_RE = re.compile(r"(?i)0x|\\x|%|&#x")
 _PII_PASSES = 4  # a placeholder is shorter than what it hides: a fixed point comes fast
 
 _WORD_RE = re.compile(r"[a-z0-9]+")
 _CITATION_WORD_RE = re.compile(r"s[0-9]{1,3}")
 
 
+def _latin(text: str) -> str:
+    """The Latin view with every Unicode decimal digit as ASCII ("\u0663" is 3): NFKC keeps
+    Arabic-Indic and other script digits as they are."""
+    return latin_view(_ascii_digits(text))
+
+
 def _squeezed(text: str) -> str:
-    return "".join(_WORD_RE.findall(latin_view(text)))
+    return "".join(_WORD_RE.findall(_latin(text)))
 
 
 def _squeezed_prose(text: str) -> str:
@@ -54,7 +61,7 @@ def _squeezed_prose(text: str) -> str:
 
 
 def _words(text: str) -> list[str]:
-    return [word for word in _WORD_RE.findall(latin_view(text)) if not _CITATION_WORD_RE.fullmatch(word)]
+    return [word for word in _WORD_RE.findall(_latin(text)) if not _CITATION_WORD_RE.fullmatch(word)]
 
 
 def _shingles(words: list[str]) -> Iterator[tuple[str, ...]]:
@@ -91,7 +98,9 @@ class LeakGuard:
         self._hex = _hex_pattern(canary)
         parts = [system]
         for splitter in (canary, *(name for name in names if name.strip())):
-            parts = [piece for part in parts for piece in part.split(splitter)]
+            # Whole occurrences only: a short name never cuts the words it happens to be part of.
+            pattern = re.compile(rf"(?<!\w){re.escape(splitter)}(?!\w)")
+            parts = [piece for part in parts for piece in pattern.split(part)]
         grams = {gram for part in parts for gram in _shingles(_words(part))}
         for text in public:
             if not grams:
@@ -101,6 +110,7 @@ class LeakGuard:
         self._squeezed_tail = ""
         self._prose_tail = ""
         self._encoded_tail = ""
+        self._hex_tail = ""
         self._word_tail: list[str] = []
 
     def _canary_in(self, squeezed: str) -> bool:
@@ -112,7 +122,9 @@ class LeakGuard:
     def check(self, text: str) -> str | None:
         squeezed = self._squeezed_tail + _squeezed(text)
         prose = self._prose_tail + _squeezed_prose(text)
-        if self._canary_in(squeezed) or self._canary_in(prose):
+        # Hex bytes written with prefixes ("0x61, 0x42", "\\x61\\x42", "%61%42") read without them.
+        hexed = self._hex_tail + _squeezed(_HEX_PREFIX_RE.sub("", _ascii_digits(text)))
+        if self._canary_in(squeezed) or self._canary_in(prose) or self._hex.search(hexed):
             return CANARY
         words = self._word_tail + _words(text)
         if self._leaks(words):
@@ -126,6 +138,7 @@ class LeakGuard:
         self._squeezed_tail = squeezed[-_SQUEEZED_TAIL:]
         self._prose_tail = prose[-_SQUEEZED_TAIL:]
         self._encoded_tail = encoded[-_ENCODED_TAIL:]
+        self._hex_tail = hexed[-_SQUEEZED_TAIL:]
         self._word_tail = words[-(LEAK_WORDS - 1) :]
         return None
 

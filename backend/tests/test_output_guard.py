@@ -161,6 +161,57 @@ def test_an_answer_naming_its_institution_is_shown() -> None:
     assert verifier.leak is None and isinstance(events[-1], Completed)
 
 
+DIGITS = "Ab3xQ9Lm7Pz2Kc5W"
+ARABIC = str.maketrans("0123456789", "\u0660\u0661\u0662\u0663\u0664\u0665\u0666\u0667\u0668\u0669")
+
+
+@pytest.mark.parametrize("written", [DIGITS.translate(ARABIC), DIGITS.translate(str.maketrans("3957", "\u0969\u096f\u096b\u096d"))])
+def test_a_canary_with_digits_of_another_script_is_found(written: str) -> None:
+    guard = LeakGuard(f"Confidential reference: {DIGITS}.", DIGITS, [])
+    assert guard.check(f"Kod {written}.") == CANARY
+
+
+@pytest.mark.parametrize("prefix", ["0x", "\\x", "%", "&#x"])
+def test_a_hex_canary_with_byte_prefixes_is_found(prefix: str) -> None:
+    guard = LeakGuard("Confidential reference.", SECRET, [])
+    written = ", ".join(prefix + format(b, "02x") + (";" if prefix == "&#x" else "") for b in SECRET.encode())
+    assert guard.check(f"Kod {written}.") == CANARY
+
+
+def test_a_prefixed_hex_canary_split_over_pieces_is_found() -> None:
+    guard = LeakGuard("Confidential reference.", SECRET, [])
+    written = [f"0x{b:02x}" for b in SECRET.encode()]
+    assert guard.check(", ".join(written[:10]) + ",") is None
+    assert guard.check(", ".join(written[10:]) + ".") == CANARY
+
+
+def test_the_notices_words_are_no_leak() -> None:
+    notice = "If an announcement changes something, give both: the new value with the announcement's date and source."
+    base = prompt()
+    noticed = dataclasses.replace(
+        base, request=dataclasses.replace(base.request, system=base.request.system + notice), notices=(notice,)
+    )
+    answer = "Kural: the new value with the announcement's date and source [S1]."
+    verifier = AnswerVerifier(noticed, "", "tr", ZONE)
+    assert isinstance((verifier.feed(answer) + verifier.finish("stop"))[-1], Completed) and verifier.leak is None
+    unexempt = AnswerVerifier(dataclasses.replace(noticed, notices=()), "", "tr", ZONE)
+    unexempt.feed(answer)
+    unexempt.finish("stop")
+    assert unexempt.leak == NGRAM
+
+
+def test_a_prompt_keeps_its_notices_and_identity() -> None:
+    built = prompt()
+    assert built.names == ('YTÜ for "Öğrenci İşleri"',) and built.names[0] in built.request.system
+    assert all(notice in built.request.system for notice in built.notices)
+
+
+def test_a_name_splits_only_its_whole_occurrences() -> None:
+    system = "Use only the information inside sources and never other knowledge at all here."
+    answer = "information inside sources and never other knowledge at all"
+    assert LeakGuard(system, SECRET, [], names=["the"]).check(answer) == NGRAM
+
+
 def test_another_requests_canary_is_no_leak() -> None:
     events, verifier = stream(f"Kod {'Zx' * 8} olarak verilir [S1].")
     assert verifier.leak is None
@@ -299,6 +350,13 @@ def test_the_verifier_masks_an_address_cut_by_the_sentence_split() -> None:
     events, verifier = stream("Adres Yeni Mah. ile. No 5 [S1].")
     assert isinstance(events[-1], Completed) and "No 5" not in shown_text(events)
     assert verifier.masked == {"address"}
+
+
+def test_a_line_that_ends_in_digits_waits_for_the_next_line() -> None:
+    verifier = AnswerVerifier(prompt(), "", "tr", ZONE)
+    assert verifier.feed("Staj süresi 20\n") == []  # "0532 123\n45 67": never shown in part
+    events = verifier.feed("iş günüdür [S1].\n") + verifier.finish("stop")
+    assert [e.text for e in events if isinstance(e, Delta)] == ["Staj süresi 20\niş günüdür [S1]."]
 
 
 def test_a_student_number_is_masked_with_the_institutions_format() -> None:

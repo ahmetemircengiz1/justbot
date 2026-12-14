@@ -67,3 +67,13 @@ Cevap cümle cümle akıyor (RAG-094). Her cümle istemciye gitmeden önce dayan
 5. **Öğrenci numarası biçimi bağlandı.** `BotProfile.student_number_format` orkestratörde derlenip doğrulayıcıya veriliyor. Bu alanı DB'den doldurmak M6 sohbet ucunun işi.
 6. **Önbellek kapsamı muhafız sürümünü taşıyor** (`prompt_version` + `og1`). Daha eski bir muhafızla yazılmış cevap sunulmuyor.
 7. **Hex canary her harf büyüklüğünde yakalanıyor.** Her bayt için iki harf biçimiyle eşleşen doğrusal bir desen kullanılıyor.
+
+## Ek inceleme 2
+
+İkinci tur 5 bulgu verdi, hepsi düzeltildi ve her biri regresyon testi aldı.
+
+1. **Farklı yazı sistemlerinin rakamları ASCII okunuyor** (Arap-Hint, Devanagari vb.). NFKC bunları çevirmiyor; canary ve n-gram görünümleri artık çeviriyor.
+2. **Çelişki ve duyuru notlarının kendi cümleleri sızıntı sayılmıyor.** Bu notlar modele cevabı nasıl yazacağını söylüyor. `AnswerPrompt.notices` olarak ayrı tutuluyor ve n-gram istisnasına giriyor.
+3. **Önekli hex de okunuyor.** `0x`, `\x`, `%` ve `&#x` önekleri atılarak ayrı bir hex görünümü kuruluyor; parçalara bölünmüşse kuyrukla birleşiyor.
+4. **İstemi yalnız tam kimlik ifadesi bölüyor.** Bölen `<kurum> for "<bot>"` ifadesinin tamamı ve yalnız kelime sınırında eşleşiyor. Kısa bir bot adı ("the") n-gram kümesini boşaltamıyor.
+5. **Rakamla biten satır bir sonraki satırla birlikte bırakılıyor.** "0532 123\n45 67" gibi bir numara, maskelenmeden önce yarısı gösterilmiş olamıyor. Gecikme bir satır; bekletilen parça en fazla 4.800 karakter.
