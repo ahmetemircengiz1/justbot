@@ -20,6 +20,7 @@ import hashlib
 import hmac
 import ipaddress
 import logging
+import re
 import secrets
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
@@ -184,14 +185,33 @@ class RequestScope:
 _MINUTE = timedelta(minutes=1)
 
 
+_BRACKETED_RE = re.compile(r"\[([0-9A-Fa-f:.]+)\](?::\d{1,5})?")
+_IPV4_PORT_RE = re.compile(r"(\d{1,3}(?:\.\d{1,3}){3}):\d{1,5}")
+
+
+def _parse_address(text: str) -> ipaddress.IPv4Address | ipaddress.IPv6Address | None:
+    """An address as a proxy may forward it: bare, IPv4 with a port, or bracketed IPv6 with or
+    without a port."""
+    for pattern in (_BRACKETED_RE, _IPV4_PORT_RE):
+        match = pattern.fullmatch(text)
+        if match:
+            text = match.group(1)
+            break
+    try:
+        return ipaddress.ip_address(text)
+    except ValueError:
+        return None
+
+
 def address_key(ip: str) -> str:
     """The IP as a tier counts it: an IPv4 address in canonical form; an IPv6 address by its
     /64 prefix, which one subscriber holds whole (changing the interface id is no new client);
     an IPv4-mapped IPv6 address as its IPv4. Anything unparsable, or no address, shares one
     bucket ("unknown"): never none."""
-    try:
-        address = ipaddress.ip_address((ip or "").strip())
-    except ValueError:
+    address = _parse_address((ip or "").strip())
+    if address is None:
+        if ip:
+            logger.warning("address_unknown")
         return "unknown"
     if isinstance(address, ipaddress.IPv6Address):
         if address.ipv4_mapped is not None:

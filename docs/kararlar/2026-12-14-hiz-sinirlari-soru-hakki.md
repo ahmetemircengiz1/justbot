@@ -95,3 +95,11 @@ Altıncı tur 2 bulgu verdi, ikisi de düzeltildi.
    - global: 300.000.
 
    Tek bir istemci ya da kampüs adresi kendi katmanını doldursa bile ortak katmanlar dolmuyor. Bu ilişkiyi bir test kilitliyor.
+
+## Ek inceleme 7
+
+Yedinci tur tek bulgu verdi, düzeltildi. Vekil sunucunun port eklediği adresler artık çözümleniyor:
+- `1.2.3.4:5678` gibi portlu IPv4;
+- `[2001:db8::1]` ya da `[2001:db8::1]:443` gibi köşeli parantezli IPv6.
+
+Gerçekten çözülemeyen bir adres hâlâ ortak "unknown" kovasına gidiyor (kapalı başarısız), ama artık `address_unknown` uyarısı da loglanıyor. Böylece yanlış yapılandırılmış bir vekil görünür oluyor. Köşeli parantezsiz IPv6'nın son grubu port sayılmıyor, çünkü adresin parçası.

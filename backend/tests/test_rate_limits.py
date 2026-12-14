@@ -326,7 +326,14 @@ async def test_tier_ids_never_name_a_redis_key(redis_client) -> None:
     ("::ffff:192.0.2.7", "192.0.2.7"),
     ("", "unknown"),
     ("not-an-ip", "unknown"),
-    ("192.0.2.7:443", "unknown"),
+    ("192.0.2.7:443", "192.0.2.7"),
+    ("[2001:db8:1:2::1]", "2001:db8:1:2::/64"),
+    ("[2001:db8:1:2::1]:8443", "2001:db8:1:2::/64"),
+    ("[::ffff:192.0.2.7]:80", "192.0.2.7"),
+    ("192.0.2.7:", "unknown"),
+    ("192.0.2.7:123456", "unknown"),
+    ("[not-an-ip]:80", "unknown"),
+    ("2001:db8::1:443", "2001:db8::/64"),  # bare IPv6: the last group is part of the address
 ])
 def test_an_address_is_counted_by_its_canonical_form_or_ipv6_prefix(ip: str, key: str) -> None:
     from app.services.limits.tiers import address_key
