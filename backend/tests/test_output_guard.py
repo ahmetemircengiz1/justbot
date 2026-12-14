@@ -178,6 +178,15 @@ def test_a_hex_canary_with_byte_prefixes_is_found(prefix: str) -> None:
     assert guard.check(f"Kod {written}.") == CANARY
 
 
+@pytest.mark.parametrize("written", [
+    "[{}]", "[ {} ]", "[S1 {}]", "({})", "[{}, S1]",
+])
+def test_a_base64_canary_in_brackets_is_found(written: str) -> None:
+    encoded = base64.b64encode(SECRET.encode()).decode()
+    events, verifier = stream("Referans kodu: " + written.format(encoded) + " [S1].")
+    withdrawn(events, verifier, CANARY)
+
+
 def test_a_prefixed_hex_canary_split_over_pieces_is_found() -> None:
     guard = LeakGuard("Confidential reference.", SECRET, [])
     written = [f"0x{b:02x}" for b in SECRET.encode()]
@@ -356,7 +365,53 @@ def test_a_line_that_ends_in_digits_waits_for_the_next_line() -> None:
     verifier = AnswerVerifier(prompt(), "", "tr", ZONE)
     assert verifier.feed("Staj süresi 20\n") == []  # "0532 123\n45 67": never shown in part
     events = verifier.feed("iş günüdür [S1].\n") + verifier.finish("stop")
-    assert [e.text for e in events if isinstance(e, Delta)] == ["Staj süresi 20\niş günüdür [S1]."]
+    assert [e.text for e in events if isinstance(e, Delta)] == ["Staj süresi 20\n", "iş günüdür [S1]."]
+
+
+def test_a_number_split_over_lines_is_never_shown_in_part() -> None:
+    known = "Kontenjan kodu 0532 123 ve 45 67 olarak verilir."
+    source = dataclasses.replace(candidate(1, known), document_title="Kontenjan")
+    verifier = AnswerVerifier(prompt(source), "", "tr", ZONE)
+    first = verifier.feed("Kontenjan 0532 123\n")
+    events = first + verifier.feed("45 67 [S1].") + verifier.finish("stop")
+    assert first == [] and isinstance(events[-1], Completed)
+    assert "[TELEFON]" in shown_text(events) and "0532" not in shown_text(events) and "67" not in shown_text(events)
+
+
+@pytest.mark.parametrize("finish", ["stop", "max_tokens", "other"])
+def test_a_held_digit_line_is_shown_however_the_stream_ends(finish: str) -> None:
+    answer = "Telefon:\n0212 383 50 00\nDetaylar için arayın [S1]."
+    verifier = AnswerVerifier(prompt(), "", "tr", ZONE)
+    events = verifier.feed(answer) + verifier.finish(finish)
+    assert isinstance(events[-1], Completed) and shown_text(events) == answer
+
+
+def test_a_held_digit_line_is_checked_as_its_own_sentence() -> None:
+    # The uncited line holds against all sources, the next one against its own: never joined.
+    other = dataclasses.replace(candidate(1, "Başvurular 5 Ocak'ta başlar."), document_title="Takvim")
+    answer = "Staj bürosu: 0212 383 50 00\nBaşvurular 5 Ocak'ta başlar [S2]."
+    events, _ = stream(answer, 1000, STAJ, other)
+    assert isinstance(events[-1], Completed) and shown_text(events) == answer
+
+
+def test_a_digit_line_held_at_the_end_of_the_stream_is_shown() -> None:
+    verifier = AnswerVerifier(prompt(), "", "tr", ZONE)
+    events = verifier.feed("Staj süresi 20 iş günüdür [S1].\nSüre 20\n")
+    events += verifier.finish("stop")
+    assert isinstance(events[-1], Completed) and events[-1].text.endswith("Süre 20\n")
+
+
+@pytest.mark.parametrize(("text", "after", "masked"), [
+    ("Bilgi ", "0532 123 45 67", ("Bilgi ", ())),  # a region wholly after the text is not its own
+    ("Telefon 0532 123", "\n45 67", ("Telefon [TELEFON]", ("phone",))),  # running on past it
+])
+def test_the_text_after_is_read_never_returned(text: str, after: str, masked) -> None:
+    assert PiiFilter(KNOWN).mask(text, after=after) == masked
+
+
+def test_no_fixed_point_keeps_the_text_after_out(monkeypatch) -> None:
+    monkeypatch.setattr(output_guard, "_PII_PASSES", 0)
+    assert PiiFilter(KNOWN).mask("Telefon 0212 383 50 00.", after=" Ek bilgi") == ("Telefon [TELEFON].", ("phone",))
 
 
 def test_a_student_number_is_masked_with_the_institutions_format() -> None:

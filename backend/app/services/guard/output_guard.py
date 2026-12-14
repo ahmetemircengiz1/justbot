@@ -36,7 +36,8 @@ LEAK_WORDS = 8  # SEC-021
 _SQUEEZED_TAIL = 64
 # A base64 run of the canary with the prompt's own words around it ("Confidential reference: ...").
 _ENCODED_TAIL = 256
-_ENCODED_BREAK_RE = re.compile(r"\[[^\]\n]{0,40}\]|[^A-Za-z0-9+/=_\-\s]")
+# A citation bracket ("[S1]", "[S1, S3]") and punctuation; any other bracket keeps its text.
+_ENCODED_BREAK_RE = re.compile(r"\[\s*S[0-9]{1,3}(?:\s*[,;-]\s*S[0-9]{1,3})*\s*\]|[^A-Za-z0-9+/=_\-\s]")
 _HEX_PREFIX_RE = re.compile(r"(?i)0x|\\x|%|&#x")
 _PII_PASSES = 4  # a placeholder is shorter than what it hides: a fixed point comes fast
 
@@ -209,32 +210,34 @@ class PiiFilter:
         key = _text_key(written)
         return bool(key) and key in self._texts
 
-    def mask(self, text: str, before: str = "") -> tuple[str, tuple[str, ...]]:
+    def mask(self, text: str, before: str = "", after: str = "") -> tuple[str, tuple[str, ...]]:
         """The text with each unknown region replaced by its placeholder, and the kinds masked.
 
-        `before` is the text already shown just before it: a region that starts there and runs
-        into `text` (an address cut at a line break) is found whole, and its part in `text`
-        masked."""
+        `before` and `after` are the unmasked text around it: a region that runs over either edge
+        ("0532 123" + "\n45 67") is found whole, and its part in `text` masked. The caller shows
+        a piece that may continue only once its next piece is in view, so no part of a region is
+        ever shown unmasked."""
         kinds: set[str] = set()
         cut = len(before)
-        current = before + text
+        current = before + text + after
         for _ in range(_PII_PASSES):
+            end = len(current) - len(after)
             unknown = [
                 r for r in self._detect(current)
-                if r.end > cut and not self._known(r.kind, current[r.start : r.end])
+                if r.end > cut and r.start < end and not self._known(r.kind, current[r.start : r.end])
             ]
             if not unknown:
                 break
             out, last = [current[:cut]], cut
             for region in unknown:
-                start = max(region.start, cut)
+                start, stop = max(region.start, cut), min(region.end, end)
                 out += [current[last:start], pii.PLACEHOLDERS[region.kind]]
-                last = region.end
+                last = stop
                 kinds.add(region.kind)
             current = "".join(out) + current[last:]
         else:
             # No fixed point within the passes: every region goes, known or not (fail closed).
-            masked = pii.mask(current[cut:], student_format=self._format)
-            current = current[:cut] + masked.text
+            masked = pii.mask(current[cut : len(current) - len(after)], student_format=self._format)
+            current = current[:cut] + masked.text + after
             kinds.update(masked.kinds)
-        return current[cut:], tuple(sorted(kinds))
+        return current[cut : len(current) - len(after)], tuple(sorted(kinds))

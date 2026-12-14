@@ -76,4 +76,15 @@ Cevap cümle cümle akıyor (RAG-094). Her cümle istemciye gitmeden önce dayan
 2. **Çelişki ve duyuru notlarının kendi cümleleri sızıntı sayılmıyor.** Bu notlar modele cevabı nasıl yazacağını söylüyor. `AnswerPrompt.notices` olarak ayrı tutuluyor ve n-gram istisnasına giriyor.
 3. **Önekli hex de okunuyor.** `0x`, `\x`, `%` ve `&#x` önekleri atılarak ayrı bir hex görünümü kuruluyor; parçalara bölünmüşse kuyrukla birleşiyor.
 4. **İstemi yalnız tam kimlik ifadesi bölüyor.** Bölen `<kurum> for "<bot>"` ifadesinin tamamı ve yalnız kelime sınırında eşleşiyor. Kısa bir bot adı ("the") n-gram kümesini boşaltamıyor.
-5. **Rakamla biten satır bir sonraki satırla birlikte bırakılıyor.** "0532 123\n45 67" gibi bir numara, maskelenmeden önce yarısı gösterilmiş olamıyor. Gecikme bir satır; bekletilen parça en fazla 4.800 karakter.
+5. **Rakamla biten parçanın gösterimi bir sonraki parçaya kadar bekliyor.** "0532 123\n45 67" gibi bir numara, maskelenmeden önce yarısı gösterilmiş olamıyor (Ek inceleme 3'te yeniden tasarlandı).
+
+## Ek inceleme 3
+
+Üçüncü tur 3 bulgu verdi, hepsi düzeltildi ve her biri regresyon testi aldı.
+
+1–2. **Rakamla biten satırı bekletme yeniden tasarlandı.**
+   - İlk tasarımda bekletilen satır sonraki cümleyle birleşip tek cümle olarak denetleniyordu; bu dayanak kararını değiştiriyordu. Akış `max_tokens` ya da `other` ile bitince de satır atılıyordu.
+   - Artık her parça kendi başına denetleniyor; yalnız gösterimi (`Delta`) bir sonraki parça gelene kadar bekliyor.
+   - Maskeleme parçanın iki yanındaki maskesiz metinle (`before`/`after`) okunuyor. Akış biterken bekleyen parça bırakılıyor.
+   - Link ve kişisel veri için tutulan kuyruk denetlenmiş maskesiz metin; yalnız bellekte.
+3. **Kodlanmış görünümde yalnız kaynak kimliği parantezleri boşluk sayılıyor.** `[S1]`, `[S1, S3]` boşluk oluyor; köşeli parantez içindeki başka bir base64 dizisi okunuyor.

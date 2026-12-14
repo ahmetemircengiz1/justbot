@@ -1262,7 +1262,10 @@ class AnswerVerifier:
         # Bounded tails of the released text: each new piece is checked against a window, never
         # against the whole answer again (linear work per piece, not quadratic).
         self._raw_tail = ""
+        # The checked text, unmasked (in memory only): links and personal data spanning pieces
+        # are read on it.
         self._shown_tail = ""
+        self._pending: tuple[str, str] | None = None  # a checked piece and its text before
         self._raw_any = False
         self._cited: list[str] = []
         self._spacing = ""  # whitespace between sentences, sent with the next sentence
@@ -1414,16 +1417,6 @@ class AnswerVerifier:
                     self._held = raw
                     continue
                 # No end in sight: checked as it stands, never shown unchecked.
-            elif (
-                _DIGIT_END_RE.search(seen)
-                and not (last and index == len(sentences) - 1)
-                and len(raw) <= 4 * MAX_SENTENCE_CHARS
-            ):
-                # A line that ends in digits may hold the start of a number that goes on in the
-                # next line ("0532 123\n45 67"): shown with it, so personal data is masked whole,
-                # never shown in part (SEC-022).
-                self._held = raw
-                continue
             at_line_start = not self._raw or self._raw[-1].rstrip(" \t").endswith("\n")
             prev_tail = self._raw_tail
             self._raw.append(raw)
@@ -1474,14 +1467,35 @@ class AnswerVerifier:
             if self._link_problem(_from_word(self._shown_tail) + self._spacing + text):
                 return self._replace(GROUNDING_FAILED)
             self._cited.extend(sid for sid in verdict.cited if sid not in self._cited)
-            # Masked with the shown text before it: a region cut by the sentence split is found whole.
-            text, kinds = self._pii.mask(text, before=self._shown_tail[-_PII_BEFORE_CHARS:] + self._spacing)
-            self.masked.update(kinds)
             text, self._spacing = self._spacing + text, ""
-            self._shown.append(text)
+            before = self._shown_tail[-_PII_BEFORE_CHARS:]
             self._shown_tail = (self._shown_tail + text)[-_TAIL_CHARS:]
-            events.append(Delta(text))
+            if self._pending is not None:
+                events.append(self._emit(*self._pending, after=text))
+                self._pending = None
+            if _DIGIT_END_RE.search(text) and not (last and index == len(sentences) - 1):
+                # A piece that ends in digits may hold the start of a number that goes on in the
+                # next piece ("0532 123\n45 67"). Checked as it stands, it is shown with the next
+                # piece in view, so personal data is masked whole, never shown in part (SEC-022).
+                self._pending = (text, before)
+                continue
+            events.append(self._emit(text, before))
         return events
+
+    def _emit(self, text: str, before: str, after: str = "") -> Delta:
+        """A checked piece as shown: personal data no source holds is masked, read with the text
+        around it, so a region cut by the sentence split is found whole."""
+        text, kinds = self._pii.mask(text, before=before, after=after)
+        self.masked.update(kinds)
+        self._shown.append(text)
+        return Delta(text)
+
+    def _flush(self) -> list[AnswerEvent]:
+        """The piece held for its next one, when no next one comes."""
+        if self._pending is None:
+            return []
+        pending, self._pending = self._pending, None
+        return [self._emit(*pending)]
 
     def _at_line_start(self) -> bool:
         last = self._held or (self._raw[-1] if self._raw else "\n")  # a held line comes before the buffer
@@ -1535,6 +1549,7 @@ class AnswerVerifier:
         events = self._release(sentences, last=True)
         if self.closed:
             return events
+        events += self._flush()
         if not self._cited:
             return events + self._replace(GROUNDING_FAILED)  # RAG-100: at least one valid citation
         self.closed = True
