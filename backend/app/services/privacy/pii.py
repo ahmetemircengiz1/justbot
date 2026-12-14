@@ -46,6 +46,8 @@ KINDS = tuple(PLACEHOLDERS)
 _DIGIT_RUN = re.compile(r"[0-9](?:(?:[ ._*\-/()\u00a0\u00b7\t]|[,:](?! )){0,4}[0-9])*")  # e.g. "(0532) / 123"
 # "12 500 000": an amount grouped in thousands with spaces, never a student number.
 _AMOUNT_SPACED = re.compile(r"[0-9]{1,3}(?:[ \u00a0][0-9]{3})+")
+_CURRENCY_AFTER = re.compile(r"\s{0,2}(?:tl\b|try\b|lira|usd\b|eur\b|euro|dolar|\u20ba|\$|\u20ac)", re.IGNORECASE)
+_CURRENCY_BEFORE = re.compile(r"(?:\u20ba|\$|\u20ac|tl|try|usd|eur)\s{0,2}$", re.IGNORECASE)
 _AMOUNT = re.compile(r"[0-9]{1,3}(?:\.[0-9]{3})+(?:,[0-9]+)?")  # "52.500.000,00": money, never personal data
 # Starts only where no local-part character precedes: one attempt per word, linear.
 # The local part takes every RFC 5322 atext character and the typographic apostrophe a phone
@@ -231,8 +233,8 @@ def compile_student_format(spec: str) -> re.Pattern[str]:
             parts.append(_STUDENT_GAP)
     # A number may be glued to a Turkish suffix ("2021123456dir"): a digit place at an end only
     # needs no digit beside it; a letter place needs no letter or digit.
-    before = r"(?<![0-9])" if spec[0] == "#" else r"(?<![A-Za-z0-9])"
-    after = r"(?![0-9])" if spec[-1] == "#" else r"(?![A-Za-z0-9])"
+    before = r"(?<![0-9])" if spec[0] == "#" or spec[0].isdigit() else r"(?<![A-Za-z0-9])"
+    after = r"(?![0-9])" if spec[-1] == "#" or spec[-1].isdigit() else r"(?![A-Za-z0-9])"
     return re.compile(before + "".join(parts) + after)
 
 
@@ -241,12 +243,15 @@ def compile_student_format(spec: str) -> re.Pattern[str]:
 
 def _view(text: str) -> str:
     """Same length as `text`: digits of any script as ASCII digits, one-character compatibility
-    forms (full-width letters and signs) as their plain character, and a combining mark left on
-    a digit (normalization keeps it: "0532\u0301 123") as a space, so it cannot cut a number."""
+    forms (full-width letters and signs) as their plain character, any other blank as a space,
+    any other punctuation or symbol as `*` (a separator), and a combining mark that is not on a
+    letter (normalization keeps it: "0532\u0301 123") as a space: no character between two
+    digits can cut a number."""
     out: list[str] = []
     for ch in text:
-        if unicodedata.category(ch) in ("Mn", "Me") and out and (out[-1].isdigit() or out[-1] == " "):
-            out.append(" ")
+        category = unicodedata.category(ch)
+        if category in ("Mn", "Me", "Mc") and not (out and out[-1].isalpha()):
+            out.append(" ")  # a mark on a digit or a separator: cannot cut a number
             continue
         if ch.isascii():
             out.append(ch)
@@ -257,7 +262,14 @@ def _view(text: str) -> str:
                 out.append("-")  # en and em dashes, the minus sign: a phone app's hyphen
                 continue
             plain = unicodedata.normalize("NFKC", ch)
-            out.append(plain if len(plain) == 1 and plain.isascii() else ch)
+            if len(plain) == 1 and plain.isascii():
+                out.append(plain)
+            elif category[0] == "Z" or ch.isspace():
+                out.append(" ")  # any blank (ogham space, braille blank's kin): a space
+            elif category[0] in "PS" and category != "Sc":
+                out.append("*")  # other punctuation or symbols (bullets, braille blank), not currency
+            else:
+                out.append(ch)
     return "".join(out)
 
 
@@ -329,6 +341,14 @@ def _card_shaped(digits: str, written: str) -> bool:
     return _issued(digits) and not _DATE.search(written)
 
 
+def _money(view: str, m: re.Match[str]) -> bool:
+    """"12 500 000 TL": thousands groups with a currency beside them. Without one, "210 123 456"
+    is the student's number."""
+    if not _AMOUNT_SPACED.fullmatch(m.group(0)):
+        return False
+    return bool(_CURRENCY_AFTER.match(view, m.end()) or _CURRENCY_BEFORE.search(view[max(0, m.start() - 8) : m.start()]))
+
+
 def _only_years(written: str) -> bool:
     """"2024 2025" fits an eight-digit format but reads as an academic year: two consecutive
     years. Any other pair ("2020 2015") may be the student's number and is masked."""
@@ -377,7 +397,7 @@ def detect(text: str, *, student_format: re.Pattern[str] | None = None) -> list[
         found += [
             Found("student_number", m.start(), m.end())
             for m in student_format.finditer(view)
-            if not _only_years(m.group(0)) and not _AMOUNT_SPACED.fullmatch(m.group(0))
+            if not _only_years(m.group(0)) and not _money(view, m)
         ]
     if _PASSPORT_CONTEXT.search(view):
         found += [Found("passport", m.start(), m.end()) for m in _PASSPORT.finditer(view)]

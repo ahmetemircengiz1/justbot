@@ -553,3 +553,32 @@ def test_a_combining_mark_cannot_cut_a_number(mark: str) -> None:
 
 def test_zeros_are_no_card() -> None:
     assert mask("Referans: 0000000000000000").text == "Referans: 0000000000000000"
+
+
+# --- review round 11 ---------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("text", ["Tel 0532-\u0301123-45-67", "Tel 0532.\u0903123 45 67", "Tel \u03010532 123 45 67"])
+def test_a_mark_after_a_separator(text: str) -> None:
+    assert not any(ch.isdigit() for ch in mask(text).text)
+
+
+@pytest.mark.parametrize("blank", ["\u1680", "\u2800", "\u30fb", "\u2022", "\u2003", "\u205f", "\u3000"])
+def test_unusual_blanks_and_bullets(blank: str) -> None:
+    assert mask(blank.join(["0532", "123", "45", "67"])).text == "[TELEFON]"
+
+
+def test_a_student_number_in_threes() -> None:
+    fmt = compile_student_format("#########")
+    assert mask("öğrenci numaram 210 123 456", student_format=fmt).text == "öğrenci numaram [OGRENCI_NO]"
+    assert mask("burs 210 123 456 TL", student_format=fmt).text == "burs 210 123 456 TL"
+    assert mask("burs \u20ba210 123 456", student_format=fmt).text == "burs \u20ba210 123 456"
+
+
+def test_a_literal_digit_at_an_end() -> None:
+    fmt = compile_student_format("20######")
+    assert mask("numaram 20123456dır", student_format=fmt).text == "numaram [OGRENCI_NO]dır"
+    assert mask("numaram no20123456", student_format=fmt).text == "numaram no[OGRENCI_NO]"
+    fmt = compile_student_format("######00")
+    assert mask("no ab12345600", student_format=fmt).text == "no ab[OGRENCI_NO]"
+    assert mask("no 12345600dır", student_format=fmt).text == "no [OGRENCI_NO]dır"

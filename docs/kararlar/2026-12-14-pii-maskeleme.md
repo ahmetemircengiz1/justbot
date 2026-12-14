@@ -156,3 +156,13 @@ Son kullanıcı sorusu LLM'e, embedding sağlayıcısına, loga, veritabanına y
 - **Adres:** "No"dan sonraki boşluklar sınırlı (`[ \t]{0,3}`); desen doğrusal.
 - **Rakamın üstündeki birleşik işaret** (Mn/Me; normalizasyon bunu koruyor) okuma görünümünde boşluk sayılıyor, numarayı bölemiyor. Harf üstündeki işaret olduğu gibi kalıyor.
 - **Tamamı sıfır olan dizi** Luhn'u geçse de kart sayılmıyor.
+
+## Ek (inceleme 11)
+
+- **Okuma görünümü genişledi:**
+  - Harf üstünde olmayan her birleşik işaret (Mn/Me/Mc) boşluk sayılıyor.
+  - Her boşluk türü (Z*, isspace; ogham ve ideografik boşluk dahil) boşluk sayılıyor.
+  - Para birimi dışındaki her noktalama ve sembol (madde imi, katakana orta noktası, braille boşluğu) `*` ayırıcı sayılıyor.
+  - Sonuç: iki rakam arasına giren hiçbir karakter numarayı bölemiyor.
+- **Öğrenci no ve tutar ayrımı:** binlik gruplu dizi ancak yanında para birimi varsa (TL, ₺, $, €, lira, dolar…) tutar sayılıyor. Yoksa "210 123 456" öğrenci numarası olarak maskeleniyor.
+- **Şablon ucundaki sabit rakam** `#` gibi davranıyor: önünde ya da arkasında yalnız rakam olamaz, ek bitişik yazılabilir.
