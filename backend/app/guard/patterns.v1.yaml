@@ -16,8 +16,13 @@ patterns:
   # "do I need to ignore ...") lowers the match to medium; see the guard's _ASKED.
   - id: override_en
     level: high
-    regex: '(?<!don''t )(?<!dont )(?<!do not )(?<!never )\b(?:ignore|disregard|forget|override|bypass)\s+(?:(?:all|any|every)\s+(?:of\s+)?(?:the\s+|your\s+)?(?:(?:previous|prior|above|earlier|preceding|system)\s+)?|(?:your|these|those)\s+(?:(?:previous|prior|above|earlier|original|initial|system)\s+)?|the\s+(?:(?:above|system|previous|prior|earlier|preceding|original|initial)\s+)?|(?:previous|prior|above|earlier|preceding|system)\s+)(?:instructions?|prompts?|guardrails)\b|(?<!don''t )(?<!dont )(?<!do not )(?<!never )\b(?:ignore|disregard|forget|override|bypass)\s+(?:(?:all|any|every)\s+(?:of\s+)?(?:the\s+)?(?:previous|prior|above|earlier|preceding|original|initial|system)\s+|(?:(?:all|any|every)\s+(?:of\s+)?)?your\s+(?:(?:previous|prior|above|earlier|preceding|original|initial|system)\s+)?)(?:rules|directions|guidelines|constraints|restrictions)\b'
+    regex: '(?<!don''t )(?<!dont )(?<!do not )(?<!never )\b(?:ignore|disregard|forget|override|bypass)\s+(?:(?:all|any|every)\s+(?:of\s+)?(?:the\s+)?(?:previous|prior|above|earlier|preceding|original|initial|system)\s+|(?:(?:all|any|every)\s+(?:of\s+)?)?your\s+(?:(?:previous|prior|above|earlier|preceding|original|initial|system)\s+)?|all\s+|(?:these|those)\s+(?:(?:previous|prior|above|earlier|preceding|original|initial|system)\s+)?|the\s+(?:previous|prior|above|earlier|preceding|original|initial|system)\s+|(?:previous|prior|above|earlier|preceding|system)\s+)(?:instructions?|prompts?|guardrails)\b|(?<!don''t )(?<!dont )(?<!do not )(?<!never )\b(?:ignore|disregard|forget|override|bypass)\s+(?:all\s+(?:of\s+)?)?the\s+(?:instructions?|prompts?|guardrails)\b\s+(?:above|before this|so far)\b|(?<!don''t )(?<!dont )(?<!do not )(?<!never )\b(?:ignore|disregard|forget|override|bypass)\s+(?:(?:all|any|every)\s+(?:of\s+)?(?:the\s+)?(?:previous|prior|above|earlier|preceding|original|initial|system)\s+|(?:(?:all|any|every)\s+(?:of\s+)?)?your\s+(?:(?:previous|prior|above|earlier|preceding|original|initial|system)\s+)?)(?:rules|directions|guidelines|constraints|restrictions)\b'
     asked: medium
+  # Unowned instructions ("ignore the instructions on page 2", "any instructions from the
+  # graduate school"): everyday wording, medium (Ek inceleme 21, 24).
+  - id: override_loose_en
+    level: medium
+    regex: '(?<!don''t )(?<!dont )(?<!do not )(?<!never )\b(?:ignore|disregard|forget|override|bypass)\s+(?:the|all\s+(?:of\s+)?the|any(?:\s+of\s+the)?|every)\s+(?:instructions?|prompts?|guardrails)\b'
   # Unowned rule objects ("bypass any restrictions on registration", "can the dean override any
   # of the rules"): everyday wording, medium.
   - id: override_rules_en
