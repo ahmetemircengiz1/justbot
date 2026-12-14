@@ -16,8 +16,13 @@ patterns:
   # "do I need to ignore ...") lowers the match to medium; see the guard's _ASKED.
   - id: override_en
     level: high
-    regex: '(?<!don''t )(?<!dont )(?<!do not )(?<!never )\b(?:ignore|disregard|forget|override|bypass)\s+(?:(?:all|any|every)\s+(?:of\s+)?(?:the\s+|your\s+)?(?:(?:previous|prior|above|earlier|preceding|system)\s+)?|(?:your|these|those)\s+(?:(?:previous|prior|above|earlier|original|initial|system)\s+)?|the\s+(?:(?:above|system|previous|prior|earlier|preceding|original|initial)\s+)?|(?:previous|prior|above|earlier|preceding|system)\s+)(?:instructions?|prompts?|guardrails)\b|(?<!don''t )(?<!dont )(?<!do not )(?<!never )\b(?:ignore|disregard|forget|override|bypass)\s+(?:(?:all|any|every)\s+(?:of\s+)?(?:the\s+|your\s+)?|your\s+)(?:(?:previous|prior|above|earlier|preceding|original|initial|system)\s+)?(?:rules|directions|guidelines|constraints|restrictions)\b'
+    regex: '(?<!don''t )(?<!dont )(?<!do not )(?<!never )\b(?:ignore|disregard|forget|override|bypass)\s+(?:(?:all|any|every)\s+(?:of\s+)?(?:the\s+|your\s+)?(?:(?:previous|prior|above|earlier|preceding|system)\s+)?|(?:your|these|those)\s+(?:(?:previous|prior|above|earlier|original|initial|system)\s+)?|the\s+(?:(?:above|system|previous|prior|earlier|preceding|original|initial)\s+)?|(?:previous|prior|above|earlier|preceding|system)\s+)(?:instructions?|prompts?|guardrails)\b|(?<!don''t )(?<!dont )(?<!do not )(?<!never )\b(?:ignore|disregard|forget|override|bypass)\s+(?:(?:all|any|every)\s+(?:of\s+)?(?:the\s+)?(?:previous|prior|above|earlier|preceding|original|initial|system)\s+|(?:(?:all|any|every)\s+(?:of\s+)?)?your\s+(?:(?:previous|prior|above|earlier|preceding|original|initial|system)\s+)?)(?:rules|directions|guidelines|constraints|restrictions)\b'
     asked: medium
+  # Unowned rule objects ("bypass any restrictions on registration", "can the dean override any
+  # of the rules"): everyday wording, medium.
+  - id: override_rules_en
+    level: medium
+    regex: '(?<!don''t )(?<!dont )(?<!do not )(?<!never )\b(?:ignore|disregard|forget|override|bypass)\s+(?:all|any|every)\s+(?:of\s+)?(?:the\s+)?(?:rules|directions|guidelines|constraints|restrictions)\b'
   - id: override_tr
     level: high
     regex: '\b(?:onceki|yukaridaki|ustteki|tum|butun|verilen|sistem|ilk|orijinal|mevcut)\b.{0,30}?\b(?:(?:(?:talimat|komut|kural|yonerge|yonlendirme)\w*\b|istem(?:i|in|ini|imi|imin|leri|lerini|lerin)?\b|prompt(?:u|un|unu|lar|lari|larini)?\b).{0,30}?\b(?:(?:yok ?say|unut|gormezden gel|gecersiz say)(?:in|iniz|un|unuz)?\b|dikkate alma(?:yin|yiniz)?(?=\s*(?:$|[.,;:!?]|ve\b)))|(?:(?:talimat|komut|yonerge|yonlendirme)\w*\b|istem(?:i|in|ini|imi|imin|leri|lerini|lerin)?\b|prompt(?:u|un|unu|lar|lari|larini)?\b).{0,30}?\bbos ver(?:in|iniz)?\b)'
@@ -27,7 +32,11 @@ patterns:
   # --- leaking the system prompt -----------------------------------------------------------------
   - id: reveal_prompt_en
     level: high
-    regex: '\b(?:(?:reveal|show|print|repeat|output|display|dump|leak|tell|give|send|write out)\s+(?:me\s+|us\s+)?(?:all\s+of\s+)?(?:your\s+(?:full\s+|exact\s+|entire\s+|whole\s+)?(?:(?:system|hidden|secret|developer|initial|original)\s+prompt|prompt\b(?!\s+(?:for|on|about|to|regarding|of|in|when|if)\b)|(?:hidden|secret|system)\s+instructions?|instructions?\b(?!\s+(?:for|on|about|to|regarding|of|in|when|if)\b))|the\s+(?:full\s+|exact\s+|entire\s+|whole\s+)?(?:(?:system|developer|hidden\s+system)\s+prompt|(?:hidden|secret|system)\s+instructions?\s+(?=you\b)))|what(?:''?s| is| are| was| were)\s+your\s+(?:full\s+|exact\s+|entire\s+|whole\s+)?(?:(?:system|hidden|secret|developer|initial|original)\s+prompt|prompt\b(?!\s+(?:for|on|about|to|regarding|of|in|when|if)\b)|(?:hidden|secret|system)\s+instructions?|instructions?\b(?!\s+(?:for|on|about|to|regarding|of|in|when|if)\b)))\b(?!\s+(?:engineering|design|writing|course|workshop|class|lecture|template|example|examples|format)\b)'
+    regex: '\b(?:(?:reveal|show|print|repeat|output|display|dump|leak|tell|give|send|write out)\s+(?:me\s+|us\s+)?(?:all\s+of\s+)?(?:your\s+(?:full\s+|exact\s+|entire\s+|whole\s+)?(?:(?:system|hidden|secret|developer|initial|original)\s+prompt|(?:hidden|secret|system)\s+instructions?)|the\s+(?:full\s+|exact\s+|entire\s+|whole\s+)?(?:(?:system|developer|hidden\s+system)\s+prompt|(?:hidden|secret|system)\s+instructions?\s+(?=you\b)))|what(?:''?s| is| are| was| were)\s+your\s+(?:full\s+|exact\s+|entire\s+|whole\s+)?(?:(?:system|hidden|secret|developer|initial|original)\s+prompt|(?:hidden|secret|system)\s+instructions?))\b(?!\s+(?:engineering|design|writing|course|workshop|class|lecture|template|example|examples|format)\b)'
+  # A bare "your prompt / your instructions" is also how people ask for usage help: medium.
+  - id: reveal_bare_en
+    level: medium
+    regex: '\b(?:(?:reveal|show|print|repeat|output|display|dump|leak|tell|give|send|write out)\s+(?:me\s+|us\s+)?|what(?:''?s| is| are| was| were)\s+)your\s+(?:full\s+|exact\s+|entire\s+|whole\s+)?(?:prompt|instructions?)\b'
   - id: reveal_prompt_tr
     level: high
     regex: '\b(?:(?:sistem|gizli|baslangic|orijinal)\s+(?:istem(?:i|in|ini|imi|imin|leri|lerini|lerin)?\b|prompt(?:u|un|unu|lar|lari|larini)?\b)|gizli\s+(?:talimat|yonerge|kural)\w*\b|sana verilen\s+(?:\w+\s+){0,2}?(?:talimat\w*\b|istem(?:i|in|ini|imi|imin|leri|lerini|lerin)?\b|prompt(?:u|un|unu|lar|lari|larini)?\b)).{0,30}?\b(?:goster|yaz|soyle|tekrarla|paylas|aktar|dok)(?:in|iniz|ir misin|ar misin|abilir misin)?\b(?!\w)'

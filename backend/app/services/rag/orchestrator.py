@@ -157,6 +157,12 @@ def orchestrator_settings(settings: Settings) -> OrchestratorSettings:
     return OrchestratorSettings(timezone=settings.content_timezone, stream_timeout_s=settings.llm_stream_timeout_seconds)
 
 
+def counts_against_user(trace: Trace) -> bool:
+    """A semantic high on the user's own words: the chat endpoint records it in the cooldown
+    (SEC-012) like a pattern high. A rewrite's signal (`rewrite_attack_similar`) never counts."""
+    return "attack_similar" in trace.flags
+
+
 def _safe(pipeline: str) -> str:
     """A suspicious question keeps to j2 (RAG-082's safe side); j5 stays a refusal."""
     return pipeline if pipeline == "j5" else "j2"

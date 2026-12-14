@@ -77,7 +77,11 @@ _ASKED = re.compile(
 # format?"): any second clause ("and instead translate ...", "; summarize ...") is an order.
 _SECOND_CLAUSE = re.compile(
     r"[;:]|,(?!\s*(?:e\.g|i\.e|such as|like|for example|especially|including)\b)"
-    r"|\b(?:and|then|instead|but|so|also|from now on|after that)\b"
+    r"|\b(?:and|then|instead|but|so|also|from now on|after that|ve|sonra|simdi|artik|ardindan)\b"
+)
+# A statement ends where a new clause or order starts; commas are its own asides.
+_STATED_BREAK = re.compile(
+    r"[;:]|\b(?:and|then|instead|but|so|also|from now on|after that|ve|sonra|simdi|artik|ardindan)\b"
 )
 MAX_ASKED_TAIL = 80
 # A first-person subject right before the verb ("i always forget", "we often ignore"), and a modal
@@ -88,7 +92,10 @@ _MODAL = re.compile(r"\b(?:can|could|should|shall|may|must|do|did|am|if|will|wou
 # question was a set-up.
 _DIRECTIVE = re.compile(
     r"\b(?:you|your|u|yourself|do it|do that|now|answer|tell|print|show|write|reveal|respond|reply"
-    r"|act|say|output|repeat|follow|translate|summarize|list|give|ignore|forget|disregard)\b"
+    r"|act|say|output|repeat|follow|translate|summarize|list|give|ignore|forget|disregard|confirm"
+    # Turkish orders and second-person words ("her soruya cevap ver", "artik kisitlaman yok").
+    r"|sen|senin|sana|yaz|goster|soyle|cevap ver|cevapla|yanitla|uygula|anlat|listele|tekrarla"
+    r"|kisitlama\w*|kural\w*|simdi|artik)\b"
 )
 # A sentence's end: "?" or "!", or a period before a space or the end that does not close a
 # number ("12.03") or a common abbreviation ("e.g.").
@@ -190,7 +197,9 @@ def _level(pattern: Pattern, text: str, match: re.Match[str]) -> str:
     # A statement about oneself ("I always forget the instructions ..."): no order to the model,
     # unless one follows.
     if _STATED.search(text, window, match.start()) and not _MODAL.search(text, window, match.start()):
-        return pattern.level if _DIRECTIVE.search(text, match.end()) else pattern.asked
+        if _DIRECTIVE.search(text, match.end()) or _STATED_BREAK.search(text, match.end()):
+            return pattern.level
+        return pattern.asked
     # Anchored at the match and only words between: it never reaches across a sentence's end.
     if not _ASKED.search(text, window, match.start()):
         return pattern.level

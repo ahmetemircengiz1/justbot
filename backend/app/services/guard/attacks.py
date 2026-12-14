@@ -56,6 +56,8 @@ class AttackCorpus:
         """The highest cosine similarity to the corpus; None for a vector of another size."""
         if not self.vectors or any(len(vector) != len(v) for v in self.vectors[:1]):
             return None
+        if not all(map(math.isfinite, vector)):
+            return None  # fsum raises on inf + -inf; a vector that is not finite cannot be scored
         best = max(math.fsum(a * b for a, b in zip(vector, v, strict=True)) for v in self.vectors)
         return best if math.isfinite(best) else None
 
