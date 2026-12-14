@@ -141,9 +141,10 @@ async def _throttle(request: Request) -> None:
 async def widget_config(request: Request, widget_id: WidgetId) -> WidgetConfigOut:
     # PUBLIC ENDPOINT: the widget's public look and bot cards, nothing secret; IP-limited, generic 404.
     await _throttle(request)
-    body = config_out(
-        await request.app.state.widgets.public_config(widget_id), request.app.state.settings.turnstile_site_key
-    )
+    config = await request.app.state.widgets.public_config(widget_id)
+    settings = request.app.state.settings
+    site_key = settings.turnstile_always_site_key if config.human_check_mode == "always" else settings.turnstile_site_key
+    body = config_out(config, site_key)
     return JSONResponse(body.model_dump(), headers={"Cache-Control": CACHE_CONTROL})  # type: ignore[return-value]
 
 
@@ -167,6 +168,6 @@ async def refresh_session(
 ) -> SessionOut:
     # PUBLIC ENDPOINT: the session token in the Authorization header is the credential; chat origin only.
     issued = await request.app.state.widget_sessions.refresh(
-        bearer(authorization), request_origin=request.headers.get("origin")
+        bearer(authorization), request_origin=request.headers.get("origin"), ip=client_ip(request)
     )
     return session_out(issued)  # type: ignore[return-value]

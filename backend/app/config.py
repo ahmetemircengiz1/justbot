@@ -79,12 +79,13 @@ def secret_problem(value: str) -> str | None:
 TURNSTILE_TEST_SECRET_PREFIXES = ("1x0000000000000000000000000000000", "2x0000000000000000000000000000000", "3x0000000000000000000000000000000")
 
 
-def turnstile_secret_problem(settings: Settings) -> str | None:
+def turnstile_secret_problem(settings: Settings, field: str = "turnstile_secret_key") -> str | None:
     """Outside local/test the API needs a real Turnstile secret (SEC-064): not missing, not a
-    placeholder, not one of Cloudflare's test secrets. The worker never gets it."""
+    placeholder, not one of Cloudflare's test secrets. The worker never gets it. `field` names
+    the secret: the invisible widget's, or the interactive "always ask" widget's."""
     if settings.justbot_env in (Environment.LOCAL, Environment.TEST):
         return None
-    value = settings.turnstile_secret_key.get_secret_value()
+    value = getattr(settings, field).get_secret_value()
     if not value:
         return "missing"
     if any(marker in value.lower() for marker in PLACEHOLDER_MARKERS) or value.startswith(TURNSTILE_TEST_SECRET_PREFIXES):
@@ -322,6 +323,11 @@ class Settings(BaseSettings):
     # without it outside local/test, widget sessions cannot open (fail closed).
     turnstile_site_key: str = ""
     turnstile_secret_key: SecretStr = SecretStr("")
+    # A second Turnstile widget, interactive, for widgets a platform admin switched to "always
+    # ask": its own site key and secret, so a token of the invisible widget cannot pass there.
+    # Unset: such widgets open no session (fail closed).
+    turnstile_always_site_key: str = ""
+    turnstile_always_secret_key: SecretStr = SecretStr("")
     # ING-051: each worker's share of the provider limits (token buckets are per process).
     embedding_requests_per_minute: int = Field(default=60, ge=1, le=100_000)
     embedding_tokens_per_minute: int = Field(default=30_000, ge=1, le=100_000_000)
@@ -437,7 +443,7 @@ class Settings(BaseSettings):
     def _hosts_lowercase(cls, value: list[str]) -> list[str]:
         return [h.strip().lower() for h in value if h.strip()]
 
-    @field_validator("turnstile_secret_key")
+    @field_validator("turnstile_secret_key", "turnstile_always_secret_key")
     @classmethod
     def _turnstile_secret_stripped(cls, value: SecretStr) -> SecretStr:
         """A secret read from a file or a store often ends in a newline: stripped once here, so
@@ -448,7 +454,8 @@ class Settings(BaseSettings):
     def _turnstile_host_allowed(self) -> Settings:
         """With a Turnstile secret its verify host is always allowed, even when an older .env
         lists the outbound hosts without it (SEC-064)."""
-        if self.turnstile_secret_key.get_secret_value() and TURNSTILE_HOST not in self.outbound_allowed_hosts:
+        secrets_set = self.turnstile_secret_key.get_secret_value() or self.turnstile_always_secret_key.get_secret_value()
+        if secrets_set and TURNSTILE_HOST not in self.outbound_allowed_hosts:
             self.outbound_allowed_hosts = [*self.outbound_allowed_hosts, TURNSTILE_HOST]
         return self
 

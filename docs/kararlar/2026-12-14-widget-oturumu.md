@@ -52,3 +52,18 @@ Tarayıcı dışı istemciler bu bilgileri sahteleyebildiği için asıl koruma 
   - rastgele özne kimliğini bölümlenmiş depolamada tutacak;
   - Turnstile'ı `widget_session` eylemiyle çalıştıracak;
   - token'ı süresi dolmadan yenileyecek.
+
+## Ek inceleme 1
+
+İlk tur 4 bulgu verdi, hepsi düzeltildi.
+
+1. **Tek anahtar hesaplayıcı.** `KEY_PEPPER` boşken yerel ve test ortamında her `from_settings` çağrısı başka bir rastgele biber üretiyordu. Panelin hash'lediği anahtar oturum kapısında bulunamıyordu. Artık tek örnek iki servise de veriliyor.
+2. **"Her zaman sor" sunucuda zorlanıyor.** Mod yalnız sayfaya bildiriliyordu; config'i yok sayan bir istemci görünmez widget'ı çözüp geçebilirdi.
+   - Bu mod için ayrı, etkileşimli bir Turnstile widget'ı var: `TURNSTILE_ALWAYS_SITE_KEY` ve `TURNSTILE_ALWAYS_SECRET_KEY`.
+   - Sunucu, bu moddaki widget'ın token'ını yalnız o widget'ın secret'ıyla doğruluyor. Görünmez widget'ın token'ı orada geçmiyor.
+   - Anahtar tanımlı değilse bu moddaki widget'lar oturum açmıyor (503, kapalı başarısızlık).
+   - Config, widget'ın moduna uygun site anahtarını döndürüyor.
+3. **CORS (SEC-102).** Sohbet sayfası ayrı origin'de ve JSON gövde ile `Authorization` başlığı gönderiyor; tarayıcı ön uçuş isteği yapıyor.
+   - Yalnız `/v1/` uçlarında ve yalnız sohbet origin'ine izin veriliyor; kimlik bilgisi yok.
+   - Panel ve platform uçları CORS başlığı almıyor.
+4. **Yenileme de sınırlı.** Yenileme ucu, açılışla aynı IP sınırına tabi; ayrı bir sayaç tutuluyor.

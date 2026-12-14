@@ -5,6 +5,10 @@ flood costs little): the request comes from the platform's chat origin; the addr
 opened too many sessions; the publishable key names an active widget of an active institution;
 the page embedding the chat is one of the widget's origins (exact match), or the widget allows
 direct access when there is none; and a Turnstile token solved on the chat page proves a human.
+A widget a platform admin switched to "always ask" (SEC-064) takes only tokens of the
+interactive Turnstile widget, verified with that widget's own secret: a token of the invisible
+widget fails there, so the switch holds against a client that ignores the config. Renewals
+are limited per address too.
 Every failure is one generic problem; the reason is logged, never returned.
 
 The token: `ws1.<b64url(payload)>.<b64url(tag)>`, a fixed payload (widget, institution, subject
@@ -169,7 +173,7 @@ class WidgetSessionService:
         codec: SessionCodec,
         keys: PublishableKeys,
         subject_secret: bytes,
-        gate: HumanGate | None,
+        gates: dict[str, HumanGate | None],
         limiter: SlidingWindowLimiter,
         tiers: TieredLimiter,
         rules: WidgetSessionRules,
@@ -179,7 +183,7 @@ class WidgetSessionService:
         self._codec = codec
         self._keys = keys
         self._subject_secret = subject_secret
-        self._gate = gate
+        self._gates = gates
         self._limiter = limiter
         self._tiers = tiers
         self._rules = rules
@@ -196,7 +200,7 @@ class WidgetSessionService:
         ip: str | None,
     ) -> IssuedSession:
         self._require_chat_origin(request_origin)
-        await self._throttle(ip)
+        await self._throttle(ip, "widget_session")
         if not isinstance(subject_id, str) or SUBJECT_ID.fullmatch(subject_id) is None:
             raise ProblemError(400, "invalid_request")
         digest = self._keys.lookup_digest(key)
@@ -210,10 +214,11 @@ class WidgetSessionService:
         if widget is None:
             raise _refused("unauthorized", 401, "widget_inactive")
         origin = self._embedding(embed_origin, widget)
-        if self._gate is None:
-            logger.error("widget_session_without_human_check")
+        gate = self._gates.get(widget.human_check_mode)
+        if gate is None:
+            logger.error("widget_session_without_human_check mode=%s", widget.human_check_mode)
             raise ProblemError(503, "service_degraded")
-        await self._gate.require(
+        await gate.require(
             human_token, action=HUMAN_CHECK_ACTION, remote_ip=ip, chat_origins=[self._rules.chat_origin]
         )
         now = self._clock()
@@ -224,10 +229,11 @@ class WidgetSessionService:
         logger.info("widget_session_opened widget=%s direct=%s", found.public_id, origin is None)
         return await self._issued(claims, found.public_id, widget.usage_limit or {})
 
-    async def refresh(self, token: str | None, *, request_origin: str | None) -> IssuedSession:
+    async def refresh(self, token: str | None, *, request_origin: str | None, ip: str | None) -> IssuedSession:
         """A new token with the same bindings, without a new human check, while the chain is
         younger than MAX_CHAIN and the widget is still active."""
         self._require_chat_origin(request_origin)
+        await self._throttle(ip, "widget_refresh")
         claims = await self.authenticate(token)
         now = self._clock()
         if now - claims.started_at >= MAX_CHAIN:
@@ -263,12 +269,12 @@ class WidgetSessionService:
         if request_origin != self._rules.chat_origin:
             raise _refused("origin_not_allowed", 403, "request_origin")
 
-    async def _throttle(self, ip: str | None) -> None:
+    async def _throttle(self, ip: str | None, kind: str) -> None:
         if not ip:
             logger.error("widget_session_without_client_ip")
             raise ProblemError(503, "service_degraded")
         decision = await self._limiter.hit(
-            f"widget_session:ip:{address_key(ip)}", limit=self._rules.open_ip_limit_per_minute, window=OPEN_WINDOW
+            f"{kind}:ip:{address_key(ip)}", limit=self._rules.open_ip_limit_per_minute, window=OPEN_WINDOW
         )
         if not decision.allowed:
             raise ProblemError(429, "rate_limited", decision.headers())

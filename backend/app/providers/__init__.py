@@ -88,18 +88,20 @@ def build_reranker(settings: Settings, providers: Providers | None) -> Reranker 
     return providers.reranker if providers is not None else None
 
 
-def build_human_check(settings: Settings, providers: Providers | None) -> HumanCheck | None:
+def build_human_check(settings: Settings, providers: Providers | None, *, always: bool = False) -> HumanCheck | None:
     """Turnstile when its secret is set; the fake in fake mode; otherwise none, and widget
     sessions cannot open (fail closed, SEC-064). Outside local/test a missing, placeholder or
-    Cloudflare test secret also gives none, logged, and /health/deep reports it. Calls go
-    through the shared outbound client."""
+    Cloudflare test secret also gives none, logged, and /health/deep reports it (the invisible
+    widget's). Calls go through the shared outbound client. `always`: the interactive widget
+    used for "always ask" widgets, with its own secret."""
     from app.config import turnstile_secret_problem
 
-    problem = turnstile_secret_problem(settings)
+    field = "turnstile_always_secret_key" if always else "turnstile_secret_key"
+    problem = turnstile_secret_problem(settings, field)
     if problem:
-        logger.error("human_check_unavailable reason=%s", problem.replace(" ", "_"))
+        logger.error("human_check_unavailable widget=%s reason=%s", "always" if always else "invisible", problem.replace(" ", "_"))
         return None
-    secret = settings.turnstile_secret_key.get_secret_value()
+    secret = getattr(settings, field).get_secret_value()
     if secret:
         from app.providers.turnstile import TurnstileHumanCheck
         from app.services.http import shared_client

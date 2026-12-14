@@ -10,6 +10,7 @@ import re
 from fastapi import FastAPI
 
 from app.body_limit import BodyLimitMiddleware
+from app.cors import ChatCors
 from app.clock import system_clock
 from app.config import Environment, Settings, get_settings
 from app.db import create_database
@@ -184,6 +185,13 @@ def create_app(settings: Settings | None = None, providers: Providers | None = N
         csp_exempt_prefixes=("/docs",) if docs else (),
         no_store_prefixes=("/admin/api", "/platform/api"),
     )
+    # Outermost: a preflight is answered before anything else runs (SEC-102).
+    app.add_middleware(
+        ChatCors,
+        chat_origin=canonical_origin(
+            settings.public_chat_origin, allow_local_http=settings.justbot_env in (Environment.LOCAL, Environment.TEST)
+        ),
+    )
     app.include_router(health.router)
     app.include_router(panel_sessions.router)
     app.include_router(panel_mfa.router)
@@ -277,13 +285,19 @@ def _build_auth(app: FastAPI, settings: Settings, resources: AsyncExitStack) -> 
     app.state.bots = BotService(app.state.db, list_cursors, clock, app.state.object_store)
     local = settings.justbot_env in (Environment.LOCAL, Environment.TEST)
     widget_secret = resolve_secret(settings, "widget_token_secret")
-    human_check = getattr(app.state, "human_check", None)
+    # One instance: an unset KEY_PEPPER resolves to a random one per call in local/test, and the
+    # panel (hashing new keys) and the session gate (looking them up) must share it.
+    publishable_keys = PublishableKeys.from_settings(settings)
+    checks = {
+        "invisible": app.state.human_check,
+        "always": build_human_check(settings, app.state.providers, always=True),
+    }
     app.state.widget_sessions = WidgetSessionService(
         app.state.db,
         SessionCodec(derive_key(widget_secret, SESSION_PURPOSE)),
-        PublishableKeys.from_settings(settings),
+        publishable_keys,
         derive_key(widget_secret, SUBJECT_PURPOSE),
-        HumanGate(human_check, app.state.redis) if human_check is not None else None,
+        {mode: HumanGate(check, app.state.redis) if check is not None else None for mode, check in checks.items()},
         app.state.limiter,
         app.state.tiered_limiter,
         WidgetSessionRules(
@@ -297,7 +311,7 @@ def _build_auth(app: FastAPI, settings: Settings, resources: AsyncExitStack) -> 
         app.state.db,
         list_cursors,
         clock,
-        PublishableKeys.from_settings(settings),
+        publishable_keys,
         WidgetRules(
             allow_local_http=settings.justbot_env in (Environment.LOCAL, Environment.TEST),
             max_allowance=settings.question_allowance_max,

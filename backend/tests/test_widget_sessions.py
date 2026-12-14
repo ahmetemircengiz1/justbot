@@ -45,7 +45,9 @@ def human(panel_app, redis_client, *tokens: str) -> FakeHumanCheck:
     _TOKENS.clear()
     _TOKENS.update({name: f"{name}-{uuid.uuid4().hex}" for name in tokens})
     check = FakeHumanCheck(valid_tokens=frozenset(_TOKENS.values()), hostname=host)
-    panel_app.state.widget_sessions._gate = HumanGate(check, redis_client)
+    # The interactive widget for "always ask" accepts nothing unless a test gives it tokens.
+    always = FakeHumanCheck(valid_tokens=frozenset(), hostname=host)
+    panel_app.state.widget_sessions._gates = {"invisible": HumanGate(check, redis_client), "always": HumanGate(always, redis_client)}
     return check
 
 
@@ -154,7 +156,7 @@ async def test_a_disabled_widget_or_suspended_institution_opens_nothing(panel_ap
 
 async def test_no_human_check_configured_is_503(panel_app, http, clock, superuser_conn) -> None:
     _, _, created = await widget(http, panel_app, clock, superuser_conn)
-    panel_app.state.widget_sessions._gate = None
+    panel_app.state.widget_sessions._gates = {"invisible": None, "always": None}
     assert_problem(await open_session(http, panel_app, created["key"]), 503)
 
 
@@ -307,3 +309,69 @@ async def test_a_foreign_widget_cannot_be_switched_through_another_institution(p
         http, "PUT", f"/institutions/{pid}/widgets/{other['widget']['id']}/human-check", staff.access, {"mode": "always"}
     )
     assert_problem(response, 404)
+
+
+# --- review round 1 ----------------------------------------------------------------------------------------
+
+
+async def test_always_ask_takes_only_tokens_of_the_interactive_widget(panel_app, http, clock, superuser_conn, redis_client) -> None:
+    _, _, created = await widget(http, panel_app, clock, superuser_conn)
+    human(panel_app, redis_client, "fake-invisible", "fake-again")
+    await superuser_conn.execute("UPDATE widgets SET human_check_mode = 'always' WHERE public_id = $1", created["widget"]["id"])
+    # A client ignoring the config solves the invisible widget: refused.
+    assert_problem(await open_session(http, panel_app, created["key"], token="fake-invisible"), 403)
+    host = httpx.URL(chat_origin(panel_app)).host
+    interactive = FakeHumanCheck(valid_tokens=frozenset({_TOKENS["fake-again"]}), hostname=host)
+    panel_app.state.widget_sessions._gates["always"] = HumanGate(interactive, redis_client)
+    assert (await open_session(http, panel_app, created["key"], token="fake-again")).status_code == 201
+
+
+async def test_always_ask_without_the_interactive_widget_opens_nothing(panel_app, http, clock, superuser_conn, redis_client) -> None:
+    _, _, created = await widget(http, panel_app, clock, superuser_conn)
+    human(panel_app, redis_client, "fake-ok")
+    panel_app.state.widget_sessions._gates["always"] = None
+    await superuser_conn.execute("UPDATE widgets SET human_check_mode = 'always' WHERE public_id = $1", created["widget"]["id"])
+    assert_problem(await open_session(http, panel_app, created["key"]), 503)
+
+
+async def test_config_gives_the_site_key_of_the_widget_mode(panel_app, http, clock, superuser_conn) -> None:
+    panel_app.state.settings = panel_app.state.settings.model_copy(
+        update={"turnstile_site_key": "0xINVISIBLE", "turnstile_always_site_key": "0xINTERACTIVE"}
+    )
+    _, _, created = await widget(http, panel_app, clock, superuser_conn)
+    wid = created["widget"]["id"]
+    assert (await http.get(f"/v1/widget/{wid}/config")).json()["human_check"]["site_key"] == "0xINVISIBLE"
+    await superuser_conn.execute("UPDATE widgets SET human_check_mode = 'always' WHERE public_id = $1", wid)
+    assert (await http.get(f"/v1/widget/{wid}/config")).json()["human_check"] == {"mode": "always", "site_key": "0xINTERACTIVE"}
+
+
+async def test_the_panel_and_the_session_gate_share_one_key_hasher(panel_app) -> None:
+    assert panel_app.state.widgets._keys is panel_app.state.widget_sessions._keys
+
+
+async def test_renewals_are_limited_per_address(panel_app, http, clock, superuser_conn, redis_client) -> None:
+    from dataclasses import replace
+
+    _, _, created = await widget(http, panel_app, clock, superuser_conn)
+    human(panel_app, redis_client, "fake-a")
+    token = (await open_session(http, panel_app, created["key"], token="fake-a")).json()["session_token"]
+    service = panel_app.state.widget_sessions
+    service._rules = replace(service._rules, open_ip_limit_per_minute=2)
+    assert (await refresh(http, panel_app, token)).status_code == 201
+    assert (await refresh(http, panel_app, token)).status_code == 201
+    assert_problem(await refresh(http, panel_app, token), 429)
+
+
+async def test_cors_allows_only_the_chat_origin_and_only_on_the_chat_gate(panel_app, http) -> None:
+    preflight = {"Access-Control-Request-Method": "POST", "Access-Control-Request-Headers": "content-type,authorization"}
+    ok = await http.options("/v1/widget/sessions", headers={"Origin": chat_origin(panel_app), **preflight})
+    assert ok.status_code == 200
+    assert ok.headers["access-control-allow-origin"] == chat_origin(panel_app)
+    assert "access-control-allow-credentials" not in ok.headers
+    evil = await http.options("/v1/widget/sessions", headers={"Origin": "https://evil.example", **preflight})
+    assert "access-control-allow-origin" not in evil.headers
+    panel = await http.options("/admin/api/institutions", headers={"Origin": chat_origin(panel_app), **preflight})
+    assert "access-control-allow-origin" not in panel.headers
+    simple = await http.get("/v1/widget/wdg_x/config", headers={"Origin": chat_origin(panel_app)})
+    assert simple.headers["access-control-allow-origin"] == chat_origin(panel_app)
+    assert "retry-after" in simple.headers.get("access-control-expose-headers", "").lower()
