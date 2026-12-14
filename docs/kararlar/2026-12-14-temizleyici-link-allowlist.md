@@ -41,7 +41,7 @@ Dayanak kontrolü bilinmeyen bağlantıyı zaten geri çekiyor (`ungrounded_link
    - Önbellekten dönen cevap, kayıtlı kaynakların URL'leriyle yeniden temizleniyor.
 
    Temizleyici idempotent, bu yüzden ikinci geçiş hiçbir şeyi değiştirmiyor.
-4. **Doğrulanmış alan adları.** `BotProfile.link_domains` alanında tutuluyor. Alan adı doğrulama modeli henüz yok (tarama işi), bu yüzden şimdilik boş. M6'da kurum satırından doldurulacak.
+4. **Doğrulanmış alan adları.** `LinkAllowlist` alan adlarını destekliyor, ama cevapta kullanılmıyor (Ek 2'ye bakın).
 
 LLM çıktısı sunucuda URL, dosya yolu, SQL ya da filtre olarak kullanılmıyor. Bağlantı hedefi yalnız bilinen URL'lerle karşılaştırılıyor ve eşleşirse metne geri yazılıyor.
 
@@ -77,3 +77,14 @@ LLM çıktısı sunucuda URL, dosya yolu, SQL ya da filtre olarak kullanılmıyo
 4. **İzin listesi genişledi.** Kaynak metninde yazılı `https` linkleri de izinli. Dayanak kontrolü zaten bu linkleri bilinen sayıyor; kaynak metindeki başvuru formu linki tıklanabilir kalıyor.
 
 **Sonuç:** bağlantı başlığı (`"…"`) hiç gösterilmiyor, bu yüzden içindeki bir sayı artık dayanak ihlali sayılmıyor. İlgili dayanak testi buna göre güncellendi.
+
+## Ek inceleme 2
+
+İkinci tur 4 bulgu verdi.
+
+1. **İşaretlemeye gizlenen sızıntı.** Canary ya da istem dizisi bir yoruma, etiket özniteliğine ya da görsele saklanırsa atıldığı için gösterilmiyordu, ama alarm da çalmıyordu. Artık sızıntı kontrolü iki ayrı `LeakGuard` ile hem yazılmış hem gösterilecek metinde yapılıyor; her biri kendi kuyruğunu tutuyor. Gösterilecek hiçbir şey bırakmayan parça da sızıntı ve bilinmeyen link kontrolünden geçiyor.
+2. **Önbellek tekrarı.** Satır, gösterilmiş ve temizlenmiş metni tutuyor. Tekrar gösterimde satırın kendi `https` linkleri izinli; geri kalanı yeniden temizleniyor, bu yüzden satırdan hiçbir etiket, görsel ya da `https` olmayan link çıkmıyor. `GUARD_VERSION` `og2` oldu; temizleyiciden önce yazılmış satırlar okunmuyor.
+3. **`tel:`, `mailto:` ve `http:` linkleri** yalnız metin olarak kalıyor. SEC-025 şemayı yalnız `https` ile sınırlıyor (bilinçli). Telefon ve e-posta, linkin metni olarak değil, cevabın kendi metninde görünüyorsa okunuyor.
+4. **Doğrulanmış alan adları.** Dayanak kontrolü, kaynakta olmayan her linki geri çekiyor (P2: model URL uyduramaz). Bu yüzden kurum alan adının başka bir sayfası zaten cevaba giremiyor; alan adları SEC-025'in dış sınırı, uygulanan sınır daha dar.
+   - İzinli olanlar: kaynakların URL'leri, kaynak metninde ve iletişim metninde yazılı `https` linkleri.
+   - Etkisiz kalan `BotProfile.link_domains` kaldırıldı. Tarama işi (M9) doğrulanmış alan adlarını getirdiğinde yeniden değerlendirilecek.
