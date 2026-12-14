@@ -32,7 +32,7 @@ from app.services.privacy import pii
 # SEC-020's alarm counter: leaks by kind in this process. The metrics endpoint (OPS) exports it;
 # until then the `prompt_leak` trace flag counts leaks across processes.
 LEAK_ALARMS: Counter[str] = Counter()
-GUARD_VERSION = "og1"  # part of the answer cache scope: a new guard never serves older answers
+GUARD_VERSION = "og2"  # part of the answer cache scope: a new guard never serves older answers
 CANARY = "canary"
 NGRAM = "ngram"
 LEAK_WORDS = 8  # SEC-021

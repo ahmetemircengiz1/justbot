@@ -5,6 +5,7 @@ Kullanıcıya dönük her değişiklik `## Yayımlanmamış` altına tek satır 
 ## Yayımlanmamış
 
 - Sohbet için katmanlı hız sınırları (global, kurum, bot, widget, API anahtarı, oturum, IP) ve son kullanıcı soru hakkı hazır: hak dolunca saat kaçta yenileneceği söyleniyor; Redis yoksa yeni soru alınmıyor (sohbet ucuna M6'da bağlanacak).
+- Cevap metni sunucuda izinli Markdown'a indiriliyor: ham HTML ve görseller atılıyor, bağlantılar yalnız kaynakların ve iletişim bilgisinin https linklerine izinli (SEC-024, SEC-025).
 - Cevap çıktı muhafızı: sistem istemindeki gizli kod (canary) ya da istemden 8 kelimelik bir dizi cevapta görünürse cevap geri çekilip güvenli ret gösteriliyor ve olay kaydediliyor; kaynaklarda geçmeyen kişisel veri cevapta maskeleniyor.
 - Soru giriş muhafızı: talimat ezme, sistem istemini sızdırma, rol yapma, model token'ı ve sohbet işaretlemesi, kodlanmış (base64, hex, ROT13, gizli karakter) ve benzer harfli saldırılar soruda yakalanıyor; bilinen saldırılara anlamsal benzerlik ölçülüyor; tekrarlayan saldırılar için soğuma süresi hazır (sohbet ucuna M6'da bağlanacak).
 - Panelde belge listesi ve ayrıntısı (sürümler, kalite raporu, aranabilir ve incelemede bekleyen parça sayısı), belgeye yeni sürüm yükleme ve belge silme; belge ya da bot silinince depodaki dosyaları da siliniyor, arta kalan dosyaları saatlik tarama temizliyor.

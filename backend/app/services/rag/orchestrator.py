@@ -34,12 +34,13 @@ from app.providers.reranker import Reranker
 from app.services.content.embedding import embedding_label
 from app.services.guard.attacks import AttackCorpus
 from app.services.guard.output_guard import GUARD_VERSION, LEAK_ALARMS
+from app.services.guard.sanitizer import LinkAllowlist, sanitize
 from app.services.privacy import pii
 from app.services.rag import cache as answer_cache
-from app.services.rag.answerability import SEARCH_ONLY, Refusal, gate_settings, judge, refusal
+from app.services.rag.answerability import SEARCH_ONLY, Refusal, gate_settings, judge, refusal, safe_url
 from app.services.rag.condense import Turn, condense, condense_settings, needs_condensing
 from app.services.rag.expand import expand
-from app.services.rag.grounding import OUTPUT_BLOCKED, AnswerVerifier, Citation, Completed, Delta, Replace
+from app.services.rag.grounding import OUTPUT_BLOCKED, AnswerVerifier, Citation, Completed, Delta, Replace, _link_text
 from app.services.rag.prompt import PROMPT_NAME, PROMPT_VERSION, build_answer_prompt, generation_settings
 from app.services.rag.query import Language, prepare_query
 from app.services.rag.rerank import RerankResult, rerank, rerank_settings, top_k_for
@@ -160,6 +161,14 @@ class OrchestratorSettings:
 
 def orchestrator_settings(settings: Settings) -> OrchestratorSettings:
     return OrchestratorSettings(timezone=settings.content_timezone, stream_timeout_s=settings.llm_stream_timeout_seconds)
+
+
+def _allowlist(bot: BotProfile, urls: Sequence[str | None], texts: Sequence[str] = ()) -> LinkAllowlist:
+    """The link targets an answer of `bot` may keep (SEC-025): the sources' URLs and the https
+    links in the contact text and the sources' text, the links the grounding check knows. A
+    verified domain's other pages would be links no source holds, which the grounding check
+    withdraws (P2): the allowlist holds no domains."""
+    return LinkAllowlist.for_answer(urls, [bot.contact_info, *texts])
 
 
 def counts_against_user(trace: Trace) -> bool:
@@ -413,7 +422,13 @@ class Orchestrator:
             if hit is not None:
                 trace.cache_hit = True
                 trace.pipeline_j = "j0"
-                yield Cached(hit.answer_text, hit.citations)
+                # Sanitized again with what is known now: the bot's contact text, the cited
+                # sources' URLs and snippets. A row never vouches for its own links; a link from a
+                # source's text outside its snippet is shown as text on a replay.
+                cited = [c for c in hit.citations if isinstance(c, Mapping)]
+                urls = [safe_url(c.get("url")) for c in cited]
+                snippets = [str(c.get("snippet") or "") for c in cited]
+                yield Cached(sanitize(hit.answer_text, _allowlist(bot, urls, snippets)), hit.citations)
                 return
         elif vector is None:
             trace.flag("cache_skipped")
@@ -476,10 +491,21 @@ class Orchestrator:
 
         # [11]-[12] Generation, verified sentence by sentence; one retry, then search-only mode.
         completed: Completed | None = None
+        # Every piece leaves in the allowed Markdown grammar (SEC-024); the completed text is
+        # the pieces as shown, so the cache keeps what the asker saw.
+        links = _allowlist(
+            bot, [safe_url(s.candidate.external_url) for s in prompt.sources], [_link_text(s) for s in prompt.sources]
+        )
+        shown: list[str] = []
         async with aclosing(self._generate(bot, lang, prompt, reranked.candidates, trace, started)) as generated:
             async for event in generated:
-                if isinstance(event, Completed):
-                    completed = event
+                if isinstance(event, Delta):
+                    event = Delta(sanitize(event.text, links))
+                    shown.append(event.text)
+                elif isinstance(event, Replace):
+                    shown = []
+                elif isinstance(event, Completed):
+                    event = completed = dataclasses.replace(event, text="".join(shown))
                 yield event
 
         # [13] Cache a grounded answer any later asker may see as is.
@@ -502,7 +528,7 @@ class Orchestrator:
                 pii.compile_student_format(bot.student_number_format) if bot.student_number_format else None
             )
             verifier = AnswerVerifier(
-                prompt, bot.contact_info, lang, self._config.timezone, ranked=ranked, student_format=student_format
+                prompt, bot.contact_info, lang, self._config.timezone, ranked=ranked, student_format=student_format,
             )
             shown = False
             failure: str | None = None
