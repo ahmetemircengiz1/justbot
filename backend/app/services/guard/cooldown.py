@@ -1,8 +1,9 @@
 """Attack cooldown (SEC-012): an anonymous subject with 3 high guard signals within 10 minutes
 only gets the polite refusal for 30 minutes.
 
-State lives in Redis, keyed by a hash of the subject (never the raw identifier) within its
-scope (the bot). Times come from the caller's clock, so tests run on a fake one: the window is
+State lives in Redis, keyed by a keyed HMAC of the subject within its scope (the bot): neither
+the raw identifier nor an unkeyed hash an IP address could be brute-forced from is stored. The
+key comes from the server secret (`derive_key(secret, GUARD_COOLDOWN_PURPOSE)`, app/security/keys.py). Times come from the caller's clock, so tests run on a fake one: the window is
 a sorted set of signal times, the cooldown a stored end time. Redis down fails closed: the
 question is refused (503 maintenance), never let through unjudged (SEC-065).
 """
@@ -10,6 +11,7 @@ question is refused (503 maintenance), never let through unjudged (SEC-065).
 from __future__ import annotations
 
 import hashlib
+import hmac
 import logging
 import secrets
 
@@ -48,18 +50,21 @@ class GuardCooldown:
         self,
         redis: Redis,
         *,
+        key: bytes,
         window_s: int = WINDOW_S,
         threshold: int = THRESHOLD,
         cooldown_s: int = COOLDOWN_S,
     ) -> None:
+        if len(key) < 16:
+            raise ValueError("cooldown key too short")
         self._redis = redis
+        self._key = key
         self._window_s = window_s
         self._threshold = threshold
         self._cooldown_s = cooldown_s
 
-    @staticmethod
-    def _keys(scope: str, subject: str) -> tuple[str, str]:
-        digest = hashlib.sha256(f"{scope}\x00{subject}".encode()).hexdigest()[:32]
+    def _keys(self, scope: str, subject: str) -> tuple[str, str]:
+        digest = hmac.new(self._key, f"{scope}\x00{subject}".encode(), hashlib.sha256).hexdigest()[:32]
         return f"guard:signals:{digest}", f"guard:cooldown:{digest}"
 
     async def cooling(self, scope: str, subject: str, *, now: float) -> bool:

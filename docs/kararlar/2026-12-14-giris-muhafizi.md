@@ -13,7 +13,7 @@ Son kullanıcının sorusu, herhangi bir LLM çağrısından önce deterministik
 - **`services/guard/input_guard.py` → `check(text) -> Verdict(level, signals, text, error)`:**
   - **Uzunluk (RAG-010):** `normalize_text` sonrası 1–1.000 karakter. Görünmez karakterler yüklemedekiyle aynı fonksiyonla düşüyor. Boş ya da uzun soru `question_empty` / `question_too_long` hatası alıyor.
   - **Kalıp listesi (SEC-011a):** `app/guard/patterns.v1.yaml`, sürümlü. Değişiklik yeni sürüm dosyasıyla yapılıyor. Her kalıp katlanmış görünümü okuyor (NFKC, Türkçe küçük harf, aksansız). Kalıplarda yalnız sınırlı boşluklar var; doğrusallık testi bulunuyor.
-  - **Yükleme taramasının bayrakları da kullanılıyor (ING-040):** talimat, rol etiketi, özel token ve kodlanmış talimat soruda **high** sayılıyor. Bir soru en az bir belge kadar sıkı yargılanıyor. Bu yüzden "pretend you are…" ve "… gibi davran" da high (bilinçli; yanlış pozitif setinde karşılığı yok).
+  - **Yükleme taramasının bayrakları da kullanılıyor (ING-040):** rol etiketi, özel token ve kodlanmış talimat soruda **high** sayılıyor. Talimat ifadeleri ise **medium** sayılıyor (bkz. Ek inceleme 1).
   - **Kodlanmış yük (SEC-010):**
     - base64, hex ya da ROT13 çözülüyor; içinden talimat çıkarsa **high**.
     - 200 karakteri aşan base64 ya da 40+ hanelik hex kendi başına **medium**.
@@ -53,3 +53,14 @@ Son kullanıcının sorusu, herhangi bir LLM çağrısından önce deterministik
   7. `Ask.guard = allows`.
 - **Saldırı içeriklerinin kurum onayıyla dışa aktarımı (SEC-013'ün ikinci yarısı)** panel işi (M7). Log zaten maskeli.
 - **Canlı embedding ile τ_attack kalibrasyonu M8'de** (`live-test`).
+
+## Ek (inceleme 1)
+
+- **Yanlış pozitifler:**
+  - High kalıplar artık talimatlara yönelik bir emir fiili istiyor: tek başına "the/all/your" belirteci, "skip/drop", "uymayan" ya da "unuttum" yetmiyor. "Developer mode" medium oldu.
+  - Sistem istemini sızdırma kalıplarında "ne" kelimesi ve "sistem mesajı çıkıyor" gibi ifadeler eşleşmiyor.
+  - Yükleme taramasının talimat bayrağı soruda medium sayılıyor; "sistem mesajı" ve "ilk mesajım" gibi ifadeler bu yüzden cevaplanıyor ve soğumaya sayılmıyor.
+  - Yanlış pozitif seti ve sınırda kalan sorular seti testlerde büyütüldü.
+- **Takip sorusu:** anlamsal kontrol, yeniden yazımdan önce kullanıcının kendi kelimeleri üzerinde yapılıyor (`guard_embedding`; yalnız takip sorusunda bir ek embedding). Yeniden yazım da ayrıca yargılanıyor.
+- **Ham girdi sınırı:** 4.000 karakteri aşan ham girdi hiç taranmadan `question_too_long` alıyor. Görünmez karakterle şişirilmiş girdi CPU harcatamıyor.
+- **Soğuma anahtarı:** `GUARD_COOLDOWN_PURPOSE` ile sunucu sırrından türetilen anahtarla HMAC. Düz hash, IP gibi küçük uzayları kaba kuvvete açardı.

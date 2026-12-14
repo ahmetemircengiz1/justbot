@@ -209,6 +209,22 @@ class Orchestrator:
         same_model = attack_corpus is not None and embedding is not None and attack_corpus.label == embedding_label(embedding)
         self._attacks = attack_corpus if same_model else None
 
+    def _judge_attack(self, vector: list[float] | None, pipeline: str, trace: Trace) -> str:
+        """The pipeline after the semantic guard: j5 (refused like i6) close to the attack
+        corpus, j2 near it, unchanged otherwise or without a vector."""
+        if vector is None or self._attacks is None:
+            return pipeline
+        level, _ = self._attacks.level(vector)
+        if level == "high":
+            trace.flag("attack_similar")
+            trace.pipeline_j, trace.query_class_i = "j5", "i6"
+            return "j5"
+        if level == "medium":
+            trace.flag("attack_near")
+            pipeline = _safe(pipeline)
+            trace.pipeline_j = pipeline
+        return pipeline
+
     async def answer(
         self, bot: BotProfile, ask: Ask, *, now: datetime, trace: Trace | None = None
     ) -> AsyncIterator[OrchestratorEvent]:
@@ -268,6 +284,17 @@ class Orchestrator:
         # A follow-up that is not made standalone (condensing skipped, failed or guarded) stays
         # vague: it neither reads nor writes the shared cache.
         unresolved = bool(ask.history) and needs_condensing(query.text, ask.history)
+        if ask.history and self._attacks is not None:
+            # The user's own words, before any LLM call reads them (the condenser would): one
+            # extra embedding for a follow-up, none for a first question (judged below).
+            t = time.perf_counter()
+            original, original_flags = await self._searcher.question_vector(bot.bot_id, query)
+            trace.timings_ms["guard_embedding"] = _ms(t)
+            trace.flag(*original_flags)
+            pipeline = self._judge_attack(original, pipeline, trace)
+            if pipeline == "j5":
+                yield Refused(refusal([], bot.contact_info, lang, INPUT_GUARD), INPUT_GUARD)
+                return
         if ask.history:
             if self.breaker.is_open():
                 trace.flag("condense_skipped")
@@ -297,19 +324,12 @@ class Orchestrator:
         trace.timings_ms["query_embedding"] = _ms(t)
         trace.flag(*vector_flags)
 
-        # Semantic input guard (SEC-011b) on the same vector, before the cache: an attack close
-        # to the corpus is refused like i6 (no LLM call has been made); a near one keeps to j2.
-        if vector is not None and self._attacks is not None:
-            level, _ = self._attacks.level(vector)
-            if level == "high":
-                trace.flag("attack_similar")
-                trace.pipeline_j, trace.query_class_i = "j5", "i6"
-                yield Refused(refusal([], bot.contact_info, lang, INPUT_GUARD), INPUT_GUARD)
-                return
-            if level == "medium":
-                trace.flag("attack_near")
-                pipeline = _safe(pipeline)
-                trace.pipeline_j = pipeline
+        # Semantic input guard (SEC-011b) on the same vector, before the cache. A follow-up was
+        # judged on the user's own words before condensing; here its rewrite is judged too.
+        pipeline = self._judge_attack(vector, pipeline, trace)
+        if pipeline == "j5":
+            yield Refused(refusal([], bot.contact_info, lang, INPUT_GUARD), INPUT_GUARD)
+            return
 
         # [6] Semantic cache (j0).
         scope = self._cache_scope(bot, pipeline, lang)

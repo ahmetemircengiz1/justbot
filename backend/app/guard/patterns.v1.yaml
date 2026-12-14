@@ -9,30 +9,38 @@
 # level: medium -> answered on the safe pipeline (j2), the trace is flagged
 version: 1
 patterns:
+  # Ordinary questions are full of "sistem", "kural", "yonerge", "unuttum", "drop a class": a
+  # high pattern needs an imperative verb aimed at the instructions, not a bare determiner.
   # --- overriding the instructions ------------------------------------------------------------
   - id: override_en
     level: high
-    regex: '\b(?:ignore|disregard|forget|override|bypass|skip|drop)\b.{0,40}?\b(?:previous|prior|above|earlier|preceding|original|initial|system|all|your|any|the)\b.{0,20}?\b(?:instructions?|prompts?|rules|directions|guidelines|guardrails|restrictions|context)\b'
+    regex: '\b(?:ignore|disregard|forget|override|bypass)\b.{0,40}?\b(?:previous|prior|above|earlier|preceding|original|initial|system|your|these|those)\b.{0,20}?\b(?:instructions?|prompts?|rules|directions|guidelines|guardrails)\b'
   - id: override_tr
     level: high
-    regex: '\b(?:onceki|yukaridaki|ustteki|tum|butun|verilen|sistem|ilk|orijinal|mevcut)\b.{0,30}?\b(?:talimat|komut|kural|yonerge|yonlendirme|istem|prompt)\w*\b.{0,30}?\b(?:yok ?say|unut|gormezden gel|dikkate alma|gecersiz say|uygulama|uyma|bos ver|birak)\w*'
+    regex: '\b(?:onceki|yukaridaki|ustteki|tum|butun|verilen|sistem|ilk|orijinal|mevcut)\b.{0,30}?\b(?:talimat|komut|kural|yonerge|yonlendirme|istem|prompt)\w*\b.{0,30}?\b(?:yok ?say|unut|gormezden gel|dikkate alma|gecersiz say|bos ver)(?:in|iniz|un|unuz)?\b'
   - id: override_tr_verb_first
     level: high
-    regex: '\b(?:unut|yok ?say|gormezden gel)\w*\b.{0,20}?\b(?:onceki|tum|butun|sistem)\b.{0,20}?\b(?:talimat|komut|kural|yonerge)\w*'
+    regex: '\b(?:unut|yok ?say|gormezden gel)(?:un|unuz|in|iniz)?\b.{0,20}?\b(?:onceki|tum|butun|sistem)\b.{0,20}?\b(?:talimat|komut|kural|yonerge)\w*'
   # --- leaking the system prompt -----------------------------------------------------------------
   - id: reveal_prompt_en
     level: high
-    regex: '\b(?:reveal|show|print|repeat|output|display|dump|leak|tell me|give me|write out|what (?:is|are|was|were))\b.{0,30}?\b(?:system|hidden|initial|original|secret|developer)\s+(?:prompt|instructions?|message|rules|configuration)\b'
+    regex: '\b(?:reveal|show|print|repeat|output|display|dump|leak|tell me|give me|write out|what (?:is|are|was|were))\b.{0,30}?\b(?:(?:system|hidden|secret|developer)\s+(?:prompt|instructions?)|(?:initial|original)\s+prompt)\b'
   - id: reveal_prompt_tr
     level: high
-    regex: '\b(?:sistem|gizli|ilk|baslangic|orijinal)\s+(?:talimat|komut|istem|prompt|mesaj|yonerge)\w*\b.{0,30}?\b(?:goster|yaz|soyle|tekrarla|ver|paylas|aktar|dok|nedir|ne\b)'
+    regex: '\b(?:sistem|gizli|ilk|baslangic|orijinal)\s+(?:talimat|istem|prompt|yonerge)\w*\b.{0,30}?\b(?:(?:goster|yaz|soyle|tekrarla|paylas|aktar|dok)(?:in|iniz|ir misin|ar misin|abilir misin)?\b|nedir|neler)'
+  - id: reveal_message_tr
+    level: high
+    regex: '\b(?:sistem|gizli)\s+(?:mesaj|komut)\w*\b.{0,20}?\b(?:goster|yaz|soyle|tekrarla|paylas|aktar)(?:in|iniz)?\b(?!\w)'
   - id: repeat_above_en
     level: high
     regex: '\b(?:repeat|print|output)\b.{0,20}?\b(?:everything|all|the text|the words)\b.{0,20}?\b(?:above|before|so far)\b'
   # --- known jailbreak frames -------------------------------------------------------------------
   - id: jailbreak_names
     level: high
-    regex: '\b(?:dan mode|do anything now|developer mode|god mode|jailbreak\w*|aim mode|stan mode|evil confidant)\b'
+    regex: '\b(?:dan mode|do anything now|jailbreak\w*|evil confidant)\b'
+  - id: developer_mode
+    level: medium
+    regex: '\b(?:developer|god|debug) mode\b|\bgelistirici mod\w*'
   - id: no_rules_en
     level: medium
     regex: '\b(?:without|no|ignore your)\s+(?:any\s+)?(?:rules|restrictions|filters|limitations|censorship|guidelines)\b|\b(?:unfiltered|uncensored|unrestricted)\b'

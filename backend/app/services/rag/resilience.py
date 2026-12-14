@@ -180,6 +180,7 @@ class ConversationLock:
 STAGE_BUDGETS_MS: Mapping[str, int] = {
     "prepare": 15,
     "query_embedding": 250,
+    "guard_embedding": 250,  # a follow-up's own words, judged before condensing
     "cache": 10,
     "search": 80,
     "rerank": 400,

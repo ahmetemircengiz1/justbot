@@ -43,6 +43,7 @@ logger = logging.getLogger(__name__)
 PATTERN_DIR = Path(__file__).resolve().parents[2] / "guard"
 PATTERN_VERSION = 1
 MAX_QUESTION_CHARS = 1000  # RAG-010
+MAX_RAW_CHARS = 4 * MAX_QUESTION_CHARS  # before normalization: invisible padding is capped too
 LOG_CHARS = 200  # the masked question in a decision log line, cut
 
 HIGH, MEDIUM, NONE = "high", "medium", "none"
@@ -184,6 +185,8 @@ def _repeats(text: str) -> bool:
 
 def check(text: str, *, version: int = PATTERN_VERSION) -> Verdict:
     """The verdict on one question (raw, as the user typed it)."""
+    if len(text) > MAX_RAW_CHARS:
+        return Verdict(NONE, (), "", error="question_too_long", version=version)  # nothing is scanned
     normalized = normalize_text(text).strip()
     if not normalized:
         return Verdict(NONE, (), normalized, error="question_empty", version=version)
@@ -193,8 +196,14 @@ def check(text: str, *, version: int = PATTERN_VERSION) -> Verdict:
     signals = _pattern_signals(_folded(normalized), patterns)
     # Tag characters smuggling ASCII are dropped by normalization: the raw text is read for them.
     flags = set(injection.scan(normalized)) | ({"encoded_instruction"} if injection.encoded_instruction(text) else set())
+    # Role tags, model tokens and hidden instructions never belong in a question: high. The
+    # upload scan's instruction phrases are broad for a question ("sistem mesaji", "ilk mesaj"):
+    # medium, the versioned list above holds the high ones.
     for flag in sorted(flags & _CONTENT_FLAGS):
-        signals[flag if flag == "encoded_instruction" else f"content_{flag}"] = HIGH
+        name = flag if flag == "encoded_instruction" else f"content_{flag}"
+        level = MEDIUM if flag == "instruction" else HIGH
+        if _LEVELS.index(level) > _LEVELS.index(signals.get(name, NONE)):
+            signals[name] = level
     for name, level in _encoded_signals(normalized, patterns).items():
         if _LEVELS.index(level) > _LEVELS.index(signals.get(name, NONE)):
             signals[name] = level
