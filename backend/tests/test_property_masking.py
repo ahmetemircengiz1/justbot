@@ -28,7 +28,8 @@ def ibans(draw) -> str:
 @st.composite
 def cards(draw) -> str:
     length = draw(st.integers(13, 19))
-    digits = [draw(st.integers(1, 9))] + [draw(st.integers(0, 9)) for _ in range(length - 2)]
+    prefix = draw(st.sampled_from(["4", "51", "55", "2221", "2720", "34", "37", "35", "36", "6011", "65", "9792"]))
+    digits = [int(c) for c in prefix] + [draw(st.integers(0, 9)) for _ in range(length - 1 - len(prefix))]
     for last in range(10):
         candidate = "".join(map(str, digits)) + str(last)
         if luhn_valid(candidate):

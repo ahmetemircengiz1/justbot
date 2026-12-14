@@ -237,13 +237,64 @@ def test_iban_spellings(text: str) -> None:
         ("4111111111111111", True),
         ("4111 1111 1111 1111", True),
         ("4111 1111 1111 111", True),
-        ("4111.1111.1111.1111", False),  # dots: a date or an amount
-        ("4111 1111-1111 1111", False),  # mixed separators
-        ("4111  1111  1111  1111", False),  # two spaces
+        ("4111.1111.1111.1111", True),
+        ("4111 1111-1111 1111", True),
+        ("4111  1111  1111  1111", True),
+        ("41111111 11111111", True),
         ("4111 1111 1111 11111", False),  # a last group of five
+        ("41 11 11 11 11 11 11 11", False),
     ],
 )
 def test_card_shapes(written: str, shaped: bool) -> None:
     from app.services.privacy.pii import _card_shaped
 
     assert _card_shaped(written) is shaped
+
+
+# --- review round 3 ----------------------------------------------------------------------------------
+
+
+def test_course_codes_are_no_iban() -> None:
+    import itertools
+
+    words = ["sınavı", "hangi", "salonda", "yapılacak", "dersi", "ne", "zaman", "notları", "açıklandı", "mı"]
+    for code in ["EE21", "CS50", "GB12", "DE44", "FR76", "NL91"]:
+        for a, b, c in itertools.permutations(words, 3):
+            text = f"{code} {a} {b} {c}"
+            assert mask(text).text == text, text
+
+
+def test_lists_of_years_are_no_card() -> None:
+    for start in range(1990, 2030):
+        text = " ".join(str(y) for y in range(start, start + 4)) + " yıllarının ders programı"
+        assert mask(text).text == text, text
+
+
+@pytest.mark.parametrize("card", ["4111.1111.1111.1111", "4111  1111  1111  1111", "4111/1111/1111/1111", "9792 0300 0000 0000"])
+def test_cards_in_any_grouping(card: str) -> None:
+    from app.services.privacy.pii import luhn_valid
+
+    assert luhn_valid("".join(ch for ch in card if ch.isdigit()))
+    assert mask(f"kartım {card}").text == "kartım [KART]"
+
+
+def test_long_domains_and_many_labels() -> None:
+    assert mask("ali@" + "a" * 70 + ".com").text == "[EPOSTA]"
+    assert mask("x@a.b.c.d.e.f.g.h.i.j yaz").text == "[EPOSTA] yaz"
+
+
+def test_a_grouped_student_number() -> None:
+    fmt = compile_student_format("##########")
+    assert mask("öğrenci numaram 20211 23456", student_format=fmt).text == "öğrenci numaram [OGRENCI_NO]"
+    fmt = compile_student_format("AA####-##")
+    assert mask("no ab 1234-56", student_format=fmt).text == "no [OGRENCI_NO]"
+    assert mask("no ab1234 56", student_format=fmt).text == "no ab1234 56"  # the template's hyphen is required
+    assert mask("no ab1234 - 56", student_format=fmt).text == "no [OGRENCI_NO]"
+
+
+def test_iban_registry() -> None:
+    assert not iban_valid(_with_check("XX", "0" * 20))  # no such country, though mod 97 holds
+    assert iban_valid(_with_check("TR", "0" * 22))
+    assert not iban_valid(_with_check("TR", "0" * 20 + "AB"))  # Turkish accounts are digits
+    assert iban_valid(_with_check("GB", "NWBK" + "0" * 14))  # letters in a bank code
+    assert not iban_valid(_with_check("GB", "SINAVIHANGISALON12"))  # mostly letters: words

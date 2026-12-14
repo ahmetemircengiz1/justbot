@@ -44,7 +44,7 @@ _SEPARATORS = " .-/()\u00a0\t"
 # A digit, then digits each after at most two separators: linear, no nesting.
 _DIGIT_RUN = re.compile(r"[0-9](?:[ .\-/()\u00a0\t]{0,4}[0-9])*")  # e.g. "(0532) / 123"
 # Starts only where no local-part character precedes: one attempt per word, linear.
-_EMAIL = re.compile(r"(?<![\w.%+\-])[\w.%+\-]+@[\w\-]{1,63}(?:\.[\w\-]{1,63}){1,8}")
+_EMAIL = re.compile(r"(?<![\w.%+\-])[\w.%+\-]+@[\w\-]+(?:\.[\w\-]+)+")  # dots delimit: linear
 _IBAN_START = re.compile(r"(?<![A-Za-z0-9])[A-Za-z]{2}[0-9]{2}")
 # Groups split by up to two of space, dot or hyphen ("TR33.0006...", "TR33  0006 ...").
 _IBAN = re.compile(r"[A-Za-z]{2}[0-9]{2}(?:[ .\-]{0,2}[A-Za-z0-9]){11,30}")
@@ -55,10 +55,22 @@ _ADDRESS = re.compile(
     r"(?<!\w)\w{2,40}\s+(?:mah(?:\.|alles?i\b|alesi\b|\b)|mh\.)[^\n]{0,80}?\bno\s*[:.]?\s*[0-9]{1,5}(?:\s*/\s*[0-9]{1,5})?",
     re.IGNORECASE,
 )
-_IBAN_LENGTHS = {"TR": 26}
+# ISO 13616 registry: an IBAN has its country's fixed length (a random code passes mod 97
+# once in 97 tries, at one length only).
+_IBAN_LENGTHS = {
+    "AD": 24, "AE": 23, "AL": 28, "AT": 20, "AZ": 28, "BA": 20, "BE": 16, "BG": 22, "BH": 22, "BR": 29,
+    "BY": 28, "CH": 21, "CR": 22, "CY": 28, "CZ": 24, "DE": 22, "DK": 18, "DO": 28, "EE": 20, "EG": 29,
+    "ES": 24, "FI": 18, "FO": 18, "FR": 27, "GB": 22, "GE": 22, "GI": 23, "GL": 18, "GR": 27, "GT": 28,
+    "HR": 21, "HU": 28, "IE": 22, "IL": 23, "IQ": 23, "IS": 26, "IT": 27, "JO": 30, "KW": 30, "KZ": 20,
+    "LB": 28, "LC": 32, "LI": 21, "LT": 20, "LU": 20, "LV": 21, "MC": 27, "MD": 24, "ME": 22, "MK": 19,
+    "MR": 27, "MT": 31, "MU": 30, "NL": 18, "NO": 15, "PK": 24, "PL": 28, "PS": 29, "PT": 25, "QA": 29,
+    "RO": 24, "RS": 22, "SA": 24, "SC": 31, "SE": 24, "SI": 19, "SK": 24, "SM": 27, "ST": 25, "SV": 28,
+    "TL": 23, "TN": 24, "TR": 26, "UA": 29, "VA": 22, "VG": 24, "XK": 20,
+}
 MIN_DIGITS, MAX_DIGITS = 10, 19  # a bare mobile number .. the longest card number
 _FORMAT_CHARS = re.compile(r"[#A-Za-z0-9./\-]{1,32}")  # the table's check, too
 MAX_FORMAT_CHARS = 32
+_STUDENT_GAP = r"[ .\-/\u00a0]{0,2}"
 
 
 @dataclass(frozen=True)
@@ -93,12 +105,15 @@ def tckn_valid(digits: str) -> bool:
 def iban_valid(candidate: str) -> bool:
     """ISO 13616 mod-97 check; Turkish IBANs must also have their fixed length."""
     compact = re.sub(r"[ .\-]", "", candidate).upper()
-    if not 15 <= len(compact) <= 34 or not compact.isascii() or not compact.isalnum():
+    if not compact.isascii() or not compact.isalnum() or not compact[2:4].isdigit():
         return False
-    if not (compact[:2].isalpha() and compact[2:4].isdigit()):
+    if len(compact) != _IBAN_LENGTHS.get(compact[:2]):
         return False
-    expected = _IBAN_LENGTHS.get(compact[:2])
-    if expected is not None and len(compact) != expected:
+    bban = compact[4:]
+    # Account numbers are digits (Turkey: all of them); words read on from a question are not.
+    if compact[:2] == "TR" and not bban.isdigit():
+        return False
+    if sum(ch.isdigit() for ch in bban) * 2 < len(bban):
         return False
     rearranged = compact[4:] + compact[:4]
     number = int("".join(str(int(ch, 36)) for ch in rearranged))
@@ -138,13 +153,17 @@ def compile_student_format(spec: str) -> re.Pattern[str]:
     if spec.count("#") < 4:
         raise ValueError("a student number format needs at least four digit places")
     parts = []
-    for ch in spec:
+    for i, ch in enumerate(spec):
         if ch == "#":
             parts.append("[0-9]")
         elif ch == "A":
             parts.append("[A-Za-z]")
         else:
             parts.append(re.escape(ch))
+        # Between two characters of the template a user may group ("20211 23456", "AB12 - 34"),
+        # as with phones; a literal character of the template is still required.
+        if i + 1 < len(spec):
+            parts.append(_STUDENT_GAP)
     return re.compile(r"(?<![A-Za-z0-9])" + "".join(parts) + r"(?![A-Za-z0-9])", re.IGNORECASE)
 
 
@@ -209,22 +228,32 @@ def _number_kind(digits: str, written: str) -> str | None:
         return "tckn"
     if _phone(digits):
         return "phone"
-    if luhn_valid(digits) and digits.strip("0") and _card_shaped(written):
+    if luhn_valid(digits) and _issued(digits) and _card_shaped(written):
         return "card"
     return None
 
 
+def _issued(digits: str) -> bool:
+    """A card number starts with an issuer prefix (IIN): Visa 4; Mastercard 51-55 and 2221-2720;
+    Amex 34/37; Diners 30/36/38; JCB 35; Discover, UnionPay and Maestro 6, 50, 56-58; Troy
+    9792. Years and amounts ("2021 2022 2023 2024") rarely do."""
+    if digits[0] in "46":
+        return True
+    two, four = int(digits[:2]), int(digits[:4])
+    return two in (30, 34, 35, 36, 37, 38, 50, 51, 52, 53, 54, 55, 56, 57, 58) or 2221 <= four <= 2720 or four == 9792
+
+
 def _card_shaped(written: str) -> bool:
-    """Luhn alone passes one digit string in ten: a card must also be written like one, in one
-    piece or in groups of four (Amex 4-6-5) split by one space or one hyphen. Joined dates
-    ("01.09.2025 - 05.09.2025") are no card."""
+    """Luhn alone passes one digit string in ten: a card must also be grouped like one, in one
+    piece, in groups of four, as 8+8 or as Amex 4-6-5. Any separator of the run may split the
+    groups (a card written with dots is still a card); the issuer prefix keeps dates and
+    amounts out."""
     groups = re.split(r"[^0-9]+", written)
     if len(groups) == 1:
         return True
-    separators = set(re.findall(r"[^0-9]+", written))
-    if len(separators) != 1 or separators.pop() not in (" ", "-"):
-        return False
     lengths = [len(g) for g in groups]
+    if lengths == [8, 8]:
+        return True
     if lengths in ([4, 6, 5], [4, 6, 4]):
         return True
     return all(n == 4 for n in lengths[:-1]) and 1 <= lengths[-1] <= 4

@@ -70,3 +70,15 @@ Son kullanıcı sorusu LLM'e, embedding sağlayıcısına, loga, veritabanına y
   - gruplar arasında en çok iki boşluk, nokta ya da tire olabiliyor;
   - ayırıcısız bir ek ("…26dir") gelirse geçerli en uzun önek aranıyor, uzunluk 15'e kadar her konumda deneniyor;
   - sondaki ayırıcı metinde kalıyor.
+
+## Ek (inceleme 3)
+
+- **IBAN kaydı:** ülke kodu ISO 13616 kaydında olmalı ve uzunluk o ülkenin sabit uzunluğuna eşit olmalı.
+  - BBAN'ın en az yarısı rakam olmalı; TR'de tamamı rakam.
+  - Böylece "EE21 sınavı…" ya da "CS50 dersi…" gibi ders kodları rastgele mod-97 ile IBAN olamıyor; altı kod × kelime permütasyonları testli.
+- **Kart:**
+  - Luhn ve yazım şeklinin yanında **ihraççı öneki (IIN)** de şart: Visa 4, MC 51–55/2221–2720, Amex 34/37, Diners 30/36/38, JCB 35, 6, 50, 56–58, Troy 9792. Yıl listeleri ("2021 2022 2023 2024") kart olmuyor; 1990–2029 testli.
+  - Önek denetimi olduğu için gruplar artık runun herhangi bir ayırıcısıyla bölünebiliyor (nokta, eğik çizgi, çift boşluk); 8+8 de kabul.
+  - İnceleme 2'deki "tek boşluk ya da tek tire" kuralı kaldırıldı.
+- **E-posta etiketlerinde uzunluk ve sayı sınırı yok:** noktalar ayırdığı için süre doğrusal.
+- **Öğrenci no şablonu:** şablonun her iki karakteri arasında en çok iki ayırıcıya izin var ("20211 23456", "AB1234 - 56"). Şablondaki sabit karakter yine zorunlu.
