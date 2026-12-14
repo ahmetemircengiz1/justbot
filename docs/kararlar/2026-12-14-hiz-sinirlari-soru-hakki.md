@@ -61,3 +61,11 @@ Sohbet ucu (M6), her soruyu katmanlı hız sınırlarından ve son kullanıcı s
 ## Ek inceleme 2
 
 İkinci tur tek bulgu verdi, düzeltildi. `ZoneInfo` aşırı uzun ya da tuhaf bir adda `OSError` da veriyor; bu da UTC'ye düşüyor.
+
+## Ek inceleme 3
+
+Üçüncü tur tek bulgu verdi, düzeltildi. IP katmanları adresi `address_key` ile sayıyor:
+- IPv4 kanonik biçimiyle;
+- IPv6 /64 önekiyle, çünkü bir abone önekin tamamını tutuyor ve arayüz kimliğini değiştirmek yeni bir istemci yaratmıyor;
+- IPv4'e eşlenmiş IPv6 kendi IPv4'üyle;
+- çözülemeyen adres ortak "unknown" kovasıyla.

@@ -312,3 +312,42 @@ async def test_tier_ids_never_name_a_redis_key(redis_client) -> None:
     await limiter.hit([Tier("session", token, 3, MINUTE)])
     names = [k async for k in redis_client.scan_iter(match="rl:t:session:*", count=1000)]
     assert names and not any(token in (n.decode() if isinstance(n, bytes) else n) for n in names)
+
+
+# --- review round 3 ---------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(("ip", "key"), [
+    ("192.0.2.7", "192.0.2.7"),
+    (" 192.0.2.7 ", "192.0.2.7"),
+    ("2001:db8:1:2:aaaa::1", "2001:db8:1:2::/64"),
+    ("2001:0db8:0001:0002:ffff:ffff:ffff:ffff", "2001:db8:1:2::/64"),
+    ("::ffff:192.0.2.7", "192.0.2.7"),
+    ("", "unknown"),
+    ("not-an-ip", "unknown"),
+    ("192.0.2.7:443", "unknown"),
+])
+def test_an_address_is_counted_by_its_canonical_form_or_ipv6_prefix(ip: str, key: str) -> None:
+    from app.services.limits.tiers import address_key
+
+    assert address_key(ip) == key
+
+
+async def test_changing_the_interface_id_inside_a_64_meets_the_same_ceiling(redis_client) -> None:
+    clock = FrozenClock()
+    limiter = TieredLimiter(redis_client, clock)
+    bot = uid()
+    prefix = f"2001:db8:{secrets.randbelow(65535):x}:{secrets.randbelow(65535):x}"
+    spent = 0
+    with pytest.raises(AllowanceExhausted):
+        while True:
+            ip = f"{prefix}:{secrets.randbelow(65535):x}::{spent + 1:x}"
+            await spend_question(limiter, clock, subject=uid(), ip=ip, widget_id="w", bot_id=bot, allowance=(1, HOUR), zone="UTC")
+            spent += 1
+    assert spent == 20
+
+
+def test_the_request_ip_tier_counts_an_ipv6_client_by_its_prefix() -> None:
+    a = request_tiers(RequestScope(ip="2001:db8:1:2::1"), RATES)[-1]
+    b = request_tiers(RequestScope(ip="2001:db8:1:2:ffff::9"), RATES)[-1]
+    assert a.name == b.name == "ip" and a.key == b.key == "2001:db8:1:2::/64"

@@ -39,3 +39,11 @@ def test_a_problem_detail_never_raises(code: str, lang: str, extensions: dict) -
 def test_the_renewal_detail_shows_only_the_value_it_is_given(value: str) -> None:
     detail = problem_detail("usage_limit_reached", "tr", {"resets_local": value})
     assert detail is not None and value in detail
+
+
+@given(st.ip_addresses() | st.text(max_size=60))
+def test_an_address_key_never_raises_and_is_never_empty(value) -> None:
+    from app.services.limits.tiers import address_key
+
+    key = address_key(str(value))
+    assert key and (key == "unknown" or key == address_key(key.split("/")[0]) or "/64" in key)

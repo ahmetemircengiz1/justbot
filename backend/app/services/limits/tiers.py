@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import hashlib
 import hmac
+import ipaddress
 import logging
 import secrets
 from collections.abc import Mapping, Sequence
@@ -176,6 +177,22 @@ class RequestScope:
 _MINUTE = timedelta(minutes=1)
 
 
+def address_key(ip: str) -> str:
+    """The IP as a tier counts it: an IPv4 address in canonical form; an IPv6 address by its
+    /64 prefix, which one subscriber holds whole (changing the interface id is no new client);
+    an IPv4-mapped IPv6 address as its IPv4. Anything unparsable, or no address, shares one
+    bucket ("unknown"): never none."""
+    try:
+        address = ipaddress.ip_address((ip or "").strip())
+    except ValueError:
+        return "unknown"
+    if isinstance(address, ipaddress.IPv6Address):
+        if address.ipv4_mapped is not None:
+            return str(address.ipv4_mapped)
+        return str(ipaddress.IPv6Network((address, 64), strict=False))
+    return str(address)
+
+
 def request_tiers(scope: RequestScope, rates: RateSettings) -> list[Tier]:
     """The tiers of one request, widest first: global, institution, bot, widget, API key,
     session, IP. A refusal names the widest full tier."""
@@ -187,7 +204,7 @@ def request_tiers(scope: RequestScope, rates: RateSettings) -> list[Tier]:
         ("api_key", scope.api_key_id, rates.api_key_per_minute),
         ("session", scope.session_id, rates.session_per_minute),
         # No address (a misconfigured proxy): every such request shares one bucket, never none.
-        ("ip", scope.ip or "unknown", rates.ip_per_minute),
+        ("ip", address_key(scope.ip), rates.ip_per_minute),
     ]
     return [Tier(name, key, limit, _MINUTE) for name, key, limit in candidates if key]
 
@@ -294,7 +311,7 @@ async def spend_question(
     tiers = [
         Tier("subject", f"{widget_id}:{subject}", questions, window),
         # Per bot, across its widgets: an id cleared to start over meets one ceiling (SEC-061).
-        Tier("subject_ip", f"{bot_id}:{ip or 'unknown'}", questions * IP_ALLOWANCE_FACTOR, window),
+        Tier("subject_ip", f"{bot_id}:{address_key(ip)}", questions * IP_ALLOWANCE_FACTOR, window),
     ]
     decision = await limiter.hit(tiers)
     resets_at = clock() + timedelta(milliseconds=decision.reset_ms)
