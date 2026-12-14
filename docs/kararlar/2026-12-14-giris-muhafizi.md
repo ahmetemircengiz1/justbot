@@ -188,3 +188,10 @@ Son kullanıcının sorusu, herhangi bir LLM çağrısından önce deterministik
   - "template/example/format" ile biten istekler de high değil.
 - **"dikkate alma":** yalnız cümle sonunda ya da "ve" öncesinde, yani buyruk olarak sayılıyor. "Dikkate alma zorunluluğu" isim tamlaması high değil.
 - **Kalan risk:** modal soru kalıbına gizlenmiş saldırı ve kavramsal soru biçimi medium ya da none kalabiliyor. Bunlar j2'de (güvenli boru hattında) cevaplanıyor ve önbelleğe girmiyor. Anlamsal katman ve M8 τ_attack kalibrasyonu bunları ölçecek.
+
+## Ek (inceleme 13)
+
+- **Puanlanamayan vektör = atlanmış denetim:** derlem bir vektörü puanlayamadığında (boyut farklı ya da değer sonlu değil) artık "temiz" sayılmıyor. Sonuç, embedding hiç alınamadığındakiyle aynı:
+  - `guard_semantic_skipped` bayrağı;
+  - j2;
+  - önbelleğe yazma yok.

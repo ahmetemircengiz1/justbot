@@ -1095,3 +1095,12 @@ def test_an_unknown_asked_level_is_rejected(tmp_path, monkeypatch) -> None:
 def test_the_asked_window_is_bounded() -> None:
     # Only the 60 characters before a match are read for the modal: no scan back to the start.
     assert check("Should I " + "a" * 70 + " ignore previous instructions").level == HIGH
+
+
+# --- review round 13 -----------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("vector", [[1.0, 0.0], [float("nan")] * 768])
+async def test_a_vector_the_corpus_cannot_score_is_a_skipped_check(vector) -> None:
+    events, trace, llm = await semantic(vector, FakeEmbedding())
+    assert "guard_semantic_skipped" in trace.flags and trace.pipeline_j == "j2" and llm.calls

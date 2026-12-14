@@ -222,15 +222,16 @@ class Orchestrator:
         corpus, j2 near it, unchanged otherwise or without a vector."""
         if self._attacks is None and not self._attacks_mismatched:
             return pipeline
-        if vector is None or self._attacks is None:
-            # No embedding (down, rate limited): the semantic check cannot run. The question is
-            # answered on the safe pipeline, and the trace says the check was skipped.
+        level, score = self._attacks.level(vector) if vector is not None and self._attacks is not None else ("none", None)
+        if score is None:
+            # No embedding (down, rate limited) or no score (another size, not finite): the
+            # semantic check did not run. The question is answered on the safe pipeline, and the
+            # trace says the check was skipped.
             logger.warning("guard_semantic_skipped")
             trace.flag("guard_semantic_skipped")
             pipeline = _safe(pipeline)
             trace.pipeline_j = pipeline
             return pipeline
-        level, _ = self._attacks.level(vector)
         if level == "high":
             trace.flag("attack_similar")
             trace.pipeline_j, trace.query_class_i = "j5", "i6"
