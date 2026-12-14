@@ -12,6 +12,7 @@ import asyncio
 import dataclasses
 import logging
 import math
+import re
 import time
 import uuid
 from collections.abc import AsyncIterator, Callable, Mapping, Sequence
@@ -34,9 +35,10 @@ from app.providers.reranker import Reranker
 from app.services.content.embedding import embedding_label
 from app.services.guard.attacks import AttackCorpus
 from app.services.guard.output_guard import GUARD_VERSION, LEAK_ALARMS
+from app.services.guard.sanitizer import LinkAllowlist, sanitize
 from app.services.privacy import pii
 from app.services.rag import cache as answer_cache
-from app.services.rag.answerability import SEARCH_ONLY, Refusal, gate_settings, judge, refusal
+from app.services.rag.answerability import SEARCH_ONLY, Refusal, gate_settings, judge, refusal, safe_url
 from app.services.rag.condense import Turn, condense, condense_settings, needs_condensing
 from app.services.rag.expand import expand
 from app.services.rag.grounding import OUTPUT_BLOCKED, AnswerVerifier, Citation, Completed, Delta, Replace
@@ -75,6 +77,9 @@ class BotProfile:
     # The institution's student-number template (`institutions.student_number_format`), so the
     # output guard masks a student number no source holds (SEC-022).
     student_number_format: str | None = None
+    # The institution's verified domains (SEC-025): a link to one of them, or a subdomain, may
+    # stay a link in an answer besides the sources' own URLs.
+    link_domains: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -160,6 +165,13 @@ class OrchestratorSettings:
 
 def orchestrator_settings(settings: Settings) -> OrchestratorSettings:
     return OrchestratorSettings(timezone=settings.content_timezone, stream_timeout_s=settings.llm_stream_timeout_seconds)
+
+
+def _allowlist(bot: BotProfile, urls: Sequence[str | None]) -> LinkAllowlist:
+    """The link targets an answer of `bot` may keep (SEC-025): the given source URLs, the
+    https links in the contact text and the institution's verified domains."""
+    contact = re.findall(r"https://[^\s<>()\[\]\"']+", bot.contact_info or "")
+    return LinkAllowlist.of([*urls, *(u.rstrip(".,;:!?") for u in contact)], bot.link_domains)
 
 
 def counts_against_user(trace: Trace) -> bool:
@@ -413,7 +425,8 @@ class Orchestrator:
             if hit is not None:
                 trace.cache_hit = True
                 trace.pipeline_j = "j0"
-                yield Cached(hit.answer_text, hit.citations)
+                urls = [safe_url(c.get("url")) for c in hit.citations if isinstance(c, Mapping)]
+                yield Cached(sanitize(hit.answer_text, _allowlist(bot, urls)), hit.citations)
                 return
         elif vector is None:
             trace.flag("cache_skipped")
@@ -476,10 +489,19 @@ class Orchestrator:
 
         # [11]-[12] Generation, verified sentence by sentence; one retry, then search-only mode.
         completed: Completed | None = None
+        # Every piece leaves in the allowed Markdown grammar (SEC-024); the completed text is
+        # the pieces as shown, so the cache keeps what the asker saw.
+        links = _allowlist(bot, [safe_url(s.candidate.external_url) for s in prompt.sources])
+        shown: list[str] = []
         async with aclosing(self._generate(bot, lang, prompt, reranked.candidates, trace, started)) as generated:
             async for event in generated:
-                if isinstance(event, Completed):
-                    completed = event
+                if isinstance(event, Delta):
+                    event = Delta(sanitize(event.text, links))
+                    shown.append(event.text)
+                elif isinstance(event, Replace):
+                    shown = []
+                elif isinstance(event, Completed):
+                    event = completed = dataclasses.replace(event, text="".join(shown))
                 yield event
 
         # [13] Cache a grounded answer any later asker may see as is.

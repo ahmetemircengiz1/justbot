@@ -1,0 +1,60 @@
+# Sunucu tarafı temizleyici ve link allowlist
+
+- **Tarih:** 2026-12-14
+- **Issue:** #83
+- **Gereksinimler:** SEC-024, SEC-025
+
+## Bağlam
+
+Cevap metni widget'ta Markdown olarak gösterilecek (M6). Model ya da bir kaynak, metne şunları sokabilir:
+- ham HTML;
+- bir görsel (URL'si veri sızdırma kanalı);
+- kaynakta olmayan bir bağlantı ya da otomatik link;
+- bir referans tanımı.
+
+Dayanak kontrolü bilinmeyen bağlantıyı zaten geri çekiyor (`ungrounded_link`). Temizleyici bunun arkasında ikinci, biçimsel katman.
+
+## Karar
+
+1. **Dilbilgisi.** Sunucudan yalnız şu Markdown çıkıyor:
+   - kalın ve italik (`*`, `_`), listeler ve satır sonu;
+   - kaynak kimlikleri (`[S1]`) ve maske belirteçleri (`[TELEFON]`);
+   - izinli bağlantılar.
+
+   Gerisi düz metin oluyor:
+   - Ham HTML etiketleri ve yorumları atılıyor; etiketlerin içindeki metin kaçışlanmış düz metin olarak kalıyor.
+   - Markdown görselleri tamamen siliniyor.
+   - Şu karakterler ters bölüyle kaçışlanıyor: `` \ ` [ ] ( ) < > # ! | ~ = & : @ ``.
+   - Bir "w"den sonraki nokta ve parçanın başındaki nokta da kaçışlanıyor. Böylece akışta ayrı temizlenen parçalar birleşince bile link, görsel, referans tanımı, otomatik link (`<…>`, GFM'nin çıplak `https://`, `www.` ve e-posta linkleri) ya da başlık oluşmuyor.
+   - Yalnız `-`, `*`, `_` içeren satır (yatay çizgi ya da setext alt çizgisi) kaçışlanıyor.
+   - Girinti 3 boşlukla sınırlanıyor; daha fazlası kod bloğu açardı.
+2. **Bağlantı.** Hedef yalnız şu koşulların hepsini sağlarsa link olarak kalıyor:
+   - küçük harfle `https://` ile başlıyor;
+   - kullanıcı bilgisi, port, ters bölü ve yüzde kaçışı içermiyor;
+   - host ASCII ve geçerli;
+   - hedef ya sağlanan bir kaynağın URL'si (sondaki `/` farkı yok sayılıyor) ya da iletişim metnindeki bir `https` linki ya da kurumun doğrulanmış alan adlarından biri veya onun alt alan adı.
+
+   Diğer bağlantıların yalnız metni kalıyor. Bağlantı başlığı ve `<…>` biçimi atılıyor.
+3. **Nerede.** Orkestratörde:
+   - Akan her `Delta` temizleniyor.
+   - `Completed.text` gösterilen parçaların birleşimi; önbellek de bunu saklıyor.
+   - Önbellekten dönen cevap, kayıtlı kaynakların URL'leriyle yeniden temizleniyor.
+
+   Temizleyici idempotent, bu yüzden ikinci geçiş hiçbir şeyi değiştirmiyor.
+4. **Doğrulanmış alan adları.** `BotProfile.link_domains` alanında tutuluyor. Alan adı doğrulama modeli henüz yok (tarama işi), bu yüzden şimdilik boş. M6'da kurum satırından doldurulacak.
+
+LLM çıktısı sunucuda URL, dosya yolu, SQL ya da filtre olarak kullanılmıyor. Bağlantı hedefi yalnız bilinen URL'lerle karşılaştırılıyor ve eşleşirse metne geri yazılıyor.
+
+## Alternatifler
+
+- **Bir Markdown ayrıştırıcısıyla (markdown-it) çözümleyip yeniden üretmek.** Backend'e yeni bağımlılık getiriyor. Akışta parça parça çalışmıyor: bir parça yarım bir yapıyı tek başına doğru okuyamaz. Reddedildi. Kaçışlama her parçada güvenli.
+- **Sunucuda HTML üretmek.** İstemci zaten DOMPurify ile HTML üretecek (SEC-026). Sunucu-istemci sözleşmesi Markdown olarak kalıyor.
+
+## Sonuçlar
+
+- Kaçışlanmış karakterler (`10\:30`, `ali\@…`) Markdown gösteriminde aynı görünüyor. Markdown işlemeyen bir istemci ters bölüleri görür; widget Markdown işliyor.
+- **Kabul edilen sınırlar:**
+  - "www." olmayan çıplak alan adı ("uni.edu.tr") metin olarak kalıyor. İstemci gösterici bunu linke çevirmemeli (linkify kapalı, SEC-026).
+  - Bir liste maddesinin içindeki `* ---` gibi yatay çizgi zararsız bir `<hr>` olarak kalabilir.
+  - Önbellekten dönen cevapta yalnız atıf yapılan kaynakların URL'leri biliniyor. Atıf yapılmayan bir kaynağa verilen link, tekrar gösterimde düz metne dönüyor.
+- **Mutasyon:** `Replace` sonrası gösterilen metnin sıfırlanması eşdeğer mutant. Bugün `Replace`'ten sonra `Completed` gelmiyor; ileride yeniden deneme eklenirse diye savunma amaçlı tutuluyor.
