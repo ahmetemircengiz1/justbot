@@ -88,3 +88,15 @@ LLM çıktısı sunucuda URL, dosya yolu, SQL ya da filtre olarak kullanılmıyo
 4. **Doğrulanmış alan adları.** Dayanak kontrolü, kaynakta olmayan her linki geri çekiyor (P2: model URL uyduramaz). Bu yüzden kurum alan adının başka bir sayfası zaten cevaba giremiyor; alan adları SEC-025'in dış sınırı, uygulanan sınır daha dar.
    - İzinli olanlar: kaynakların URL'leri, kaynak metninde ve iletişim metninde yazılı `https` linkleri.
    - Etkisiz kalan `BotProfile.link_domains` kaldırıldı. Tarama işi (M9) doğrulanmış alan adlarını getirdiğinde yeniden değerlendirilecek.
+
+## Ek inceleme 3
+
+Üçüncü tur 2 bulgu verdi, ikisi de düzeltildi.
+
+1. **Etiketlerle bölünmüş `NO_ANSWER` işareti.** `<<NO<!-- -->_ANSWER>>` gibi yazımda işaret, etiketler atılınca yeniden birleşiyordu. Artık işaret kontrolü çözülmüş metinde de yapılıyor ve böyle bir cevap geri çekiliyor.
+2. **Her yazı sistemindeki harflerle URL.**
+   - Yol, sorgu ve parça her yazı sisteminden harf içerebiliyor ("/duyuru/sınav-takvimi").
+   - Boşluk, kontrol ve biçim karakterleri (bidi, sıfır genişlik) içeren hedef reddediliyor.
+   - Karşılaştırma yüzde kodlu biçimde yapılıyor: "sınav" ile "s%C4%B1nav" aynı sayfa.
+   - Kaynağın kendi URL'si büyük harfli şema yazabilir; cevaptaki hedef yazamaz.
+   - Port içeren ve `http` kaynak URL'leri yine düz metin oluyor (SEC-025).

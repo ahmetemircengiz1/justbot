@@ -28,14 +28,16 @@ compared with known URLs and echoed in the text when it matches.
 from __future__ import annotations
 
 import re
+import unicodedata
 from collections.abc import Iterable
 from dataclasses import dataclass
-from urllib.parse import urlsplit
+from urllib.parse import quote, unquote, urlsplit
 
 _ESCAPED = set("\\`[]()<>#!|~=&:@")
 # The dot after any "w": GFM links "www." after "_", "*", "(" too, and a stream may cut the
 # piece inside "www" (a dot that begins a piece is escaped in `sanitize`).
 _WWW_RE = re.compile(r"(?i)(w)\.")
+_HTTPS_RE = re.compile(r"(?i)^https://")
 _MAX_INDENT = 3  # four spaces open a code block
 _STRIP_PASSES = 8
 _NO_STRUCTURE = str.maketrans({c: " " for c in "<>[]()"})
@@ -69,7 +71,11 @@ _COMMENT_RE = re.compile(r"<!--.{0,5000}?-->", re.DOTALL)
 _RULE_LINE_RE = re.compile(r"([-*_])(?:[ \t]*\1)*[ \t]*")
 _HOST_RE = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+")
 # A target is echoed into the text: only characters that cannot end or escape the link.
-_TARGET_RE = re.compile(r"https://[A-Za-z0-9.\-]+(?:/[A-Za-z0-9._~!$&'*+,;=:@%/\-]*)?(?:\?[A-Za-z0-9._~!$&'*+,;=:@%/?\-]*)?(?:#[A-Za-z0-9._~!$&'*+,;=:@%/?\-]*)?")
+# Path, query and fragment may hold letters of any script ("/duyuru/s\u0131nav-takvimi"), never
+# a blank, a control or a format character (checked in `_url_key`).
+_URL_CHARS = r"A-Za-z0-9._~!$&'*+,;=:@%/\-\u0080-\U0010ffff"
+_TARGET_RE = re.compile(rf"https://[A-Za-z0-9.\-]+(?:/[{_URL_CHARS}]*)?(?:\?[{_URL_CHARS}?]*)?(?:#[{_URL_CHARS}?]*)?")
+_KEY_SAFE = "/!$&'*+,;=:@-._~?"
 
 
 @dataclass(frozen=True)
@@ -82,7 +88,8 @@ class LinkAllowlist:
 
     @classmethod
     def of(cls, urls: Iterable[str | None], domains: Iterable[str] = ()) -> LinkAllowlist:
-        keys = {key for url in urls if url and (key := _url_key(url)) is not None}
+        # A source's own URL may write its scheme in capitals; a target in the answer may not.
+        keys = {key for url in urls if url and (key := _url_key(_HTTPS_RE.sub("https://", url.strip()))) is not None}
         return cls(frozenset(keys), frozenset(d.strip().lower().rstrip(".") for d in domains if d.strip()))
 
     @classmethod
@@ -106,16 +113,17 @@ def _url_key(url: str) -> str | None:
     IDN look-alikes in Unicode form and backslashes are refused here."""
     # The pattern holds the scheme to "https://" and the host to letters, digits, dots and
     # hyphens: no user info, no port, no backslash, no percent-escape.
-    if not _TARGET_RE.fullmatch(url):
+    if not _TARGET_RE.fullmatch(url) or any(unicodedata.category(c)[0] in "CZ" for c in url):
         return None
     parts = urlsplit(url)
     host = parts.netloc.lower()
     if not _HOST_RE.fullmatch(host):
         return None
-    path = parts.path.rstrip("/")
+    # Compared percent-encoded: "s\u0131nav" and "s%C4%B1nav" are one page.
+    path = quote(unquote(parts.path), safe=_KEY_SAFE).rstrip("/")
     key = f"https://{host}{path}"
     if parts.query:
-        key += "?" + parts.query
+        key += "?" + quote(unquote(parts.query), safe=_KEY_SAFE)
     return key
 
 

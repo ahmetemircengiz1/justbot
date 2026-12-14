@@ -306,3 +306,42 @@ def test_an_unknown_link_in_markup_that_shows_nothing_is_still_withdrawn() -> No
 
     events, verifier = _verified("Staj 20 iş günüdür [S1].\n![](https://evil.example/p.png?d=x)\nBitti [S1].")
     assert isinstance(events[-1], Replace) and verifier.reason == "grounding_failed"
+
+
+# --- review round 3 ---------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("text", [
+    "Bilgi <<<i></i>NO_ANSWER>> [S1].",  # "<<i>" is "<" and a tag: "<<NO_ANSWER>>" when stripped
+    "<<NO<!-- -->_ANSWER>>",
+    "Bilgi <<NO_<b>ANSWER</b>>> [S1].",
+])
+def test_a_marker_split_by_dropped_markup_is_never_shown(text: str) -> None:
+    from app.services.rag.grounding import Delta, Replace
+
+    events, verifier = _verified(text)
+    assert isinstance(events[-1], Replace) and verifier.reason == "model_no_answer"
+    assert not any("NO_ANSWER" in e.text for e in events if isinstance(e, Delta))
+
+
+@pytest.mark.parametrize(("source", "target"), [
+    ("https://uni.edu.tr/duyuru/sınav-takvimi", "https://uni.edu.tr/duyuru/sınav-takvimi"),
+    ("https://uni.edu.tr/duyuru/s%C4%B1nav-takvimi", "https://uni.edu.tr/duyuru/sınav-takvimi"),
+    ("https://uni.edu.tr/duyuru/sınav-takvimi", "https://uni.edu.tr/duyuru/s%c4%b1nav-takvimi"),
+    ("HTTPS://Uni.edu.tr/Belge?yıl=2026", "https://uni.edu.tr/Belge?y%C4%B1l=2026"),
+])
+def test_a_source_url_with_letters_of_any_script_stays_a_link(source: str, target: str) -> None:
+    allow = LinkAllowlist.of([source])
+    assert sanitize(f"[takvim]({target})", allow) == f"[takvim]({target})"
+
+
+@pytest.mark.parametrize("target", [
+    "https://uni.edu.tr/duyuru/s‮nav",
+    "https://uni.edu.tr/duyuru/s​nav",
+    "https://uni.edu.tr/duyuru/s　nav",
+    "HTTPS://uni.edu.tr/duyuru/sınav-takvimi",
+])
+def test_format_blank_characters_and_a_capital_scheme_in_a_target_are_refused(target: str) -> None:
+    allow = LinkAllowlist.of(["https://uni.edu.tr/duyuru/sınav-takvimi", target])
+    assert not allow.allows(target)
+    assert kept_links(sanitize(f"[takvim]({target})", allow)) == []
