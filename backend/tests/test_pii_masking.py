@@ -87,6 +87,9 @@ def test_student_number_format() -> None:
     fmt = compile_student_format("AA####-##")
     assert mask("no: ab1234-56", student_format=fmt).text == "no: [OGRENCI_NO]"
     assert mask("no: ab1234-56").text == "no: ab1234-56"  # no format, no mask
+    fmt = compile_student_format("20##.####")
+    assert mask("no 2012.3456", student_format=fmt).text == "no [OGRENCI_NO]"
+    assert mask("no 2012x3456", student_format=fmt).text == "no 2012x3456"  # the dot is literal
 
 
 @pytest.mark.parametrize("spec", ["", "###", "(#+)+", "#" * 33, "####\\d", "####*", "A" * 10])
@@ -124,6 +127,17 @@ def test_long_inputs_take_linear_time() -> None:
         started = time.perf_counter()
         mask(text, student_format=fmt)
         assert time.perf_counter() - started < 0.5, text[:20]
+
+
+def _with_check(country: str, body: str) -> str:
+    number = int("".join(str(int(c, 36)) for c in body + country + "00"))
+    return f"{country}{98 - number % 97:02d}{body}"
+
+
+def test_a_turkish_iban_has_its_fixed_length() -> None:
+    short = _with_check("TR", "0" * 21)  # mod 97 holds, 25 characters
+    assert not iban_valid(short) and mask(short).text == short
+    assert iban_valid(_with_check("DE", "0" * 18))  # another country: its own length
 
 
 def test_checksums() -> None:
