@@ -43,6 +43,9 @@ _HTTPS_RE = re.compile(r"(?i)^https://")
 # closing quotes and brackets ("**https://x/form**", "\u201chttps://x/form\u201d").
 _URL_TRAIL = ".,;:!?*_~`'\u2019\u201d\u00bb\u203a)]}>"
 _BLANK_TAIL_RE = re.compile(r"(?:^|(?<=\n))[ \t]+\Z")
+# A "tel:" number stays only in the label: written as a target ("+902123835000") it would be
+# read as a number of its own, which the grounding check matches only as a link.
+_TEXT_TARGET_RE = re.compile(r"(?i)(?P<scheme>mailto:|http://)(?P<rest>[^\s()<>\[\]]{1,300})")
 _MAX_INDENT = 3  # four spaces open a code block
 _STRIP_PASSES = 8
 _NO_STRUCTURE = str.maketrans({c: " " for c in "<>[]()"})
@@ -167,10 +170,21 @@ def _strip_once(text: str, allow: LinkAllowlist | None) -> str:
             label = _strip_once(match["text"], None)
             target = match["target"]
             known = allow.resolve(target) if allow is not None else None
-            out.append(f"[{label}]({known})" if known is not None else label)
+            out.append(f"[{label}]({known})" if known is not None else _unlinked(label, target))
         # an image or an HTML tag: dropped
     out.append(text[last:])
     return "".join(out)
+
+
+def _unlinked(label: str, target: str) -> str:
+    """A link that may not stay a link, as text. An e-mail or http address is no link under
+    SEC-025 but still the answer: it is shown after the label ("Write (oidb@uni.edu.tr)"), as
+    text the checks read (masked if no source holds it). Any other target is dropped."""
+    address = _TEXT_TARGET_RE.fullmatch(target)
+    if address is None:
+        return label
+    shown = address["rest"] if address["scheme"].lower() == "mailto:" else target
+    return label if shown in label else f"{label} ({shown})"
 
 
 def strip_markup(text: str, allow: LinkAllowlist) -> str:

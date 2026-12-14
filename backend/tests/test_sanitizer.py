@@ -191,7 +191,7 @@ async def test_a_cached_answer_is_sanitized_on_replay() -> None:
     events, stored = await _answer("kullanılmaz", cache_hit=hit)
     cached = [e for e in events if isinstance(e, Cached)]
     assert len(cached) == 1 and not stored
-    assert cached[0].text == f"Harç [sayfa]({HARC_URL}) kötü eski  [S1]."
+    assert cached[0].text == f"Harç [sayfa]({HARC_URL}) kötü eski \\(http\\://ornek.edu.tr\\)  [S1]."
 
 
 async def test_a_cached_answer_keeps_the_source_text_links_it_was_shown_with() -> None:
@@ -393,3 +393,28 @@ def test_the_checked_text_holds_the_source_url_not_the_model_spelling() -> None:
 def test_indentation_split_over_pieces_never_opens_a_code_block(pieces: list[str]) -> None:
     joined = "".join(sanitize(p, ALLOW) for p in pieces)
     assert all(len(line) - len(line.lstrip(" ")) <= 3 for line in joined.split("\n"))
+
+
+# --- review round 7 ---------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(("text", "shown"), [
+    ("[Öğrenci İşleri](mailto:oidb@uni.edu.tr)", "Öğrenci İşleri \\(oidb\\@uni.edu.tr\\)"),
+    ("[Ara](tel:+902123835000)", "Ara"),
+    ("[Eski sayfa](http://eski.uni.edu.tr/a)", "Eski sayfa \\(http\\://eski.uni.edu.tr/a\\)"),
+    ("[oidb@uni.edu.tr](mailto:oidb@uni.edu.tr)", "oidb\\@uni.edu.tr"),
+    ("[x](javascript:alert(1))", "\\[x\\]\\(javascript\\:alert\\(1\\)\\)"),
+    ("[x](javascript:void)", "x"),
+    ("[x](data:text/html,hi)", "x"),
+])
+def test_an_address_that_may_not_be_a_link_is_shown_as_text(text: str, shown: str) -> None:
+    out = sanitize(text, ALLOW)
+    assert out == shown and kept_links(out) == []
+
+
+def test_an_unlinked_email_no_source_holds_is_masked() -> None:
+    from app.services.rag.grounding import Delta
+
+    events, verifier = _verified("Staj bürosu [yazın](mailto:gizli@kisi.example) [S1].")
+    shown = "".join(e.text for e in events if isinstance(e, Delta))
+    assert "gizli" not in shown

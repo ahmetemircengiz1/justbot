@@ -130,3 +130,16 @@ Altıncı tur 3 bulgu verdi; ikisi düzeltildi, biri kabul edilen sınırın tek
 3. **Bölünen link etiketi:** Ek 5'te kabul edilmiş sınır.
 
 Derin property testi ayrıca bir kenar durum buldu: parçalara bölünmüş girinti birleşince kod bloğu açabiliyordu. Bir parçanın yalnız boşluktan oluşan son satırı artık atılıyor.
+
+## Ek inceleme 7
+
+Yedinci tur 3 bulgu verdi.
+
+1. **Link olamayan adres artık kaybolmuyor.** `mailto:` ve `http:` hedefi linkin etiketinden sonra düz metin olarak gösteriliyor ("Yazın (oidb@uni.edu.tr)"). Bu metin kontrollerden de geçiyor: kaynakta olmayan bir e-posta maskeleniyor.
+   - `tel:` numarası yalnız etikette kalıyor. Hedef olarak yazılmış hali ayrı bir sayı gibi okunuyor; dayanak kontrolü ise telefonu yalnız link olarak eşleştiriyor.
+   - Diğer şemalar (`javascript:`, `data:`) tamamen atılıyor.
+2. **Ret metni ve atıflar (istemci sözleşmesi).** Şunlar düz metin olarak tanımlı (`Refusal`: "the client renders them as text, never as markup") ve temizleyiciden geçmiyor:
+   - `Refused` ve `Replace` içindeki ret metni, iletişim bilgisi, öneri başlıkları ve alıntılar;
+   - atıfların `title` ve `snippet` alanları.
+
+   M6'da widget bunları yalnız `textContent` ile yazacak, Markdown göstericisine vermeyecek. Widget testi bunu kilitleyecek (SEC-026).
