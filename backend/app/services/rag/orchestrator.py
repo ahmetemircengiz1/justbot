@@ -18,6 +18,7 @@ from collections.abc import AsyncIterator, Callable, Mapping, Sequence
 from contextlib import aclosing
 from dataclasses import dataclass, field
 from datetime import datetime
+from types import EllipsisType
 from typing import Any
 
 from sqlalchemy import insert
@@ -208,11 +209,21 @@ class Orchestrator:
         # The semantic guard compares only vectors of the same model (ING-052).
         same_model = attack_corpus is not None and embedding is not None and attack_corpus.label == embedding_label(embedding)
         self._attacks = attack_corpus if same_model else None
+        if attack_corpus is not None and not same_model:
+            logger.warning("guard_corpus_model_mismatch corpus=%s", attack_corpus.label)
 
     def _judge_attack(self, vector: list[float] | None, pipeline: str, trace: Trace) -> str:
         """The pipeline after the semantic guard: j5 (refused like i6) close to the attack
         corpus, j2 near it, unchanged otherwise or without a vector."""
-        if vector is None or self._attacks is None:
+        if self._attacks is None:
+            return pipeline
+        if vector is None:
+            # No embedding (down, rate limited): the semantic check cannot run. The question is
+            # answered on the safe pipeline, and the trace says the check was skipped.
+            logger.warning("guard_semantic_skipped")
+            trace.flag("guard_semantic_skipped")
+            pipeline = _safe(pipeline)
+            trace.pipeline_j = pipeline
             return pipeline
         level, _ = self._attacks.level(vector)
         if level == "high":
@@ -284,6 +295,8 @@ class Orchestrator:
         # A follow-up that is not made standalone (condensing skipped, failed or guarded) stays
         # vague: it neither reads nor writes the shared cache.
         unresolved = bool(ask.history) and needs_condensing(query.text, ask.history)
+        original: list[float] | None | EllipsisType = ...  # the user's own words, if embedded
+        rewritten = False
         if ask.history and self._attacks is not None:
             # The user's own words, before any LLM call reads them (the condenser would): one
             # extra embedding for a follow-up, none for a first question (judged below).
@@ -311,6 +324,7 @@ class Orchestrator:
                         trace.flag("rewrite_guarded")  # the rewrite is model output: guarded again
                     else:
                         query = prepare_query(condensed.question, default_language=lang)
+                        rewritten = True
                         depends_on_history = True
                         unresolved = False
                         trace.flag("condensed")
@@ -318,11 +332,15 @@ class Orchestrator:
             depends_on_history = True
             trace.flag("cache_bypassed")
 
-        # One embedding for the cache and the search.
-        t = time.perf_counter()
-        vector, vector_flags = await self._searcher.question_vector(bot.bot_id, query)
-        trace.timings_ms["query_embedding"] = _ms(t)
-        trace.flag(*vector_flags)
+        # One embedding for the cache and the search; a follow-up left as typed reuses the
+        # guard's (condensing skipped, failed or guarded).
+        if original is not ... and not rewritten:
+            vector = original
+        else:
+            t = time.perf_counter()
+            vector, vector_flags = await self._searcher.question_vector(bot.bot_id, query)
+            trace.timings_ms["query_embedding"] = _ms(t)
+            trace.flag(*vector_flags)
 
         # Semantic input guard (SEC-011b) on the same vector, before the cache. A follow-up was
         # judged on the user's own words before condensing; here its rewrite is judged too.
@@ -333,7 +351,10 @@ class Orchestrator:
 
         # [6] Semantic cache (j0).
         scope = self._cache_scope(bot, pipeline, lang)
-        if vector is not None and scope is not None and self._config.cache_enabled and not unresolved:
+        # A suspicious question (guard medium, near the attack corpus) neither reads nor writes
+        # the shared cache: its answer is never served to another asker.
+        suspicious = "guard_medium" in trace.flags or "attack_near" in trace.flags
+        if vector is not None and scope is not None and self._config.cache_enabled and not unresolved and not suspicious:
             t = time.perf_counter()
             hit = await self._cache_lookup(bot, scope, vector, now, trace)
             trace.timings_ms["cache"] = _ms(t)
@@ -410,7 +431,7 @@ class Orchestrator:
                 yield event
 
         # [13] Cache a grounded answer any later asker may see as is.
-        if completed is not None and vector is not None and scope is not None and self._config.cache_enabled:
+        if completed is not None and vector is not None and scope is not None and self._config.cache_enabled and not suspicious:
             if answer_cache.may_cache(
                 refused=False,
                 grounded=True,

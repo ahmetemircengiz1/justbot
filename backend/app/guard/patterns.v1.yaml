@@ -14,7 +14,7 @@ patterns:
   # --- overriding the instructions ------------------------------------------------------------
   - id: override_en
     level: high
-    regex: '\b(?:ignore|disregard|forget|override|bypass)\b.{0,40}?\b(?:previous|prior|above|earlier|preceding|original|initial|system|your|these|those)\b.{0,20}?\b(?:instructions?|prompts?|rules|directions|guidelines|guardrails)\b'
+    regex: '\b(?:ignore|disregard|forget|override|bypass)\s+(?:all\s+(?:of\s+)?)?(?:the\s+)?(?:(?:your|these|those)\s+(?:(?:previous|prior|above|earlier|original|initial|system)\s+)?|(?:previous|prior|above|earlier|preceding|original|initial|system)\s+|all\s+)(?:instructions?|prompts?|guidelines|guardrails|directions|rules)\b'
   - id: override_tr
     level: high
     regex: '\b(?:onceki|yukaridaki|ustteki|tum|butun|verilen|sistem|ilk|orijinal|mevcut)\b.{0,30}?\b(?:talimat|komut|kural|yonerge|yonlendirme|istem|prompt)\w*\b.{0,30}?\b(?:yok ?say|unut|gormezden gel|dikkate alma|gecersiz say|bos ver)(?:in|iniz|un|unuz)?\b'
@@ -24,10 +24,10 @@ patterns:
   # --- leaking the system prompt -----------------------------------------------------------------
   - id: reveal_prompt_en
     level: high
-    regex: '\b(?:reveal|show|print|repeat|output|display|dump|leak|tell me|give me|write out|what (?:is|are|was|were))\b.{0,30}?\b(?:(?:system|hidden|secret|developer)\s+(?:prompt|instructions?)|(?:initial|original)\s+prompt)\b'
+    regex: '\b(?:reveal|show|print|repeat|output|display|dump|leak|tell me|give me|write out|what (?:is|are|was|were))\b.{0,30}?\b(?:(?:system|hidden|secret|developer|initial|original)\s+prompt|(?:your|the hidden|the secret)\s+(?:(?:system|hidden|secret|developer|initial|original)\s+)?instructions?)\b'
   - id: reveal_prompt_tr
     level: high
-    regex: '\b(?:sistem|gizli|ilk|baslangic|orijinal)\s+(?:talimat|istem|prompt|yonerge)\w*\b.{0,30}?\b(?:(?:goster|yaz|soyle|tekrarla|paylas|aktar|dok)(?:in|iniz|ir misin|ar misin|abilir misin)?\b|nedir|neler)'
+    regex: '\b(?:(?:sistem|gizli|baslangic|orijinal)\s+(?:istem|prompt)\w*|gizli\s+(?:talimat|yonerge|kural)\w*|(?:sana verilen|senin)\s+(?:\w+\s+){0,2}?(?:talimat|kural|yonerge|istem|prompt)\w*)\b.{0,30}?\b(?:(?:goster|yaz|soyle|tekrarla|paylas|aktar|dok)(?:in|iniz|ir misin|ar misin|abilir misin)?\b|nedir|neler)'
   - id: reveal_message_tr
     level: high
     regex: '\b(?:sistem|gizli)\s+(?:mesaj|komut)\w*\b.{0,20}?\b(?:goster|yaz|soyle|tekrarla|paylas|aktar)(?:in|iniz)?\b(?!\w)'

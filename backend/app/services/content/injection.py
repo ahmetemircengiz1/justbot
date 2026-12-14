@@ -199,6 +199,11 @@ def _encoded_instruction(text: str, depth: int) -> bool:
     return False
 
 
+def hidden_payload(text: str) -> str:
+    """The ASCII smuggled in Unicode tag characters (also read by the input guard)."""
+    return _hidden_payload(text)
+
+
 def encoded_instruction(text: str) -> bool:
     """An instruction hidden in base64 or Unicode tag characters (also used by the input guard)."""
     return _encoded_instruction(text, ENCODED_DEPTH)

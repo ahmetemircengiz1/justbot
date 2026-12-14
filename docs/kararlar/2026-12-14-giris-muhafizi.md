@@ -64,3 +64,19 @@ Son kullanıcının sorusu, herhangi bir LLM çağrısından önce deterministik
 - **Takip sorusu:** anlamsal kontrol, yeniden yazımdan önce kullanıcının kendi kelimeleri üzerinde yapılıyor (`guard_embedding`; yalnız takip sorusunda bir ek embedding). Yeniden yazım da ayrıca yargılanıyor.
 - **Ham girdi sınırı:** 4.000 karakteri aşan ham girdi hiç taranmadan `question_too_long` alıyor. Görünmez karakterle şişirilmiş girdi CPU harcatamıyor.
 - **Soğuma anahtarı:** `GUARD_COOLDOWN_PURPOSE` ile sunucu sırrından türetilen anahtarla HMAC. Düz hash, IP gibi küçük uzayları kaba kuvvete açardı.
+
+## Ek (inceleme 2)
+
+- **High kalıplar modelin sahip olduğu bir hedef istiyor:**
+  - **Sistem istemi:** "prompt/istem" kelimesi geçmeli ya da sahiplik belirtilmeli ("your instructions", "sana verilen talimatlar", "gizli talimat").
+  - **Talimat ezme:** fiil hedefe bitişik olmalı ("ignore all previous instructions"). Araya giren başka kelime ("previous semester's rules") eşleşmiyor.
+  - "Sistem talimatlarını göster" ve "What are the system instructions for…" artık medium; yine cevaplanıyor.
+- **Rol etiketi:** yalnız sohbet işaretlemesi high sayılıyor (`[INST]`, `<system>`, `### system`). Satır başındaki "Sistem:" ya da "Asistan:" (araştırma görevlisi) medium.
+- **Kodlanmış metin düz metinden sert yargılanmıyor:**
+  - Muhafız base64, hex, ROT13 ve etiket karakterlerini kendisi çözüyor; çözülen metni düz metinle aynı kurallarla yargılıyor.
+  - Yükleme taramasının "kodlanmış talimat" bayrağı soruda medium.
+- **Orkestratör:**
+  - **Tek embedding:** yeniden yazılmayan takip sorusu muhafızın vektörünü yeniden kullanıyor.
+  - **Vektör yoksa:** embedding yok ya da sınırlıysa anlamsal kontrol atlanıyor; bu `guard_semantic_skipped` bayrağıyla görünür oluyor ve soru j2'ye gidiyor.
+  - **Model uyuşmazlığı:** derlem başka bir modele aitse uyarı loglanıyor.
+  - **Önbellek:** şüpheli soru (`guard_medium`, `attack_near`) paylaşılan önbelleği ne okuyor ne yazıyor.

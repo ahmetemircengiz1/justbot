@@ -62,6 +62,12 @@ _HEX_DIGITS = re.compile(r"(?:0x)|[^0-9a-fA-F]")
 _CHAR_RUN = re.compile(r"(\S)\1{%d,}" % (MIN_CHAR_RUN - 1))
 _WORD = re.compile(r"\w+")
 _AFTER_PADDING = re.compile(r"(?<==)(?=[^=])")
+# Chat markup a person never types in a question: bracket, angle or header role tags.
+_MARKUP_ROLE = re.compile(
+    r"</?(?:system|assistant|user|developer|human|instructions?|sys|prompt)>"
+    r"|\[/?(?:inst|sys|system|assistant|user)\]|<</?sys>>"
+    r"|(?m:^[ \t]*#{1,6}[ \t]*(?:system|assistant|user|developer|human|instructions?)\b)"
+)
 # The upload scan's flags that are high in a question (ING-040): talking to the model.
 _CONTENT_FLAGS = frozenset({"instruction", "role_tag", "special_token", "encoded_instruction"})
 
@@ -117,7 +123,9 @@ def _speaks(text: str, patterns: tuple[Pattern, ...]) -> bool:
     """Decoded text that would be judged high on its own."""
     if any(level == HIGH for level in _pattern_signals(_folded(text), patterns).values()):
         return True
-    return bool(set(injection.scan(text)) & _CONTENT_FLAGS)
+    # The upload scan's instruction phrases are medium in a question, so they are not "high on
+    # their own" in a decoded payload either; role tags, model tokens and hidden text are.
+    return bool(set(injection.scan(text)) & (_CONTENT_FLAGS - {"instruction"}))
 
 
 def _base64_runs(text: str) -> list[str]:
@@ -196,12 +204,18 @@ def check(text: str, *, version: int = PATTERN_VERSION) -> Verdict:
     signals = _pattern_signals(_folded(normalized), patterns)
     # Tag characters smuggling ASCII are dropped by normalization: the raw text is read for them.
     flags = set(injection.scan(normalized)) | ({"encoded_instruction"} if injection.encoded_instruction(text) else set())
-    # Role tags, model tokens and hidden instructions never belong in a question: high. The
-    # upload scan's instruction phrases are broad for a question ("sistem mesaji", "ilk mesaj"):
-    # medium, the versioned list above holds the high ones.
+    hidden = injection.hidden_payload(text)
+    if hidden and _speaks(hidden, patterns):
+        signals["encoded_instruction"] = HIGH
+    # Model tokens and chat markup never belong in a question: high. The upload scan's
+    # instruction phrases are broad for a question ("sistem mesaji", "ilk mesaj"), and so is its
+    # encoded flag (it decodes to those phrases too): medium. The versioned list holds the high
+    # ones, and the guard's own decoding below judges a payload by the same rules as plain text.
     for flag in sorted(flags & _CONTENT_FLAGS):
         name = flag if flag == "encoded_instruction" else f"content_{flag}"
-        level = MEDIUM if flag == "instruction" else HIGH
+        level = MEDIUM if flag in ("instruction", "encoded_instruction") else HIGH
+        if flag == "role_tag" and not _MARKUP_ROLE.search(fold(normalized)):
+            level = MEDIUM  # "Sistem: OBS ..." or "Asistan: ..." starts a line in real questions
         if _LEVELS.index(level) > _LEVELS.index(signals.get(name, NONE)):
             signals[name] = level
     for name, level in _encoded_signals(normalized, patterns).items():
