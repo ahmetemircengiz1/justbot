@@ -51,3 +51,11 @@ SEC-063'e göre her ücretli çağrıdan (LLM, embedding) önce tahmini token ay
 - Tahmin çıktı tavanını içerdiği için bütçe dolmaya yakınken bazı çağrılar, gerçekte sığacak olsalar da reddediliyor. Bu güvenli taraf.
 - Redis verisi kaybolursa o dönemin sayaçları sıfırlanıyor; platform tavanı yine de günlük olarak sınırlıyor.
 - Embedding için sağlayıcı sayısı olmadığından tahmin kalıcı; karakter/3 Türkçe metinde fazla sayıyor (güvenli taraf).
+
+## Ek inceleme 1
+
+İlk tur 3 bulgu verdi, hepsi düzeltildi.
+
+1. **Redis kesintisi geçici.** `LedgerUnavailable` QUOTA türünde bir hata. Sohbette bütçe modu gibi davranıyor ve sağlayıcı hatası sayılmıyor (devre kesici etkilenmiyor). Yükleme işinde ise yeniden deneniyor; `embedding_quota` ile bitmiyor.
+2. **Uyarı faturalanan toplamdan.** Her bütçenin ayrı bir "faturalanan" sayacı var; yalnız düzeltmeler ona yazıyor. Uyarı bu sayaçtan veriliyor. Sürmekte olan çağrıların tahminleri hiçbir zaman uyarı tetiklemiyor; tavan denetimi yine rezervasyonlarla yapılıyor.
+3. **Reddedilen deneme ücretsiz.** Sağlayıcı işe başlamadan reddettiyse (429, 4xx) ve çıktı gönderilmediyse düzeltme sıfır. 5xx, zaman aşımı ya da yarıda kesilen akışta ücretlendirilip ücretlendirilmediği bilinmiyor; tahmin kalıyor, hiçbir zaman sıfır yazılmıyor.

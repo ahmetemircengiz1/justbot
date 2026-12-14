@@ -41,30 +41,37 @@ _GRACE = timedelta(days=1)
 
 BudgetName = Literal["platform", "institution", "bot"]
 
-# KEYS: n counters, then n warning flags. ARGV: amount, n, check ('1' or '0'), then per budget
-# i: limit, expire_at (unix seconds), warn_at (tokens), at 3i+1, 3i+2, 3i+3. A checked booking
-# (a reservation) books every budget or, when one has no room, none. An unchecked one (a
-# correction, any sign, also zero) is always booked, never below zero, and only it warns: a
-# budget whose billed total reaches warn_at sets its flag once per period (an estimate alone
-# never warns); the reply lists the budgets whose flag this call set.
+# KEYS: n booked counters, n warning flags, n billed counters. ARGV: amount, billed, n, check
+# ('1' or '0'), then per budget i: limit, expire_at (unix seconds), warn_at (tokens), at 3i+2,
+# 3i+3, 3i+4.
+# - The booked counter holds what is reserved or billed: a checked booking (a reservation) books
+#   `amount` on every budget or, when one has no room, on none. An unchecked one (a correction,
+#   any sign) is always booked, never below zero.
+# - The billed counter holds only what calls billed (corrections add `billed`): only it warns, so
+#   estimates of calls still running never do. A budget whose billed total reaches warn_at sets
+#   its flag once per period; the reply lists the budgets whose flag this call set.
 _BOOK = """
 local amount = tonumber(ARGV[1])
-local n = tonumber(ARGV[2])
-local check = ARGV[3] == '1'
+local billed = tonumber(ARGV[2])
+local n = tonumber(ARGV[3])
+local check = ARGV[4] == '1'
 local used = {}
 for i = 1, n do
   used[i] = tonumber(redis.call('GET', KEYS[i]) or '0')
-  if check and used[i] + amount > tonumber(ARGV[3 * i + 1]) then
+  if check and used[i] + amount > tonumber(ARGV[3 * i + 2]) then
     return {0, i}
   end
 end
 local reply = {1}
 for i = 1, n do
-  local expire_at = tonumber(ARGV[3 * i + 2])
-  local total = math.max(0, used[i] + amount)
-  redis.call('SET', KEYS[i], total, 'EXAT', expire_at)
-  if not check and total >= tonumber(ARGV[3 * i + 3]) and redis.call('SET', KEYS[n + i], '1', 'NX', 'EXAT', expire_at) then
-    table.insert(reply, i)
+  local expire_at = tonumber(ARGV[3 * i + 3])
+  redis.call('SET', KEYS[i], math.max(0, used[i] + amount), 'EXAT', expire_at)
+  if not check then
+    local total = redis.call('INCRBY', KEYS[2 * n + i], billed)
+    redis.call('EXPIREAT', KEYS[2 * n + i], expire_at)
+    if total >= tonumber(ARGV[3 * i + 4]) and redis.call('SET', KEYS[n + i], '1', 'NX', 'EXAT', expire_at) then
+      table.insert(reply, i)
+    end
   end
 end
 return reply
@@ -100,6 +107,32 @@ class QuotaExhausted(Exception):
         self.budget = budget
 
 
+class LedgerUnavailable(ProviderError):
+    """Redis could not answer: no call goes out (fail closed, SEC-065). A QUOTA kind, so a chat
+    answer degrades like a full budget and no provider fault is counted; but transient, so a
+    background job retries it instead of failing as over quota."""
+
+    def __init__(self, provider: str) -> None:
+        super().__init__(ProviderErrorKind.QUOTA, provider, "ledger unavailable")
+
+
+# Kinds the provider answers before doing any work: such a refusal bills nothing.
+_NOT_BILLED = frozenset(
+    {ProviderErrorKind.RATE_LIMITED, ProviderErrorKind.BAD_REQUEST, ProviderErrorKind.AUTH, ProviderErrorKind.QUOTA}
+)
+
+
+def billed_on_error(error: ProviderError, estimate: int) -> int:
+    """What a failed call billed: its reported count; nothing for a refusal before any work
+    (429, 4xx); else unknown (a timeout, a 5xx, a cut stream): the estimate, never zero."""
+    count = billed(error.usage)
+    if count is not None:
+        return count
+    if error.kind in _NOT_BILLED and not error.partial:
+        return 0
+    return estimate
+
+
 class TokenLedger:
     def __init__(self, redis: Redis) -> None:
         self._redis = redis
@@ -110,7 +143,7 @@ class TokenLedger:
         room, LimiterUnavailable when Redis cannot answer (fail closed)."""
         if tokens < 1:
             raise ValueError("a reservation books at least one token")
-        reply = await self._run(budgets, tokens, check=True)
+        reply = await self._run(budgets, tokens, 0, check=True)
         if reply[0] == 0:
             raise QuotaExhausted(budgets[int(reply[1]) - 1])
         return Reservation(tuple(budgets), tokens)
@@ -120,14 +153,18 @@ class TokenLedger:
         budgets whose warning share the billed total passed first in their period."""
         if billed < 0:
             raise ValueError("billed tokens are non-negative")
-        reply = await self._run(reservation.budgets, billed - reservation.tokens, check=False)
+        reply = await self._run(reservation.budgets, billed - reservation.tokens, billed, check=False)
         return [reservation.budgets[int(i) - 1] for i in reply[1:]]
 
-    async def _run(self, budgets: Sequence[Budget], amount: int, *, check: bool) -> list[Any]:
+    async def _run(self, budgets: Sequence[Budget], amount: int, billed: int, *, check: bool) -> list[Any]:
         if not budgets:
             raise ValueError("a booking needs at least one budget")
-        keys = [KEY_PREFIX + b.key for b in budgets] + [KEY_PREFIX + "warned:" + b.key for b in budgets]
-        args: list[Any] = [amount, len(budgets), "1" if check else "0"]
+        keys = (
+            [KEY_PREFIX + b.key for b in budgets]
+            + [KEY_PREFIX + "warned:" + b.key for b in budgets]
+            + [KEY_PREFIX + "billed:" + b.key for b in budgets]
+        )
+        args: list[Any] = [amount, billed, len(budgets), "1" if check else "0"]
         for b in budgets:
             args += [b.limit, int((b.period_end + _GRACE).timestamp()), b.warn_at]
         return await call_redis("quota_book", self._book(keys=keys, args=args))
@@ -269,7 +306,7 @@ class QuotaMeter:
             logger.warning("quota_exhausted budget=%s provider=%s", exc.budget.name, provider)
             raise ProviderError(ProviderErrorKind.QUOTA, provider, f"budget {exc.budget.name}") from None
         except LimiterUnavailable:
-            raise ProviderError(ProviderErrorKind.QUOTA, provider, "ledger unavailable") from None
+            raise LedgerUnavailable(provider) from None
         return scope, reservation
 
     async def settle(self, scope: QuotaScope, reservation: Reservation, tokens: int) -> None:
@@ -328,7 +365,7 @@ class MeteredLLM(LLMProvider):
                     charged = billed(event.usage)
                 yield event
         except ProviderError as exc:
-            charged = billed(exc.usage)
+            charged = billed_on_error(exc, estimate)
             raise
         finally:
             # Unknown usage (none reported, an error without a count, a client that left) keeps
@@ -351,8 +388,12 @@ class MeteredEmbedding(EmbeddingProvider):
     async def embed(self, texts: Sequence[str], task: EmbeddingTask) -> list[Vector]:
         estimate = text_tokens(texts)
         scope, reservation = await self._meter.reserve(self.name, estimate)
+        charged = estimate  # no usage is reported: the estimate stands, unless refused unbilled
         try:
             return await self._inner.embed(texts, task)
+        except ProviderError as exc:
+            charged = billed_on_error(exc, estimate)
+            raise
         finally:
-            await self._meter.settle(scope, reservation, estimate)  # books nothing more; warns
+            await self._meter.settle(scope, reservation, charged)
 

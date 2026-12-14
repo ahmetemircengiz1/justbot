@@ -319,3 +319,59 @@ async def test_a_failing_notice_never_fails_the_call(redis_client) -> None:
     assert Broken.tried == 1
     await meter._notify(scope, budgets_for(scope, settings(), NOW)[2])  # the notice swallows its failure
     assert Broken.tried == 2
+
+
+# --- review round 1 ---------------------------------------------------------------------------------
+
+
+async def test_estimates_of_calls_still_running_never_warn(redis_client) -> None:
+    ledger = TokenLedger(redis_client)
+    b = budget(1000, warn=800)
+    await ledger.reserve([b], 700)  # a call still running: its estimate is booked, not billed
+    small = await ledger.reserve([b], 200)
+    assert await ledger.settle(small, 150) == []  # 850 booked, 150 billed: no warning
+    assert await redis_client.get(KEY_PREFIX + "warned:" + b.key) is None
+
+
+async def test_an_unreachable_ledger_is_transient_for_a_job(dead_redis) -> None:
+    from app.services.content.embedding import EmbeddingPipeline, EmbedItem
+    from app.services.content.job_states import JobFailure
+    from app.services.limits.quota import LedgerUnavailable
+    from tests.test_embedding_pipeline import POLICY
+
+    meter = QuotaMeter(TokenLedger(dead_redis), settings(), lambda: NOW)
+    embedding = FakeEmbedding()
+    with metered(QuotaScope(uid(), uid())), pytest.raises(LedgerUnavailable) as refused:
+        await EmbeddingPipeline(MeteredEmbedding(embedding, meter), POLICY).embed([EmbedItem("s", "metin")])
+    assert not isinstance(refused.value, JobFailure) and refused.value.kind == ProviderErrorKind.QUOTA
+    assert embedding.calls == []
+
+
+@pytest.mark.parametrize(("kind", "booked"), [
+    (ProviderErrorKind.RATE_LIMITED, 0),
+    (ProviderErrorKind.BAD_REQUEST, 0),
+    (ProviderErrorKind.AUTH, 0),
+    (ProviderErrorKind.UNAVAILABLE, 100),  # a 5xx may have done the work: the estimate stands
+    (ProviderErrorKind.TIMEOUT, 100),
+])
+async def test_a_refusal_before_any_work_bills_nothing(redis_client, kind, booked) -> None:
+    meter, _ = meter_for(redis_client)
+    scope = QuotaScope(uid(), uid())
+    inner = FakeEmbedding()
+    inner.injection.fail_with = ProviderError(kind, "fake-embedding")
+    with metered(scope), pytest.raises(ProviderError):
+        await MeteredEmbedding(inner, meter).embed(["a" * 300], EmbeddingTask.QUERY)
+    assert await bot_used(redis_client, scope) == booked
+
+
+async def test_an_llm_refused_before_any_output_bills_nothing(redis_client) -> None:
+    meter, _ = meter_for(redis_client)
+    scope = QuotaScope(uid(), uid())
+    error = ProviderError(ProviderErrorKind.RATE_LIMITED, "fake-llm")
+    with metered(scope), pytest.raises(ProviderError):
+        await MeteredLLM(FakeLLM([FakeResponse(fail_after_chunks=0, error=error)]), meter).generate(request())
+    assert await bot_used(redis_client, scope) == 0
+    cut = ProviderError(ProviderErrorKind.RATE_LIMITED, "fake-llm")
+    with metered(scope), pytest.raises(ProviderError):  # output already sent: it was billed
+        await MeteredLLM(FakeLLM([FakeResponse(text="x" * 40, chunk_chars=10, fail_after_chunks=2, error=cut)]), meter).generate(request())
+    assert await bot_used(redis_client, scope) == estimate_llm(request())

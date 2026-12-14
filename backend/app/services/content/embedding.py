@@ -40,6 +40,7 @@ from app.config import Settings
 from app.models import Chunk
 from app.providers.base import ProviderError, ProviderErrorKind
 from app.providers.embedding import EmbeddingProvider, EmbeddingTask, Vector
+from app.services.limits.quota import LedgerUnavailable
 from app.services.content.chunking import count_tokens
 from app.services.content.job_states import JobFailure
 
@@ -222,6 +223,8 @@ class EmbeddingPipeline:
                 _check(vectors, len(texts), self._provider.dim)
                 return vectors
             except ProviderError as error:
+                if isinstance(error, LedgerUnavailable):
+                    raise  # the ledger is briefly away, the budget is not full: the job is retried
                 if error.kind == ProviderErrorKind.QUOTA:
                     raise JobFailure("embedding_quota") from None
                 if not error.retryable:
