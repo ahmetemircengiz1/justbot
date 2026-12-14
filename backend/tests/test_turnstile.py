@@ -129,6 +129,7 @@ def test_the_secret_never_shows_in_repr() -> None:
 
 # --- the gate --------------------------------------------------------------------------------------
 
+# The hosted chat page (SEC-092): where a real token is solved.
 ORIGINS = ["https://www.ytu.edu.tr", "http://localhost:5173"]
 
 
@@ -146,9 +147,9 @@ async def test_a_token_opens_once(redis_client) -> None:
     human, check = gate(redis_client)
     t = token()
     check.valid_tokens = frozenset({t})
-    await human.require(t, action="widget_session", remote_ip=None, allowed_origins=ORIGINS)
+    await human.require(t, action="widget_session", remote_ip=None, chat_origins=ORIGINS)
     with pytest.raises(HumanCheckFailed):  # the verifier would still say yes: the gate does not ask
-        await human.require(t, action="widget_session", remote_ip=None, allowed_origins=ORIGINS)
+        await human.require(t, action="widget_session", remote_ip=None, chat_origins=ORIGINS)
     assert check.calls == ["widget_session"]
 
 
@@ -162,7 +163,7 @@ async def test_concurrent_replays_open_only_once(redis_client) -> None:
 
     async def one() -> bool:
         try:
-            await human.require(t, action="a", remote_ip=None, allowed_origins=ORIGINS)
+            await human.require(t, action="a", remote_ip=None, chat_origins=ORIGINS)
             return True
         except HumanCheckFailed:
             return False
@@ -177,7 +178,7 @@ async def test_a_token_solved_on_another_page_is_refused(redis_client, hostname)
     t = token()
     check.valid_tokens = frozenset({t})
     with pytest.raises(HumanCheckFailed):
-        await human.require(t, action="a", remote_ip=None, allowed_origins=ORIGINS)
+        await human.require(t, action="a", remote_ip=None, chat_origins=ORIGINS)
 
 
 @pytest.mark.redis
@@ -185,23 +186,23 @@ async def test_a_port_in_the_origin_does_not_hide_its_host(redis_client) -> None
     human, check = gate(redis_client, "localhost")
     t = token()
     check.valid_tokens = frozenset({t})
-    await human.require(t, action="a", remote_ip=None, allowed_origins=ORIGINS)
+    await human.require(t, action="a", remote_ip=None, chat_origins=ORIGINS)
 
 
 @pytest.mark.redis
-async def test_no_allowed_origin_opens_nothing(redis_client) -> None:
+async def test_no_chat_origin_opens_nothing(redis_client) -> None:
     human, check = gate(redis_client)
     t = token()
     check.valid_tokens = frozenset({t})
     with pytest.raises(HumanCheckFailed):
-        await human.require(t, action="a", remote_ip=None, allowed_origins=[])
+        await human.require(t, action="a", remote_ip=None, chat_origins=[])
 
 
 @pytest.mark.redis
 async def test_a_bad_token_is_refused_with_403(redis_client) -> None:
     human, _ = gate(redis_client)
     with pytest.raises(HumanCheckFailed) as refused:
-        await human.require(token(), action="a", remote_ip=None, allowed_origins=ORIGINS)
+        await human.require(token(), action="a", remote_ip=None, chat_origins=ORIGINS)
     assert (refused.value.status, refused.value.code) == (403, "human_check_failed")
 
 
@@ -210,7 +211,7 @@ async def test_a_bad_token_is_refused_with_403(redis_client) -> None:
 async def test_an_impossible_token_is_refused_without_a_call(redis_client, bad) -> None:
     human, check = gate(redis_client)
     with pytest.raises(HumanCheckFailed):
-        await human.require(bad, action="a", remote_ip=None, allowed_origins=ORIGINS)  # type: ignore[arg-type]
+        await human.require(bad, action="a", remote_ip=None, chat_origins=ORIGINS)  # type: ignore[arg-type]
     assert check.calls == []
 
 
@@ -221,7 +222,7 @@ async def test_an_unreachable_verifier_refuses(redis_client) -> None:
     check.valid_tokens = frozenset({t})
     check.injection.fail_with = ProviderError(ProviderErrorKind.TIMEOUT, "fake-human-check")
     with pytest.raises(HumanCheckFailed):
-        await human.require(t, action="a", remote_ip=None, allowed_origins=ORIGINS)
+        await human.require(t, action="a", remote_ip=None, chat_origins=ORIGINS)
 
 
 @pytest.fixture
@@ -238,7 +239,7 @@ async def test_redis_down_refuses_with_503(dead_redis) -> None:
     t = token()
     check.valid_tokens = frozenset({t})
     with pytest.raises(LimiterUnavailable):
-        await human.require(t, action="a", remote_ip=None, allowed_origins=ORIGINS)
+        await human.require(t, action="a", remote_ip=None, chat_origins=ORIGINS)
     assert check.calls == []
 
 
@@ -308,7 +309,7 @@ async def test_a_real_host_in_another_spelling_is_accepted(redis_client, reporte
     human, check = gate(redis_client, reported)
     t = token()
     check.valid_tokens = frozenset({t})
-    await human.require(t, action="a", remote_ip=None, allowed_origins=origins)
+    await human.require(t, action="a", remote_ip=None, chat_origins=origins)
 
 
 @pytest.mark.redis
@@ -317,7 +318,7 @@ async def test_a_wildcard_origin_matches_nothing(redis_client) -> None:
     t = token()
     check.valid_tokens = frozenset({t})
     with pytest.raises(HumanCheckFailed):
-        await human.require(t, action="a", remote_ip=None, allowed_origins=["https://*.ytu.edu.tr"])
+        await human.require(t, action="a", remote_ip=None, chat_origins=["https://*.ytu.edu.tr"])
 
 
 @pytest.mark.redis
@@ -328,9 +329,9 @@ async def test_a_verifier_that_cannot_judge_releases_the_token(redis_client, fai
     check.valid_tokens = frozenset({t})
     check.injection.fail_with = failure  # type: ignore[assignment]
     with pytest.raises(HumanCheckFailed):
-        await human.require(t, action="a", remote_ip=None, allowed_origins=ORIGINS)
+        await human.require(t, action="a", remote_ip=None, chat_origins=ORIGINS)
     check.injection.fail_with = None
-    await human.require(t, action="a", remote_ip=None, allowed_origins=ORIGINS)  # the same token, retried
+    await human.require(t, action="a", remote_ip=None, chat_origins=ORIGINS)  # the same token, retried
 
 
 @pytest.mark.redis
@@ -338,10 +339,10 @@ async def test_a_refused_token_stays_used(redis_client) -> None:
     human, check = gate(redis_client)
     t = token()
     with pytest.raises(HumanCheckFailed):  # the verifier said no
-        await human.require(t, action="a", remote_ip=None, allowed_origins=ORIGINS)
+        await human.require(t, action="a", remote_ip=None, chat_origins=ORIGINS)
     check.valid_tokens = frozenset({t})
     with pytest.raises(HumanCheckFailed):
-        await human.require(t, action="a", remote_ip=None, allowed_origins=ORIGINS)
+        await human.require(t, action="a", remote_ip=None, chat_origins=ORIGINS)
     assert len(check.calls) == 1
 
 
@@ -371,7 +372,7 @@ async def test_an_unparsable_origin_never_matches_an_empty_host(redis_client) ->
     t = token()
     check.valid_tokens = frozenset({t})
     with pytest.raises(HumanCheckFailed):
-        await human.require(t, action="a", remote_ip=None, allowed_origins=["https://", "::::"])
+        await human.require(t, action="a", remote_ip=None, chat_origins=["https://", "::::"])
 
 
 def Settings_with_secret(settings):
@@ -391,13 +392,13 @@ async def test_a_cancelled_verification_releases_the_token(redis_client) -> None
     t = token()
     check.valid_tokens = frozenset({t})
     check.injection.delay_s = 5
-    attempt = asyncio.ensure_future(human.require(t, action="a", remote_ip=None, allowed_origins=ORIGINS))
+    attempt = asyncio.ensure_future(human.require(t, action="a", remote_ip=None, chat_origins=ORIGINS))
     await asyncio.sleep(0.05)
     attempt.cancel()
     with pytest.raises(asyncio.CancelledError):
         await attempt
     check.injection.delay_s = 0
-    await human.require(t, action="a", remote_ip=None, allowed_origins=ORIGINS)  # the same token, retried
+    await human.require(t, action="a", remote_ip=None, chat_origins=ORIGINS)  # the same token, retried
 
 
 @pytest.mark.parametrize(("env", "secret", "problem"), [
@@ -417,3 +418,22 @@ def test_outside_local_the_api_needs_a_real_turnstile_secret(settings, env, secr
     assert turnstile_secret_problem(changed) == problem
     if problem is not None:
         assert build_human_check(changed, None) is None
+
+
+# --- review round 4 ---------------------------------------------------------------------------------
+
+
+@pytest.mark.redis
+async def test_a_token_is_checked_against_the_chat_origin_not_the_embedding_site(redis_client, settings) -> None:
+    from app.services.limits.human import _host_of
+
+    chat = _host_of(settings.public_chat_origin)
+    human, check = gate(redis_client, chat)
+    t = token()
+    check.valid_tokens = frozenset({t})
+    await human.require(t, action="a", remote_ip=None, chat_origins=[settings.public_chat_origin])
+    embedding_site, check2 = gate(redis_client, "www.ytu.edu.tr")
+    t2 = token()
+    check2.valid_tokens = frozenset({t2})
+    with pytest.raises(HumanCheckFailed):  # solved outside the hosted chat page
+        await embedding_site.require(t2, action="a", remote_ip=None, chat_origins=[settings.public_chat_origin])

@@ -25,8 +25,8 @@ Widget oturum ucu ve `widgets` tablosu M6'da geliyor.
     - kötü token;
     - erişilemeyen doğrulayıcı;
     - başka eylem;
-    - widget'ın izinli origin'leri dışındaki bir host.
-  - İzinli origin yoksa da reddediliyor.
+    - platformun sohbet origin'i dışındaki bir host (bkz. Ek inceleme 4).
+  - Sohbet origin'i verilmemişse de reddediliyor.
   - Redis yoksa `503` (SEC-065).
 - **Mod.** `human_check_mode(widget ayarları)` yalnız açıkça `"always"` ise "her zaman sor", aksi halde görünmez. İstemci zorluğu buna göre gösteriyor; sunucu her iki modda da aynı denetimi yapıyor. Ayarı değiştiren yönetici ucu ve sütun, `widgets` tablosuyla M6'da geliyor.
 - **Kurulum.**
@@ -74,3 +74,9 @@ Widget oturum ucu ve `widgets` tablosu M6'da geliyor.
    - Cloudflare'in test secret'larından biri (`1x…`, `2x…`, `3x…`).
 
    Bu durumda hata loglanıyor ve `/health/deep` `human_check: fail` gösteriyor. API yine açılıyor; yalnız widget oturumları açılmıyor. Bu, sağlayıcılar için seçilen davranışla aynı. Secret'ı almayan worker etkilenmiyor, çünkü denetim `Settings` doğrulamasında değil, API'nin kurulumunda yapılıyor.
+
+## Ek inceleme 4
+
+Dördüncü tur tek bulgu verdi, düzeltildi. Sohbet arayüzü her zaman barındırılan sayfada (iframe) çalışıyor (SEC-092, API-031); Turnstile de orada çözülüyor. Bu yüzden bildirilen host, widget'ı gömen üniversite sitesi değil, platformun sohbet origin'i oluyor.
+
+Kapı artık hostu `chat_origins` (yani `PUBLIC_CHAT_ORIGIN`) ile karşılaştırıyor. Widget'ın hangi sitede gömülü olduğu SEC-092'nin üç katmanında denetleniyor: ata origin, `frame-ancestors` ve doğrudan erişim ayarı. Önceki eklerde geçen "widget'ın izinli origin'leri" ifadesi bu anlamda düzeltilmiştir.

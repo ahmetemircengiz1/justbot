@@ -3,8 +3,9 @@
 `HumanGate.require` accepts a captcha token once: it claims the token in Redis before asking
 the verifier, so a token replayed (concurrently or later) is refused even if the verifier would
 still accept it. Every doubt refuses: a bad, expired or reused token, a token solved for another
-action or on a page outside the widget's origins, and a verifier that cannot be reached
-(`human_check_failed`). Redis down refuses with 503 like every other limit (SEC-065).
+action or on a page other than the platform's chat page, and a verifier that cannot be reached
+(`human_check_failed`). The chat UI always runs in the hosted iframe (SEC-092, API-031), so a
+real token is solved on the chat origin; which site embeds the widget is SEC-092's check. Redis down refuses with 503 like every other limit (SEC-065).
 
 A widget's mode says how the client shows the challenge: `invisible` (the default; Turnstile
 decides) or `always` (a platform admin's switch for suspicious traffic: an interactive
@@ -67,10 +68,11 @@ class HumanGate:
         self._redis = redis
 
     async def require(
-        self, token: str, *, action: str, remote_ip: str | None, allowed_origins: Collection[str]
+        self, token: str, *, action: str, remote_ip: str | None, chat_origins: Collection[str]
     ) -> None:
-        """Return when `token` proves a human on one of `allowed_origins` for `action`; raise
-        HumanCheckFailed (403) otherwise, LimiterUnavailable (503) when Redis cannot answer."""
+        """Return when `token` proves a human on one of `chat_origins` (the platform's hosted
+        chat page: `Settings.public_chat_origin`) for `action`; raise HumanCheckFailed (403)
+        otherwise, LimiterUnavailable (503) when Redis cannot answer."""
         if not isinstance(token, str) or not token or len(token) > MAX_TOKEN_CHARS or not token.isascii():
             raise HumanCheckFailed()
         digest = hashlib.sha256(token.encode()).hexdigest()
@@ -93,7 +95,7 @@ class HumanGate:
         if not result.ok:
             logger.warning("human_check_refused reason=%s", result.reason or "unknown")
             raise HumanCheckFailed()
-        hosts = {_host_of(o) for o in allowed_origins} - {""}
+        hosts = {_host_of(o) for o in chat_origins} - {""}
         if _host_of(result.hostname) not in hosts:
             logger.warning("human_check_refused reason=hostname")
             raise HumanCheckFailed()
