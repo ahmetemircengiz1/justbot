@@ -86,14 +86,16 @@ class WidgetCreated:
 
 @dataclass(frozen=True)
 class WidgetSpec:
-    """Fields of a new widget, or the fields to change (None leaves one as it is)."""
+    """Fields of a new widget, or the fields to change (None leaves one as it is).
+
+    `theme` and `usage_limit` carry only the keys the caller sent: they are merged over the
+    stored values, so a change of one theme key keeps the others. In `usage_limit` a key sent
+    as None returns that limit to the platform default."""
 
     name: str | None = None
     allowed_origins: list[str] | None = None
     theme: dict[str, str] | None = None
-    question_allowance: int | None = None
-    question_window_hours: int | None = None
-    set_usage_limit: bool = False
+    usage_limit: dict[str, int | None] | None = None
     privacy_url: str | None = None
     auto_routing: bool | None = None
     direct_access: bool | None = None
@@ -183,7 +185,7 @@ class WidgetService:
     async def create(self, ctx: TenantPrincipal, spec: WidgetSpec, *, ip_hash: str | None) -> WidgetCreated:
         if spec.name is None:
             raise _invalid()
-        values = self._checked(spec)
+        values = self._checked(spec, Theme(), UsageLimit())
         values.setdefault("theme", Theme().to_json())
         key, prefix, digest = self._keys.new()
         now = self._clock()
@@ -221,10 +223,10 @@ class WidgetService:
     async def update(
         self, ctx: TenantPrincipal, widget_public_id: str, spec: WidgetSpec, *, ip_hash: str | None
     ) -> WidgetView:
-        values = self._checked(spec)
         async with tenant_session(self._db, ctx.institution_id, user_id=ctx.user_id) as s:
             await BotService._lock(s, ctx, EDITOR_UP)
             row = await self._row(s, ctx.institution_id, widget_public_id, lock=True)
+            values = self._checked(spec, Theme.from_json(row.theme or {}), UsageLimit.from_json(row.usage_limit or {}))
             changed = sorted(k for k, v in values.items() if v != getattr(row, k))
             bots_changed = False
             if spec.bot_ids is not None:
@@ -328,7 +330,7 @@ class WidgetService:
 
     # --- helpers ----------------------------------------------------------------------------
 
-    def _checked(self, spec: WidgetSpec) -> dict[str, Any]:
+    def _checked(self, spec: WidgetSpec, current_theme: Theme, current_limit: UsageLimit) -> dict[str, Any]:
         values: dict[str, Any] = {}
         if spec.name is not None:
             values["name"] = clean_text(spec.name, min_length=1, max_length=120)
@@ -337,15 +339,19 @@ class WidgetService:
                 spec.allowed_origins, allow_local_http=self._rules.allow_local_http
             )
         if spec.theme is not None:
+            theme = {**current_theme.to_json(), **spec.theme}
             values["theme"] = Theme.checked(
-                spec.theme.get("primary_color", Theme.primary_color),
-                spec.theme.get("position", Theme.position),
-                spec.theme.get("default_language", Theme.default_language),
+                theme["primary_color"], theme["position"], theme["default_language"]
             ).to_json()
-        if spec.set_usage_limit:
+        if spec.usage_limit is not None:
+            limit = {
+                "question_allowance": current_limit.question_allowance,
+                "question_window_hours": current_limit.question_window_hours,
+                **spec.usage_limit,
+            }
             values["usage_limit"] = UsageLimit.checked(
-                spec.question_allowance,
-                spec.question_window_hours,
+                limit["question_allowance"],
+                limit["question_window_hours"],
                 max_allowance=self._rules.max_allowance,
                 max_hours=self._rules.max_window_hours,
             ).to_json()

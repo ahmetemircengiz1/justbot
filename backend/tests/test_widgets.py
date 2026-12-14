@@ -328,3 +328,50 @@ async def test_widgets_are_fenced_by_rls(panel_app, http, clock, superuser_conn)
         assert (await s.execute(select(WidgetBot.widget_id))).all() == []
     async with tenant_session(panel_app.state.db, iid) as s:
         assert len((await s.execute(select(Widget.id))).all()) == 1
+
+
+# --- review round 1 ----------------------------------------------------------------------------------------
+
+
+async def test_a_partial_theme_or_limit_patch_keeps_the_other_keys(panel_app, http, clock, superuser_conn) -> None:
+    iid, pid = await new_institution(superuser_conn)
+    owner = await join(panel_app, http, clock, superuser_conn, iid, "owner")
+    wid = (
+        await create(
+            http, pid, owner, theme={"primary_color": "#7A1F1F", "default_language": "en"},
+            usage_limit={"question_allowance": 7, "question_window_hours": 3},
+        )
+    ).json()["widget"]["id"]
+    body = (await req(http, "PATCH", f"/{pid}/widgets/{wid}", owner, {"theme": {"position": "left"}})).json()
+    assert body["theme"] == {"primary_color": "#7A1F1F", "position": "left", "default_language": "en"}
+    body = (await req(http, "PATCH", f"/{pid}/widgets/{wid}", owner, {"usage_limit": {"question_allowance": 5}})).json()
+    assert body["usage_limit"] == {"question_allowance": 5, "question_window_hours": 3}
+    body = (await req(http, "PATCH", f"/{pid}/widgets/{wid}", owner, {"usage_limit": {"question_window_hours": None}})).json()
+    assert body["usage_limit"] == {"question_allowance": 5, "question_window_hours": None}
+    assert_problem(await req(http, "PATCH", f"/{pid}/widgets/{wid}", owner, {"theme": {"primary_color": "#FFFF00"}}), 400)
+
+
+@pytest.mark.parametrize("action", ["create", "update", "rotate", "delete"])
+async def test_a_role_lowered_after_the_check_is_refused_inside_the_write(panel_app, http, clock, superuser_conn, action) -> None:
+    from app.errors import ProblemError
+    from app.services.identity.members import TenantPrincipal
+    from app.services.widgets.service import WidgetSpec
+
+    iid, pid = await new_institution(superuser_conn)
+    editor = await join(panel_app, http, clock, superuser_conn, iid, "editor")
+    wid = (await create(http, pid, editor)).json()["widget"]["id"]
+    before = await stored(superuser_conn, wid)
+    stale = TenantPrincipal(None, editor.user_id, editor.public_id, iid, pid, "editor")  # type: ignore[arg-type]
+    await superuser_conn.execute("UPDATE memberships SET role = 'viewer' WHERE user_id = $1", editor.user_id)
+    service = panel_app.state.widgets
+    calls = {
+        "create": lambda: service.create(stale, WidgetSpec(name="X"), ip_hash=None),
+        "update": lambda: service.update(stale, wid, WidgetSpec(name="Y"), ip_hash=None),
+        "rotate": lambda: service.rotate_key(stale, wid, ip_hash=None),
+        "delete": lambda: service.delete(stale, wid, "Ana sayfa", ip_hash=None),
+    }
+    with pytest.raises(ProblemError) as caught:
+        await calls[action]()
+    assert (caught.value.status, caught.value.code) == (403, "forbidden")
+    assert await superuser_conn.fetchval("SELECT count(*) FROM widgets WHERE institution_id = $1", iid) == 1
+    assert dict(await stored(superuser_conn, wid)) == dict(before)

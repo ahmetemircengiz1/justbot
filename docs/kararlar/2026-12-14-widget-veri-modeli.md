@@ -53,3 +53,13 @@ M6'nın ilk parçası. Sohbet kapısının oturum ucu (#94), SSE ucu (#95) ve ba
 
 - Demo için en az bir botun "yayında" olması gerekiyor. Yayın kapısı M8'de; o zamana kadar durum M7 panelinde ya da yönetici işlemiyle değişecek.
 - #94 gömen origin'i `allowed_origins` ile tam eşleşmeyle karşılaştıracak; doğrudan erişimi `direct_access` ile açacak.
+
+## Ek inceleme 1
+
+İlk tur 1 bulgu verdi, düzeltildi.
+
+- **Kısmi PATCH:** yalnız bir tema anahtarı (ör. `position`) ya da tek bir soru hakkı alanı gönderilince, gönderilmeyen alanlar varsayılana dönüyordu. Artık yalnız gönderilen anahtarlar kayıtlı değerin üstüne birleştiriliyor. `usage_limit` içinde açıkça `null` gönderilen alan platform varsayılanına dönüyor.
+- **Mutasyon denetimi:** yazma içinde rolün yeniden okunmasını kaldıran mutant, eldeki testlerle ölmemişti. Rolü düşürülmüş bir Editor'ın dört yazma işlemini (oluşturma, düzenleme, döndürme, silme) denetleyen test eklendi; mutant artık ölüyor.
+- **Eşdeğer mutantlar:**
+  - Yabancı bot filtresini kaldırmak: RLS zaten başka kurumun botunu göstermiyor.
+  - Origin'deki `*` ve `\` ön denetimini kaldırmak: host denetimi bunları da reddediyor; ön denetim savunma katmanı olarak kaldı.
