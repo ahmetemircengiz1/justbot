@@ -5,6 +5,7 @@ Kullanıcıya dönük her değişiklik `## Yayımlanmamış` altına tek satır 
 ## Yayımlanmamış
 
 - Widget'lar: panelden oluşturma, düzenleme, `pk_` anahtarı (bir kez gösterilir, HMAC'li saklanır, döndürülebilir), izinli origin'ler, tema (kontrast denetimli), soru hakkı ve botlar; herkese açık widget config ucu (#93).
+- Kota defteri: her LLM ve embedding çağrısından önce bot (günlük), kurum (aylık) ve platform (günlük) bütçesinden token ayrılıyor, çağrıdan sonra gerçek kullanımla düzeltiliyor; bütçe dolunca çağrı yapılmıyor, %80'de kurum Owner'larına bir kez e-posta gidiyor (SEC-063). Belge yüklemesi deftere bağlı; sohbet M6'da bağlanacak.
 - Sohbet için katmanlı hız sınırları (global, kurum, bot, widget, API anahtarı, oturum, IP) ve son kullanıcı soru hakkı hazır: hak dolunca saat kaçta yenileneceği söyleniyor; Redis yoksa yeni soru alınmıyor (sohbet ucuna M6'da bağlanacak).
 - Cevap metni sunucuda izinli Markdown'a indiriliyor: ham HTML ve görseller atılıyor, bağlantılar yalnız kaynakların ve iletişim bilgisinin https linklerine izinli (SEC-024, SEC-025).
 - Cevap çıktı muhafızı: sistem istemindeki gizli kod (canary) ya da istemden 8 kelimelik bir dizi cevapta görünürse cevap geri çekilip güvenli ret gösteriliyor ve olay kaydediliyor; kaynaklarda geçmeyen kişisel veri cevapta maskeleniyor.

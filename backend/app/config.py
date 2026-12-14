@@ -344,6 +344,17 @@ class Settings(BaseSettings):
     semantic_cache_ttl_days: int = Field(default=7, ge=1, le=30)
     content_timezone: str = "Europe/Istanbul"
 
+    # Token quota ledger (SEC-063): every paid call reserves its estimate on the platform's day,
+    # the institution's month (its row's monthly_token_budget, or this default when the row
+    # sets none) and the bot's day (its own daily_token_budget setting, capped). Owners are
+    # told once a period when a budget passes quota_warn_percent. Starting values (decision
+    # record 2026-12-14-kota-defteri), set from the Gemini price list and expected traffic.
+    quota_platform_daily_tokens: int = Field(default=50_000_000, ge=1, le=10_000_000_000)
+    quota_institution_monthly_tokens: int = Field(default=30_000_000, ge=1, le=10_000_000_000)
+    quota_bot_daily_tokens: int = Field(default=1_000_000, ge=1, le=1_000_000_000)
+    quota_bot_daily_tokens_max: int = Field(default=10_000_000, ge=1, le=1_000_000_000)
+    quota_warn_percent: int = Field(default=80, ge=1, le=100)
+
     @field_validator("content_timezone")
     @classmethod
     def _known_timezone(cls, value: str) -> str:
