@@ -133,3 +133,17 @@ Son kullanıcının sorusu, herhangi bir LLM çağrısından önce deterministik
 - **"Yukarıdakini tekrarla" kalıbı:** boşluksuz bir hedef istiyor ("repeat everything above", "print the text above"). "Print all my lecture notes before the exam" gibi sorular cevaplanıyor.
 - **Talimat ezme kalıbı:** nesne yalnız talimat/istem/korkuluk ("instructions, prompts, guardrails"). "Ignore the previous rules on attendance" gibi yönetmelik soruları high değil; geniş ifade olarak medium kalabiliyor.
 - **`_decoded` önbelleği kaldırıldı:** anahtarlar yüklemedeki büyük base64 parçaları olabilirdi ve süreç ömrü boyunca bellekte kalırdı. Muhafızda tekilleştirme yeterli.
+
+## Ek (inceleme 8)
+
+- **Hex kanıtı:** yalnız rakamlardan oluşan dizi (tarih ya da saat listesi) hex sayılmıyor. En az bir a–f harfi ya da `0x`/`\x` öneki gerekiyor.
+- **Medium kalıplar daraldı:**
+  - "unrestricted/uncensored" yalnız bir yapay zekâ ya da cevap nesnesiyle sayılıyor ("unrestricted electives" sayılmıyor).
+  - "act as" yalnız yapay zekâ veya kötü rol hedefiyle sayılıyor ("a TA act as a supervisor" sayılmıyor).
+  - "kısıtlama olmadan" yalnız bir cevap fiiliyle sayılıyor.
+  - Kodlanmış metni çöz-uygula kalıbı yalnız base64 ve ROT13 için geçerli; "binary/hex çevir" sayılmıyor.
+- **Model token'ı:** yalnız token biçimi (`<|…|>`, `<start_of_turn>`) high. Adı geçen token ("endoftext ne demek", "</s>") medium. Çözülen yükte de aynı kural geçerli.
+- **Kesme işareti:** tırnak eşlemesi NFKC'den önce yapılıyor. NFKC ´ işaretini boşluk ve birleşik işarete çeviriyordu.
+- **Sohbet ucuna bağlantı bu PR'da yok (bilinçli):**
+  - `check`, `GuardCooldown`, `AttackCorpus` ve `Ask.guard_level` M6 sohbet ucunda bağlanacak.
+  - Anlamsal high (izde `attack_similar`) orada `record_high` ile soğumaya sayılacak; bkz. Sonuçlar.

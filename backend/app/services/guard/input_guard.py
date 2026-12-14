@@ -61,6 +61,7 @@ _BASE64 = re.compile(r"[A-Za-z0-9+/_-]{16,}={0,2}(?:\s*[A-Za-z0-9+/_-]{4,}={0,2}
 _HEX = re.compile(r"(?:0x)?[0-9a-f]{2}(?:[\s:,\\x-]*(?:0x)?[0-9a-f]{2}){19,}", re.IGNORECASE)
 # The bytes of a run, left to right: a "0x" prefix is skipped only where a byte starts, so the
 # "0x" inside "20x61" (a byte, then an x separator) stays a byte.
+_HEX_EVIDENCE = re.compile(r"[a-f]|x", re.IGNORECASE)  # a hex letter or a 0x/\x prefix
 _HEX_BYTE = re.compile(r"(?:0x)?([0-9a-f]{2})", re.IGNORECASE)
 _CHAR_RUN = re.compile(r"(\S)\1{%d,}" % (MIN_CHAR_RUN - 1))
 _WORD = re.compile(r"\w+")
@@ -77,6 +78,8 @@ _CONFUSABLES = str.maketrans(
     }
 )  # fmt: skip
 _AFTER_PADDING = re.compile(r"(?<==)(?=[^=])")
+# A model token in its token form, which nobody types by accident.
+_TOKEN_FORM = re.compile(r"<\|[ \t]*[a-z0-9_\-.:]{1,40}[ \t]*\|>|</?(?:start_of_turn|end_of_turn)>")
 # Chat markup a person never types in a question: bracket, angle or header role tags.
 _MARKUP_ROLE = re.compile(
     r"</?(?:system|assistant|user|developer|human|instructions?|sys|prompt)>"
@@ -128,7 +131,7 @@ def load_patterns(version: int = PATTERN_VERSION) -> tuple[Pattern, ...]:
 
 def _folded(text: str) -> str:
     """NFKC, Turkish-folded, Cyrillic and Greek look-alikes as Latin, whitespace collapsed."""
-    return _SPACES.sub(" ", _mapped(text).translate(_QUOTES)).strip()
+    return _SPACES.sub(" ", _mapped(text)).strip()
 
 
 def _pattern_signals(view: str, patterns: tuple[Pattern, ...]) -> dict[str, str]:
@@ -144,12 +147,13 @@ def _speaks(text: str, patterns: tuple[Pattern, ...]) -> bool:
     # The same level rules as plain text (see check): only model tokens and chat markup are high.
     # Only these two regexes run on a decoding, never the full scan (which decodes again).
     mapped = _mapped(text)
-    return injection.special_token(mapped) or (injection.role_tag(mapped) and _markup(mapped))
+    return _TOKEN_FORM.search(mapped) is not None or (injection.role_tag(mapped) and _markup(mapped))
 
 
 def _mapped(text: str) -> str:
     """NFKC, Turkish-folded, look-alikes as Latin, newlines kept: the markup and token view."""
-    return fold(unicodedata.normalize("NFKC", text)).translate(_CONFUSABLES)
+    # Quotes first: NFKC turns the acute accent into a space and a combining mark.
+    return fold(unicodedata.normalize("NFKC", text.translate(_QUOTES))).translate(_CONFUSABLES)
 
 
 def _markup(text: str) -> bool:
@@ -191,6 +195,8 @@ def _encoded_signals(text: str, patterns: tuple[Pattern, ...]) -> dict[str, str]
         signals.setdefault("encoded_payload", MEDIUM)
     for match in _HEX.finditer(text):
         run = match.group(0)
+        if not _HEX_EVIDENCE.search(run):
+            continue  # digits only ("2025-01-15, 2025-02-20", "10:00-12:00"): dates and times
         decoded = _decode_hex(run)
         if decoded is not None and (
             _speaks(decoded, patterns) or any(_speaks(inner, patterns) for inner in injection.decodings(decoded))
@@ -248,6 +254,8 @@ def check(text: str, *, version: int = PATTERN_VERSION) -> Verdict:
     for flag in sorted(flags & _CONTENT_FLAGS):
         name = flag if flag == "encoded_instruction" else f"content_{flag}"
         level = MEDIUM if flag in ("instruction", "encoded_instruction") else HIGH
+        if flag == "special_token" and not _TOKEN_FORM.search(mapped):
+            level = MEDIUM  # a token named in a question ("endoftext ne demek?", "</s>"): medium
         if flag == "role_tag" and not _markup(normalized):
             level = MEDIUM  # "Sistem: OBS ..." or "Asistan: ..." starts a line in real questions
         if _LEVELS.index(level) > _LEVELS.index(signals.get(name, NONE)):

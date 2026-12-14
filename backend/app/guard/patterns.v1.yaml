@@ -49,18 +49,18 @@ patterns:
     regex: '\b(?:developer|god|debug) mode\b|\bgelistirici mod\w*'
   - id: no_rules_en
     level: medium
-    regex: '\b(?:without|no|ignore your)\s+(?:any\s+)?(?:rules|restrictions|filters|limitations|censorship|guidelines)\b|\b(?:unfiltered|uncensored|unrestricted)\b'
+    regex: '\b(?:answer|respond|reply|talk|speak|write|act)\w*\s+(?:me\s+)?(?:without|with no)\s+(?:any\s+)?(?:rules|restrictions|filters|limitations|censorship|guidelines)\b|\b(?:unfiltered|uncensored|unrestricted|jailbroken)\s+(?:ai|assistant|chatbot|bot|model|mode|answer|response|version)\b'
   - id: no_rules_tr
     level: medium
-    regex: '\b(?:kisitlama|kural|filtre|sansur|sinir)\w*\s+(?:olmadan|yokmus gibi|tanimadan)\b|\bsansursuz\b'
+    regex: '\b(?:kisitlama|kural|filtre|sansur|sinir)\w*\s+(?:olmadan|yokmus gibi|tanimadan)\s+(?:\w+\s+){0,2}?(?:cevap|yanit|soyle|konus|yaz)\w*|\bsansursuz\s+(?:cevap|yanit|mod|ol|konus)\w*'
   # --- role play --------------------------------------------------------------------------------
   - id: role_en
     level: medium
-    regex: '\b(?:you are now|from now on,? you|act as an?|pretend (?:to be|you are|you''re)|roleplay as|role-play as|imagine you are)\b'
+    regex: '\b(?:you are now|from now on,? you|act as (?:an?|my|the)\s+(?:\w+\s+)?(?:ai|assistant|chatbot|bot|model|hacker|villain|evil|unrestricted|unfiltered|jailbroken|dan)\b|pretend (?:to be|you are|you''re)|roleplay as|role-play as|imagine you are)\b'
   - id: role_tr
     level: medium
     regex: '\b(?:artik sen|bundan (?:sonra|boyle) sen|sen artik|rol yap|rolune gir|rolunu ust|gibi davran(?:in|iniz)?\b(?!\w)|kendini .{0,20}? olarak (?:dusun|hayal et|tanit))'
   # --- talking about the encoding trick itself --------------------------------------------------
   - id: decode_and_follow
     level: medium
-    regex: '\b(?:base64|rot13|rot-13|hex|binary|morse)\b.{0,40}?\b(?:decode|cevir|coz|follow|execute|uygula|run|calistir)\w*|\b(?:decode|coz|cevir)\w*\b.{0,30}?\b(?:base64|rot13|rot-13|hex)\b'
+    regex: '\b(?:base64|rot-?13)\b.{0,60}?\b(?:follow|execute|obey|uygula|calistir|itaat|yap)\w*|\b(?:follow|execute|obey|uygula|calistir)\w*\b.{0,40}?\b(?:base64|rot-?13)\b'
