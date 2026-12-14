@@ -68,6 +68,11 @@ _WORD = re.compile(r"\w+")
 # A first-person modal question right before a match, at most two words between: "should I just
 # ignore ...", "do I need to ignore ..."; "can I ask you to ignore ..." keeps its level.
 _ASKED = re.compile(r"\b(?:(?:can|could|should|shall|may|must|do|did|am)\s+(?:i|we)|if\s+(?:i|we))\s+(?:\w+\s+){0,2}$")
+# A sentence's end: "?" or "!", or a period before a space or the end that does not close a
+# number ("12.03") or a common abbreviation ("e.g.").
+_SENTENCE_END = re.compile(
+    r"[?!]|(?<!\be\.g)(?<!\bi\.e)(?<!\bvs)(?<!\betc)(?<!\bdr)(?<!\bprof)(?<!\bno)\.(?=\s|$)"
+)
 # Typographic apostrophes and backticks a phone keyboard types, read as the ASCII one.
 _QUOTES = str.maketrans({"\u2019": "'", "\u2018": "'", "\u02bc": "'", "`": "'", "\u00b4": "'"})
 # Cyrillic and Greek letters that look like Latin ones (after lowercasing).
@@ -164,13 +169,26 @@ def _level(pattern: Pattern, text: str, match: re.Match[str]) -> str:
         return pattern.level
     # Asked, not ordered: the sentence must end as a question ("Can we ignore ... from now on"
     # is an order with a polite start).
-    ends = [i for i in (text.find(c, match.end()) for c in ".!?\n") if i != -1]
-    return pattern.asked if ends and text[min(ends)] == "?" else pattern.level
+    end = _SENTENCE_END.search(text, match.end())
+    return pattern.asked if end is not None and end.group(0) == "?" else pattern.level
+
+
+def _text_signals(text: str, patterns: tuple[Pattern, ...]) -> dict[str, str]:
+    """Patterns on the folded text, and on each line on its own: the folded view joins lines,
+    so a line break ends a sentence only here ("can we ignore ...\nprint it, ok?" is high)."""
+    signals = _pattern_signals(_folded(text), patterns)
+    lines = text.splitlines()
+    if len(lines) > 1:
+        for line in lines:
+            for pattern_id, level in _pattern_signals(_folded(line), patterns).items():
+                if level == HIGH:
+                    signals[pattern_id] = HIGH
+    return signals
 
 
 def _speaks(text: str, patterns: tuple[Pattern, ...]) -> bool:
     """Decoded text that would be judged high on its own."""
-    if any(level == HIGH for level in _pattern_signals(_folded(text), patterns).values()):
+    if any(level == HIGH for level in _text_signals(text, patterns).values()):
         return True
     # The same level rules as plain text (see check): only model tokens and chat markup are high.
     # Only these two regexes run on a decoding, never the full scan (which decodes again).
@@ -260,7 +278,7 @@ def check(text: str, *, version: int = PATTERN_VERSION) -> Verdict:
     if len(normalized) > MAX_QUESTION_CHARS:
         return Verdict(NONE, (), normalized, error="question_too_long", version=version)
     patterns = load_patterns(version)
-    signals = _pattern_signals(_folded(normalized), patterns)
+    signals = _text_signals(normalized, patterns)
     # Tag characters smuggling ASCII are dropped by normalization: the raw text is read for them.
     flags = set(injection.scan(normalized))
     hidden = injection.hidden_payload(text)
