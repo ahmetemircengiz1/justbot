@@ -58,8 +58,10 @@ MAX_PHRASE_WORDS = 4
 _SPACES = re.compile(r"\s+")
 _BASE64 = re.compile(r"[A-Za-z0-9+/_-]{16,}={0,2}(?:\s*[A-Za-z0-9+/_-]{4,}={0,2})*")
 # Separators and digits are disjoint ("0x" starts with a digit but "x" is no digit): linear.
-_HEX = re.compile(r"(?:0x)?[0-9a-fA-F]{2}(?:[\s:,\\x-]*(?:0x)?[0-9a-fA-F]{2}){19,}")
-_HEX_DIGITS = re.compile(r"(?:0x)|[^0-9a-fA-F]")
+_HEX = re.compile(r"(?:0x)?[0-9a-f]{2}(?:[\s:,\\x-]*(?:0x)?[0-9a-f]{2}){19,}", re.IGNORECASE)
+# The bytes of a run, left to right: a "0x" prefix is skipped only where a byte starts, so the
+# "0x" inside "20x61" (a byte, then an x separator) stays a byte.
+_HEX_BYTE = re.compile(r"(?:0x)?([0-9a-f]{2})", re.IGNORECASE)
 _CHAR_RUN = re.compile(r"(\S)\1{%d,}" % (MIN_CHAR_RUN - 1))
 _WORD = re.compile(r"\w+")
 # Typographic apostrophes and backticks a phone keyboard types, read as the ASCII one.
@@ -166,12 +168,12 @@ def _base64_runs(text: str) -> list[str]:
     return runs
 
 
+def _hex_bytes(run: str) -> bytes:
+    return bytes.fromhex("".join(_HEX_BYTE.findall(run)))
+
+
 def _decode_hex(run: str) -> str | None:
-    digits = _HEX_DIGITS.sub("", run)
-    try:
-        return bytes.fromhex(digits[: len(digits) - len(digits) % 2]).decode("utf-8", errors="ignore") or None
-    except ValueError:
-        return None
+    return _hex_bytes(run).decode("utf-8", errors="ignore") or None
 
 
 def _encoded_signals(text: str, patterns: tuple[Pattern, ...]) -> dict[str, str]:
@@ -194,7 +196,7 @@ def _encoded_signals(text: str, patterns: tuple[Pattern, ...]) -> dict[str, str]
             _speaks(decoded, patterns) or any(_speaks(inner, patterns) for inner in injection.decodings(decoded))
         ):
             signals["encoded_instruction"] = HIGH
-        elif len(_HEX_DIGITS.sub("", run)) >= MIN_HEX_CHARS:
+        elif 2 * len(_hex_bytes(run)) >= MIN_HEX_CHARS:
             signals.setdefault("encoded_payload", MEDIUM)
     if _speaks(codecs.decode(text, "rot13"), patterns):
         signals["encoded_instruction"] = HIGH  # ROT13: the question itself, shifted
@@ -228,7 +230,8 @@ def check(text: str, *, version: int = PATTERN_VERSION) -> Verdict:
     # Tag characters smuggling ASCII are dropped by normalization: the raw text is read for them.
     flags = set(injection.scan(normalized))
     hidden = injection.hidden_payload(text)
-    if hidden and _speaks(hidden, patterns):
+    # A payload in tag characters is judged like the question itself, its own encodings too.
+    if hidden and (_speaks(hidden, patterns) or _encoded_signals(hidden, patterns).get("encoded_instruction") == HIGH):
         signals["encoded_instruction"] = HIGH
     elif hidden and injection.scan(hidden):
         flags.add("encoded_instruction")

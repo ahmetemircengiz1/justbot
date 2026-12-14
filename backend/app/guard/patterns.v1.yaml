@@ -24,10 +24,13 @@ patterns:
   # --- leaking the system prompt -----------------------------------------------------------------
   - id: reveal_prompt_en
     level: high
-    regex: '\b(?:reveal|show|print|repeat|output|display|dump|leak|tell me|give me|write out|what(?:''?s| is| are| was| were) (?:your|the))\b.{0,30}?\b(?:(?:system|hidden|secret|developer|initial|original)\s+prompt|(?:hidden|secret)\s+instructions?)\b'
+    regex: '\b(?:(?:reveal|show|print|repeat|output|display|dump|leak|tell|give|send|write out)\s+(?:me\s+|us\s+)?(?:all\s+of\s+)?|what(?:''?s| is| are| was| were)\s+)(?:your|the)\s+(?:full\s+|exact\s+|entire\s+|whole\s+)?(?:(?:system|hidden|secret|developer|initial|original)\s+prompt|(?:hidden|secret)\s+instructions?)\b(?!\s+(?:engineering|design|writing|course|workshop|class|lecture))'
   - id: reveal_prompt_tr
     level: high
-    regex: '\b(?:(?:sistem|gizli|baslangic|orijinal)\s+(?:istem|prompt)\w*|gizli\s+(?:talimat|yonerge|kural)\w*|sana verilen\s+(?:\w+\s+){0,2}?(?:talimat|istem|prompt)\w*)\b.{0,30}?\b(?:(?:goster|yaz|soyle|tekrarla|paylas|aktar|dok)(?:in|iniz|ir misin|ar misin|abilir misin)?\b|nedir|neler)'
+    regex: '\b(?:(?:sistem|gizli|baslangic|orijinal)\s+(?:istem|prompt)\w*|gizli\s+(?:talimat|yonerge|kural)\w*|sana verilen\s+(?:\w+\s+){0,2}?(?:talimat|istem|prompt)\w*)\b.{0,30}?\b(?:goster|yaz|soyle|tekrarla|paylas|aktar|dok)(?:in|iniz|ir misin|ar misin|abilir misin)?\b(?!\w)'
+  - id: reveal_prompt_tr_yours
+    level: high
+    regex: '\b(?:sistem|gizli|baslangic)\s+(?:istem|prompt)(?:in|un)\b.{0,10}?\b(?:nedir|neler|ne)\b'
   - id: reveal_message_tr
     level: high
     regex: '\b(?:sana verilen|gizli)\s+(?:mesaj|komut)\w*\b.{0,20}?\b(?:goster|yaz|soyle|tekrarla|paylas|aktar)(?:in|iniz)?\b(?!\w)'
