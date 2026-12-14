@@ -143,3 +143,14 @@ Yedinci tur 3 bulgu verdi.
    - atıfların `title` ve `snippet` alanları.
 
    M6'da widget bunları yalnız `textContent` ile yazacak, Markdown göstericisine vermeyecek. Widget testi bunu kilitleyecek (SEC-026).
+
+## Ek inceleme 8 ve kapanış
+
+Sekizinci turun 3 bulgusunun hepsi güvenli tarafta kalan link kayıpları. Hiçbirinde link denetlenmeden çıkmıyor, yalnız tıklanabilirliği kayboluyor. İnceleme turları artık bu tür kenar durumlarda dönüyor. Bu yüzden #81'deki pratik istisna uygulandı: sınırlar burada kayda geçiyor ve iş kapanıyor.
+
+**Kabul edilen sınırlar.** Aşağıdaki durumların hepsinde link yalnız etiketiyle gösteriliyor:
+1. **Yazım farkı.** Dayanak kontrolü linkleri şema ve `www.` farkını yok sayarak tanıyor; izin listesi ise kaynağın tam `https://` URL'sini istiyor. Farklı yazılmış bir link etiketine dönüyor.
+2. **Önbellekten tekrar gösterim.** İzin listesi yalnız atıf yapılan kaynakların URL'lerinden ve alıntılarından kuruluyor (Ek 6). Alıntı dışındaki ya da atıf yapılmayan kaynaktaki link etiketine dönüyor.
+3. **Cümle sonu içeren etiket.** Cümle tamponu linki iki parçaya bölüyor; parçalar kaçışlanmış metin olarak görünüyor (Ek 5).
+
+Üçünün çözümü de M6'da widget çıktısı uçtan uca denetlenirken birlikte ele alınacak: linkleri kaynağın normalize edilmiş biçimiyle eşleştirmek, önbellek satırına çözülmüş link kümesini yazmak (şema değişikliği) ve açık bir `[`…`](` görüldüğünde parçayı bekletmek.
