@@ -58,3 +58,22 @@ LLM çıktısı sunucuda URL, dosya yolu, SQL ya da filtre olarak kullanılmıyo
   - Bir liste maddesinin içindeki `* ---` gibi yatay çizgi zararsız bir `<hr>` olarak kalabilir.
   - Önbellekten dönen cevapta yalnız atıf yapılan kaynakların URL'leri biliniyor. Atıf yapılmayan bir kaynağa verilen link, tekrar gösterimde düz metne dönüyor.
 - **Mutasyon:** `Replace` sonrası gösterilen metnin sıfırlanması eşdeğer mutant. Bugün `Replace`'ten sonra `Completed` gelmiyor; ileride yeniden deneme eklenirse diye savunma amaçlı tutuluyor.
+
+## Ek inceleme 1
+
+İlk tur 4 bulgu verdi, hepsi düzeltildi.
+
+1. **Atılan işaretleme metni birleştiriyordu.** Bunun sonucu iki açık vardı:
+   - "www" ile "." birleşip link oluyordu (`www<b></b>.evil.com`);
+   - doğrulayıcının ayrı gördüğü rakamlar ya da canary parçaları birleşiyordu (`0532 <i>123</i>`).
+
+   **Karar:** temizleme iki aşama oldu.
+   - `strip_markup` yapıyı sabit noktaya kadar çözüyor: yorum, HTML etiketi ve görsel atılıyor, izinsiz link açılıyor. Sekiz turda bitmezse bütün köşeli/açılı parantezler boşluğa dönüyor.
+   - Doğrulayıcı sızıntı, dayanak ve kişisel veri kontrollerini bu çözülmüş metin üzerinde yapıyor.
+   - Bilinmeyen link kontrolü yazılmış metinde kalıyor; kaynakta olmayan link yine cevabı geri çekiyor.
+   - Kaçışlama yalnız ters bölü ekliyor, metni hiç birleştirmiyor.
+2. **Yalnız HTML/SVG/MathML öğe adları etiket sayılıyor.** `<ad>.<soyad>@…` gibi yer tutucular düz metin olarak gösteriliyor.
+3. **Gösterici sözleşmesi.** remark-gfm'in otomatik link eklentisi ve linkify, kaçışlanmış metni ve çıplak alan adını yine linke çeviriyor. Bu yüzden widget göstericisi otomatik link olmadan CommonMark işlemeli; M6'da widget, temizlenmiş çıktıyı kendi göstericisiyle işleyen bir testle bunu kilitleyecek (SEC-026). Sunucu tarafında sıfır genişlikli karakter eklemek reddedildi: kaynaktaki gerçek e-posta ve adresleri kopyalanamaz hale getirirdi.
+4. **İzin listesi genişledi.** Kaynak metninde yazılı `https` linkleri de izinli. Dayanak kontrolü zaten bu linkleri bilinen sayıyor; kaynak metindeki başvuru formu linki tıklanabilir kalıyor.
+
+**Sonuç:** bağlantı başlığı (`"…"`) hiç gösterilmiyor, bu yüzden içindeki bir sayı artık dayanak ihlali sayılmıyor. İlgili dayanak testi buna göre güncellendi.

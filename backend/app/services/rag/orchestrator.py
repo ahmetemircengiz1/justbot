@@ -12,7 +12,6 @@ import asyncio
 import dataclasses
 import logging
 import math
-import re
 import time
 import uuid
 from collections.abc import AsyncIterator, Callable, Mapping, Sequence
@@ -41,7 +40,7 @@ from app.services.rag import cache as answer_cache
 from app.services.rag.answerability import SEARCH_ONLY, Refusal, gate_settings, judge, refusal, safe_url
 from app.services.rag.condense import Turn, condense, condense_settings, needs_condensing
 from app.services.rag.expand import expand
-from app.services.rag.grounding import OUTPUT_BLOCKED, AnswerVerifier, Citation, Completed, Delta, Replace
+from app.services.rag.grounding import OUTPUT_BLOCKED, AnswerVerifier, Citation, Completed, Delta, Replace, _link_text
 from app.services.rag.prompt import PROMPT_NAME, PROMPT_VERSION, build_answer_prompt, generation_settings
 from app.services.rag.query import Language, prepare_query
 from app.services.rag.rerank import RerankResult, rerank, rerank_settings, top_k_for
@@ -167,11 +166,9 @@ def orchestrator_settings(settings: Settings) -> OrchestratorSettings:
     return OrchestratorSettings(timezone=settings.content_timezone, stream_timeout_s=settings.llm_stream_timeout_seconds)
 
 
-def _allowlist(bot: BotProfile, urls: Sequence[str | None]) -> LinkAllowlist:
-    """The link targets an answer of `bot` may keep (SEC-025): the given source URLs, the
-    https links in the contact text and the institution's verified domains."""
-    contact = re.findall(r"https://[^\s<>()\[\]\"']+", bot.contact_info or "")
-    return LinkAllowlist.of([*urls, *(u.rstrip(".,;:!?") for u in contact)], bot.link_domains)
+def _allowlist(bot: BotProfile, urls: Sequence[str | None], texts: Sequence[str] = ()) -> LinkAllowlist:
+    """The link targets an answer of `bot` may keep (SEC-025)."""
+    return LinkAllowlist.for_answer(urls, [bot.contact_info, *texts], bot.link_domains)
 
 
 def counts_against_user(trace: Trace) -> bool:
@@ -491,7 +488,9 @@ class Orchestrator:
         completed: Completed | None = None
         # Every piece leaves in the allowed Markdown grammar (SEC-024); the completed text is
         # the pieces as shown, so the cache keeps what the asker saw.
-        links = _allowlist(bot, [safe_url(s.candidate.external_url) for s in prompt.sources])
+        links = _allowlist(
+            bot, [safe_url(s.candidate.external_url) for s in prompt.sources], [_link_text(s) for s in prompt.sources]
+        )
         shown: list[str] = []
         async with aclosing(self._generate(bot, lang, prompt, reranked.candidates, trace, started)) as generated:
             async for event in generated:
@@ -524,7 +523,8 @@ class Orchestrator:
                 pii.compile_student_format(bot.student_number_format) if bot.student_number_format else None
             )
             verifier = AnswerVerifier(
-                prompt, bot.contact_info, lang, self._config.timezone, ranked=ranked, student_format=student_format
+                prompt, bot.contact_info, lang, self._config.timezone, ranked=ranked, student_format=student_format,
+                link_domains=bot.link_domains,
             )
             shown = False
             failure: str | None = None

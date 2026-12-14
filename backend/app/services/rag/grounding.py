@@ -32,6 +32,7 @@ from zoneinfo import ZoneInfo
 
 from app.i18n.messages import Lang
 from app.services.guard.output_guard import LeakGuard, PiiFilter
+from app.services.guard.sanitizer import LinkAllowlist, strip_markup
 from app.services.privacy import pii
 from app.services.rag.answerability import Refusal, refusal, safe_url
 from app.services.rag.retrieval import Candidate
@@ -1273,6 +1274,7 @@ class AnswerVerifier:
         ranked: Sequence[Candidate] | None = None,
         *,
         student_format: re.Pattern[str] | None = None,
+        link_domains: Sequence[str] = (),
     ) -> None:
         """`ranked`: the candidates best first (rerank order), for the refusal's suggestions; the
         prompt orders its sources by tier and date instead. `student_format`: the bot's student
@@ -1280,6 +1282,12 @@ class AnswerVerifier:
         self._prompt = prompt
         self._ranked = list(ranked) if ranked is not None else [s.candidate for s in prompt.sources]
         self._contact = contact_info
+        # The link targets the shown answer keeps (SEC-025); the orchestrator escapes with the same.
+        self.links = LinkAllowlist.for_answer(
+            [safe_url(s.candidate.external_url) for s in prompt.sources],
+            [contact_info, *(_link_text(s) for s in prompt.sources)],
+            link_domains,
+        )
         self._lang = lang
         self._zone = ZoneInfo(timezone)
         self._by_id = {source.sid: source for source in prompt.sources}
@@ -1458,6 +1466,9 @@ class AnswerVerifier:
             # An escaped marker ("&lt;&lt;NO_ANSWER&gt;&gt;") quotes a source and refuses nothing
             # (inceleme 13), but the marker itself is never shown.
             text = _SHOWN_MARKER_RE.sub("", text)
+            # Unknown links are judged in the text as written; everything else in the text as
+            # shown, its markup resolved (SEC-024): a dropped tag never joins what was checked apart.
+            written, text = text, strip_markup(text, self.links)
             if not text.strip():
                 self._spacing += text
                 continue
@@ -1495,7 +1506,7 @@ class AnswerVerifier:
                 return self._replace(GROUNDING_FAILED)
             # A link may span sentences ("[x](\njavascript:...)", "[a. b]: ..."): the shown text
             # as a whole is checked too.
-            if self._link_problem(_from_word(self._shown_tail) + self._spacing + text):
+            if self._link_problem(_from_word(self._shown_tail) + self._spacing + written):
                 return self._replace(GROUNDING_FAILED)
             text, self._spacing = self._spacing + text, ""
             piece = _Piece(text, self._shown_tail[-_PII_CONTEXT_CHARS:], verdict.cited)

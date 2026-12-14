@@ -1581,7 +1581,9 @@ def test_a_link_split_across_sentences_is_checked_whole() -> None:
 def test_reference_labels_and_link_titles_stay_facts() -> None:
     kontenjan = source("Kontenjan duyurusu: https://uni.edu.tr/form")
     assert isinstance(verdict("Kontenjan [S1][85] kişidir.", kontenjan), Replace)
-    assert isinstance(verdict('Bkz. [form](https://uni.edu.tr/form "Ücret 9999 TL") [S1].', kontenjan), Replace)
+    # A link title is never shown (the sanitizer drops it, SEC-024): no fact of the answer.
+    titled = verdict('Bkz. [form](https://uni.edu.tr/form "Ücret 9999 TL") [S1].', kontenjan)
+    assert isinstance(titled, Completed) and titled.text == "Bkz. [form](https://uni.edu.tr/form) [S1]."
     assert isinstance(verdict('Bkz. [form](https://uni.edu.tr/form "Başvuru formu") [S1].', kontenjan), Completed)
 
 

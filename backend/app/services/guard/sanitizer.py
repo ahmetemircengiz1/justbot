@@ -1,27 +1,28 @@
 """Server-side answer sanitizer and link allowlist (SEC-024, SEC-025).
 
 What leaves the server is Markdown in a small grammar: bold and italic (`*`, `_`), lists, line
-breaks, citation brackets (`[S1]`) and links to allowed targets. Everything else reads as plain
-text in any CommonMark renderer:
+breaks, citation brackets (`[S1]`), masks (`[TELEFON]`) and links to allowed targets. Two stages:
 
-- raw HTML tags and comments are dropped; Markdown images are removed whole (an image URL is a
-  data leak channel);
-- a link is kept only when its target is `https://` (lowercase, no user info, no port, an ASCII
-  host) and is either a provided source's URL or on one of the institution's verified domains
-  (the domain or a subdomain). Any other link keeps only its text;
-- every other Markdown or HTML character is backslash-escaped (``\\ ` [ ] ( ) < > # ! | ~ = & : @``),
-  and so is the dot after a "w" ("www.") or at a piece's start, so pieces sanitized one by one never form a link, an image, a
-  reference definition, an autolink (`<...>`, GFM's bare `https://`, `www.` and e-mail) or a
-  heading when the client joins them; a line of only `-`, `*`, `_` (a rule or a setext
-  underline) is escaped, and indentation is capped below a code block. Every piece is read as
-  if it began a line: escaping more is never less safe.
+1. `strip_markup` resolves the structure, as it will be shown: HTML comments and tags with an
+   HTML/SVG/MathML element name are dropped ("<ad soyad>" is a placeholder and stays, as text);
+   Markdown images are removed whole (an image URL is a data leak channel); a link keeps its
+   target only when it is `https://` (lowercase, no user info, no port, an ASCII host) and is a
+   provided source's URL, a contact link or on one of the institution's verified domains (the
+   domain or a subdomain), any other link keeps only its text. Repeated until nothing changes.
+   The answer verifier checks this text (leak, grounding, personal data), so what is dropped
+   never joins text the checks saw apart.
+2. Every other Markdown or HTML character is backslash-escaped (``\\ ` [ ] ( ) < > # ! | ~ = & : @``),
+   and so is the dot after a "w" ("www.") or at a piece's start, so pieces sanitized one by one
+   never form a link, an image, a reference definition, an autolink (`<...>`, and GFM's bare
+   `https://`, `www.` and e-mail in renderers that read the source) or a heading when the
+   client joins them; a line of only `-`, `*`, `_` (a rule or a setext underline) is escaped,
+   and indentation is capped below a code block. Escaping only adds backslashes.
 
-A bare domain without "www." ("uni.edu.tr") stays text here; the client renderer must not
-linkify it (SEC-026).
+The client renderer is part of the contract (SEC-026): CommonMark with no autolink literals
+(remark-gfm's, linkify), as those also link escaped text ("www\\.x.com") and bare domains.
 
-Sanitizing is idempotent: an escaped pair stays as it is and an allowed link is rebuilt the same.
-The LLM's text is never used as a URL here: a link target is only compared with known URLs and
-echoed in the text when it matches.
+Sanitizing is idempotent. The LLM's text is never used as a URL here: a link target is only
+compared with known URLs and echoed in the text when it matches.
 """
 
 from __future__ import annotations
@@ -36,9 +37,27 @@ _ESCAPED = set("\\`[]()<>#!|~=&:@")
 # piece inside "www" (a dot that begins a piece is escaped in `sanitize`).
 _WWW_RE = re.compile(r"(?i)(w)\.")
 _MAX_INDENT = 3  # four spaces open a code block
+_STRIP_PASSES = 8
+_NO_STRUCTURE = str.maketrans({c: " " for c in "<>[]()"})
+# HTML, SVG and MathML element names (WHATWG, obsolete ones included): a tag with one of these
+# names is markup and dropped; any other "<word>" is a placeholder and shown as text.
+HTML_ELEMENTS = frozenset(
+    """a abbr acronym address animate animatemotion animatetransform applet area article aside
+    audio b base basefont bdi bdo bgsound big blink blockquote body br button canvas caption center
+    circle cite clippath code col colgroup data datalist dd defs del desc details dfn dialog dir div
+    dl dt ellipse em embed fe feblend fecolormatrix feimage feturbulence fieldset figcaption figure
+    filter font footer foreignobject form frame frameset g h1 h2 h3 h4 h5 h6 head header hgroup hr
+    html i iframe image img input ins isindex kbd keygen label legend li line lineargradient link
+    listing main map mark marquee mask math menu menuitem meta meter mi mn mo ms mtext multicol nav
+    nextid nobr noembed noframes noscript object ol optgroup option output p param path pattern
+    picture plaintext polygon polyline pre progress q radialgradient rb rect rp rt rtc ruby s samp
+    script search section select set slot small source spacer span stop strike strong style sub
+    summary sup svg switch symbol table tbody td template text textarea textpath tfoot th thead
+    time title tr track tspan tt u ul use var video view wbr xmp""".split()
+)
 _ESCAPE_PAIR = r"\\[!-/:-@\[-`{-~]"
 _IMAGE = r"!\[[^\]\n]{0,300}\](?:\([^)\n]{0,2000}\)|\[[^\]\n]{0,300}\])"
-_TAG = r"</?[A-Za-z][A-Za-z0-9-]{0,40}(?:[ \t/][^<>\n]{0,1000})?>"
+_TAG = r"</?(?P<tagname>[A-Za-z][A-Za-z0-9-]{0,40})(?:[ \t/][^<>\n]{0,1000})?>"
 _LINK = r"\[(?P<text>[^\[\]\n]{1,300})\]\([ \t]*<?(?P<target>[^\s()<>]{1,2000})>?(?:[ \t]+\"[^\"\n]{0,300}\")?[ \t]*\)"
 # A citation ("[S1]", "[S1, S2]") or a mask ("[TELEFON]"): bracketed text with no target, which
 # no renderer makes a link, as no reference definition can stand (":" is escaped).
@@ -65,6 +84,13 @@ class LinkAllowlist:
     def of(cls, urls: Iterable[str | None], domains: Iterable[str] = ()) -> LinkAllowlist:
         keys = {key for url in urls if url and (key := _url_key(url)) is not None}
         return cls(frozenset(keys), frozenset(d.strip().lower().rstrip(".") for d in domains if d.strip()))
+
+    @classmethod
+    def for_answer(cls, urls: Iterable[str | None], texts: Iterable[str], domains: Iterable[str] = ()) -> LinkAllowlist:
+        """An answer's allowlist: the sources' URLs, the https links written in the given texts
+        (the contact text, the sources' own text) and the institution's verified domains."""
+        found = [u.rstrip(".,;:!?") for text in texts for u in re.findall(r"https://[^\s<>()\[\]\"']+", text or "")]
+        return cls.of([*urls, *found], domains)
 
     def allows(self, target: str) -> bool:
         key = _url_key(target)
@@ -98,25 +124,59 @@ def _escape(text: str) -> str:
     return _WWW_RE.sub(r"\1\\.", escaped)
 
 
-def _inline(text: str, allow: LinkAllowlist | None) -> str:
-    """One line: tokens kept, dropped or rebuilt, every other special character escaped.
-    `allow` None: no link is kept (the text of a link)."""
+def _strip_once(text: str, allow: LinkAllowlist | None) -> str:
+    """One pass of `strip_markup`: HTML comments, HTML element tags and images dropped, a link
+    off the allowlist unwrapped to its text, an allowed one rebuilt without its title."""
+    text = _COMMENT_RE.sub("", text)
     out: list[str] = []
     last = 0
     for match in _TOKEN_RE.finditer(text):
-        out.append(_escape(text[last : match.start()]))
-        last = match.end()
         kind = match.lastgroup
+        if kind == "tag" and match["tagname"].lower() not in HTML_ELEMENTS:
+            continue  # "<ad soyad>" is a placeholder, not HTML: it stays, as text
+        out.append(text[last : match.start()])
+        last = match.end()
         if kind in ("escape", "citation"):
             out.append(match.group())
         elif kind == "link":
-            label = _inline(match["text"], None)
+            label = _strip_once(match["text"], None)
             target = match["target"]
-            if allow is not None and allow.allows(target):
-                out.append(f"[{label}]({target})")
-            else:
-                out.append(label)
-        # an image or a raw HTML tag: dropped
+            out.append(f"[{label}]({target})" if allow is not None and allow.allows(target) else label)
+        # an image or an HTML tag: dropped
+    out.append(text[last:])
+    return "".join(out)
+
+
+def strip_markup(text: str, allow: LinkAllowlist) -> str:
+    """The text with its markup structure resolved, as it will be shown: HTML comments, HTML
+    element tags and images dropped, links off the allowlist unwrapped to their text, repeated
+    until nothing changes ("<<b>i>" leaves no "<i>"). The answer checks (leak, grounding,
+    personal data) read this, so dropping markup never joins text they saw apart
+    ("0532 <i>123</i>"). Past `_STRIP_PASSES`, every bracket and angle becomes a space: no
+    structure is left, citations included (the grounding check then refuses it)."""
+    for _ in range(_STRIP_PASSES):
+        stripped = _strip_once(text, allow)
+        if stripped == text:
+            return text
+        text = stripped
+    return text.translate(_NO_STRUCTURE)
+
+
+def _inline(text: str, allow: LinkAllowlist | None) -> str:
+    """One line of stripped text: escape pairs, citations, masks and allowed links kept, every
+    other special character escaped."""
+    out: list[str] = []
+    last = 0
+    for match in _TOKEN_RE.finditer(text):
+        kind = match.lastgroup
+        if kind not in ("escape", "citation", "link"):
+            continue  # a tag left in stripped text is no HTML element: escaped as text
+        out.append(_escape(text[last : match.start()]))
+        last = match.end()
+        if kind == "link":
+            out.append(f"[{_inline(match['text'], None)}]({match['target']})")
+        else:
+            out.append(match.group())
     out.append(_escape(text[last:]))
     return "".join(out)
 
@@ -133,8 +193,10 @@ def _line_start(line: str) -> str:
 
 
 def sanitize(text: str, allow: LinkAllowlist) -> str:
-    """The answer text, or a piece of it, in the allowed grammar."""
-    text = _COMMENT_RE.sub("", text)
+    """The answer text, or a piece of it, in the allowed grammar: `strip_markup`, then every
+    special character escaped. Escaping only adds backslashes, so the words are those the
+    checks read."""
+    text = strip_markup(text, allow)
     if text.startswith("."):
         text = "\\" + text
     return "\n".join(_inline(_line_start(line), allow) for line in text.split("\n"))
@@ -145,4 +207,4 @@ def kept_links(text: str) -> list[str]:
     return [m["target"] for m in _TOKEN_RE.finditer(text) if m.lastgroup == "link"]
 
 
-__all__ = ["LinkAllowlist", "kept_links", "sanitize"]
+__all__ = ["HTML_ELEMENTS", "LinkAllowlist", "kept_links", "sanitize", "strip_markup"]

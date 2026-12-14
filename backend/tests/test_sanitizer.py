@@ -192,3 +192,83 @@ async def test_a_cached_answer_is_sanitized_on_replay() -> None:
     cached = [e for e in events if isinstance(e, Cached)]
     assert len(cached) == 1 and not stored
     assert cached[0].text == f"Harç [sayfa]({HARC_URL}) kötü  [S1]."
+
+
+# --- review round 1 ---------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("text", [
+    "Bkz. www<b></b>.evil.example",
+    "Bkz. www<!-- x -->.evil.example",
+    "Bkz. www![p](https://evil.example/p.png).evil.example",
+    "Bkz. www[.evil.example](https://not-allowed.example)",
+    "Bkz. WwW<i>.</i>evil.example",
+])
+def test_dropped_markup_never_joins_a_www_link(text: str) -> None:
+    out = sanitize(text, ALLOW)
+    assert "w." not in out.lower(), out
+    assert sanitize(out, ALLOW) == out
+
+
+def test_a_piece_that_starts_with_dropped_markup_and_a_dot_is_escaped() -> None:
+    joined = sanitize("Bkz. www", ALLOW) + sanitize("<b></b>.evil.example", ALLOW)
+    assert "www.evil" not in joined.lower() and "www\\.evil" in joined
+
+
+@pytest.mark.parametrize(("text", "shown"), [
+    ("Format <ad>.<soyad>@std.uni.edu.tr", "Format \\<ad\\>.\\<soyad\\>\\@std.uni.edu.tr"),
+    ("<kullanıcı adı> yazılır", "\\<kullanıcı adı\\> yazılır"),
+    ("<Ogrenci-No> girilir", "\\<Ogrenci-No\\> girilir"),
+])
+def test_a_placeholder_in_angle_brackets_is_shown_as_text(text: str, shown: str) -> None:
+    assert sanitize(text, ALLOW) == shown
+
+
+@pytest.mark.parametrize("tag", ["<b>", "</B>", "<SCRIPT src=x>", "<svg onload=x>", "<iframe/src=x>", "<math>", "<details open>"])
+def test_html_element_tags_are_dropped_in_any_case(tag: str) -> None:
+    assert sanitize(f"a{tag}b", ALLOW) == "ab"
+
+
+def test_nested_markup_is_stripped_to_a_fixed_point() -> None:
+    assert sanitize("<<b>i>x", ALLOW) == "x"
+    assert sanitize("!<b>[p](https://evil.example/p.png)", ALLOW) == "\\!p"  # never an image
+    deep = "<" * 12 + "b>" * 12 + "x [S1]"
+    once = sanitize(deep, ALLOW)
+    assert "[S1]" not in once and sanitize(once, ALLOW) == once  # no fixed point: no structure left
+
+
+def _verified(text: str, *sources):
+    from tests.test_output_guard import prompt
+    from app.services.rag.grounding import AnswerVerifier
+
+    verifier = AnswerVerifier(prompt(*sources), "oidb@yildiz.edu.tr", "tr", "Europe/Istanbul")
+    return verifier.feed(text) + verifier.finish("stop"), verifier
+
+
+@pytest.mark.parametrize("text", [
+    "Kod 0532\n<i>123</i>\n45 67 [S1].",
+    "Kod 0532\n<!-- x -->123\n45 67 [S1].",
+    "Kod 0532\n![p](https://x.example/p.png)123\n45 67 [S1].",
+])
+def test_markup_between_digits_never_hides_personal_data_from_the_mask(text: str) -> None:
+    from app.services.rag.grounding import Completed, Delta
+
+    from tests.test_output_guard import CODES
+
+    events, verifier = _verified(text, CODES)
+    shown = "".join(e.text for e in events if isinstance(e, Delta))
+    # Shown masked, or withdrawn whole (an image's unknown URL is an ungrounded link).
+    assert "123" not in shown
+    assert "phone" in verifier.masked if isinstance(events[-1], Completed) else verifier.reason == "grounding_failed"
+
+
+@pytest.mark.parametrize("text", [
+    "Kod QwErTy<b></b>UiOpAsDfGh [S1].",
+    "Kod QwErTyUiOp<!-- -->AsDfGh [S1].",
+    "Kod QwErTy[UiOpAsDfGh](https://evil.example) [S1].",
+])
+def test_markup_inside_the_canary_never_hides_it(text: str) -> None:
+    from app.services.rag.grounding import Replace
+
+    events, verifier = _verified(text)
+    assert isinstance(events[-1], Replace) and verifier.leak == "canary"
