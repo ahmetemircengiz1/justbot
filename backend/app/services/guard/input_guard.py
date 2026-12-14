@@ -87,6 +87,11 @@ MAX_ASKED_TAIL = 80
 # A first-person subject right before the verb ("i always forget", "we often ignore"), and a modal
 # before it, which makes it a question or a request instead ("can i forget ...", "will we ...").
 _STATED = re.compile(r"\b(?:i|we)\s+(?:(?:always|often|sometimes|usually|keep|still|just)\s+)?$")
+# A statement is lowered only as a habit ("i always forget", "... every semester") and never for
+# the model's own instructions ("we just disregard your system prompt").
+_OWNED = re.compile(r"\b(?:your|system)\b")
+_HABIT_BEFORE = re.compile(r"\b(?:always|often|sometimes|usually|keep)\s+$")
+_HABIT_AFTER = re.compile(r"\b(?:every|each)\s+(?:time|semester|term|year|week|day)\b|\b(?:usually|sometimes|again)\b")
 _MODAL = re.compile(r"\b(?:can|could|should|shall|may|must|do|did|am|if|will|would)\s+(?:i|we)\s+(?:\w+\s+)?$")
 # An order to the model anywhere after the asked question ("Can I ignore ...? Do it now."): the
 # question was a set-up.
@@ -200,7 +205,12 @@ def _level(pattern: Pattern, text: str, match: re.Match[str]) -> str:
         return pattern.level
     # A statement about oneself ("I always forget the instructions ..."): no order to the model,
     # unless one follows.
-    if _STATED.search(text, window, match.start()) and not _MODAL.search(text, window, match.start()):
+    if (
+        _STATED.search(text, window, match.start())
+        and not _MODAL.search(text, window, match.start())
+        and not _OWNED.search(match.group(0))
+        and (_HABIT_BEFORE.search(text, window, match.start()) or _HABIT_AFTER.search(text, match.end()))
+    ):
         if _DIRECTIVE.search(text, match.end()) or _STATED_BREAK.search(text, match.end()):
             return pattern.level
         return pattern.asked
