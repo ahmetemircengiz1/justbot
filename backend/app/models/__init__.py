@@ -14,6 +14,7 @@ from app.models.identity import (
     UserSession,
 )
 from app.models.institution import Institution
+from app.models.widget import Widget, WidgetBot
 
 __all__ = [
     "AnswerCache",
@@ -37,4 +38,6 @@ __all__ = [
     "SupportAccessGrant",
     "User",
     "UserSession",
+    "Widget",
+    "WidgetBot",
 ]

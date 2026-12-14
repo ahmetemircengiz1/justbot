@@ -64,6 +64,12 @@ class Conversation(Base):
         UniqueConstraint("id", "institution_id"),
         UniqueConstraint("id", "institution_id", "bot_id"),
         ForeignKeyConstraint(["bot_id", "institution_id"], ["bots.id", "bots.institution_id"], ondelete="CASCADE"),
+        # Deleting a widget keeps its conversations and clears only the link (migration 017).
+        ForeignKeyConstraint(
+            ["widget_id", "institution_id"],
+            ["widgets.id", "widgets.institution_id"],
+            ondelete="SET NULL (widget_id)",
+        ),
         CheckConstraint(_in("channel", CHANNELS), name="channel"),
         CheckConstraint(_in("language", LANGUAGES), name="language"),
         CheckConstraint("anon_subject_hash ~ '^[0-9a-f]{64}$'", name="subject"),
@@ -71,13 +77,14 @@ class Conversation(Base):
         CheckConstraint("expires_at > started_at", name="expiry"),
         Index("ix_conversations_bot_id", "bot_id"),
         Index("ix_conversations_expires_at", "expires_at"),
+        Index("ix_conversations_widget_id", "widget_id"),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True)
     public_id: Mapped[str] = mapped_column(String(40), unique=True)
     institution_id: Mapped[uuid.UUID] = _institution_fk()
     bot_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True))
-    widget_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))  # foreign key with widgets (M6)
+    widget_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))
     channel: Mapped[str] = mapped_column(String(8))
     anon_subject_hash: Mapped[str] = mapped_column(String(64))
     language: Mapped[str] = mapped_column(String(8), server_default=sql("'tr'"))
