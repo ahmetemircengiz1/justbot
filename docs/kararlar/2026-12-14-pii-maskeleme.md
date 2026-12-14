@@ -127,3 +127,13 @@ Son kullanıcı sorusu LLM'e, embedding sağlayıcısına, loga, veritabanına y
   - Ek almış biçimler de kabul ("Mahallesinde", "Mahallesindeki").
 - **IBAN:** kayıt dışı kısmi IBAN kullanan ülkeler eklendi (IR, DZ, MA ve Batı/Orta Afrika). Yükleme uyarısı bunları yine yakalıyor.
 - **Maskeleme sabit noktaya kadar tekrarlanıyor (en çok 4 tur):** yer tutucu, gizlediği metinden kısa. Arasında e-posta ya da telefon olan bir adres, 80 karakter sınırına ikinci turda sığıyor. Sonuç sabit nokta olduğu için idempotentlik garanti; property testi adres içine PII gömüyor.
+
+## Ek (inceleme 8)
+
+- **Listeler ve tutarlar korunuyor:**
+  - Virgül ve iki nokta, arkasından boşluk gelmiyorsa birleştiriyor ("0532,123,45,67" telefon; "5, 7, 12, 14" liste).
+  - "52.500.000,00" gibi binlik noktalı tutarlar hiçbir tür sayılmıyor.
+  - Telefon gruplaması da şart: ülke kodu ve baştaki sıfır çıkınca kalan on hane en çok dört gruptan oluşmalı, her grup en az iki haneli. "5 7 12 14 18 21" ve "51 52 53 54 55" telefon değil.
+- **Telefon:** "+90 0532 …" (ülke kodundan sonra baştaki sıfır korunmuş, 13 hane) de telefon sayılıyor.
+- **Adres:** önceki beş kelimeye kadar geriye uzanıyor, noktalı kısaltmalar dahil ("Atatürk Cad. Yeni Bağlar Mah. No: 5" tamamı). Cümlenin başından birkaç kelimenin fazladan maskelenmesi kabul edildi.
+- **Öğrenci no:** `#` ile başlayan şablon önünde yalnız rakam istemiyor ("no20211234"). Bu, inceleme 7'den beri böyle; testle sabitlendi.

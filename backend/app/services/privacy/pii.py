@@ -41,7 +41,10 @@ PLACEHOLDERS = {
 KINDS = tuple(PLACEHOLDERS)
 
 # A digit, then digits each after at most two separators: linear, no nesting.
-_DIGIT_RUN = re.compile(r"[0-9](?:[ .,_*:\-/()\u00a0\u00b7\t]{0,4}[0-9])*")  # e.g. "(0532) / 123"
+# A comma or a colon joins only when no space follows it: "0532,123,45,67" is one number,
+# "5, 7, 12, 14" is a list.
+_DIGIT_RUN = re.compile(r"[0-9](?:(?:[ ._*\-/()\u00a0\u00b7\t]|[,:](?! )){0,4}[0-9])*")  # e.g. "(0532) / 123"
+_AMOUNT = re.compile(r"[0-9]{1,3}(?:\.[0-9]{3})+(?:,[0-9]+)?")  # "52.500.000,00": money, never personal data
 # Starts only where no local-part character precedes: one attempt per word, linear.
 # The local part takes every RFC 5322 atext character and the typographic apostrophe a phone
 # keyboard types ("o\u2019brien"); it starts only where no such character precedes: linear.
@@ -57,7 +60,7 @@ _PASSPORT = re.compile(r"(?<![A-Za-z0-9])[A-Za-z][0-9]{8}(?![0-9])")  # a suffix
 # A neighbourhood of up to three words ("Yeni Bosna Mah.", an inflected "Mahallesinde") and a door
 # number within 80 characters of it.
 _ADDRESS = re.compile(
-    r"(?<!\w)(?:\w{2,40}\s+){1,3}?(?:mah(?:alle\w*|ale\w*|\.|\b)|mh\.)[^\n]{0,80}?\bno\s*[:.]?\s*[0-9]{1,5}(?:\s*/\s*[0-9]{1,5})?",
+    r"(?<!\w)(?:\w{2,40}\.?\s+){1,5}?(?:mah(?:alle\w*|ale\w*|\.|\b)|mh\.)[^\n]{0,80}?\bno\s*[:.]?\s*[0-9]{1,5}(?:\s*/\s*[0-9]{1,5})?",
     re.IGNORECASE,
 )
 # ISO 13616 registry (SWIFT IBAN registry, 2025 release): an IBAN has its country's fixed length (a random code passes mod 97
@@ -148,10 +151,29 @@ def luhn_valid(digits: str) -> bool:
     return total % 10 == 0
 
 
+def _phone_grouped(written: str) -> bool:
+    """A list of small numbers ("5 7 12 14 18 21") joins into ten digits starting with 5: a
+    phone must also be grouped like one. The country code and trunk zero (the digits before the
+    last ten) may stand alone or lead the first group."""
+    lengths = [len(g) for g in re.findall(r"[0-9]+", written)]
+    prefix = sum(lengths) - 10
+    while prefix > 0 and lengths:
+        if lengths[0] <= prefix:
+            prefix -= lengths.pop(0)
+        else:
+            lengths[0] -= prefix
+            prefix = 0
+    # The ten core digits in at most four groups of two or more ("532 123 45 67", "5321234567"):
+    # a list of small numbers has single digits or more groups.
+    return 1 <= len(lengths) <= 4 and all(n >= 2 for n in lengths)
+
+
 def _phone(digits: str) -> bool:
     """Turkish numbers: +90, 0090 or 0, then a 2xx-5xx area or mobile code; a bare 5xx mobile."""
     if len(digits) == 14:
         return digits.startswith("0090") and digits[4] in "2345"
+    if len(digits) == 13:  # "+90 0532 ...": the trunk zero kept after the country code
+        return digits.startswith("900") and digits[3] in "2345"
     if len(digits) == 12:
         return digits.startswith("90") and digits[2] in "2345"
     if len(digits) == 11:
@@ -247,9 +269,11 @@ def _number_spans(view: str) -> list[Found]:
 
 
 def _number_kind(digits: str, written: str) -> str | None:
+    if _AMOUNT.fullmatch(written):
+        return None
     if tckn_valid(digits):
         return "tckn"
-    if _phone(digits):
+    if _phone(digits) and _phone_grouped(written):
         return "phone"
     if luhn_valid(digits) and _card_shaped(digits, written):
         return "card"

@@ -459,3 +459,40 @@ def test_a_letter_start_needs_a_boundary() -> None:
     fmt = compile_student_format("AB######")
     assert mask("no xab123456", student_format=fmt).text == "no xab123456"
     assert mask("no 1ab123456", student_format=fmt).text == "no 1ab123456"
+
+
+# --- review round 8 ----------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Sorular: 5, 7, 12, 14, 18, 21",
+        "Sorular: 5 7 12 14 18 21",
+        "51 52 53 54 55 numaralı odalar",
+        "52.500.000,00 TL",
+        "1.000.000.000.000 TL bütçe",
+        "Saat 10:30, 11:45 ve 12:15",
+        "Kontenjanlar: 532, 123, 45, 67",  # a comma and a space: a list, not a phone
+        "Dersler 5 712 141 821",  # a single digit group: no phone grouping
+    ],
+)
+def test_lists_and_amounts_stay(text: str) -> None:
+    assert mask(text).text == text
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["+900532 123 45 67", "+90 0532 123 45 67", "0 532 123 45 67", "+90 532 1234567", "5321234567", "0532,123,45,67"],
+)
+def test_phone_groupings(text: str) -> None:
+    assert mask(text).text == "[TELEFON]"
+
+
+def test_a_student_number_glued_to_a_word_before() -> None:
+    fmt = compile_student_format("########")
+    assert mask("ogrenci no20211234 notum", student_format=fmt).text == "ogrenci no[OGRENCI_NO] notum"
+
+
+def test_the_street_before_the_neighbourhood() -> None:
+    assert mask("Atatürk Cad. Yeni Bağlar Mah. No: 5").text == "[ADRES]"
