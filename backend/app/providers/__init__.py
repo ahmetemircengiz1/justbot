@@ -90,7 +90,15 @@ def build_reranker(settings: Settings, providers: Providers | None) -> Reranker 
 
 def build_human_check(settings: Settings, providers: Providers | None) -> HumanCheck | None:
     """Turnstile when its secret is set; the fake in fake mode; otherwise none, and widget
-    sessions cannot open (fail closed, SEC-064). Calls go through the shared outbound client."""
+    sessions cannot open (fail closed, SEC-064). Outside local/test a missing, placeholder or
+    Cloudflare test secret also gives none, logged, and /health/deep reports it. Calls go
+    through the shared outbound client."""
+    from app.config import turnstile_secret_problem
+
+    problem = turnstile_secret_problem(settings)
+    if problem:
+        logger.error("human_check_unavailable reason=%s", problem.replace(" ", "_"))
+        return None
     secret = settings.turnstile_secret_key.get_secret_value()
     if secret:
         from app.providers.turnstile import TurnstileHumanCheck

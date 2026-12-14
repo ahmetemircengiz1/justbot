@@ -75,6 +75,23 @@ def secret_problem(value: str) -> str | None:
     return None
 
 
+# Cloudflare's documented test secrets (always pass, always fail, always "already spent").
+TURNSTILE_TEST_SECRET_PREFIXES = ("1x0000000000000000000000000000000", "2x0000000000000000000000000000000", "3x0000000000000000000000000000000")
+
+
+def turnstile_secret_problem(settings: Settings) -> str | None:
+    """Outside local/test the API needs a real Turnstile secret (SEC-064): not missing, not a
+    placeholder, not one of Cloudflare's test secrets. The worker never gets it."""
+    if settings.justbot_env in (Environment.LOCAL, Environment.TEST):
+        return None
+    value = settings.turnstile_secret_key.get_secret_value().strip()
+    if not value:
+        return "missing"
+    if any(marker in value.lower() for marker in PLACEHOLDER_MARKERS) or value.startswith(TURNSTILE_TEST_SECRET_PREFIXES):
+        return "placeholder or test secret"
+    return None
+
+
 # Upper bound for concurrent Argon2 memory, half of the API container's 768 MiB limit.
 ARGON2_MEMORY_BUDGET_KIB = 384 * 1024
 

@@ -378,3 +378,42 @@ def Settings_with_secret(settings):
     from app.config import Settings
 
     return Settings(**{**settings.model_dump(), "turnstile_secret_key": SECRET})
+
+
+# --- review round 3 ---------------------------------------------------------------------------------
+
+
+@pytest.mark.redis
+async def test_a_cancelled_verification_releases_the_token(redis_client) -> None:
+    import asyncio
+
+    human, check = gate(redis_client)
+    t = token()
+    check.valid_tokens = frozenset({t})
+    check.injection.delay_s = 5
+    attempt = asyncio.ensure_future(human.require(t, action="a", remote_ip=None, allowed_origins=ORIGINS))
+    await asyncio.sleep(0.05)
+    attempt.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await attempt
+    check.injection.delay_s = 0
+    await human.require(t, action="a", remote_ip=None, allowed_origins=ORIGINS)  # the same token, retried
+
+
+@pytest.mark.parametrize(("env", "secret", "problem"), [
+    ("test", "", None),
+    ("local", "", None),
+    ("prod", "", "missing"),
+    ("prod", "change-me", "placeholder or test secret"),
+    ("prod", "1x0000000000000000000000000000000AA", "placeholder or test secret"),
+    ("prod", "3x0000000000000000000000000000000AA", "placeholder or test secret"),
+    ("prod", "0x4AAAAAAABkMYinukE8nzYS_realistic", None),
+])
+def test_outside_local_the_api_needs_a_real_turnstile_secret(settings, env, secret, problem) -> None:
+    from app.config import Environment, turnstile_secret_problem
+    from app.providers import build_human_check
+
+    changed = settings.model_copy(update={"justbot_env": Environment(env), "turnstile_secret_key": __import__("pydantic").SecretStr(secret)})
+    assert turnstile_secret_problem(changed) == problem
+    if problem is not None:
+        assert build_human_check(changed, None) is None

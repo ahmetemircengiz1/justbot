@@ -13,6 +13,7 @@ challenge every time). The server checks the token the same way in both.
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import logging
 from collections.abc import Collection, Mapping
@@ -79,12 +80,15 @@ class HumanGate:
             raise HumanCheckFailed()
         try:
             result = await self._check.verify(token, action=action, remote_ip=remote_ip)
-        except Exception as error:
-            # The verifier could not judge (unreachable, confused, or a bug): refused, but the
-            # token is released, so the widget may retry it instead of solving a new challenge.
+        except BaseException as error:
+            # The verifier could not judge (unreachable, confused, a bug, or the request was
+            # cancelled): the token is released, so the widget may retry it instead of solving a
+            # new challenge. The release runs to its end even under cancellation.
+            await asyncio.shield(self._release(digest))
+            if not isinstance(error, Exception):
+                raise
             kind = error.kind.value if isinstance(error, ProviderError) else type(error).__name__
             logger.error("human_check_unavailable kind=%s", kind)
-            await self._release(digest)
             raise HumanCheckFailed() from None
         if not result.ok:
             logger.warning("human_check_refused reason=%s", result.reason or "unknown")

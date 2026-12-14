@@ -62,3 +62,15 @@ Widget oturum ucu ve `widgets` tablosu M6'da geliyor.
 
 1. **`bad-request` bizim hatamız.** Cloudflare'in `bad-request` kodu artık ziyaretçinin token'ına yüklenmiyor. Yanlış secret gibi `AUTH` sağlayıcı hatası sayılıyor: hata seviyesinde loglanıyor ve token geri alınıyor.
 2. **Varsayılan allowlist dar.** Varsayılan yalnız Gemini. `challenges.cloudflare.com` yalnız Turnstile secret'ı ayarlıysa ekleniyor; secret'ı olmayan worker'dan bu hosta çıkış yok.
+
+## Ek inceleme 3
+
+Üçüncü tur 2 bulgu verdi, ikisi de düzeltildi.
+
+1. **İptal edilen doğrulama token'ı yakmıyor.** İstemci ayrılır ya da istek zaman aşımıyla iptal edilirse talep yine geri alınıyor. Geri alma `asyncio.shield` altında tamamlanıyor ve iptal yukarı iletiliyor.
+2. **Üretimde gerçek secret.** Yerel ve test dışındaki ortamlarda Turnstile secret'ı şunlardan biriyse doğrulayıcı kurulmuyor:
+   - eksik;
+   - yer tutucu;
+   - Cloudflare'in test secret'larından biri (`1x…`, `2x…`, `3x…`).
+
+   Bu durumda hata loglanıyor ve `/health/deep` `human_check: fail` gösteriyor. API yine açılıyor; yalnız widget oturumları açılmıyor. Bu, sağlayıcılar için seçilen davranışla aynı. Secret'ı almayan worker etkilenmiyor, çünkü denetim `Settings` doğrulamasında değil, API'nin kurulumunda yapılıyor.

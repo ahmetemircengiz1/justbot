@@ -16,7 +16,7 @@ from app.db import create_database
 from app.errors import install_error_handlers
 from app.logging_setup import configure_logging
 from app.middleware import RequestContextMiddleware
-from app.providers import Providers, build_providers, build_reranker
+from app.providers import Providers, build_human_check, build_providers, build_reranker
 from app.redis_client import create_redis, redis_ping
 from app.security.route_auth import route_auth_violations
 from app.routers import (
@@ -105,6 +105,14 @@ def create_app(settings: Settings | None = None, providers: Providers | None = N
             return app.state.providers is not None
 
         app.state.health_checks.setdefault("providers", providers_ready)
+        # Widget sessions need a human check (SEC-064): without one they cannot open, and the
+        # deep health check says so instead of the API failing only at the first visitor.
+        app.state.human_check = build_human_check(settings, app.state.providers)
+
+        async def human_check_ready() -> bool:
+            return app.state.human_check is not None
+
+        app.state.health_checks.setdefault("human_check", human_check_ready)
         # Each resource registers its own cleanup as soon as it exists: a failure while
         # starting a later one, or while closing any one, still closes all the others.
         async with AsyncExitStack() as resources:
