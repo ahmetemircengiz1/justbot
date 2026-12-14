@@ -51,3 +51,19 @@ Cevap cümle cümle akıyor (RAG-094). Her cümle istemciye gitmeden önce dayan
   Bunlar M8 saldırı setinde ölçülecek (Spec 06 §6).
 - Kişisel veri: telefon ve e-posta dayanak/link kontrolünde zaten reddediliyor. Maskeleme, o kontrollerden geçen bölgeler (adres, kimlik numarası) için ikinci katman.
 - Öğrenci numarası biçimi `AnswerVerifier(student_format=…)` ile verilebiliyor. Bot ayarından bağlanması M7'de.
+
+## Ek inceleme 1
+
+`/code-review` 7 bulgu verdi, hepsi düzeltildi ve her biri regresyon testi aldı.
+
+1. **Kişisel veri artık tam değerle karşılaştırılıyor** ("birebir").
+   - Bilinen telefon anahtarları yalnız telefon bölgelerinden geliyor.
+   - Adres karşılaştırması, kendi başına hâlâ adres olan sonek anahtarlarıyla yapılıyor.
+   - Daha uzun bir değerin parçası bilinmiyor sayılıyor.
+   - "0090 …" uluslararası ön eki de ulusal hanelere indiriliyor.
+2. **Cümle bölmesini aşan bölge bütün hâlinde bulunuyor.** Maskeleme gösterilmiş metnin son 300 karakteriyle birlikte okunuyor; bölgenin yeni cümledeki kısmı maskeleniyor.
+3. **Cümlelere bölünmüş base64 canary yakalanıyor.** Kodlanmış görünümde kaynak kimliği ve noktalama boşluk sayılıyor; 256 karakterlik kuyrukla birlikte çözülüyor.
+4. **Kurum ve bot adı istemi canary gibi bölüyor.** "I am the assistant of <kurum> for <bot>" sızıntı sayılmıyor. Adlar `AnswerPrompt.names`'te.
+5. **Öğrenci numarası biçimi bağlandı.** `BotProfile.student_number_format` orkestratörde derlenip doğrulayıcıya veriliyor. Bu alanı DB'den doldurmak M6 sohbet ucunun işi.
+6. **Önbellek kapsamı muhafız sürümünü taşıyor** (`prompt_version` + `og1`). Daha eski bir muhafızla yazılmış cevap sunulmuyor.
+7. **Hex canary her harf büyüklüğünde yakalanıyor.** Her bayt için iki harf biçimiyle eşleşen doğrusal bir desen kullanılıyor.

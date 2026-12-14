@@ -128,6 +128,7 @@ class AnswerPrompt:
     canary: str
     sources: tuple[PromptSource, ...]  # S# -> chunk, for citations and grounding (#65)
     conflict_pairs: tuple[tuple[str, str], ...]
+    names: tuple[str, ...] = ()  # the institution and bot names as the system turn shows them
 
     def trace_params(self) -> dict[str, object]:
         return self.request.config.trace_params()
@@ -284,7 +285,7 @@ def build_answer_prompt(
         thinking_level=generation.thinking_level,
     )
     request = LLMRequest(system=system, messages=(LLMMessage("user", user),), config=config, prompt_version=version)
-    return AnswerPrompt(request, canary, numbered, pairs)
+    return AnswerPrompt(request, canary, numbered, pairs, (_one_line(institution), _one_line(bot_name)))
 
 
 # One left-to-right pass: "&amp;lt;" gives "&" and then the plain text "lt;", never "<".

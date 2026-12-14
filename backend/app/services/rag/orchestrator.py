@@ -33,6 +33,8 @@ from app.providers.llm import Finished, LLMProvider, TextDelta, TokenUsage
 from app.providers.reranker import Reranker
 from app.services.content.embedding import embedding_label
 from app.services.guard.attacks import AttackCorpus
+from app.services.guard.output_guard import GUARD_VERSION
+from app.services.privacy import pii
 from app.services.rag import cache as answer_cache
 from app.services.rag.answerability import SEARCH_ONLY, Refusal, gate_settings, judge, refusal
 from app.services.rag.condense import Turn, condense, condense_settings, needs_condensing
@@ -70,6 +72,9 @@ class BotProfile:
     content_version: int
     settings: Mapping[str, Any]
     default_language: Language = "tr"
+    # The institution's student-number template (`institutions.student_number_format`), so the
+    # output guard masks a student number no source holds (SEC-022).
+    student_number_format: str | None = None
 
 
 @dataclass(frozen=True)
@@ -490,7 +495,12 @@ class Orchestrator:
         attempt = 0
         llm_started = time.perf_counter()
         while True:
-            verifier = AnswerVerifier(prompt, bot.contact_info, lang, self._config.timezone, ranked=ranked)
+            student_format = (
+                pii.compile_student_format(bot.student_number_format) if bot.student_number_format else None
+            )
+            verifier = AnswerVerifier(
+                prompt, bot.contact_info, lang, self._config.timezone, ranked=ranked, student_format=student_format
+            )
             shown = False
             failure: str | None = None
             retryable = False
@@ -650,7 +660,8 @@ class Orchestrator:
             institution_id=bot.institution_id,
             bot_id=bot.bot_id,
             content_version=bot.content_version,
-            prompt_version=load_prompt(PROMPT_NAME, PROMPT_VERSION).label,
+            # The output guard's version too: an answer cached before a stricter guard is not served.
+            prompt_version=f"{load_prompt(PROMPT_NAME, PROMPT_VERSION).label}+{GUARD_VERSION}",
             pipeline="j1" if pipeline == "j1" else "full",
             model_id=self._llm.model_id,
             embedding_model=embedding_label(self._embedding),

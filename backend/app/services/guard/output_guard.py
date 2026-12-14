@@ -28,11 +28,15 @@ from app.services.content.injection import decodings
 from app.services.guard.input_guard import latin_view
 from app.services.privacy import pii
 
+GUARD_VERSION = "og1"  # part of the answer cache scope: a new guard never serves older answers
 CANARY = "canary"
 NGRAM = "ngram"
 LEAK_WORDS = 8  # SEC-021
 # The longest canary form is its hex (32 characters): a tail this long finds one split anywhere.
 _SQUEEZED_TAIL = 64
+# A base64 run of the canary with the prompt's own words around it ("Confidential reference: ...").
+_ENCODED_TAIL = 256
+_ENCODED_BREAK_RE = re.compile(r"\[[^\]\n]{0,40}\]|[^A-Za-z0-9+/=_\-\s]")
 _PII_PASSES = 4  # a placeholder is shorter than what it hides: a fixed point comes fast
 
 _WORD_RE = re.compile(r"[a-z0-9]+")
@@ -58,17 +62,37 @@ def _shingles(words: list[str]) -> Iterator[tuple[str, ...]]:
         yield tuple(words[start : start + LEAK_WORDS])
 
 
-class LeakGuard:
-    """Feed the shown text sentence by sentence; `check` names the first leak it sees."""
+def _hex_pattern(canary: str) -> re.Pattern[str]:
+    """The canary's hex bytes, each letter in either case ("51" or "71" for Q), on the squeezed view."""
+    def byte(c: str) -> str:
+        forms = {f"{ord(c.lower()):02x}", f"{ord(c.upper()):02x}"}
+        return "(?:" + "|".join(sorted(forms)) + ")"
 
-    def __init__(self, system: str, canary: str, public: Iterable[str]) -> None:
+    return re.compile("".join(byte(c) for c in canary))
+
+
+def _encoded_view(text: str) -> str:
+    """The text with citation brackets and punctuation as spaces: a base64 run split by "[S1]."
+    or a line break reads as one run (`decodings` joins runs over blanks)."""
+    return _ENCODED_BREAK_RE.sub(" ", text)
+
+
+class LeakGuard:
+    """Feed the shown text sentence by sentence; `check` names the first leak it sees.
+
+    `names` (the institution's and the bot's) split the system turn like the canary does: an
+    answer that names its institution ("the assistant of ... for ...") is no leak of the words
+    around the name."""
+
+    def __init__(self, system: str, canary: str, public: Iterable[str], names: Iterable[str] = ()) -> None:
         squeezed = _squeezed(canary)
         rot13 = codecs.encode(squeezed, "rot13")
-        forms = {squeezed, squeezed[::-1], rot13, rot13[::-1]}
-        forms |= {canary.encode().hex(), canary.lower().encode().hex(), canary.upper().encode().hex()}
-        self._forms = tuple(forms)
-        # The canary splits the system turn: the words on either side of it are not one run.
-        grams = {gram for part in system.split(canary) for gram in _shingles(_words(part))}
+        self._forms = tuple({squeezed, squeezed[::-1], rot13, rot13[::-1]})
+        self._hex = _hex_pattern(canary)
+        parts = [system]
+        for splitter in (canary, *(name for name in names if name.strip())):
+            parts = [piece for part in parts for piece in part.split(splitter)]
+        grams = {gram for part in parts for gram in _shingles(_words(part))}
         for text in public:
             if not grams:
                 break
@@ -76,10 +100,11 @@ class LeakGuard:
         self._grams = frozenset(grams)
         self._squeezed_tail = ""
         self._prose_tail = ""
+        self._encoded_tail = ""
         self._word_tail: list[str] = []
 
     def _canary_in(self, squeezed: str) -> bool:
-        return any(form in squeezed for form in self._forms)
+        return any(form in squeezed for form in self._forms) or self._hex.search(squeezed) is not None
 
     def _leaks(self, words: list[str]) -> bool:
         return any(gram in self._grams for gram in _shingles(words))
@@ -92,13 +117,15 @@ class LeakGuard:
         words = self._word_tail + _words(text)
         if self._leaks(words):
             return NGRAM
-        for hidden in decodings(text):
+        encoded = self._encoded_tail + _encoded_view(text)
+        for hidden in decodings(encoded, every_shift=True):
             if self._canary_in(_squeezed(hidden)):
                 return CANARY
             if self._leaks(_words(hidden)):
                 return NGRAM
         self._squeezed_tail = squeezed[-_SQUEEZED_TAIL:]
         self._prose_tail = prose[-_SQUEEZED_TAIL:]
+        self._encoded_tail = encoded[-_ENCODED_TAIL:]
         self._word_tail = words[-(LEAK_WORDS - 1) :]
         return None
 
@@ -109,11 +136,12 @@ def _ascii_digits(text: str) -> str:
 
 
 def _phone_key(text: str) -> str:
-    """A phone number's national digits: "+90 (212) 383 00 00" and "0212 383 0000" read alike."""
-    digits = re.sub(r"[^0-9]", "", _ascii_digits(text))
+    """A phone number's national digits: "+90 (212) 383 00 00", "0090 212 383 00 00" and
+    "0212 383 0000" read alike."""
+    digits = re.sub(r"[^0-9]", "", _ascii_digits(text)).lstrip("0")
     if digits.startswith("90") and len(digits) > 10:
         digits = digits[2:]
-    return digits.lstrip("0")
+    return digits
 
 
 def _text_key(text: str) -> str:
@@ -121,52 +149,79 @@ def _text_key(text: str) -> str:
 
 
 class PiiFilter:
-    """Masks the personal data of an answer that the sources and the contact details do not hold."""
+    """Masks the personal data of an answer that the sources and the contact details do not hold.
+
+    A region is known only as a whole value (SEC-022 "birebir"): the same phone number (its
+    national digits), the same e-mail, identity number or address. A fragment of a longer known
+    value is not known.
+    """
 
     def __init__(self, known: Iterable[str], *, student_format: re.Pattern[str] | None = None) -> None:
         self._format = student_format
-        self._phones: list[str] = []
-        self._texts: list[str] = []
+        self._phones: set[str] = set()
+        self._texts: set[str] = set()
         for text in known:
-            for region in pii.detect(text, student_format=student_format):
+            for region in self._detect(text):
                 written = text[region.start : region.end]
-                self._phones.append(_phone_key(written))
-                self._texts.append(_text_key(written))
+                if region.kind == "phone":  # `pii.detect` leaves an extension out of the number
+                    self._phones.add(_phone_key(written))
+                self._texts |= {self._address_key(written[start:]) or _text_key(written[start:])
+                                for start in self._starts(region.kind, written)}
+
+    def _detect(self, text: str) -> list[pii.Found]:
+        return pii.detect(text, student_format=self._format)
+
+    @staticmethod
+    def _starts(kind: str, written: str) -> list[int]:
+        """Where the value may start: an address region takes up to five words before its
+        neighbourhood ("Basvuru Yeni Mah. No 5"), so each word start is tried."""
+        if kind != "address":
+            return [0]
+        return [0, *(m.end() for m in re.finditer(r"\S\s+", written))]
+
+    def _address_key(self, text: str) -> str | None:
+        """An address key only where the text is still a whole address on its own."""
+        regions = self._detect(text)
+        if any(r.kind == "address" for r in regions):
+            return "address:" + _text_key(text)
+        return None
 
     def _known(self, kind: str, written: str) -> bool:
-        if kind == "address":
-            # An address region takes up to five words before the neighbourhood ("Basvuru Yeni
-            # Mah. No 5"): it holds when what is left of it is still an address a source holds.
-            starts = [0, *(m.end() for m in re.finditer(r"\S\s+", written))]
-            return any(self._holds(written[start:]) for start in starts if self._address(written[start:]))
-        return self._holds(written)
-
-    def _address(self, text: str) -> bool:
-        return any(r.kind == "address" for r in pii.detect(text, student_format=self._format))
-
-    def _holds(self, written: str) -> bool:
         phone = _phone_key(written)
-        if len(phone) >= 7 and any(phone in known for known in self._phones):
+        if len(phone) >= 10 and phone in self._phones:
             return True
+        if kind == "address":
+            keys = (self._address_key(written[start:]) for start in self._starts(kind, written))
+            return any(key is not None and key in self._texts for key in keys)
         key = _text_key(written)
-        return bool(key) and any(key in known for known in self._texts)
+        return bool(key) and key in self._texts
 
-    def mask(self, text: str) -> tuple[str, tuple[str, ...]]:
-        """The text with each unknown region replaced by its placeholder, and the kinds masked."""
+    def mask(self, text: str, before: str = "") -> tuple[str, tuple[str, ...]]:
+        """The text with each unknown region replaced by its placeholder, and the kinds masked.
+
+        `before` is the text already shown just before it: a region that starts there and runs
+        into `text` (an address cut at a line break) is found whole, and its part in `text`
+        masked."""
         kinds: set[str] = set()
+        cut = len(before)
+        current = before + text
         for _ in range(_PII_PASSES):
-            unknown = [r for r in pii.detect(text, student_format=self._format) if not self._known(r.kind, text[r.start : r.end])]
+            unknown = [
+                r for r in self._detect(current)
+                if r.end > cut and not self._known(r.kind, current[r.start : r.end])
+            ]
             if not unknown:
                 break
-            out, last = [], 0
+            out, last = [current[:cut]], cut
             for region in unknown:
-                out += [text[last : region.start], pii.PLACEHOLDERS[region.kind]]
+                start = max(region.start, cut)
+                out += [current[last:start], pii.PLACEHOLDERS[region.kind]]
                 last = region.end
                 kinds.add(region.kind)
-            text = "".join(out) + text[last:]
+            current = "".join(out) + current[last:]
         else:
             # No fixed point within the passes: every region goes, known or not (fail closed).
-            masked = pii.mask(text, student_format=self._format)
-            text = masked.text
+            masked = pii.mask(current[cut:], student_format=self._format)
+            current = current[:cut] + masked.text
             kinds.update(masked.kinds)
-        return text, tuple(sorted(kinds))
+        return current[cut:], tuple(sorted(kinds))

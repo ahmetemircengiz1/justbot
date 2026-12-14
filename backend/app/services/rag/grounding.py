@@ -191,6 +191,7 @@ _YEAR_RANGE_RE = re.compile(rf"{_YEAR}\s*[-\u2013/]\s*{_YEAR}")
 # to the same value.
 _EXACT = Context(prec=400)
 _TAIL_CHARS = 2000  # a link or a marker spans far less; a list's intro line too
+_PII_BEFORE_CHARS = 300  # an address region spans five words and 80 characters at most
 
 
 def _from_word(tail: str) -> str:
@@ -1270,7 +1271,7 @@ class AnswerVerifier:
         # The output guard (SEC-020...022): what the model saw of the sources and the contact
         # details may be repeated; the system turn and personal data from elsewhere may not.
         known = [contact_info, *(_link_text(source) for source in prompt.sources)]
-        self._leaks = LeakGuard(prompt.request.system, prompt.canary, known)
+        self._leaks = LeakGuard(prompt.request.system, prompt.canary, known, prompt.names)
         self._pii = PiiFilter(known, student_format=student_format)
         self.closed = False
         self.reason: str | None = None
@@ -1462,7 +1463,8 @@ class AnswerVerifier:
             if self._link_problem(_from_word(self._shown_tail) + self._spacing + text):
                 return self._replace(GROUNDING_FAILED)
             self._cited.extend(sid for sid in verdict.cited if sid not in self._cited)
-            text, kinds = self._pii.mask(text)
+            # Masked with the shown text before it: a region cut by the sentence split is found whole.
+            text, kinds = self._pii.mask(text, before=self._shown_tail[-_PII_BEFORE_CHARS:] + self._spacing)
             self.masked.update(kinds)
             text, self._spacing = self._spacing + text, ""
             self._shown.append(text)

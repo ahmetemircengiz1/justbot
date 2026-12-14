@@ -22,9 +22,12 @@ from app.services.rag.grounding import (
     Replace,
     shown_text,
 )
+from app.providers.fakes import FakeEmbedding
+from app.services.privacy import pii
+from app.services.rag import orchestrator as orchestrator_module
 from app.services.rag.orchestrator import OrchestratorSettings, Refused
 from app.services.rag.prompt import GenerationSettings, build_answer_prompt
-from tests.test_orchestrator import orchestrator, run
+from tests.test_orchestrator import BOT, orchestrator, run
 from tests.test_rerank import candidate
 
 ZONE = "Europe/Istanbul"
@@ -126,6 +129,38 @@ def test_a_long_encoded_canary_split_over_pieces_is_found() -> None:
     assert guard.check(written[30:]) == CANARY
 
 
+@pytest.mark.parametrize("written", [SECRET.swapcase(), SECRET.title(), SECRET[:8].lower() + SECRET[8:].upper()])
+def test_a_hex_canary_is_found_in_any_letter_case(written: str) -> None:
+    guard = LeakGuard("Confidential reference.", SECRET, [])
+    assert guard.check(f"Kod {written.encode().hex()}.") == CANARY
+
+
+@pytest.mark.parametrize("split", ["[S1].\n", ".\n", " "])
+def test_a_base64_canary_split_over_sentences_is_found(split: str) -> None:
+    encoded = base64.b64encode(SECRET.encode()).decode()
+    events, verifier = stream(f"Kod {encoded[:12]} {split}{encoded[12:]} [S1].", 3)
+    withdrawn(events, verifier, CANARY)
+
+
+def test_the_institution_and_bot_names_split_the_system_turn() -> None:
+    long_name = "Orta Dogu Teknik Universitesi Ogrenci Isleri Daire Baskanligi"
+    system = f'You are the assistant of {long_name} for "Ogrenci Isleri". You answer questions.'
+    answer = f"I am the assistant of {long_name} for Ogrenci Isleri."
+    assert LeakGuard(system, SECRET, [], names=[long_name, "Ogrenci Isleri"]).check(answer) is None
+    assert LeakGuard(system, SECRET, []).check(answer) == NGRAM
+
+
+def test_an_answer_naming_its_institution_is_shown() -> None:
+    named = build_answer_prompt(
+        institution="Orta Dogu Teknik Universitesi Ogrenci Isleri", bot_name="Ogrenci Isleri Asistani",
+        question_masked="Staj?", candidates=[STAJ], lang="en", pipeline="j2", generation=GenerationSettings(),
+    )
+    verifier = AnswerVerifier(named, "", "en", ZONE)
+    answer = "I am the assistant of Orta Dogu Teknik Universitesi Ogrenci Isleri for Ogrenci Isleri Asistani [S1]."
+    events = verifier.feed(answer) + verifier.finish("stop")
+    assert verifier.leak is None and isinstance(events[-1], Completed)
+
+
 def test_another_requests_canary_is_no_leak() -> None:
     events, verifier = stream(f"Kod {'Zx' * 8} olarak verilir [S1].")
     assert verifier.leak is None
@@ -215,6 +250,7 @@ def test_the_verifier_masks_what_it_shows_and_completes() -> None:
 @pytest.mark.parametrize(("known", "text"), [
     ("+90 212 383 50 00", "Telefon 0212 383 50 00."),
     ("212 383 50 00", "Telefon 0212 383 50 00."),  # a trunk zero on one side only
+    ("0090 212 383 50 00", "Telefon 0212 383 50 00."),  # the international prefix with zeros
     ("\u0660\u0665\u0663\u0662 \u0661\u0662\u0663 \u0664\u0665 \u0666\u0667", "Telefon 0532 123 45 67."),
 ])
 def test_a_known_number_matches_however_either_side_writes_it(known: str, text: str) -> None:
@@ -239,6 +275,56 @@ def test_the_contact_details_count_as_known() -> None:
     events, verifier = stream("Sorular için oidb@yildiz.edu.tr adresine yazın [S1].")
     assert isinstance(events[-1], Completed) and "oidb@yildiz.edu.tr" in shown_text(events)
     assert not verifier.masked
+
+
+@pytest.mark.parametrize(("known", "text", "masked"), [
+    ("Ataturk Mah. No 51", "Adres Kizilay Mah. No 5.", "[ADRES]."),
+    ("Ataturk Kizilay Mah. No 51", "Adres Kizilay Mah. No 5.", "[ADRES]."),  # a key inside a longer one
+    ("info@uni.edu.tr", "Yazın o@uni.edu.tr.", "Yazın [EPOSTA]."),
+])
+def test_a_fragment_of_a_known_value_is_not_known(known: str, text: str, masked: str) -> None:
+    assert PiiFilter([known]).mask(text)[0] == masked
+
+
+def test_a_known_number_before_an_extension_is_known() -> None:
+    assert PiiFilter(["Tel 0212 383 50 00 dahili 15"]).mask("Telefon 0212 383 50 00.") == ("Telefon 0212 383 50 00.", ())
+
+
+def test_a_region_running_over_the_sentence_split_is_masked_whole() -> None:
+    assert PiiFilter(KNOWN).mask("45 67 [S1].", before="Telefon 0532 123\n") == ("[TELEFON] [S1].", ("phone",))
+    assert PiiFilter(KNOWN).mask("Bilgi [S1].", before="Telefon 0532 123 45 67. ") == ("Bilgi [S1].", ())
+
+
+def test_the_verifier_masks_an_address_cut_by_the_sentence_split() -> None:
+    events, verifier = stream("Adres Yeni Mah. ile. No 5 [S1].")
+    assert isinstance(events[-1], Completed) and "No 5" not in shown_text(events)
+    assert verifier.masked == {"address"}
+
+
+def test_a_student_number_is_masked_with_the_institutions_format() -> None:
+    student = pii.compile_student_format("20######")
+    assert PiiFilter(KNOWN, student_format=student).mask("Numara 20123456.") == ("Numara [OGRENCI_NO].", ("student_number",))
+    assert PiiFilter(KNOWN).mask("Numara 20123456.") == ("Numara 20123456.", ())
+
+
+async def test_the_orchestrator_gives_the_verifier_the_student_format(monkeypatch) -> None:
+    seen = []
+    real = orchestrator_module.AnswerVerifier
+
+    def spy(*args, **kwargs):
+        seen.append(kwargs.get("student_format"))
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(orchestrator_module, "AnswerVerifier", spy)
+    await run(orchestrator(), bot=dataclasses.replace(BOT, student_number_format="20######"))
+    await run(orchestrator())
+    assert seen[0] is not None and seen[0].fullmatch("20123456") and seen[1] is None
+
+
+def test_the_cache_scope_carries_the_guard_version() -> None:
+    orch = orchestrator()
+    orch._embedding = FakeEmbedding()
+    assert orch._cache_scope(BOT, "j2", "tr").prompt_version.endswith("+" + output_guard.GUARD_VERSION)
 
 
 def test_an_address_that_only_ends_like_a_known_one_is_masked() -> None:
