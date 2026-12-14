@@ -23,6 +23,7 @@ from app.routers import (
     health,
     panel_audit,
     panel_bots,
+    panel_widgets,
     panel_documents,
     panel_jobs,
     panel_review,
@@ -34,6 +35,7 @@ from app.routers import (
     panel_support,
     platform_institutions,
     platform_support,
+    widget_public,
 )
 from app.services import http
 from app.security.keys import (
@@ -63,6 +65,8 @@ from app.services.identity.invites import InviteService
 from app.services.identity.members import MemberService
 from app.services.audit.log import AuditLogService
 from app.services.content.bots import BotService
+from app.services.widgets.keys import PublishableKeys
+from app.services.widgets.service import WidgetRules, WidgetService
 from app.services.content.jobs import JobQueue, JobService
 from app.services.content.documents import DocumentService
 from app.services.content.review import ReviewService
@@ -170,6 +174,8 @@ def create_app(settings: Settings | None = None, providers: Providers | None = N
     app.include_router(panel_support.router)
     app.include_router(panel_audit.router)
     app.include_router(panel_bots.router)
+    app.include_router(panel_widgets.router)
+    app.include_router(widget_public.router)
     app.include_router(panel_jobs.router)
     app.include_router(panel_sources.router)
     app.include_router(panel_review.router)
@@ -251,6 +257,17 @@ def _build_auth(app: FastAPI, settings: Settings, resources: AsyncExitStack) -> 
     app.state.members = MemberService(app.state.db, list_cursors, clock)
     app.state.audit = AuditLogService(app.state.db, list_cursors, clock)
     app.state.bots = BotService(app.state.db, list_cursors, clock, app.state.object_store)
+    app.state.widgets = WidgetService(
+        app.state.db,
+        list_cursors,
+        clock,
+        PublishableKeys.from_settings(settings),
+        WidgetRules(
+            allow_local_http=settings.justbot_env in (Environment.LOCAL, Environment.TEST),
+            max_allowance=settings.question_allowance_max,
+            max_window_hours=settings.question_window_hours_max,
+        ),
+    )
     app.state.jobs = JobService(app.state.db, list_cursors, clock)
     app.state.review = ReviewService(app.state.db, list_cursors, clock)
     app.state.documents = DocumentService(app.state.db, list_cursors, clock, app.state.object_store)

@@ -121,6 +121,8 @@ class Settings(BaseSettings):
     refresh_ip_limit_per_minute: int = Field(default=30, ge=1, le=1000)
     # Invite preview/acceptance (SEC-040): per IP, sliding one-minute window.
     invite_ip_limit_per_minute: int = Field(default=10, ge=1, le=1000)
+    # Public widget config reads per client address (Spec 05 §3); the answer is cacheable for 60 s.
+    widget_config_ip_limit_per_minute: int = Field(default=120, ge=1, le=100_000)
     # Chat request tiers (SEC-062): requests per sliding minute. A request is checked against
     # every tier it has an id for, widest first; the first full tier answers 429.
     # The whole platform: far above one institution's tier, so a few clients that fill their own
