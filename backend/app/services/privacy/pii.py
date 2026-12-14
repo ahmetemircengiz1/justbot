@@ -259,6 +259,12 @@ def _view(text: str, letter_mark: str = "a") -> str:
     return _NON_ASCII.sub(lambda m: _view_run(m.group(0), out[m.start() - 1 : m.start()].isalpha(), letter_mark), out)
 
 
+def number_view(text: str) -> str:
+    """The view `detect` reads numbers on (see `_view`): for callers that must judge, as
+    `detect` would, whether text can still join a number (the output guard)."""
+    return _view(text)
+
+
 def _view_run(run: str, on_letter: bool, letter_mark: str) -> str:
     out: list[str] = []
     for ch in run:

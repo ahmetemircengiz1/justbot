@@ -113,3 +113,12 @@ Beşinci tur 4 bulgu verdi, hepsi düzeltildi.
 Bir mutant eşdeğer kaldı: tek bir bekleyen parçanın sınırı aşması. Parçalar 4.800 karakter civarında kesildiği için pratikte oluşmuyor; en yeni parçanın beklemesi savunma amaçlı.
 
 **Kabul edilen sınır:** adresin mahalle sözcüğünden önceki kelimeleri ayrı bir satırdaysa ("Adresi Yeni\nBosna Mh. …"), o kelimeler gösterilmiş olabiliyor. Bunlar kendi başına kişisel veri sayılmıyor; bölgenin geri kalanı maskeleniyor.
+
+## Ek inceleme 6
+
+Altıncı tur 4 bulgu verdi, hepsi düzeltildi.
+
+1. **Bekleme ve devam kararları `pii.number_view` üzerinde.** Bu, `pii.detect`'in kendi görünümü: her tire, eksi işareti, madde imi ve Unicode boşluk orada ayraç. Kaynak kimliği parantezi bir harf gibi rakam dizisini bitiriyor; "No 5 [S1]." bir cümle sonu, numara değil.
+2. **Kesilen metin gösterileceği gibi okunuyor:** gizli karakterler düşüyor, varlıklar geri çevriliyor. Öyle değerlendiriliyor.
+3. **Sabit noktaya ulaşılamazsa** parçadaki her bölge ve her rakam gidiyor. Bölge kenardan taşsa da hiçbir rakamı kalmıyor.
+4. **E-posta anahtarı yalnız NFKC ve harf büyüklüğünü katlıyor.** "ayşe@" ile "ayse@" ya da Kiril "а" farklı adres.

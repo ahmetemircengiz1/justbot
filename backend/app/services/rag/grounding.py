@@ -31,6 +31,7 @@ from zoneinfo import ZoneInfo
 
 from app.i18n.messages import Lang
 from app.services.guard.output_guard import LeakGuard, PiiFilter
+from app.services.privacy import pii
 from app.services.rag.answerability import Refusal, refusal, safe_url
 from app.services.rag.retrieval import Candidate
 from app.services.rag.prompt import (
@@ -191,8 +192,9 @@ _YEAR_RANGE_RE = re.compile(rf"{_YEAR}\s*[-\u2013/]\s*{_YEAR}")
 # to the same value.
 _EXACT = Context(prec=400)
 _TAIL_CHARS = 2000  # a link or a marker spans far less; a list's intro line too
-# A digit of any script, maybe followed by what may join it to more digits ("0532 (", "123-").
-_DIGIT_END_RE = re.compile(r"\d[\s.,:;/()+*\-\u00a0\u00b7]*$")
+# On `pii.number_view` (digits of any script as ASCII, any dash or other punctuation as "-" or
+# "*"): a digit, maybe followed by what may join it to more digits ("0532 (", "123\u2013").
+_DIGIT_END_RE = re.compile(r"[0-9][\s.,:/()+*\-]*$")
 _PENDING_CHARS = 4 * MAX_SENTENCE_CHARS
 # The text read around a piece for personal data: an address region is at most five words of
 # 40 characters, the neighbourhood word, 80 characters and a door number (about 400).
@@ -200,13 +202,16 @@ _PII_CONTEXT_CHARS = 512
 # An address begun on the piece's last line, with no door number after it yet.
 _OPEN_ADDRESS_RE = re.compile(r"(?i)(?<!\w)(?:mah(?:alle\w*|ale\w*)?|mh)(?!\w)\.?(?P<rest>[^\n]{0,80})$")
 _DOOR_RE = re.compile(r"(?i)\bno[ \t]{0,3}[:.]?[ \t]{0,3}[0-9]")
-# Text that continues a number: maybe separators, then a digit of any script.
-_CONTINUES_RE = re.compile(r"[\s.,:;/()+*\-\u00a0\u00b7]*\d")
+# Text that continues a number, on the same view: maybe separators, then a digit.
+_CONTINUES_RE = re.compile(r"[\s.,:/()+*\-]*[0-9]")
+_CITATION_BRACKET_RE = re.compile(r"\[\s*S[0-9]{1,3}(?:\s*[,;-]\s*S[0-9]{1,3})*\s*\]")
 
 
 def _may_go_on(text: str) -> bool:
     """The piece may end inside personal data that goes on in the next piece."""
-    if _DIGIT_END_RE.search(text):
+    # A citation ends a digit run, as its letter does for `pii.detect`: "No 5 [S1]." ends a
+    # sentence, not a number.
+    if _DIGIT_END_RE.search(pii.number_view(_CITATION_BRACKET_RE.sub("S", text))):
         return True
     address = _OPEN_ADDRESS_RE.search(text)
     return address is not None and _DOOR_RE.search(address["rest"]) is None
@@ -1543,7 +1548,9 @@ class AnswerVerifier:
         stream left unshown: if the held text's number runs on into it, the held pieces are
         never shown, as the cut sentence is not (fail closed). A piece ends at a line break or a
         sentence end, so nothing else in the cut text continues a held region."""
-        if self._pending and _CONTINUES_RE.match(cut):
+        # Read as it would be shown: hidden characters dropped, entities turned back.
+        shown = pii.number_view(_visible(unescape_model_text(cut)))
+        if self._pending and _CONTINUES_RE.match(shown):
             self._pending = []
             return []
         return self._release_pending("")

@@ -39,7 +39,8 @@ _ENCODED_TAIL = 256
 # A citation bracket ("[S1]", "[S1, S3]") and punctuation; any other bracket keeps its text.
 _ENCODED_BREAK_RE = re.compile(r"\[\s*S[0-9]{1,3}(?:\s*[,;-]\s*S[0-9]{1,3})*\s*\]|[^A-Za-z0-9+/=_\-\s]")
 _HEX_PREFIX_RE = re.compile(r"(?i)0x|\\x|%|&#x")
-_PII_PASSES = 4  # a placeholder is shorter than what it hides: a fixed point comes fast
+_PII_PASSES = 4
+_ANY_DIGIT_RE = re.compile(r"\d")  # a placeholder is shorter than what it hides: a fixed point comes fast
 
 _WORD_RE = re.compile(r"[a-z0-9]+")
 _CITATION_WORD_RE = re.compile(r"s[0-9]{1,3}")
@@ -195,7 +196,8 @@ class PiiFilter:
         if kind == "phone":  # `pii.detect` leaves an extension out of the number
             return {"phone:" + _phone_key(written)}
         if kind == "email":  # every dot, hyphen and plus counts: "ali.veli@" is not "aliveli@"
-            return {"email:" + "".join(_latin(written).split())}
+            # Compatibility forms and case only: "ay\u015fe@" is not "ayse@", nor a Cyrillic a an "a".
+            return {"email:" + "".join(unicodedata.normalize("NFKC", written).casefold().split())}
         if kind == "address":
             # The region takes up to five words before its neighbourhood ("Basvuru Yeni Mah. No 5"):
             # each word start is tried, and only what is still a whole address counts.
@@ -238,8 +240,11 @@ class PiiFilter:
                 kinds.add(region.kind)
             current = "".join(out) + current[last:]
         else:
-            # No fixed point within the passes: every region goes, known or not (fail closed).
-            masked = pii.mask(current[cut : len(current) - len(after)], student_format=self._format)
-            current = current[:cut] + masked.text + after
+            # No fixed point within the passes: every region in the piece goes, known or not, and
+            # every digit with it, so no part of a region that runs over an edge is left (fail
+            # closed).
+            masked = pii.mask(text, student_format=self._format)
             kinds.update(masked.kinds)
+            kinds.update(r.kind for r in self._detect(before + text + after) if r.end > cut and r.start < cut + len(text))
+            return _ANY_DIGIT_RE.sub("*", masked.text), tuple(sorted(kinds))
         return current[cut : len(current) - len(after)], tuple(sorted(kinds))

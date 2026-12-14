@@ -361,6 +361,9 @@ def test_a_fragment_of_a_known_value_is_not_known(known: str, text: str, masked:
     ("aliveli@uni.edu.tr", "Yazın ali.veli@uni.edu.tr.", "Yazın [EPOSTA]."),  # punctuation counts
     ("aliveli@uni.edu.tr", "Yazın aliveli@unie.du.tr.", "Yazın [EPOSTA]."),
     ("Ofis 0212 383 00 00", "Yazın x2123830000@gmail.com.", "Yazın [EPOSTA]."),  # a phone's digits
+    ("ayse@uni.edu.tr", "Yazın ayşe@uni.edu.tr.", "Yazın [EPOSTA]."),  # a letter folded is another
+    ("ayse@uni.edu.tr", "Yazın \u0430yse@uni.edu.tr.", "Yazın [EPOSTA]."),  # a Cyrillic a
+    ("ayse@uni.edu.tr", "Yazın AYSE@UNI.EDU.TR.", "Yazın AYSE@UNI.EDU.TR."),  # case is no difference
 ])
 def test_a_value_is_known_only_as_its_own_kind(known: str, text: str, masked: str) -> None:
     assert PiiFilter([known]).mask(text)[0] == masked
@@ -511,6 +514,21 @@ def test_an_address_waits_only_until_its_door_number(piece: str, held: bool) -> 
     assert _may_go_on(piece) is held
 
 
+@pytest.mark.parametrize("piece", [
+    "Tel: 0532 123\u2013", "Tel: 0532 123\u2014", "Tel: 0532 123\u2212", "Tel: 0532 123 \u2022",
+    "Tel: 0532 123\u3000", "Tel: \uff10\uff15\uff13\uff12",
+])
+def test_a_piece_that_ends_in_any_separator_after_a_digit_waits(piece: str) -> None:
+    assert _may_go_on(piece)
+
+
+@pytest.mark.parametrize("cut", ["\u200b123 4", "\u2013123 4", "\u0661\u0662"])
+def test_a_cut_text_that_goes_on_as_a_number_however_written_drops_the_held_piece(cut: str) -> None:
+    verifier = AnswerVerifier(prompt(CODES), "", "tr", ZONE)
+    events = verifier.feed("Kodlar verilir [S1].\nKod 0532\n" + cut) + verifier.finish("max_tokens")
+    assert isinstance(events[-1], Completed) and "0532" not in shown_text(events)
+
+
 def test_a_digit_line_held_at_the_end_of_the_stream_is_shown() -> None:
     verifier = AnswerVerifier(prompt(), "", "tr", ZONE)
     events = verifier.feed("Staj süresi 20 iş günüdür [S1].\nSüre 20\n")
@@ -524,6 +542,12 @@ def test_a_digit_line_held_at_the_end_of_the_stream_is_shown() -> None:
 ])
 def test_the_text_after_is_read_never_returned(text: str, after: str, masked) -> None:
     assert PiiFilter(KNOWN).mask(text, after=after) == masked
+
+
+def test_no_fixed_point_leaves_no_digit_of_a_region_over_an_edge(monkeypatch) -> None:
+    monkeypatch.setattr(output_guard, "_PII_PASSES", 0)
+    masked, kinds = PiiFilter(KNOWN).mask("23 45 67 bilgi", before="Tel 0532 1")
+    assert not any(c.isdigit() for c in masked) and "phone" in kinds
 
 
 def test_no_fixed_point_keeps_the_text_after_out(monkeypatch) -> None:
