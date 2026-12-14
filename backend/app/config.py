@@ -95,9 +95,8 @@ class Settings(BaseSettings):
     widget_token_secret: SecretStr = SecretStr("")
     health_deep_token: SecretStr = SecretStr("")
 
-    outbound_allowed_hosts: list[str] = Field(
-        default_factory=lambda: ["generativelanguage.googleapis.com", "challenges.cloudflare.com"]
-    )
+    # Turnstile's verify host is added only when its secret is set (`_turnstile_host_allowed`).
+    outbound_allowed_hosts: list[str] = Field(default_factory=lambda: ["generativelanguage.googleapis.com"])
     outbound_timeout_seconds: float = 20.0
     outbound_max_response_bytes: int = 10 * 1024 * 1024
 

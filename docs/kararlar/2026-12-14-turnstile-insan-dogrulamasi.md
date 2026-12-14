@@ -55,3 +55,10 @@ Widget oturum ucu ve `widgets` tablosu M6'da geliyor.
 5. **Secret yalnız API'de.** `TURNSTILE_*` değişkenleri ortak ortam bloğundan çıkarıldı; yalnız `api` servisine veriliyor, worker almıyor.
 
 `.lower()` mutantı hayatta kaldı, çünkü `httpx.URL.host` zaten küçük harf döndürüyor (eşdeğer mutant). Satır savunma amaçlı tutuluyor.
+
+## Ek inceleme 2
+
+İkinci tur 2 bulgu verdi, ikisi de düzeltildi.
+
+1. **`bad-request` bizim hatamız.** Cloudflare'in `bad-request` kodu artık ziyaretçinin token'ına yüklenmiyor. Yanlış secret gibi `AUTH` sağlayıcı hatası sayılıyor: hata seviyesinde loglanıyor ve token geri alınıyor.
+2. **Varsayılan allowlist dar.** Varsayılan yalnız Gemini. `challenges.cloudflare.com` yalnız Turnstile secret'ı ayarlıysa ekleniyor; secret'ı olmayan worker'dan bu hosta çıkış yok.

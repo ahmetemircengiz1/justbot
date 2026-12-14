@@ -72,6 +72,8 @@ async def test_a_token_for_another_action_is_refused() -> None:
 
 @pytest.mark.parametrize(("handler", "kind"), [
     (_reply({"success": False, "error-codes": ["invalid-input-secret"]}), ProviderErrorKind.AUTH),
+    (_reply({"success": False, "error-codes": ["bad-request"]}), ProviderErrorKind.AUTH),
+    (_reply({"success": False, "error-codes": ["timeout-or-duplicate", "bad-request"]}), ProviderErrorKind.AUTH),
     (_reply({"success": False, "error-codes": ["internal-error"]}), ProviderErrorKind.UNAVAILABLE),
     (_reply({"success": False, "error-codes": []}), ProviderErrorKind.UNAVAILABLE),
     (_reply({"success": "yes"}), ProviderErrorKind.UNAVAILABLE),
@@ -256,7 +258,8 @@ def test_the_human_check_is_built_from_the_secret(settings) -> None:
     assert build_human_check(real, None) is None  # no secret: no widget session opens
     with_secret = settings.model_copy(update={"turnstile_secret_key": __import__("pydantic").SecretStr(SECRET)})
     assert isinstance(build_human_check(with_secret, fake_providers()), TurnstileHumanCheck)
-    assert HOST in settings.outbound_allowed_hosts
+    assert HOST not in settings.outbound_allowed_hosts  # no secret: no Turnstile egress
+    assert HOST in Settings_with_secret(settings).outbound_allowed_hosts
 
 
 # --- review round 1 ---------------------------------------------------------------------------------
@@ -369,3 +372,9 @@ async def test_an_unparsable_origin_never_matches_an_empty_host(redis_client) ->
     check.valid_tokens = frozenset({t})
     with pytest.raises(HumanCheckFailed):
         await human.require(t, action="a", remote_ip=None, allowed_origins=["https://", "::::"])
+
+
+def Settings_with_secret(settings):
+    from app.config import Settings
+
+    return Settings(**{**settings.model_dump(), "turnstile_secret_key": SECRET})

@@ -31,10 +31,9 @@ _TOKEN_ERRORS = {
     "missing-input-response": "missing_token",
     "invalid-input-response": "invalid_token",
     "timeout-or-duplicate": "expired_or_reused",
-    "bad-request": "invalid_token",
 }
-# Our own configuration is wrong: an operator must act.
-_CONFIG_ERRORS = frozenset({"missing-input-secret", "invalid-input-secret"})
+# Our own request or configuration is wrong: an operator must act (and the token is released).
+_CONFIG_ERRORS = frozenset({"missing-input-secret", "invalid-input-secret", "bad-request"})
 
 
 class TurnstileHumanCheck(HumanCheck):
@@ -99,7 +98,7 @@ class TurnstileHumanCheck(HumanCheck):
         if not payload["success"]:
             if any(c in _CONFIG_ERRORS for c in codes):
                 logger.error("human_check_misconfigured provider=%s", self.name)
-                raise ProviderError(ProviderErrorKind.AUTH, self.name, "secret rejected")
+                raise ProviderError(ProviderErrorKind.AUTH, self.name, "request or secret rejected")
             for code in codes:
                 if code in _TOKEN_ERRORS:
                     return HumanCheckResult(ok=False, reason=_TOKEN_ERRORS[code])
