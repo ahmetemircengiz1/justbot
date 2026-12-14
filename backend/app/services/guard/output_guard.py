@@ -112,6 +112,7 @@ class LeakGuard:
         self._prose_tail = ""
         self._encoded_tail = ""
         self._hex_tail = ""
+        self._hex_prose_tail = ""
         self._word_tail: list[str] = []
 
     def _canary_in(self, squeezed: str) -> bool:
@@ -124,8 +125,15 @@ class LeakGuard:
         squeezed = self._squeezed_tail + _squeezed(text)
         prose = self._prose_tail + _squeezed_prose(text)
         # Hex bytes written with prefixes ("0x61, 0x42", "\\x61\\x42", "%61%42") read without them.
-        hexed = self._hex_tail + _squeezed(_HEX_PREFIX_RE.sub("", _ascii_digits(text)))
-        if self._canary_in(squeezed) or self._canary_in(prose) or self._hex.search(hexed):
+        unprefixed = _HEX_PREFIX_RE.sub("", _ascii_digits(text))
+        hexed = self._hex_tail + _squeezed(unprefixed)
+        hexed_prose = self._hex_prose_tail + _squeezed_prose(unprefixed)  # "0x51 [S1]. 0x32"
+        if (
+            self._canary_in(squeezed)
+            or self._canary_in(prose)
+            or self._hex.search(hexed)
+            or self._hex.search(hexed_prose)
+        ):
             return CANARY
         words = self._word_tail + _words(text)
         if self._leaks(words):
@@ -140,6 +148,7 @@ class LeakGuard:
         self._prose_tail = prose[-_SQUEEZED_TAIL:]
         self._encoded_tail = encoded[-_ENCODED_TAIL:]
         self._hex_tail = hexed[-_SQUEEZED_TAIL:]
+        self._hex_prose_tail = hexed_prose[-_SQUEEZED_TAIL:]
         self._word_tail = words[-(LEAK_WORDS - 1) :]
         return None
 
@@ -165,50 +174,43 @@ def _text_key(text: str) -> str:
 class PiiFilter:
     """Masks the personal data of an answer that the sources and the contact details do not hold.
 
-    A region is known only as a whole value (SEC-022 "birebir"): the same phone number (its
-    national digits), the same e-mail, identity number or address. A fragment of a longer known
-    value is not known.
+    A region is known only as a whole value of its own kind (SEC-022 "birebir"): the same phone
+    number (its national digits), the same e-mail address character for character, the same
+    identity number or address. A fragment of a longer known value is not known, and digits that
+    equal a known phone number make no e-mail, address or student number known.
     """
 
     def __init__(self, known: Iterable[str], *, student_format: re.Pattern[str] | None = None) -> None:
         self._format = student_format
-        self._phones: set[str] = set()
-        self._texts: set[str] = set()
+        self._known_keys: set[str] = set()
         for text in known:
             for region in self._detect(text):
-                written = text[region.start : region.end]
-                if region.kind == "phone":  # `pii.detect` leaves an extension out of the number
-                    self._phones.add(_phone_key(written))
-                self._texts |= {self._address_key(written[start:]) or _text_key(written[start:])
-                                for start in self._starts(region.kind, written)}
+                self._known_keys |= self._keys(region.kind, text[region.start : region.end])
 
     def _detect(self, text: str) -> list[pii.Found]:
         return pii.detect(text, student_format=self._format)
 
-    @staticmethod
-    def _starts(kind: str, written: str) -> list[int]:
-        """Where the value may start: an address region takes up to five words before its
-        neighbourhood ("Basvuru Yeni Mah. No 5"), so each word start is tried."""
-        if kind != "address":
-            return [0]
-        return [0, *(m.end() for m in re.finditer(r"\S\s+", written))]
+    def _keys(self, kind: str, written: str) -> set[str]:
+        """The value of a region, read the same way on both sides."""
+        if kind == "phone":  # `pii.detect` leaves an extension out of the number
+            return {"phone:" + _phone_key(written)}
+        if kind == "email":  # every dot, hyphen and plus counts: "ali.veli@" is not "aliveli@"
+            return {"email:" + "".join(_latin(written).split())}
+        if kind == "address":
+            # The region takes up to five words before its neighbourhood ("Basvuru Yeni Mah. No 5"):
+            # each word start is tried, and only what is still a whole address counts.
+            starts = [0, *(m.end() for m in re.finditer(r"\S\s+", written))]
+            return {key for start in starts if (key := self._address_key(written[start:])) is not None}
+        return {f"{kind}:" + _text_key(written)}
 
     def _address_key(self, text: str) -> str | None:
         """An address key only where the text is still a whole address on its own."""
-        regions = self._detect(text)
-        if any(r.kind == "address" for r in regions):
+        if any(r.kind == "address" for r in self._detect(text)):
             return "address:" + _text_key(text)
         return None
 
     def _known(self, kind: str, written: str) -> bool:
-        phone = _phone_key(written)
-        if len(phone) >= 10 and phone in self._phones:
-            return True
-        if kind == "address":
-            keys = (self._address_key(written[start:]) for start in self._starts(kind, written))
-            return any(key is not None and key in self._texts for key in keys)
-        key = _text_key(written)
-        return bool(key) and key in self._texts
+        return not self._keys(kind, written).isdisjoint(self._known_keys)
 
     def mask(self, text: str, before: str = "", after: str = "") -> tuple[str, tuple[str, ...]]:
         """The text with each unknown region replaced by its placeholder, and the kinds masked.

@@ -88,3 +88,15 @@ Cevap cümle cümle akıyor (RAG-094). Her cümle istemciye gitmeden önce dayan
    - Maskeleme parçanın iki yanındaki maskesiz metinle (`before`/`after`) okunuyor. Akış biterken bekleyen parça bırakılıyor.
    - Link ve kişisel veri için tutulan kuyruk denetlenmiş maskesiz metin; yalnız bellekte.
 3. **Kodlanmış görünümde yalnız kaynak kimliği parantezleri boşluk sayılıyor.** `[S1]`, `[S1, S3]` boşluk oluyor; köşeli parantez içindeki başka bir base64 dizisi okunuyor.
+
+## Ek inceleme 4
+
+Dördüncü tur 5 bulgu verdi, hepsi düzeltildi ve her biri regresyon testi aldı.
+
+1. **Bekletme genişledi.** Bir parça her yazı sistemindeki bir rakamla ya da bir numaranın ayracıyla (`(`, `)`, `-`, `/`, `+`, `.`, `,` …) bitiyorsa bekliyor. Numara bitmeyen bir parça gelene kadar bekleyen parçalar birikiyor; üç satıra yayılan numara da bütün hâlinde maskeleniyor. Birikim 4.800 karakterle sınırlı.
+2. **E-posta karakter karakter karşılaştırılıyor.** "ali.veli@" ile "aliveli@" aynı değil.
+3. **Anahtarlar türüyle birlikte tutuluyor.** Telefon haneleri yalnız telefon bölgesini bilinir yapıyor; aynı haneleri taşıyan bir e-posta ya da öğrenci numarası bilinmiyor sayılıyor.
+4. **Önekli hex'in kaynak kimliksiz görünümü de var.** "0x51 … [S1]. 0x32 …" tek dizi okunuyor.
+5. **Adres bölgesinden yalnız kendi başına hâlâ adres olan sonekler bilinen değer oluyor.** Bir adresin sonundaki sayı bilinen bir öğrenci numarası sayılmıyor.
+
+Mutasyon denetiminde bir mutant eşdeğer kaldı: anahtardaki tür öneki. Şekilleri farklı türlerin aynı harf ve rakam dizisini üretmesi pratikte yok; önek savunma amaçlı.

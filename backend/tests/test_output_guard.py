@@ -194,6 +194,16 @@ def test_a_prefixed_hex_canary_split_over_pieces_is_found() -> None:
     assert guard.check(", ".join(written[10:]) + ".") == CANARY
 
 
+@pytest.mark.parametrize("cut", [3, 8, 13])
+def test_a_prefixed_hex_canary_split_by_a_citation_is_found(cut: str) -> None:
+    written = [f"0x{b:02x}" for b in SECRET.encode()]
+    text = "Kod: " + " ".join(written[:cut]) + " [S1]. " + " ".join(written[cut:]) + " [S2]."
+    assert LeakGuard("Confidential reference.", SECRET, []).check(text) == CANARY
+    pieces = LeakGuard("Confidential reference.", SECRET, [])
+    assert pieces.check("Kod: " + " ".join(written[:cut]) + " [S1].") is None
+    assert pieces.check(" " + " ".join(written[cut:]) + " [S2].") == CANARY
+
+
 def test_the_notices_words_are_no_leak() -> None:
     notice = "If an announcement changes something, give both: the new value with the announcement's date and source."
     base = prompt()
@@ -346,6 +356,21 @@ def test_a_fragment_of_a_known_value_is_not_known(known: str, text: str, masked:
     assert PiiFilter([known]).mask(text)[0] == masked
 
 
+@pytest.mark.parametrize(("known", "text", "masked"), [
+    ("aliveli@uni.edu.tr", "Yazın ali.veli@uni.edu.tr.", "Yazın [EPOSTA]."),  # punctuation counts
+    ("aliveli@uni.edu.tr", "Yazın aliveli@unie.du.tr.", "Yazın [EPOSTA]."),
+    ("Ofis 0212 383 00 00", "Yazın x2123830000@gmail.com.", "Yazın [EPOSTA]."),  # a phone's digits
+])
+def test_a_value_is_known_only_as_its_own_kind(known: str, text: str, masked: str) -> None:
+    assert PiiFilter([known]).mask(text)[0] == masked
+
+
+def test_a_number_in_a_known_address_is_no_known_student_number() -> None:
+    student = pii.compile_student_format("20######")
+    guard = PiiFilter(["Adres Yeni Mah. Gül Sok. No 20211234"], student_format=student)
+    assert guard.mask("Numara 20211234.") == ("Numara [OGRENCI_NO].", ("student_number",))
+
+
 def test_a_known_number_before_an_extension_is_known() -> None:
     assert PiiFilter(["Tel 0212 383 50 00 dahili 15"]).mask("Telefon 0212 383 50 00.") == ("Telefon 0212 383 50 00.", ())
 
@@ -392,6 +417,36 @@ def test_a_held_digit_line_is_checked_as_its_own_sentence() -> None:
     answer = "Staj bürosu: 0212 383 50 00\nBaşvurular 5 Ocak'ta başlar [S2]."
     events, _ = stream(answer, 1000, STAJ, other)
     assert isinstance(events[-1], Completed) and shown_text(events) == answer
+
+
+CODES = dataclasses.replace(candidate(1, "Kodlar 0532, 123, 45 ve 67 olarak verilir."), document_title="Kodlar")
+
+
+@pytest.mark.parametrize("answer", ["Kod (0532)\n123\n45 67 [S1].", "Kod 0532\n123\n45 67 [S1]."])
+def test_a_number_over_many_lines_is_never_shown_in_part(answer: str) -> None:
+    verifier = AnswerVerifier(prompt(CODES), "", "tr", ZONE)
+    events = []
+    for line in answer.splitlines(keepends=True):
+        events += verifier.feed(line)
+    events += verifier.finish("stop")
+    shown = shown_text(events)
+    assert isinstance(events[-1], Completed) and "[TELEFON]" in shown
+    assert not any(c.isdigit() for c in shown.replace("[S1]", ""))
+
+
+@pytest.mark.parametrize("piece", ["Kod \u0662\u0660\n", "Kod (20)\n", "Kod 20-\n", "Kod 20 /\n"])
+def test_a_piece_that_may_go_on_as_a_number_waits(piece: str) -> None:
+    verifier = AnswerVerifier(prompt(), "", "tr", ZONE)
+    assert verifier.feed(piece) == []
+
+
+def test_the_held_pieces_are_bounded() -> None:
+    verifier = AnswerVerifier(prompt(), "", "tr", ZONE)
+    line = "Staj süresi 20 " + "gün " * 200 + "20\n"
+    events = []
+    for _ in range(8):
+        events += verifier.feed(line)
+    assert any(isinstance(e, Delta) for e in events)
 
 
 def test_a_digit_line_held_at_the_end_of_the_stream_is_shown() -> None:

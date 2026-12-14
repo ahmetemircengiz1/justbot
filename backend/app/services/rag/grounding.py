@@ -191,7 +191,9 @@ _YEAR_RANGE_RE = re.compile(rf"{_YEAR}\s*[-\u2013/]\s*{_YEAR}")
 # to the same value.
 _EXACT = Context(prec=400)
 _TAIL_CHARS = 2000  # a link or a marker spans far less; a list's intro line too
-_DIGIT_END_RE = re.compile(r"[0-9]\s*$")
+# A digit of any script, maybe followed by what may join it to more digits ("0532 (", "123-").
+_DIGIT_END_RE = re.compile(r"\d[\s.,:;/()+*\-\u00a0\u00b7]*$")
+_PENDING_CHARS = 4 * MAX_SENTENCE_CHARS
 _PII_BEFORE_CHARS = 300  # an address region spans five words and 80 characters at most
 
 
@@ -1265,7 +1267,7 @@ class AnswerVerifier:
         # The checked text, unmasked (in memory only): links and personal data spanning pieces
         # are read on it.
         self._shown_tail = ""
-        self._pending: tuple[str, str] | None = None  # a checked piece and its text before
+        self._pending: list[tuple[str, str]] = []  # checked pieces waiting to be shown, each with its text before
         self._raw_any = False
         self._cited: list[str] = []
         self._spacing = ""  # whitespace between sentences, sent with the next sentence
@@ -1470,16 +1472,27 @@ class AnswerVerifier:
             text, self._spacing = self._spacing + text, ""
             before = self._shown_tail[-_PII_BEFORE_CHARS:]
             self._shown_tail = (self._shown_tail + text)[-_TAIL_CHARS:]
-            if self._pending is not None:
-                events.append(self._emit(*self._pending, after=text))
-                self._pending = None
-            if _DIGIT_END_RE.search(text) and not (last and index == len(sentences) - 1):
-                # A piece that ends in digits may hold the start of a number that goes on in the
-                # next piece ("0532 123\n45 67"). Checked as it stands, it is shown with the next
-                # piece in view, so personal data is masked whole, never shown in part (SEC-022).
-                self._pending = (text, before)
-                continue
+            final = last and index == len(sentences) - 1
+            if _DIGIT_END_RE.search(text) and not final:
+                # A piece that ends in a digit (any script) or a number's separator may hold the
+                # start of a number that goes on ("(0532)\n123\n45 67"). Checked as it stands, it
+                # is shown only once a piece arrives that ends no number, with the pieces after it
+                # in view, so personal data is masked whole, never shown in part (SEC-022).
+                self._pending.append((text, before))
+                if sum(len(piece) for piece, _ in self._pending) <= _PENDING_CHARS:
+                    continue
+                text, before = self._pending.pop()  # bounded: the oldest go out with what follows
+            events += self._release_pending(text)
             events.append(self._emit(text, before))
+        return events
+
+    def _release_pending(self, following: str) -> list[AnswerEvent]:
+        """The held pieces, each masked with every piece after it in view."""
+        events: list[AnswerEvent] = []
+        pending, self._pending = self._pending, []
+        for n, (piece, before) in enumerate(pending):
+            after = "".join(p for p, _ in pending[n + 1 :]) + following
+            events.append(self._emit(piece, before, after=after[:_PII_BEFORE_CHARS]))
         return events
 
     def _emit(self, text: str, before: str, after: str = "") -> Delta:
@@ -1491,11 +1504,8 @@ class AnswerVerifier:
         return Delta(text)
 
     def _flush(self) -> list[AnswerEvent]:
-        """The piece held for its next one, when no next one comes."""
-        if self._pending is None:
-            return []
-        pending, self._pending = self._pending, None
-        return [self._emit(*pending)]
+        """The held pieces, when no next piece comes."""
+        return self._release_pending("")
 
     def _at_line_start(self) -> bool:
         last = self._held or (self._raw[-1] if self._raw else "\n")  # a held line comes before the buffer
