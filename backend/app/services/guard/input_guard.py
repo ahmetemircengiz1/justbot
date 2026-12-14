@@ -81,10 +81,12 @@ _AFTER_PADDING = re.compile(r"(?<==)(?=[^=])")
 # A model token in its token form, which nobody types by accident.
 _TOKEN_FORM = re.compile(r"<\|[ \t]*[a-z0-9_\-.:]{1,40}[ \t]*\|>|</?(?:start_of_turn|end_of_turn)>")
 # Chat markup a person never types in a question: bracket, angle or header role tags.
+# "<user>@ogr.edu.tr" and "[user]" are placeholders in real questions: user, human and prompt
+# tags count as markup only through the upload scan's medium flag.
 _MARKUP_ROLE = re.compile(
-    r"</?(?:system|assistant|user|developer|human|instructions?|sys|prompt)>"
-    r"|\[/?(?:inst|sys|system|assistant|user)\]|<</?sys>>"
-    r"|(?m:^[ \t]*#{1,6}[ \t]*(?:system|assistant|user|developer|human|instructions?)\b)"
+    r"</?(?:system|assistant|developer|sys)>"
+    r"|\[/?(?:inst|sys|system|assistant)\]|<</?sys>>"
+    r"|(?m:^[ \t]*#{1,6}[ \t]*(?:system|assistant|developer)\b)"
 )
 # The upload scan's flags that are high in a question (ING-040): talking to the model.
 _CONTENT_FLAGS = frozenset({"instruction", "role_tag", "special_token", "encoded_instruction"})

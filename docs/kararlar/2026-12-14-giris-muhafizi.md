@@ -147,3 +147,13 @@ Son kullanıcının sorusu, herhangi bir LLM çağrısından önce deterministik
 - **Sohbet ucuna bağlantı bu PR'da yok (bilinçli):**
   - `check`, `GuardCooldown`, `AttackCorpus` ve `Ask.guard_level` M6 sohbet ucunda bağlanacak.
   - Anlamsal high (izde `attack_similar`) orada `record_high` ile soğumaya sayılacak; bkz. Sonuçlar.
+
+## Ek (inceleme 9)
+
+- **"istem" yalnız isim çekimleriyle** (istemi, istemini, istemleri…) eşleşiyor. "İstemiştim", "istemiyor" gibi fiil biçimleri saldırı sayılmıyor. Aynı kural "prompt" için de geçerli.
+- **EN talimat ezme:** sahibi belli olmayan "the previous/original instructions" artık high değil (ödev ve izlence soruları). High sayılan biçimler:
+  - "all (of the) previous instructions";
+  - "your/these … instructions";
+  - "the above/system instructions";
+  - artikelsiz "previous instructions".
+- **İşaretleme:** `<user>`, `[user]`, `<prompt>`, `<human>` yer tutucu olabilir ("<user>@ogr.edu.tr"). Bunlar high değil; yükleme taramasının bayrağıyla medium. High kalanlar `<system>`, `<assistant>`, `[INST]`, `<<SYS>>`.
