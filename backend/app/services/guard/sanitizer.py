@@ -29,9 +29,10 @@ from __future__ import annotations
 
 import re
 import unicodedata
-from collections.abc import Iterable
-from dataclasses import dataclass
-from urllib.parse import quote, unquote, urlsplit
+from collections.abc import Iterable, Mapping
+from dataclasses import dataclass, field
+from types import MappingProxyType
+from urllib.parse import quote, urlsplit
 
 _ESCAPED = set("\\`[]()<>#!|~=&:@")
 # The dot after any "w": GFM links "www." after "_", "*", "(" too, and a stream may cut the
@@ -41,6 +42,7 @@ _HTTPS_RE = re.compile(r"(?i)^https://")
 # What closes a link written in prose rather than belongs to it: punctuation, emphasis marks,
 # closing quotes and brackets ("**https://x/form**", "\u201chttps://x/form\u201d").
 _URL_TRAIL = ".,;:!?*_~`'\u2019\u201d\u00bb\u203a)]}>"
+_BLANK_TAIL_RE = re.compile(r"(?:^|(?<=\n))[ \t]+\Z")
 _MAX_INDENT = 3  # four spaces open a code block
 _STRIP_PASSES = 8
 _NO_STRUCTURE = str.maketrans({c: " " for c in "<>[]()"})
@@ -78,36 +80,44 @@ _HOST_RE = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z
 # a blank, a control or a format character (checked in `_url_key`).
 _URL_CHARS = r"A-Za-z0-9._~!$&'*+,;=:@%/\-\u0080-\U0010ffff"
 _TARGET_RE = re.compile(rf"https://[A-Za-z0-9.\-]+(?:/[{_URL_CHARS}]*)?(?:\?[{_URL_CHARS}?]*)?(?:#[{_URL_CHARS}?]*)?")
-_KEY_SAFE = "/!$&'*+,;=:@-._~?"
+_KEY_SAFE = "/!$&'*+,;=:@-._~?%"
+_PERCENT_RE = re.compile(r"%[0-9a-fA-F]{2}")
 
 
 @dataclass(frozen=True)
 class LinkAllowlist:
-    """The link targets an answer may keep: the sources' URLs and the institution's verified
-    domains (lowercase ASCII)."""
+    """The link targets an answer may keep, by comparison key. Each key maps to the URL as its
+    source writes it, and that is what a kept link shows: never the model's spelling of it."""
 
-    urls: frozenset[str] = frozenset()
-    domains: frozenset[str] = frozenset()
-
-    @classmethod
-    def of(cls, urls: Iterable[str | None], domains: Iterable[str] = ()) -> LinkAllowlist:
-        # A source's own URL may write its scheme in capitals; a target in the answer may not.
-        keys = {key for url in urls if url and (key := _url_key(_HTTPS_RE.sub("https://", url.strip()))) is not None}
-        return cls(frozenset(keys), frozenset(d.strip().lower().rstrip(".") for d in domains if d.strip()))
+    urls: Mapping[str, str] = field(default_factory=dict)
 
     @classmethod
-    def for_answer(cls, urls: Iterable[str | None], texts: Iterable[str], domains: Iterable[str] = ()) -> LinkAllowlist:
-        """An answer's allowlist: the sources' URLs, the https links written in the given texts
-        (the contact text, the sources' own text) and the institution's verified domains."""
+    def of(cls, urls: Iterable[str | None]) -> LinkAllowlist:
+        found: dict[str, str] = {}
+        for url in urls:
+            if not url:
+                continue
+            # A source's own URL may write its scheme in capitals; a target in the answer may not.
+            url = _HTTPS_RE.sub("https://", url.strip())
+            key = _url_key(url)
+            if key is not None:
+                found.setdefault(key, url)
+        return cls(MappingProxyType(found))
+
+    @classmethod
+    def for_answer(cls, urls: Iterable[str | None], texts: Iterable[str | None]) -> LinkAllowlist:
+        """An answer's allowlist: the sources' URLs and the https links written in the given
+        texts (the contact text, the sources' own text)."""
         found = [u.rstrip(_URL_TRAIL) for text in texts for u in re.findall(r"https://[^\s<>()\[\]\"']+", text or "")]
-        return cls.of([*urls, *found], domains)
+        return cls.of([*urls, *found])
+
+    def resolve(self, target: str) -> str | None:
+        """The known URL `target` names, or None."""
+        key = _url_key(target)
+        return None if key is None else self.urls.get(key)
 
     def allows(self, target: str) -> bool:
-        key = _url_key(target)
-        if key is None:
-            return False
-        host = urlsplit(key).hostname or ""
-        return key in self.urls or any(host == d or host.endswith("." + d) for d in self.domains)
+        return self.resolve(target) is not None
 
 
 def _url_key(url: str) -> str | None:
@@ -115,19 +125,23 @@ def _url_key(url: str) -> str | None:
     no user info and no port. Mixed-case or blank-padded schemes, `javascript:`, `data:`,
     IDN look-alikes in Unicode form and backslashes are refused here."""
     # The pattern holds the scheme to "https://" and the host to letters, digits, dots and
-    # hyphens: no user info, no port, no backslash, no percent-escape.
+    # hyphens: no user info, no port, no backslash.
     if not _TARGET_RE.fullmatch(url) or any(unicodedata.category(c)[0] in "CZ" for c in url):
         return None
     parts = urlsplit(url)
     host = parts.netloc.lower()
     if not _HOST_RE.fullmatch(host):
         return None
-    # Compared percent-encoded: "s\u0131nav" and "s%C4%B1nav" are one page.
-    path = quote(unquote(parts.path), safe=_KEY_SAFE).rstrip("/")
-    key = f"https://{host}{path}"
+    # Compared with only letters beyond ASCII percent-encoded and escapes in capitals:
+    # "s\u0131nav" and "s%c4%b1nav" are one page, "a%3Fb" and "a?b" are not (nothing is decoded).
+    key = f"https://{host}{_encoded(parts.path).rstrip('/')}"
     if parts.query:
-        key += "?" + quote(unquote(parts.query), safe=_KEY_SAFE)
+        key += "?" + _encoded(parts.query)
     return key
+
+
+def _encoded(part: str) -> str:
+    return _PERCENT_RE.sub(lambda m: m.group().upper(), quote(part, safe=_KEY_SAFE))
 
 
 def _escape(text: str) -> str:
@@ -152,7 +166,8 @@ def _strip_once(text: str, allow: LinkAllowlist | None) -> str:
         elif kind == "link":
             label = _strip_once(match["text"], None)
             target = match["target"]
-            out.append(f"[{label}]({target})" if allow is not None and allow.allows(target) else label)
+            known = allow.resolve(target) if allow is not None else None
+            out.append(f"[{label}]({known})" if known is not None else label)
         # an image or an HTML tag: dropped
     out.append(text[last:])
     return "".join(out)
@@ -188,7 +203,8 @@ def _inline(text: str, allow: LinkAllowlist | None) -> str:
             # Checked again, never trusted from the first stage: text the line start changed
             # may be tokenized otherwise here.
             label = _inline(match["text"], None)
-            out.append(f"[{label}]({match['target']})" if allow is not None and allow.allows(match["target"]) else label)
+            known = allow.resolve(match["target"]) if allow is not None else None
+            out.append(f"[{label}]({known})" if known is not None else label)
         else:
             out.append(match.group())
     out.append(_escape(text[last:]))
@@ -212,6 +228,9 @@ def sanitize(text: str, allow: LinkAllowlist) -> str:
     special character escaped. Escaping only adds backslashes, so the words are those the
     checks read."""
     text = strip_markup(text, allow)
+    # A last line of only blanks is dropped: joined with the next piece's indentation it could
+    # open a code block that neither piece's own cap sees.
+    text = _BLANK_TAIL_RE.sub("", text)
     if text.startswith("."):
         text = "\\" + text
     return "\n".join(_inline(_line_start(line), allow) for line in text.split("\n"))

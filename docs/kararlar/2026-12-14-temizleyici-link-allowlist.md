@@ -120,3 +120,13 @@ Beşinci tur 2 kullanılabilirlik bulgusu verdi.
 2. **Kabul edilen sınır.** Etiketinin içinde cümle sonu olan link (`[Başvuru. Form](https://…)`) cümle bölmesinde iki parçaya ayrılıyor. Her parça ayrı temizlendiği için link olmuyor; kaçışlanmış düz metin olarak görünüyor ve önbelleğe de öyle yazılıyor. Güvenli tarafta kalan bir bozulma: link hiçbir zaman denetlenmeden çıkmıyor.
 
    Çözümü kapalı `[`…`](` görülene kadar parçayı bekletmek. Ama bu, cümle tamponunun sınırlarını değiştiren ayrı bir iş. Nadir bir durum olduğu için M6'daki widget çıktı denetiminde ölçülecek.
+
+## Ek inceleme 6
+
+Altıncı tur 3 bulgu verdi; ikisi düzeltildi, biri kabul edilen sınırın tekrarı.
+
+1. **URL karşılaştırması artık hiçbir kaçışı çözmüyor.** Yalnız ASCII dışı harfler yüzde kodlanıyor ve kaçışlar büyük harfe çevriliyor. Böylece `a%3Fb` ile `a?b`, ya da `%26` ile `&`, farklı URL olarak kalıyor. Korunan bir link artık kaynağın yazdığı URL'yi gösteriyor, modelin yazımını hiç göstermiyor (CLAUDE.md kural 7: LLM çıktısı URL olarak kullanılmaz). Bu, doğrulayıcının okuduğu metin için de geçerli. Alan adı desteği `LinkAllowlist`'ten tamamen kaldırıldı.
+2. **Önbellek satırı kendi linklerini onaylamıyor.** Tekrar gösterimde izin listesi şu anki bilgilerle yeniden kuruluyor: botun iletişim metni, atıf yapılan kaynakların URL'leri ve alıntıları. Satırdaki eski ya da kaldırılmış bir link düz metin oluyor. Kaynak metninde olup alıntıda olmayan bir link de tekrar gösterimde metin oluyor (bilinçli).
+3. **Bölünen link etiketi:** Ek 5'te kabul edilmiş sınır.
+
+Derin property testi ayrıca bir kenar durum buldu: parçalara bölünmüş girinti birleşince kod bloğu açabiliyordu. Bir parçanın yalnız boşluktan oluşan son satırı artık atılıyor.

@@ -8,19 +8,18 @@ import pytest
 from app.services.guard.sanitizer import LinkAllowlist, kept_links, sanitize
 
 SOURCE = "https://www.yildiz.edu.tr/ogrenci/staj"
-ALLOW = LinkAllowlist.of([SOURCE, "http://eski.example.org/belge", None, "javascript:alert(1)"], ["yildiz.edu.tr"])
+ALLOW = LinkAllowlist.of([SOURCE, "http://eski.example.org/belge", None, "javascript:alert(1)"])
 
 
 @pytest.mark.parametrize("target", [
     SOURCE,
     SOURCE + "/",
-    "https://www.yildiz.edu.tr/ogrenci/staj?yil=2026#takvim",
-    "https://yildiz.edu.tr",
-    "https://ogrenci.yildiz.edu.tr/a/b.pdf",
+    SOURCE + "#takvim",
+    "https://WWW.yildiz.edu.tr/ogrenci/staj",
 ])
-def test_allowed_targets_stay_links(target: str) -> None:
+def test_allowed_targets_stay_links_to_the_source_url(target: str) -> None:
     assert ALLOW.allows(target)
-    assert kept_links(sanitize(f"[sayfa]({target})", ALLOW)) == [target]
+    assert kept_links(sanitize(f"[sayfa]({target})", ALLOW)) == [SOURCE]
 
 
 @pytest.mark.parametrize("target", [
@@ -45,6 +44,10 @@ def test_allowed_targets_stay_links(target: str) -> None:
     "https://xn--yldz-zoab.edu.tr/",
     "https://yildiz.edu.tr\\@evil.example",
     "https://192.168.1.1/",
+    "https://yildiz.edu.tr",
+    "https://ogrenci.yildiz.edu.tr/ogrenci/staj",
+    "https://www.yildiz.edu.tr/ogrenci/staj?yil=2026",
+    "https://www.yildiz.edu.tr/ogrenci%2Fstaj",
     "https://localhost/",
     "https:///yildiz.edu.tr",
 ])
@@ -77,8 +80,22 @@ def test_a_source_url_matches_with_or_without_a_trailing_slash() -> None:
     assert not only.allows("https://A.example.org:443/x")
 
 
-def test_no_domain_and_no_url_allows_nothing() -> None:
-    empty = LinkAllowlist.of([], [])
+@pytest.mark.parametrize(("source", "target"), [
+    ("https://uni.edu.tr/a?b", "https://uni.edu.tr/a%3Fb"),
+    ("https://uni.edu.tr/r?next=a%26x%3Dy", "https://uni.edu.tr/r?next=a&x=y"),
+    ("https://uni.edu.tr/a/b", "https://uni.edu.tr/a%2Fb"),
+])
+def test_an_escape_is_never_decoded_into_another_url(source: str, target: str) -> None:
+    assert not LinkAllowlist.of([source]).allows(target)
+
+
+def test_a_kept_link_shows_the_source_url_not_the_model_spelling() -> None:
+    allow = LinkAllowlist.of(["https://uni.edu.tr/duyuru/s%C4%B1nav"])
+    assert sanitize("[takvim](https://uni.edu.tr/duyuru/s%c4%b1nav/#x)", allow) == "[takvim](https://uni.edu.tr/duyuru/s%C4%B1nav)"
+
+
+def test_no_url_allows_nothing() -> None:
+    empty = LinkAllowlist.of([])
     assert not empty.allows(SOURCE)
     assert sanitize(f"[sayfa]({SOURCE})", empty) == "sayfa"
 

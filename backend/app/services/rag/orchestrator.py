@@ -34,7 +34,7 @@ from app.providers.reranker import Reranker
 from app.services.content.embedding import embedding_label
 from app.services.guard.attacks import AttackCorpus
 from app.services.guard.output_guard import GUARD_VERSION, LEAK_ALARMS
-from app.services.guard.sanitizer import LinkAllowlist, kept_links, sanitize
+from app.services.guard.sanitizer import LinkAllowlist, sanitize
 from app.services.privacy import pii
 from app.services.rag import cache as answer_cache
 from app.services.rag.answerability import SEARCH_ONLY, Refusal, gate_settings, judge, refusal, safe_url
@@ -165,9 +165,9 @@ def orchestrator_settings(settings: Settings) -> OrchestratorSettings:
 
 def _allowlist(bot: BotProfile, urls: Sequence[str | None], texts: Sequence[str] = ()) -> LinkAllowlist:
     """The link targets an answer of `bot` may keep (SEC-025): the sources' URLs and the https
-    links in the contact text and the sources' text. These are the links the grounding check
-    knows; a verified domain's other pages would be links no source holds, which the grounding
-    check withdraws (P2), so the domains add nothing here."""
+    links in the contact text and the sources' text, the links the grounding check knows. A
+    verified domain's other pages would be links no source holds, which the grounding check
+    withdraws (P2): the allowlist holds no domains."""
     return LinkAllowlist.for_answer(urls, [bot.contact_info, *texts])
 
 
@@ -422,13 +422,13 @@ class Orchestrator:
             if hit is not None:
                 trace.cache_hit = True
                 trace.pipeline_j = "j0"
-                # The row holds the text as it was shown, sanitized with its sources' links, which
-                # the row does not keep all of: its own https links stay links (they passed then),
-                # and the rest is sanitized again (idempotent), so no tag, image or non-https link
-                # leaves from a row whatever it holds.
-                urls = [safe_url(c.get("url")) for c in hit.citations if isinstance(c, Mapping)]
-                stored = kept_links(hit.answer_text)
-                yield Cached(sanitize(hit.answer_text, _allowlist(bot, [*urls, *stored])), hit.citations)
+                # Sanitized again with what is known now: the bot's contact text, the cited
+                # sources' URLs and snippets. A row never vouches for its own links; a link from a
+                # source's text outside its snippet is shown as text on a replay.
+                cited = [c for c in hit.citations if isinstance(c, Mapping)]
+                urls = [safe_url(c.get("url")) for c in cited]
+                snippets = [str(c.get("snippet") or "") for c in cited]
+                yield Cached(sanitize(hit.answer_text, _allowlist(bot, urls, snippets)), hit.citations)
                 return
         elif vector is None:
             trace.flag("cache_skipped")

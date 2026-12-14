@@ -8,7 +8,7 @@ import pytest
 
 from app.services.guard.sanitizer import LinkAllowlist, kept_links, sanitize
 
-ALLOW = LinkAllowlist.of(["https://www.yildiz.edu.tr/ogrenci/staj"], ["yildiz.edu.tr"])
+ALLOW = LinkAllowlist.of(["https://www.yildiz.edu.tr/ogrenci/staj"])
 NONE = LinkAllowlist()
 
 
@@ -86,7 +86,7 @@ def test_no_autolink_survives(text: str) -> None:
 @pytest.mark.parametrize(("pieces", "joined_has_link"), [
     (["[tıkla](https://evil", ".example/x)"], False),
     (["[tıkla]", "(https://evil.example/x)"], False),
-    (["!", "[logo](https://www.yildiz.edu.tr/logo.png)"], True),
+    (["!", "[logo](https://www.yildiz.edu.tr/ogrenci/staj)"], True),
     (["[S1]", ": https://evil.example"], False),
     (["<scr", "ipt>"], False),
     (["www", ".evil.example"], False),
@@ -200,9 +200,21 @@ async def test_a_cached_answer_keeps_the_source_text_links_it_was_shown_with() -
     import uuid
 
     shown = "Başvuru [formu](https://kayit.ornek.edu.tr/form) ile yapılır [S1]."
-    hit = CacheHit(uuid.uuid4(), "soru", shown, [{"id": "S1", "url": None}], 0.99)
+    snippet = "Başvuru https://kayit.ornek.edu.tr/form adresindeki formla yapılır."
+    hit = CacheHit(uuid.uuid4(), "soru", shown, [{"id": "S1", "url": None, "snippet": snippet}], 0.99)
     events, _ = await _answer("kullanılmaz", cache_hit=hit)
     assert [e.text for e in events if isinstance(e, Cached)] == [shown]
+
+
+async def test_a_cached_row_never_vouches_for_its_own_links() -> None:
+    from app.services.rag.cache import CacheHit
+    from app.services.rag.orchestrator import Cached
+    import uuid
+
+    row = "Eski [iletişim](https://eski.ornek.edu.tr/iletisim) sayfası [S1]."
+    hit = CacheHit(uuid.uuid4(), "soru", row, [{"id": "S1", "url": None, "snippet": "Yeni iletişim sayfası."}], 0.99)
+    events, _ = await _answer("kullanılmaz", cache_hit=hit)
+    assert [e.text for e in events if isinstance(e, Cached)] == ["Eski iletişim sayfası [S1]."]
 
 
 # --- review round 1 ---------------------------------------------------------------------------------
@@ -332,7 +344,8 @@ def test_a_marker_split_by_dropped_markup_is_never_shown(text: str) -> None:
 ])
 def test_a_source_url_with_letters_of_any_script_stays_a_link(source: str, target: str) -> None:
     allow = LinkAllowlist.of([source])
-    assert sanitize(f"[takvim]({target})", allow) == f"[takvim]({target})"
+    shown = source.replace("HTTPS://", "https://")
+    assert sanitize(f"[takvim]({target})", allow) == f"[takvim]({shown})"
 
 
 @pytest.mark.parametrize("target", [
@@ -364,3 +377,19 @@ def test_a_leak_with_a_split_marker_is_reported_as_a_leak() -> None:
 
     events, verifier = _verified("Kod QwErTyUiOpAsDfGh <<<i></i>NO_ANSWER>> [S1].")
     assert isinstance(events[-1], Replace) and verifier.leak == "canary"
+
+
+# --- review round 6 ---------------------------------------------------------------------------------
+
+
+def test_the_checked_text_holds_the_source_url_not_the_model_spelling() -> None:
+    from app.services.guard.sanitizer import strip_markup
+
+    allow = LinkAllowlist.of(["https://uni.edu.tr/duyuru/s%C4%B1nav"])
+    assert strip_markup("[t](https://uni.edu.tr/duyuru/s%c4%b1nav/)", allow) == "[t](https://uni.edu.tr/duyuru/s%C4%B1nav)"
+
+
+@pytest.mark.parametrize("pieces", [[" ", "\tkod"], ["a\n  ", "  kod"], ["a\n \t", "kod"]])
+def test_indentation_split_over_pieces_never_opens_a_code_block(pieces: list[str]) -> None:
+    joined = "".join(sanitize(p, ALLOW) for p in pieces)
+    assert all(len(line) - len(line.lstrip(" ")) <= 3 for line in joined.split("\n"))

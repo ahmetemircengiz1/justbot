@@ -12,7 +12,7 @@ from hypothesis import strategies as st
 
 from app.services.guard.sanitizer import LinkAllowlist, kept_links, sanitize
 
-ALLOW = LinkAllowlist.of(["https://www.yildiz.edu.tr/ogrenci/staj"], ["yildiz.edu.tr"])
+ALLOW = LinkAllowlist.of(["https://www.yildiz.edu.tr/ogrenci/staj"])
 SPECIAL = set("\\`[]()<>#!|~=&:@")
 _KEPT = re.compile(
     r"\[[^\[\]\n]+\]\(https://[^\s()<>]+\)"  # a link (checked against the allowlist separately)
