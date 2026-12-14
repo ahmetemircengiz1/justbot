@@ -15,37 +15,15 @@ from __future__ import annotations
 
 import re
 
+from app.services.privacy.pii import iban_valid, tckn_valid
+
+__all__ = ["KINDS", "PersonalDataScanner", "iban_valid", "scan", "tckn_valid"]
+
 KINDS = ("iban", "tckn")
 _CARRY = 64  # longer than any match below, spaces included
 _TCKN = re.compile(r"(?<![0-9])[1-9][0-9]{10}(?![0-9])")
 # Country code, two check digits, then 11-30 letters or digits, optionally in groups of four.
 _IBAN = re.compile(r"(?<![A-Za-z0-9])[A-Z]{2}[0-9]{2}(?: ?[A-Z0-9]{4}){2,7}(?: ?[A-Z0-9]{1,4})?(?![A-Za-z0-9])", re.IGNORECASE)
-_IBAN_LENGTHS = {"TR": 26}
-
-
-def tckn_valid(digits: str) -> bool:
-    """The two check digits of a Turkish identity number."""
-    if len(digits) != 11 or not digits.isascii() or not digits.isdigit() or digits[0] == "0":
-        return False
-    d = [int(c) for c in digits]
-    tenth = ((d[0] + d[2] + d[4] + d[6] + d[8]) * 7 - (d[1] + d[3] + d[5] + d[7])) % 10
-    return d[9] == tenth and d[10] == sum(d[:10]) % 10
-
-
-def iban_valid(candidate: str) -> bool:
-    """ISO 13616 mod-97 check; Turkish IBANs must also have their fixed length."""
-    compact = candidate.replace(" ", "").upper()
-    if not 15 <= len(compact) <= 34 or not compact.isascii() or not compact.isalnum():
-        return False
-    expected = _IBAN_LENGTHS.get(compact[:2])
-    if expected is not None and len(compact) != expected:
-        return False
-    rearranged = compact[4:] + compact[:4]
-    try:
-        number = int("".join(str(int(ch, 36)) for ch in rearranged))
-    except ValueError:
-        return False
-    return number % 97 == 1
 
 
 class PersonalDataScanner:

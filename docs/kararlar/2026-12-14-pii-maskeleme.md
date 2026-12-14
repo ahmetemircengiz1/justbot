@@ -1,0 +1,52 @@
+# Son kullanıcı metninde PII maskeleme
+
+- **Tarih:** 2026-12-14
+- **Durum:** kabul edildi
+- **İlgili:** Spec 04 §6, SEC-030, SEC-031, SEC-032, SEC-022 (yardımcı); issue #80
+
+## Bağlam
+
+Son kullanıcı sorusu LLM'e, embedding sağlayıcısına, loga, veritabanına ya da önbelleğe gitmeden önce maskelenmeli (SEC-030). Maskelenmemiş metin hiçbir kalıcı depoya yazılmamalı (SEC-031). Kullanıcılar numaraları farklı biçimlerde yazıyor: gruplu, tireli, parantezli, başka yazı sistemlerinin rakamlarıyla, tam genişlikli harflerle. Gizli karakter de ekleyebiliyorlar.
+
+## Karar
+
+- **Servis:** `app/services/privacy/pii.py`. `mask(text, student_format=)` → `Masked(text, kinds)`; `detect()` aynı normalize edilmiş metin üzerinde aralıkları veriyor (çıktı muhafızı #82 kullanacak).
+- **Önce normalizasyon** (`normalize_text`): gizli karakterler rakamları bölemiyor.
+- **Aynı uzunlukta okuma görünümü:** her yazı sisteminin ondalık rakamı ASCII rakam, tek karakterlik uyumluluk biçimleri (tam genişlikli harf ve @) düz karakter okunuyor. Bulunan aralık doğrudan özgün metne eşleniyor.
+- **Sayılar:**
+  - İki rakam arasında en çok iki ayırıcı olabiliyor (` .-/()`, sekme, bölünmez boşluk).
+  - Bir rakam dizisi adaylara yalnız ayırıcılarda bölünüyor. Yan yana iki sayı ayrı ayrı değerlendiriliyor; uzun bir sayının ortasından kısa bir sayı çıkmıyor.
+  - Aday uzunluğu 10–19 rakam: başlangıç başına en çok on aday, süre doğrusal.
+- **Türler:**
+  - TCKN: sağlama.
+  - Telefon: `+90`/`90` + 2xx–5xx, `0` + 2xx–5xx ya da çıplak 5xx cep.
+  - Kart: 13–19 hane + Luhn; tamamı sıfır sayılmıyor.
+  - E-posta: yerel kısım, kelime başından tek deneme.
+  - IBAN: mod-97; TR'de uzunluk 26. Eşleşme sonraki kelimeye taşarsa grup sınırında en uzun geçerli önek alınıyor.
+  - Pasaport: harf + 8 rakam, yalnız metinde "pasaport/passport" geçiyorsa.
+  - Adres: "… Mah." ile 80 karakter içindeki "No: n[/n]".
+  - Kişi adı (NER): bu işte yok (SHOULD; değerlendirmede ölçülecek).
+- **Çakışmalar:** en uzun aralık kazanıyor, eşitlikte önceki.
+- **Öğrenci numarası** kurum ayarı (`institutions.student_number_format`, migration 016):
+  - Ham regex değil, şablon: `#` rakam, `A` harf, diğer karakterler kendisi (harf, rakam, `- / .`).
+  - En çok 32 karakter, en az 4 rakam yeri.
+  - Tablo CHECK'i servisle aynı kuralı uyguluyor; testle eşitlendi. Panel yazma yolu M7'de.
+- **Idempotent:** yer tutucularda rakam, @ ya da adres sözcüğü yok.
+- **SEC-031 sorumluluğu:** maskeyi sohbet ucu (M6) uyguluyor. Orkestratör ve bütün depolar yalnız `Ask.question_masked`'i görüyor; maskelenmemiş metin istek ömrüyle bellekte kalıyor.
+- **SEC-032:** uyarı metni widget'ta (M6). Sunucu yalnız `pii_found` bayrağını iletiyor.
+- **Yükleme tarafı:** `services/content/personal_data.py` (yükleme uyarısı) sağlama fonksiyonlarını bu modülden alıyor.
+
+## Alternatifler
+
+- **Hazır kütüphane (Presidio vb.):** Türkçe biçimler ve sağlamalar zayıf, bağımlılık ağır. Reddedildi.
+- **Tek büyük regex:** gruplu numaralarda ya geri izleme ya kaçırma riski taşıyor. Rakam dizisi + aday kesimi daha öngörülebilir.
+- **Kurumun regex girmesi:** ReDoS riski. Yerine şablon dili seçildi.
+- **Her 10–19 haneli sayıyı maskeleme:** sağlamasız 11 hane, tarih ve tutar sorularını bozardı (spec: geçersiz sağlama maskelenmez).
+
+## Sonuçlar
+
+- **Telefon için bilinçli geniş tutum:** 10 haneli, 5 ile başlayan çıplak sayılar telefon sayılıyor; nadir yanlış pozitif kabul edildi. 2xx–4xx sabit hatlar önek olmadan maskelenmiyor.
+- **Kapsam dışı:** "ali at gmail dot com" gibi gizlenmiş e-postalar yakalanmıyor (SHOULD değil).
+- **Test:**
+  - `tests/test_pii_masking.py`, `tests/test_property_masking.py`: Hypothesis ile geçerli değerler %100 maskeleniyor, geçersiz sağlamalı 11 hane maskelenmiyor, idempotent.
+  - `tests/test_pii_db.py`: tablo kuralı = servis kuralı.

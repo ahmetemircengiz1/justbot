@@ -1,0 +1,132 @@
+"""PII masking of end-user text (SEC-030..032)."""
+
+from __future__ import annotations
+
+import time
+
+import pytest
+
+from app.services.privacy.pii import (
+    compile_student_format,
+    detect,
+    iban_valid,
+    luhn_valid,
+    mask,
+    tckn_valid,
+)
+
+TCKN = "10000000146"
+IBAN = "TR330006100519786457841326"
+CARD = "4111111111111111"
+
+
+@pytest.mark.parametrize(
+    ("text", "masked", "kinds"),
+    [
+        (f"TC kimliğim {TCKN}.", "TC kimliğim [TCKN].", ("tckn",)),
+        ("TC: 100 000 001 46", "TC: [TCKN]", ("tckn",)),
+        ("Telefonum +90 532 123 45 67", "Telefonum [TELEFON]", ("phone",)),
+        ("0 (532) 123-45 67 arayın", "[TELEFON] arayın", ("phone",)),
+        ("(0212) 383 70 70", "[TELEFON]", ("phone",)),
+        ("05321234567", "[TELEFON]", ("phone",)),
+        ("532 123 4567", "[TELEFON]", ("phone",)),
+        ("ali.veli@std.yildiz.edu.tr yazın", "[EPOSTA] yazın", ("email",)),
+        ("IBAN TR33 0006 1005 1978 6457 8413 26", "IBAN [IBAN]", ("iban",)),
+        (f"iban {IBAN.lower()}", "iban [IBAN]", ("iban",)),
+        ("kart 4111-1111-1111-1111", "kart [KART]", ("card",)),
+        ("pasaport no U12345678", "pasaport no [PASAPORT]", ("passport",)),
+        ("Yıldız Mah. Barbaros Bulvarı No: 34/2 Beşiktaş", "[ADRES] Beşiktaş", ("address",)),
+        (f"05321234567 {TCKN}", "[TELEFON] [TCKN]", ("phone", "tckn")),
+        (f"{IBAN} Merhaba", "[IBAN] Merhaba", ("iban",)),
+        ("TR33 0006 1005 1978 6457 8413 26 abcd", "[IBAN] abcd", ("iban",)),
+    ],
+)
+def test_each_kind_is_masked(text: str, masked: str, kinds: tuple[str, ...]) -> None:
+    result = mask(text)
+    assert result.text == masked and result.kinds == kinds and result.pii_found
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "12345678901 numaralı karar",  # 11 digits, wrong check digits
+        "2024-2025 akademik yılı, 12.10.2026, 1.000.000 TL",
+        "Harç ücreti 1500 TL, kontenjan 120",
+        "U12345678 kodlu ders",  # a passport shape without the word
+        "0000 0000 0000 0000",  # Luhn-valid but no card
+        "TR33 0006 1005 1978 6457 8413 27",  # wrong IBAN check
+        "Barbaros Bulvarı üzerindeki bina",
+    ],
+)
+def test_ordinary_numbers_and_words_stay(text: str) -> None:
+    assert mask(text).text == text and not mask(text).pii_found
+
+
+def test_digits_and_letters_of_other_forms_hide_nothing() -> None:
+    arabic = "".join(chr(0x0660 + int(d)) for d in "05321234567")
+    assert mask(arabic).text == "[TELEFON]"
+    fullwidth = "".join(chr(ord(c) + 0xFEE0) for c in "TR33") + " 0006 1005 1978 6457 8413 26"
+    assert mask(fullwidth).text == "[IBAN]"
+    assert mask("ali" + chr(0xFF20) + "ytu.edu.tr").text == "[EPOSTA]"
+
+
+def test_invisible_characters_do_not_split_a_number() -> None:
+    zw = chr(0x200B)
+    assert mask(zw.join(TCKN)).text == "[TCKN]"
+
+
+def test_a_long_number_yields_no_short_one_from_its_middle() -> None:
+    assert mask("9" + TCKN).text == "9" + TCKN
+    assert mask(TCKN + "9").text == TCKN + "9"
+
+
+def test_student_number_format() -> None:
+    fmt = compile_student_format("########")
+    assert mask("öğrenci no 21052012", student_format=fmt).text == "öğrenci no [OGRENCI_NO]"
+    assert mask("öğrenci no 210520123", student_format=fmt).text == "öğrenci no 210520123"
+    fmt = compile_student_format("AA####-##")
+    assert mask("no: ab1234-56", student_format=fmt).text == "no: [OGRENCI_NO]"
+    assert mask("no: ab1234-56").text == "no: ab1234-56"  # no format, no mask
+
+
+@pytest.mark.parametrize("spec", ["", "###", "(#+)+", "#" * 33, "####\\d", "####*", "A" * 10])
+def test_a_bad_student_format_is_refused(spec: str) -> None:
+    with pytest.raises(ValueError):
+        compile_student_format(spec)
+
+
+def test_masking_is_idempotent_and_normalizes() -> None:
+    text = f"TC {TCKN} tel 0532 123 45 67 mail a@b.co kart {CARD} IBAN {IBAN}"
+    once = mask(text)
+    assert mask(once.text).text == once.text and not mask(once.text).pii_found
+    assert once.kinds == ("card", "email", "iban", "phone", "tckn")
+
+
+def test_detect_reports_spans_on_the_normalized_text() -> None:
+    text = f"x {TCKN} y"
+    [found] = detect(text)
+    assert (found.kind, text[found.start : found.end]) == ("tckn", TCKN)
+
+
+def test_long_inputs_take_linear_time() -> None:
+    hostile = [
+        "1 " * 2000,
+        "1-" * 2000,
+        "a" * 4000,
+        "a." * 2000,
+        "Mah. " * 800,
+        "TR00" + "0" * 4000,
+        "a@" * 2000,
+        "pasaport " + "U1234567 " * 400,
+    ]
+    fmt = compile_student_format("A#A#A#A#A#A#A#A#")
+    for text in hostile:
+        started = time.perf_counter()
+        mask(text, student_format=fmt)
+        assert time.perf_counter() - started < 0.5, text[:20]
+
+
+def test_checksums() -> None:
+    assert tckn_valid(TCKN) and not tckn_valid("01000000146") and not tckn_valid("1000000014")
+    assert iban_valid(IBAN) and not iban_valid(IBAN[:-1] + "7") and not iban_valid("TR33" + "0" * 21)
+    assert luhn_valid(CARD) and not luhn_valid(CARD[:-1] + "2") and not luhn_valid("411111111111")
