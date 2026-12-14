@@ -45,9 +45,11 @@ _SEPARATORS = " .-/()\u00a0\t"
 _DIGIT_RUN = re.compile(r"[0-9](?:[ .\-/()\u00a0\t]{0,4}[0-9])*")  # e.g. "(0532) / 123"
 # Starts only where no local-part character precedes: one attempt per word, linear.
 _EMAIL = re.compile(r"(?<![\w.%+\-])[\w.%+\-]+@[\w\-]+(?:\.[\w\-]+)+")  # dots delimit: linear
-_IBAN_START = re.compile(r"(?<![A-Za-z0-9])[A-Za-z]{2}[0-9]{2}")
+# No word boundary before: "IBANTR33..." or a number glued in front hides nothing; the
+# registry length and mod 97 keep the false starts out.
+_IBAN_START = re.compile(r"[A-Za-z]{2} ?[0-9]{2}")
 # Groups split by up to two of space, dot or hyphen ("TR33.0006...", "TR33  0006 ...").
-_IBAN = re.compile(r"[A-Za-z]{2}[0-9]{2}(?:[ .\-]{0,2}[A-Za-z0-9]){11,30}")
+_IBAN = re.compile(r"[A-Za-z]{2} ?[0-9]{2}(?:[ .\-]{0,2}[A-Za-z0-9]){11,30}")
 _PASSPORT_CONTEXT = re.compile(r"pasaport|passport", re.IGNORECASE)
 _PASSPORT = re.compile(r"(?<![A-Za-z0-9])[A-Za-z][0-9]{8}(?![A-Za-z0-9])")
 # A neighbourhood ("... Mah.", "Mahallesi") and a door number within 80 characters of it.
@@ -55,9 +57,10 @@ _ADDRESS = re.compile(
     r"(?<!\w)\w{2,40}\s+(?:mah(?:\.|alles?i\b|alesi\b|\b)|mh\.)[^\n]{0,80}?\bno\s*[:.]?\s*[0-9]{1,5}(?:\s*/\s*[0-9]{1,5})?",
     re.IGNORECASE,
 )
-# ISO 13616 registry: an IBAN has its country's fixed length (a random code passes mod 97
+# ISO 13616 registry (SWIFT IBAN registry, 2025 release): an IBAN has its country's fixed length (a random code passes mod 97
 # once in 97 tries, at one length only).
 _IBAN_LENGTHS = {
+    "RU": 33, "LY": 25, "SD": 18, "OM": 23, "MN": 20, "NI": 28, "YE": 30, "SO": 23, "FK": 18, "DJ": 27, "BI": 27, "HN": 28,
     "AD": 24, "AE": 23, "AL": 28, "AT": 20, "AZ": 28, "BA": 20, "BE": 16, "BG": 22, "BH": 22, "BR": 29,
     "BY": 28, "CH": 21, "CR": 22, "CY": 28, "CZ": 24, "DE": 22, "DK": 18, "DO": 28, "EE": 20, "EG": 29,
     "ES": 24, "FI": 18, "FO": 18, "FR": 27, "GB": 22, "GE": 22, "GI": 23, "GL": 18, "GR": 27, "GT": 28,
@@ -70,7 +73,11 @@ _IBAN_LENGTHS = {
 MIN_DIGITS, MAX_DIGITS = 10, 19  # a bare mobile number .. the longest card number
 _FORMAT_CHARS = re.compile(r"[#A-Za-z0-9./\-]{1,32}")  # the table's check, too
 MAX_FORMAT_CHARS = 32
-_STUDENT_GAP = r"[ .\-/\u00a0]{0,2}"
+# One space between two places: no template character is a space, so a gap and a literal never
+# match the same character and the pattern stays linear. Hyphens and dots are no gap: a date
+# or an academic year ("2024-2025") is no student number.
+_STUDENT_GAP = r"[ \u00a0]?"
+_YEARS = re.compile(r"(?:19|20)[0-9]{2}")
 
 
 @dataclass(frozen=True)
@@ -160,9 +167,8 @@ def compile_student_format(spec: str) -> re.Pattern[str]:
             parts.append("[A-Za-z]")
         else:
             parts.append(re.escape(ch))
-        # Between two characters of the template a user may group ("20211 23456", "AB12 - 34"),
-        # as with phones; a literal character of the template is still required.
-        if i + 1 < len(spec):
+        # Between two places of the template a user may group ("20211 23456").
+        if i + 1 < len(spec) and ch in "#A" and spec[i + 1] in "#A":
             parts.append(_STUDENT_GAP)
     return re.compile(r"(?<![A-Za-z0-9])" + "".join(parts) + r"(?![A-Za-z0-9])", re.IGNORECASE)
 
@@ -237,10 +243,11 @@ def _issued(digits: str) -> bool:
     """A card number starts with an issuer prefix (IIN): Visa 4; Mastercard 51-55 and 2221-2720;
     Amex 34/37; Diners 30/36/38; JCB 35; Discover, UnionPay and Maestro 6, 50, 56-58; Troy
     9792. Years and amounts ("2021 2022 2023 2024") rarely do."""
-    if digits[0] in "46":
+    # UATP (1) is left out on purpose: years 19xx would read as airline cards.
+    if digits[0] in "46":  # Visa 4, Discover/UnionPay/Maestro 6
         return True
     two, four = int(digits[:2]), int(digits[:4])
-    return two in (30, 34, 35, 36, 37, 38, 50, 51, 52, 53, 54, 55, 56, 57, 58) or 2221 <= four <= 2720 or four == 9792
+    return two in (30, 34, 35, 36, 37, 38, 50, 51, 52, 53, 54, 55, 56, 57, 58) or 2200 <= four <= 2204 or 2221 <= four <= 2720 or four == 9792
 
 
 def _card_shaped(written: str) -> bool:
@@ -256,7 +263,15 @@ def _card_shaped(written: str) -> bool:
         return True
     if lengths in ([4, 6, 5], [4, 6, 4]):
         return True
-    return all(n == 4 for n in lengths[:-1]) and 1 <= lengths[-1] <= 4
+    # Any grouping of three or more digits (the issuer prefix keeps amounts out); two-digit
+    # groups read as dates.
+    return all(n >= 3 for n in lengths[:-1]) and lengths[-1] >= 1
+
+
+def _only_years(written: str) -> bool:
+    """"2024 2025" fits an eight-digit format, but reads as two years."""
+    groups = re.findall(r"[0-9]+", written)
+    return len(groups) > 1 and all(_YEARS.fullmatch(g) for g in groups) and not re.search(r"[A-Za-z]", written)
 
 
 def _iban_spans(view: str) -> list[Found]:
@@ -293,7 +308,11 @@ def detect(text: str, *, student_format: re.Pattern[str] | None = None) -> list[
     found += [Found("email", m.start(), m.end()) for m in _EMAIL.finditer(view)]
     found += _iban_spans(view)
     if student_format is not None:
-        found += [Found("student_number", m.start(), m.end()) for m in student_format.finditer(view)]
+        found += [
+            Found("student_number", m.start(), m.end())
+            for m in student_format.finditer(view)
+            if not _only_years(m.group(0))
+        ]
     if _PASSPORT_CONTEXT.search(view):
         found += [Found("passport", m.start(), m.end()) for m in _PASSPORT.finditer(view)]
     found += [Found("address", m.start(), m.end()) for m in _ADDRESS.finditer(view)]

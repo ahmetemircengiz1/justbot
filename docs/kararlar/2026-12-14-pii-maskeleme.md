@@ -82,3 +82,20 @@ Son kullanıcı sorusu LLM'e, embedding sağlayıcısına, loga, veritabanına y
   - İnceleme 2'deki "tek boşluk ya da tek tire" kuralı kaldırıldı.
 - **E-posta etiketlerinde uzunluk ve sayı sınırı yok:** noktalar ayırdığı için süre doğrusal.
 - **Öğrenci no şablonu:** şablonun her iki karakteri arasında en çok iki ayırıcıya izin var ("20211 23456", "AB1234 - 56"). Şablondaki sabit karakter yine zorunlu.
+
+## Ek (inceleme 4)
+
+- **Öğrenci no şablonunda boşluk:**
+  - Yalnız iki yer (`#`/`A`) arasında tek boşluğa izin var. Şablon karakterleri arasında boşluk olmadığından boşluk ile sabit karakter aynı şeyi eşleyemiyor; desen doğrusal ve ReDoS yok. İnceleme 3'teki "her iki karakter arasında iki ayırıcı" kuralı kaldırıldı.
+  - Tire ve nokta boşluk sayılmıyor: "2024-2025" ve "12.03.2024" öğrenci no olmuyor.
+  - Yalnız yıllardan oluşan eşleşme ("2024 2025") atlanıyor.
+- **IBAN:**
+  - Kayıt 2025 sürümüyle tamamlandı (RU, LY, SD, OM, MN, NI, YE, SO, FK, DJ, BI, HN).
+  - Başlangıçta kelime sınırı aranmıyor: "IBANTR33…" ve öne yapışmış numaralar artık gizleyemiyor, maskeleme yine idempotent.
+  - Ülke kodundan sonra bir boşluk olabilir ("TR 33 …").
+- **Kart:**
+  - Mir (2200–2204) öneki eklendi.
+  - Üç ve daha uzun haneli her gruplama kabul. İki haneli gruplar tarih sayılıyor.
+  - UATP (1) bilerek dışarıda: 19xx yıl listeleri kart sanılırdı.
+- **Spec'ten bilinçli sapma:** SEC-030 kart için yalnız "13–19 hane + Luhn" diyor. Biz ayrıca ihraççı öneki ve yazım şekli istiyoruz, çünkü Luhn tek başına her on sayıdan birini geçiriyor ve yıl, tutar, tarih sorularını bozuyordu. Bu öneklerin dışındaki kart türleri maskelenmiyor; kabul edilen risk.
+- **Yükleme uyarısı** (`personal_data.py`) aynı katı `iban_valid`'i kullanıyor: kayıtta olmayan ülke ya da harf ağırlıklı BBAN uyarı vermiyor.

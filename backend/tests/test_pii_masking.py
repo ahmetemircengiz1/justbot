@@ -241,8 +241,9 @@ def test_iban_spellings(text: str) -> None:
         ("4111 1111-1111 1111", True),
         ("4111  1111  1111  1111", True),
         ("41111111 11111111", True),
-        ("4111 1111 1111 11111", False),  # a last group of five
-        ("41 11 11 11 11 11 11 11", False),
+        ("4111 1111 1111 11111", True),
+        ("4111 111 111 111 1111", True),
+        ("41 11 11 11 11 11 11 11", False),  # two-digit groups: dates
     ],
 )
 def test_card_shapes(written: str, shaped: bool) -> None:
@@ -289,7 +290,7 @@ def test_a_grouped_student_number() -> None:
     fmt = compile_student_format("AA####-##")
     assert mask("no ab 1234-56", student_format=fmt).text == "no [OGRENCI_NO]"
     assert mask("no ab1234 56", student_format=fmt).text == "no ab1234 56"  # the template's hyphen is required
-    assert mask("no ab1234 - 56", student_format=fmt).text == "no [OGRENCI_NO]"
+    assert mask("no ab1234 - 56", student_format=fmt).text == "no ab1234 - 56"  # a gap only between places
 
 
 def test_iban_registry() -> None:
@@ -298,3 +299,42 @@ def test_iban_registry() -> None:
     assert not iban_valid(_with_check("TR", "0" * 20 + "AB"))  # Turkish accounts are digits
     assert iban_valid(_with_check("GB", "NWBK" + "0" * 14))  # letters in a bank code
     assert not iban_valid(_with_check("GB", "SINAVIHANGISALON12"))  # mostly letters: words
+
+
+# --- review round 4 ----------------------------------------------------------------------------------
+
+
+def test_a_student_format_cannot_backtrack() -> None:
+    fmt = compile_student_format("#" + "-" * 27 + "###")
+    started = time.perf_counter()
+    mask("1" + "-" * 60 + "x", student_format=fmt)
+    mask("1" + " " * 60 + "x" + "1 " * 500, student_format=fmt)
+    assert time.perf_counter() - started < 0.5
+
+
+@pytest.mark.parametrize("text", ["2024-2025 akademik takvimi nedir?", "12.03.2024 tarihinde", "2024 2025 yılı", "2024/2025 güz"])
+def test_years_and_dates_are_no_student_number(text: str) -> None:
+    assert mask(text, student_format=compile_student_format("########")).text == text
+
+
+def test_more_registry_countries() -> None:
+    ru = _with_check("RU", "04452560040702810412345678901")
+    assert len(ru) == 33 and iban_valid(ru) and mask(f"hesap {ru}").text == "hesap [IBAN]"
+    assert iban_valid(_with_check("LY", "002048000020100120361"))
+
+
+@pytest.mark.parametrize("card", ["2200 0000 0000 0004", "2204 1234 5678 9010"])
+def test_more_issuers(card: str) -> None:
+    from app.services.privacy.pii import luhn_valid
+
+    digits = card.replace(" ", "")
+    fixed = next(digits[:-1] + str(d) for d in range(10) if luhn_valid(digits[:-1] + str(d)))
+    written = " ".join(fixed[i : i + 4] for i in range(0, len(fixed), 4))
+    assert mask(f"kartım {written}").text == "kartım [KART]"
+
+
+@pytest.mark.parametrize("prefix", ["IBAN", "05321234567", "x"])
+def test_an_iban_glued_to_a_word(prefix: str) -> None:
+    once = mask(f"{prefix}{IBAN}")
+    assert "8413" not in once.text and mask(once.text).text == once.text
+    assert mask("TR 33 0006 1005 1978 6457 8413 26").text == "[IBAN]"
