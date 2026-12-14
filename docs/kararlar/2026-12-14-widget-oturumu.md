@@ -78,3 +78,7 @@ Tarayıcı dışı istemciler bu bilgileri sahteleyebildiği için asıl koruma 
 4. **İki Turnstile widget'ı farklı olmalı.** İki secret ya da iki site anahtarı aynıysa ayarlar reddediliyor. Aksi halde görünmez token "her zaman sor"da geçerdi.
 
 Eşdeğer mutant: yenilemede zincir sınırı denetimini kaldırmak. Token'ın ömrü zaten zincir sonunda bitiyor (`min(now + 15 dk, başlangıç + 12 sa)`); denetim savunma katmanı olarak kaldı.
+
+## Ek inceleme 3
+
+Üçüncü turda tek bulgu çıktı ve düzeltildi. İkinci turdaki düzeltme yalnız `localhost` ve `127.0.0.1` için http'ye izin veriyordu; staging'de başka bir host üzerinden http ile sunulan sohbet origin'i (ör. `http://chat.staging.internal:8081`) API'yi açılışta yine çökertiyordu. Artık prod dışında platformun kendi sohbet origin'i her hostta http olabiliyor. Gömen site origin'leri için kural değişmedi: http yalnız localhost'ta kabul ediliyor.

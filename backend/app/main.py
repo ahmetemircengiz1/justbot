@@ -108,7 +108,8 @@ async def _start_job_queue(settings: Settings, resources: AsyncExitStack) -> Job
 def canonical_chat_origin(settings: Settings) -> str:
     """The chat origin in the form the session gate and CORS compare with. Settings already
     require https in production; other environments may serve it over http."""
-    return canonical_origin(settings.public_chat_origin, allow_local_http=settings.justbot_env != Environment.PROD)
+    outside_prod = settings.justbot_env != Environment.PROD
+    return canonical_origin(settings.public_chat_origin, allow_local_http=outside_prod, allow_any_http=outside_prod)
 
 
 def create_app(settings: Settings | None = None, providers: Providers | None = None) -> FastAPI:

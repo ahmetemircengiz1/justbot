@@ -430,12 +430,21 @@ def test_a_staging_chat_origin_over_http_boots(strong_secrets) -> None:
     from app.config import Environment, Settings
     from app.main import canonical_chat_origin
 
-    staging = Settings(
-        justbot_env=Environment.STAGING, public_chat_origin="http://localhost:8081", provider_mode="real",
-        gemini_api_key="test-key", llm_model_id="gemini-3-test-llm-001", embedding_model_id="test-embedding-001",
-        **strong_secrets,
-    )
-    assert canonical_chat_origin(staging) == "http://localhost:8081"
+    for origin in ("http://localhost:8081", "http://chat.staging.internal:8081", "http://192.168.1.5:8081"):
+        staging = Settings(
+            justbot_env=Environment.STAGING, public_chat_origin=origin, provider_mode="real",
+            gemini_api_key="test-key", llm_model_id="gemini-3-test-llm-001", embedding_model_id="test-embedding-001",
+            **strong_secrets,
+        )
+        assert canonical_chat_origin(staging) == origin
+
+
+def test_embedding_origins_still_take_http_only_on_localhost() -> None:
+    from app.errors import ProblemError
+    from app.services.widgets.fields import canonical_origin
+
+    with pytest.raises(ProblemError):
+        canonical_origin("http://chat.staging.internal", allow_local_http=True)
 
 
 @pytest.mark.parametrize("field", ["secret", "site"])

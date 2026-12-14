@@ -47,8 +47,10 @@ def _host_ok(host: str) -> bool:
     return all(_LABEL.fullmatch(label) for label in labels)
 
 
-def canonical_origin(value: str, *, allow_local_http: bool) -> str:
-    """The canonical form of one embedding origin; 400 for anything that is not an origin."""
+def canonical_origin(value: str, *, allow_local_http: bool, allow_any_http: bool = False) -> str:
+    """The canonical form of one embedding origin; 400 for anything that is not an origin.
+    `allow_any_http` is for the platform's own chat origin outside production only, which
+    may be served over http on any host (settings refuse that in production)."""
     if not isinstance(value, str) or not value or len(value) > MAX_ORIGIN_LEN or not value.isascii():
         raise _invalid()
     if any(c.isspace() or c in "*\\" for c in value):
@@ -65,7 +67,7 @@ def canonical_origin(value: str, *, allow_local_http: bool) -> str:
         raise _invalid()
     if scheme == "https":
         pass
-    elif scheme == "http" and allow_local_http and host in _LOCAL_HOSTS:
+    elif scheme == "http" and (allow_any_http or (allow_local_http and host in _LOCAL_HOSTS)):
         pass
     else:
         raise _invalid()
