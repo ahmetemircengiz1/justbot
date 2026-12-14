@@ -18,12 +18,13 @@ from __future__ import annotations
 
 import hashlib
 import hmac
+import logging
 import secrets
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Any, Literal
-from zoneinfo import ZoneInfo
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from redis.asyncio import Redis
 
@@ -31,6 +32,7 @@ from app.clock import Clock
 from app.errors import ProblemError
 from app.services.limits.base import LimitDecision, call_redis, seconds_ceil
 
+logger = logging.getLogger(__name__)
 KEY_PREFIX = "rl:t:"
 CLEANUP_SLACK_MS = 60_000
 IP_ALLOWANCE_FACTOR = 20  # SEC-061
@@ -44,10 +46,12 @@ local now = tonumber(ARGV[1])
 local member = ARGV[2]
 local slack = tonumber(ARGV[3])
 local counts = {}
-local function reset_of(key, window)
-  local oldest = redis.call('ZRANGE', key, 0, 0, 'WITHSCORES')
-  if oldest[2] then
-    return tonumber(oldest[2]) + window - now
+-- When the entry at `index` (0 = oldest) leaves the window. A limit lowered below the count
+-- frees a slot only once count - limit + 1 entries have left: index count - limit.
+local function reset_of(key, window, index)
+  local entry = redis.call('ZRANGE', key, index, index, 'WITHSCORES')
+  if entry[2] then
+    return tonumber(entry[2]) + window - now
   end
   return window
 end
@@ -57,7 +61,7 @@ for i = 1, #KEYS do
   redis.call('ZREMRANGEBYSCORE', KEYS[i], '-inf', now - window)
   local count = redis.call('ZCARD', KEYS[i])
   if count >= limit then
-    return {0, i, 0, reset_of(KEYS[i], window)}
+    return {0, i, 0, reset_of(KEYS[i], window, count - limit)}
   end
   counts[i] = count
 end
@@ -69,7 +73,7 @@ for i = 1, #KEYS do
   redis.call('PEXPIRE', KEYS[i], window + slack)
   local left = limit - counts[i] - 1
   if least == nil or left < least then
-    tightest, least, reset = i, left, reset_of(KEYS[i], window)
+    tightest, least, reset = i, left, reset_of(KEYS[i], window, 0)
   end
 end
 return {1, tightest, least, reset}
@@ -79,7 +83,7 @@ return {1, tightest, least, reset}
 @dataclass(frozen=True)
 class Tier:
     name: TierName
-    key: str  # the tier's subject (an id or an HMAC), never a raw secret
+    key: str  # the tier's subject; hashed before it names a Redis key
     limit: int
     window: timedelta
 
@@ -119,7 +123,8 @@ class TieredLimiter:
             args += [window_ms, tier.limit]
         now_ms = int(self._clock().timestamp() * 1000)
         member = f"{now_ms}-{secrets.token_hex(8)}"
-        keys = [f"{KEY_PREFIX}{t.name}:{t.key}" for t in tiers]
+        # Ids are hashed: a session token or an address never stands in a Redis key name.
+        keys = [f"{KEY_PREFIX}{t.name}:{hashlib.sha256(t.key.encode()).hexdigest()[:32]}" for t in tiers]
         allowed, index, remaining, reset_ms = await call_redis(
             "tiered_limit_hit", self._script(keys=keys, args=[now_ms, member, CLEANUP_SLACK_MS, *args])
         )
@@ -181,7 +186,8 @@ def request_tiers(scope: RequestScope, rates: RateSettings) -> list[Tier]:
         ("widget", scope.widget_id, rates.widget_per_minute),
         ("api_key", scope.api_key_id, rates.api_key_per_minute),
         ("session", scope.session_id, rates.session_per_minute),
-        ("ip", scope.ip, rates.ip_per_minute),
+        # No address (a misconfigured proxy): every such request shares one bucket, never none.
+        ("ip", scope.ip or "unknown", rates.ip_per_minute),
     ]
     return [Tier(name, key, limit, _MINUTE) for name, key, limit in candidates if key]
 
@@ -229,6 +235,16 @@ def _positive_int(value: Any) -> int | None:
     return value if isinstance(value, int) and not isinstance(value, bool) and value > 0 else None
 
 
+def _zone(name: str) -> ZoneInfo:
+    """The institution's zone; UTC when the name is unknown, so a bad row never turns the 429
+    into a 500."""
+    try:
+        return ZoneInfo(name)
+    except (ZoneInfoNotFoundError, ValueError):
+        logger.warning("allowance_zone_unknown")
+        return ZoneInfo("UTC")
+
+
 def subject_key(secret: bytes, widget_id: str, raw_id: str) -> str:
     """The anonymous subject as stored: an HMAC of the widget's random id, scoped to the widget.
     The raw id never reaches Redis or a log."""
@@ -246,13 +262,17 @@ class AllowanceExhausted(ProblemError):
     """429 `usage_limit_reached`: the subject (or its IP) has no question left. The problem body
     says when it renews, as a wall-clock time in the institution's zone."""
 
-    def __init__(self, resets_at: datetime, zone: str, retry_ms: int) -> None:
-        local = resets_at.astimezone(ZoneInfo(zone))
+    def __init__(self, resets_at: datetime, zone: str, retry_ms: int, now: datetime) -> None:
+        tz = _zone(zone)
+        local = resets_at.astimezone(tz)
+        # The time alone today; with the date on another day (a window may span days).
+        same_day = local.date() == now.astimezone(tz).date()
+        shown = local.strftime("%H:%M" if same_day else "%d.%m.%Y %H:%M")
         super().__init__(
             429,
             "usage_limit_reached",
             {"Retry-After": str(seconds_ceil(retry_ms))},
-            extensions={"resets_at": resets_at.isoformat(), "resets_local": local.strftime("%H:%M")},
+            extensions={"resets_at": resets_at.isoformat(), "resets_local": shown},
         )
         self.resets_at = resets_at
 
@@ -264,6 +284,7 @@ async def spend_question(
     subject: str,
     ip: str,
     widget_id: str,
+    bot_id: str,
     allowance: tuple[int, timedelta],
     zone: str,
 ) -> Allowance:
@@ -272,12 +293,13 @@ async def spend_question(
     questions, window = allowance
     tiers = [
         Tier("subject", f"{widget_id}:{subject}", questions, window),
-        Tier("subject_ip", f"{widget_id}:{ip}", questions * IP_ALLOWANCE_FACTOR, window),
+        # Per bot, across its widgets: an id cleared to start over meets one ceiling (SEC-061).
+        Tier("subject_ip", f"{bot_id}:{ip or 'unknown'}", questions * IP_ALLOWANCE_FACTOR, window),
     ]
     decision = await limiter.hit(tiers)
     resets_at = clock() + timedelta(milliseconds=decision.reset_ms)
     if not decision.allowed:
-        raise AllowanceExhausted(resets_at, zone, decision.reset_ms)
+        raise AllowanceExhausted(resets_at, zone, decision.reset_ms, clock())
     return Allowance(decision.remaining, resets_at)
 
 

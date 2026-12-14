@@ -46,3 +46,14 @@ Sohbet ucu (M6), her soruyu katmanlı hız sınırlarından ve son kullanıcı s
   - bot ayarından hakkın okunması;
   - kalan hakkın `done` olayına konması.
 - OPEN-2 kararlaştırılınca yalnız yapılandırma değişiyor.
+
+## Ek inceleme 1
+
+İlk tur 6 bulgu verdi, hepsi düzeltildi.
+
+1. **Yenilenme günü.** Pencere birden çok güne yayılabiliyor. Yenilenme bugün değilse (kurum saat diliminde) metin tarihi de taşıyor: "14.12.2026 18:00". Mesaj "Soru hakkınız doldu; {zaman} itibarıyla yenilenir." oldu.
+2. **Bilinmeyen saat dilimi.** Saat dilimi bulunamazsa UTC kullanılıyor ve uyarı loglanıyor; 429 hiçbir zaman 500'e dönmüyor.
+3. **Adresi bilinmeyen istek.** IP katmanını atlamıyor; böyle isteklerin hepsi tek ortak kovaya sayılıyor (kapalı başarısız).
+4. **IP tavanı.** Artık bot başına ve botun bütün widget'ları için tek sayılıyor. Özne hakkı widget başına kalıyor.
+5. **Düşürülen sınır.** Kayıt sayısı yeni sınırı aşıyorsa yenilenme zamanı, ayrılması gereken kayda göre (`count - limit`) hesaplanıyor.
+6. **Redis anahtarları.** Katman kimlikleri SHA-256 ile özetleniyor; oturum belirteci ya da adres hiçbir anahtar adında açık görünmüyor.

@@ -143,7 +143,7 @@ async def test_redis_down_fails_closed_with_503(redis_client) -> None:
         await check_rate(limiter, scope(), RATES)
     assert down.value.status == 503 and down.value.headers == {"Retry-After": "5"}
     with pytest.raises(LimiterUnavailable):
-        await spend_question(limiter, FrozenClock(), subject="s", ip="i", widget_id="w", allowance=(3, HOUR), zone="Europe/Istanbul")
+        await spend_question(limiter, FrozenClock(), subject="s", ip="i", widget_id="w", bot_id="b", allowance=(3, HOUR), zone="Europe/Istanbul")
 
 
 # --- question allowance --------------------------------------------------------------------------
@@ -152,7 +152,7 @@ async def test_redis_down_fails_closed_with_503(redis_client) -> None:
 async def test_the_allowance_counts_down_and_renews_when_the_oldest_question_leaves(redis_client) -> None:
     clock = FrozenClock(datetime(2026, 12, 14, 9, 0, tzinfo=UTC))
     limiter = TieredLimiter(redis_client, clock)
-    who = {"subject": uid(), "ip": uid(), "widget_id": uid(), "allowance": (3, timedelta(hours=6)), "zone": "Europe/Istanbul"}
+    who = {"subject": uid(), "ip": uid(), "widget_id": uid(), "bot_id": uid(), "allowance": (3, timedelta(hours=6)), "zone": "Europe/Istanbul"}
     left = []
     for _ in range(3):
         left.append((await spend_question(limiter, clock, **who)).remaining)
@@ -173,16 +173,17 @@ async def test_the_allowance_counts_down_and_renews_when_the_oldest_question_lea
 async def test_a_cleared_id_meets_the_ip_ceiling_at_twenty_times_the_allowance(redis_client) -> None:
     clock = FrozenClock()
     limiter = TieredLimiter(redis_client, clock)
-    ip, widget = uid(), uid()
+    ip, bot = uid(), uid()
     spent = 0
     with pytest.raises(AllowanceExhausted):
         while True:
-            # A new random id for every question: only the IP tier counts them all.
-            await spend_question(limiter, clock, subject=uid(), ip=ip, widget_id=widget, allowance=(2, HOUR), zone="UTC")
+            # A new random id for every question, over the bot's widgets: the IP tier counts them all.
+            widget = f"w{spent % 3}"
+            await spend_question(limiter, clock, subject=uid(), ip=ip, widget_id=widget, bot_id=bot, allowance=(2, HOUR), zone="UTC")
             spent += 1
     assert spent == 40 == 2 * IP_ALLOWANCE_FACTOR  # 20 times the allowance (SEC-061)
-    # Another widget's allowance on the same IP is its own.
-    assert (await spend_question(limiter, clock, subject=uid(), ip=ip, widget_id=uid(), allowance=(2, HOUR), zone="UTC")).remaining == 1
+    # Another bot's allowance on the same IP is its own.
+    assert (await spend_question(limiter, clock, subject=uid(), ip=ip, widget_id="w0", bot_id=uid(), allowance=(2, HOUR), zone="UTC")).remaining == 1
 
 
 def test_the_subject_key_is_an_hmac_scoped_to_the_widget() -> None:
@@ -217,7 +218,7 @@ def test_settings_carry_the_tiers_and_the_allowance(settings) -> None:
 
 
 @pytest.mark.parametrize(("lang", "detail"), [
-    ("tr", "Soru hakkınız doldu; saat 18:00 itibarıyla yenilenir."),
+    ("tr", "Soru hakkınız doldu; 18:00 itibarıyla yenilenir."),
     ("en", "You have used all your questions; they renew at 18:00."),
 ])
 async def test_the_problem_body_says_when_the_allowance_renews(lang: str, detail: str) -> None:
@@ -231,7 +232,8 @@ async def test_the_problem_body_says_when_the_allowance_renews(lang: str, detail
 
     @app.get("/ask")
     async def ask():
-        raise AllowanceExhausted(datetime(2026, 12, 14, 15, 0, tzinfo=UTC), "Europe/Istanbul", 90_000)
+        now = datetime(2026, 12, 14, 14, 58, 30, tzinfo=UTC)
+        raise AllowanceExhausted(datetime(2026, 12, 14, 15, 0, tzinfo=UTC), "Europe/Istanbul", 90_000, now)
 
     transport = httpx.ASGITransport(app=app)
     async with httpx.AsyncClient(transport=transport, base_url="http://t") as client:
@@ -258,3 +260,55 @@ async def test_an_extension_never_overrides_a_standard_member() -> None:
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://t") as client:
         body = (await client.get("/x")).json()
     assert body["status"] == 409 and body["code"] == "conflict" and body["note"] == "n" and "detail" not in body
+
+
+# --- review round 1 ---------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(("now", "shown"), [
+    (datetime(2026, 12, 14, 10, 0, tzinfo=UTC), "18:00"),
+    (datetime(2026, 12, 13, 21, 30, tzinfo=UTC), "18:00"),  # 00:30 local: already the same local day
+    (datetime(2026, 12, 13, 20, 0, tzinfo=UTC), "14.12.2026 18:00"),  # 23:00 local the day before
+    (datetime(2026, 12, 8, 15, 0, tzinfo=UTC), "14.12.2026 18:00"),
+])
+def test_a_renewal_on_another_day_carries_its_date(now: datetime, shown: str) -> None:
+    error = AllowanceExhausted(datetime(2026, 12, 14, 15, 0, tzinfo=UTC), "Europe/Istanbul", 1000, now)
+    assert error.extensions["resets_local"] == shown
+
+
+@pytest.mark.parametrize("zone", ["", "Europe/Istanbull", "../etc/passwd"])
+def test_an_unknown_zone_falls_back_to_utc(zone: str) -> None:
+    error = AllowanceExhausted(datetime(2026, 12, 14, 15, 0, tzinfo=UTC), zone, 1000, datetime(2026, 12, 14, 9, 0, tzinfo=UTC))
+    assert error.status == 429 and error.extensions["resets_local"] == "15:00"
+
+
+async def test_requests_with_no_address_share_one_ip_bucket(redis_client) -> None:
+    limiter = TieredLimiter(redis_client, FrozenClock())
+    rates = RateSettings(1000, 1000, 1000, 1000, 1000, 1000, 2)
+    tiers = request_tiers(RequestScope(ip=""), rates)
+    assert [t.name for t in tiers] == ["global", "ip"]
+    # Shared with every other address-less request (other tests' too): never a third pass.
+    passed = [(await limiter.hit(request_tiers(RequestScope(ip=""), rates))).allowed for _ in range(3)]
+    assert passed[-1] is False
+
+
+async def test_a_lowered_limit_renews_when_enough_entries_have_left(redis_client) -> None:
+    clock = FrozenClock()
+    limiter = TieredLimiter(redis_client, clock)
+    key = uid()
+    for _ in range(5):
+        assert (await limiter.hit([Tier("subject", key, 5, HOUR)])).allowed
+        clock.advance(timedelta(minutes=1))
+    # Now 5 entries at 0..4 min; the limit drops to 2: a slot frees when the entry at 3 min leaves.
+    refused = await limiter.hit([Tier("subject", key, 2, HOUR)])
+    assert not refused.allowed and refused.reset_ms == (60 + 3 - 5) * 60_000
+    clock.advance(timedelta(milliseconds=refused.reset_ms))
+    assert (await limiter.hit([Tier("subject", key, 2, HOUR)])).allowed
+
+
+async def test_tier_ids_never_name_a_redis_key(redis_client) -> None:
+    limiter = TieredLimiter(redis_client, FrozenClock())
+    token = "session-token-" + uid()
+    await limiter.hit([Tier("session", token, 3, MINUTE)])
+    names = [k async for k in redis_client.scan_iter(match="rl:t:session:*", count=1000)]
+    assert names and not any(token in (n.decode() if isinstance(n, bytes) else n) for n in names)

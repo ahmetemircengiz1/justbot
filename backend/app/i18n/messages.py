@@ -231,7 +231,7 @@ PROBLEM_DETAILS: dict[str, tuple[str, dict[Lang, str]]] = {
     "usage_limit_reached": (
         "resets_local",
         {
-            "tr": "Soru hakkınız doldu; saat {value} itibarıyla yenilenir.",
+            "tr": "Soru hakkınız doldu; {value} itibarıyla yenilenir.",
             "en": "You have used all your questions; they renew at {value}.",
         },
     ),
