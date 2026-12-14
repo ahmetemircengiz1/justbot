@@ -42,7 +42,8 @@ def uid() -> str:
 
 
 def scope(**ids: str) -> RequestScope:
-    return RequestScope(ip=ids.pop("ip", f"10.0.0.{secrets.randbelow(250)}-{uid()}"), **ids)
+    # A unique, valid address: an unparsable one would share the "unknown" bucket across tests.
+    return RequestScope(ip=ids.pop("ip", f"2001:db8:{secrets.randbelow(65535):x}:{secrets.randbelow(65535):x}::1"), **ids)
 
 
 # --- tiers ---------------------------------------------------------------------------------------
