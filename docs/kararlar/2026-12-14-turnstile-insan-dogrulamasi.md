@@ -80,3 +80,10 @@ Widget oturum ucu ve `widgets` tablosu M6'da geliyor.
 Dördüncü tur tek bulgu verdi, düzeltildi. Sohbet arayüzü her zaman barındırılan sayfada (iframe) çalışıyor (SEC-092, API-031); Turnstile de orada çözülüyor. Bu yüzden bildirilen host, widget'ı gömen üniversite sitesi değil, platformun sohbet origin'i oluyor.
 
 Kapı artık hostu `chat_origins` (yani `PUBLIC_CHAT_ORIGIN`) ile karşılaştırıyor. Widget'ın hangi sitede gömülü olduğu SEC-092'nin üç katmanında denetleniyor: ata origin, `frame-ancestors` ve doğrudan erişim ayarı. Önceki eklerde geçen "widget'ın izinli origin'leri" ifadesi bu anlamda düzeltilmiştir.
+
+## Ek inceleme 5
+
+Beşinci tur 2 bulgu verdi.
+
+1. **Secret bir kez kırpılıyor (düzeltildi).** `TURNSTILE_SECRET_KEY` ayarlar yüklenirken kırpılıyor. Böylece üretim denetimi, allowlist eklemesi ve adaptör aynı değeri görüyor. Yalnız boşluktan oluşan değer secret yok sayılıyor.
+2. **Cloudflare test anahtarlarıyla yerel deneme (kabul edilen sınır).** Cloudflare'in sahte doğrulama cevabı başka bir host ve eylem bildiriyor; kapı bunları reddediyor. Güvenlik denetimleri test anahtarı için gevşetilmiyor. Yerel geliştirme ve testlerde sahte doğrulayıcı (`FakeHumanCheck`) kullanılıyor; gerçek Turnstile yalnız gerçek site anahtarıyla, sohbet origin'inde deneniyor. Üretimde test anahtarları zaten reddediliyor (Ek inceleme 3).

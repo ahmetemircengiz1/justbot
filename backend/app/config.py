@@ -84,7 +84,7 @@ def turnstile_secret_problem(settings: Settings) -> str | None:
     placeholder, not one of Cloudflare's test secrets. The worker never gets it."""
     if settings.justbot_env in (Environment.LOCAL, Environment.TEST):
         return None
-    value = settings.turnstile_secret_key.get_secret_value().strip()
+    value = settings.turnstile_secret_key.get_secret_value()
     if not value:
         return "missing"
     if any(marker in value.lower() for marker in PLACEHOLDER_MARKERS) or value.startswith(TURNSTILE_TEST_SECRET_PREFIXES):
@@ -418,6 +418,13 @@ class Settings(BaseSettings):
     @classmethod
     def _hosts_lowercase(cls, value: list[str]) -> list[str]:
         return [h.strip().lower() for h in value if h.strip()]
+
+    @field_validator("turnstile_secret_key")
+    @classmethod
+    def _turnstile_secret_stripped(cls, value: SecretStr) -> SecretStr:
+        """A secret read from a file or a store often ends in a newline: stripped once here, so
+        the check, the allowlist and the adapter all see the same value."""
+        return SecretStr(value.get_secret_value().strip())
 
     @model_validator(mode="after")
     def _turnstile_host_allowed(self) -> Settings:

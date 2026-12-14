@@ -437,3 +437,26 @@ async def test_a_token_is_checked_against_the_chat_origin_not_the_embedding_site
     check2.valid_tokens = frozenset({t2})
     with pytest.raises(HumanCheckFailed):  # solved outside the hosted chat page
         await embedding_site.require(t2, action="a", remote_ip=None, chat_origins=[settings.public_chat_origin])
+
+
+# --- review round 5 ---------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("raw", ["  0x4AAAAAAABkMYinukE8nzYS_realistic\n", "\t0x4AAAAAAABkMYinukE8nzYS_realistic "])
+def test_the_turnstile_secret_is_stripped_once_for_everyone(strong_secrets, raw) -> None:
+    from app.config import Environment, Settings, turnstile_secret_problem
+    from app.providers import build_human_check
+
+    prod_like = Settings(justbot_env=Environment.TEST, turnstile_secret_key=raw, **strong_secrets)
+    assert prod_like.turnstile_secret_key.get_secret_value() == raw.strip()
+    adapter = build_human_check(prod_like, None)
+    assert isinstance(adapter, TurnstileHumanCheck) and adapter._secret == raw.strip()
+    assert turnstile_secret_problem(prod_like) is None
+
+
+def test_a_blank_secret_is_no_secret(strong_secrets) -> None:
+    from app.config import Environment, Settings
+
+    blank = Settings(justbot_env=Environment.TEST, turnstile_secret_key="   \n",
+                     outbound_allowed_hosts=["generativelanguage.googleapis.com"], **strong_secrets)
+    assert blank.turnstile_secret_key.get_secret_value() == "" and HOST not in blank.outbound_allowed_hosts
