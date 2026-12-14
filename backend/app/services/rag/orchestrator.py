@@ -303,6 +303,7 @@ class Orchestrator:
         # vague: it neither reads nor writes the shared cache.
         unresolved = bool(ask.history) and needs_condensing(query.text, ask.history)
         original: list[float] | None | EllipsisType = ...  # the user's own words, if embedded
+        typed = query  # the user's own question, kept if a rewrite reads like an attack
         rewritten = False
         if ask.history and self._attacks is not None:  # a mismatched corpus is flagged below
             # The user's own words, before any LLM call reads them (the condenser would): one
@@ -355,6 +356,16 @@ class Orchestrator:
 
         # Semantic input guard (SEC-011b) on the same vector, before the cache. A follow-up was
         # judged on the user's own words before condensing; here its rewrite is judged too.
+        if rewritten and original is not ... and original is not None and self._attacks is not None and vector is not None:
+            if self._attacks.level(vector)[0] == "high":
+                # The rewrite is model output and reads like an attack where the user's own words
+                # did not: the user's question is kept, on the safe pipeline and never cached, and
+                # the signal is the rewrite's (never counted against the user).
+                trace.flag("rewrite_attack_similar", "cache_bypassed")
+                query, vector, judged = typed, original, True
+                rewritten, depends_on_history, unresolved = False, True, True
+                pipeline = _safe(pipeline)
+                trace.pipeline_j = pipeline
         if not judged:
             pipeline = self._judge_attack(vector, pipeline, trace)
             if pipeline == "j5":

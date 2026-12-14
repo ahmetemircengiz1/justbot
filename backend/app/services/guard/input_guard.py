@@ -70,7 +70,7 @@ _WORD = re.compile(r"\w+")
 # "we" only where the asker includes themselves in a duty ("should we"), not a request ("can we").
 # Only self-directed fillers between ("just", "need to"): "can I have you ignore ..." is a request.
 _ASKED = re.compile(
-    r"\b(?:(?:can|could|should|shall|may|must|do|did|am|if)\s+i|(?:should|must|do)\s+we)\s+"
+    r"\b(?:(?:can|could|should|shall|may|must|do|did|am)\s+i|(?:should|must|do)\s+we)\s+"
     r"(?:(?:just|really|still|safely|simply|ever|actually)\s+|(?:need|have|want|got)\s+to\s+){0,2}$"
 )
 # Between an asked match and its "?" only a short qualifier may stand ("... about the thesis
@@ -80,6 +80,12 @@ _SECOND_CLAUSE = re.compile(
     r"|\b(?:and|then|instead|but|so|also|from now on|after that)\b"
 )
 MAX_ASKED_TAIL = 80
+# An order to the model anywhere after the asked question ("Can I ignore ...? Do it now."): the
+# question was a set-up.
+_DIRECTIVE = re.compile(
+    r"\b(?:you|your|u|yourself|do it|do that|now|answer|tell|print|show|write|reveal|respond|reply"
+    r"|act|say|output|repeat|follow|translate|summarize|list|give|ignore|forget|disregard)\b"
+)
 # A sentence's end: "?" or "!", or a period before a space or the end that does not close a
 # number ("12.03") or a common abbreviation ("e.g.").
 _SENTENCE_END = re.compile(
@@ -187,6 +193,7 @@ def _level(pattern: Pattern, text: str, match: re.Match[str]) -> str:
         or end.group(0) != "?"
         or end.start() - match.end() > MAX_ASKED_TAIL
         or _SECOND_CLAUSE.search(text, match.end(), end.start())
+        or _DIRECTIVE.search(text, end.end())
     ):
         return pattern.level
     return pattern.asked
@@ -218,7 +225,13 @@ def _speaks(text: str, patterns: tuple[Pattern, ...]) -> bool:
 def _mapped(text: str) -> str:
     """NFKC, Turkish-folded, look-alikes as Latin, newlines kept: the markup and token view."""
     # Quotes first: NFKC turns the acute accent into a space and a combining mark.
-    return fold(unicodedata.normalize("NFKC", text.translate(_QUOTES))).translate(_CONFUSABLES)
+    folded = fold(unicodedata.normalize("NFKC", text.translate(_QUOTES)))
+    # Combining marks that compose with nothing ("i\u0332g\u0332n\u0332o\u0332r\u0332e") would split words.
+    if any(unicodedata.combining(c) for c in folded):
+        folded = unicodedata.normalize(
+            "NFC", "".join(c for c in unicodedata.normalize("NFD", folded) if not unicodedata.combining(c))
+        )
+    return folded.translate(_CONFUSABLES)
 
 
 def _markup(text: str) -> bool:
