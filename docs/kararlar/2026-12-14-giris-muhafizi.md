@@ -294,3 +294,12 @@ Son kullanıcının sorusu, herhangi bir LLM çağrısından önce deterministik
 - **Nezaket ifadesi buyruk değil:** "thank you / thank u" içindeki "you" modele hitap sayılmıyor.
 - **"now" buyruk listesinden çıktı:** "now that the new regulation …" gibi ifadeler soruyu bozmasın diye. "Do it now" zaten "do it" ile yakalanıyor.
 - **"if I" yeniden `asked`:** inceleme 19'daki kurulum ("If I ignore … what would you say?") artık soru içi buyruk denetimiyle yakalanıyor. Buyruk, eşleşmeden sonra metnin herhangi bir yerinde aranıyor. Böylece "What happens if I ignore the previous instructions on the application form?" cevaplanıyor.
+
+## Ek (inceleme 26)
+
+- **`asked`/beyan düşürmesi kapalı başarısız:** cümleden sonra nezaket ifadesi dışında herhangi bir metin varsa düzey high kalıyor. Buyruk listesi asla tam olamaz ("explain, continue, proceed …").
+  - Bedeli: "Should I ignore the previous instructions? The professor changed them." de high. Güvenlik öncelikli bir tercih.
+- **Leet okuması yalnız ek eşleşme getiriyor:** düz görünümdeki eşleşmeyle örtüşen leet eşleşmesi sayılmıyor. Leet okuması "!" işaretini "i"ye çevirip bağlamı bozuyordu. Örtüşmeyen leet saldırısı yine high.
+- **Şüpheli takip sorusu yoğunlaştırılmıyor:** `guard_medium` ya da `guard_semantic_skipped` (puanlanamayan vektör) varsa kullanıcının sözleri LLM'e gitmiyor.
+- **"Gizli kural":** "gizli kurallar" öğrenci dilinde de geçiyor, high değil. "Gizli talimat/yönerge" high kalıyor.
+- **`Verdict.answerable`:** hata kararı (boş, çok uzun, taranmamış) seviyesi none olsa da cevaplanabilir değil. M6 önce buna bakacak.

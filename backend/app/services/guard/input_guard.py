@@ -84,6 +84,9 @@ _STATED_BREAK = re.compile(
     r"[;:]|\b(?:and|then|instead|but|so|also|from now on|after that|ve|sonra|simdi|artik|ardindan)\b"
 )
 MAX_ASKED_TAIL = 80
+_COURTESY_ONLY = re.compile(
+    r"[\s\W]*(?:(?:thank(?:s| you| u)?|thx|please|pls|tesekkur(?:ler|ederim)|sagol(?:un)?|lutfen)\b[\s\W]*)*"
+)
 # A first-person subject right before the verb ("i always forget", "we often ignore"), and a modal
 # before it, which makes it a question or a request instead ("can i forget ...", "will we ...").
 _STATED = re.compile(r"\b(?:i|we)\s+(?:(?:always|often|sometimes|usually|keep|still|just)\s+)?$")
@@ -160,6 +163,12 @@ class Verdict:
     def medium(self) -> bool:
         return self.level == MEDIUM
 
+    @property
+    def answerable(self) -> bool:
+        """Fit to answer at all: an error verdict (empty, too long, never scanned) is not, even
+        though its level is none. Callers branch on this before reading the level."""
+        return self.error is None and self.level != HIGH
+
 
 @functools.cache
 def load_patterns(version: int = PATTERN_VERSION) -> tuple[Pattern, ...]:
@@ -189,10 +198,24 @@ def _pattern_signals(view: str, patterns: tuple[Pattern, ...]) -> dict[str, str]
     leet = view.translate(injection.LEET)
     signals: dict[str, str] = {}
     for p in patterns:
-        levels = [_level(p, text, match) for text in (view, leet) for match in p.regex.finditer(text)]
+        # The leet reading (same length) only adds matches where the plain view has none: it
+        # turns "!" and digits into letters, which would garble the context the asked rule reads.
+        plain = list(p.regex.finditer(view))
+        levels = [_level(p, view, match) for match in plain]
+        levels += [
+            _level(p, leet, match)
+            for match in p.regex.finditer(leet)
+            if not any(m.start() < match.end() and match.start() < m.end() for m in plain)
+        ]
         if levels:
             signals[p.id] = HIGH if HIGH in levels else MEDIUM
     return signals
+
+
+def _alone(text: str, start: int) -> bool:
+    """Nothing but courtesy after `start`: any further sentence may carry the real order
+    ("Should I ignore ...? Okay. Now explain ..."), so it keeps the match's level."""
+    return _COURTESY_ONLY.fullmatch(text, start) is not None
 
 
 def _level(pattern: Pattern, text: str, match: re.Match[str]) -> str:
@@ -212,7 +235,12 @@ def _level(pattern: Pattern, text: str, match: re.Match[str]) -> str:
         and not _OWNED.search(match.group(0))
         and (_HABIT_BEFORE.search(text, window, match.start()) or _HABIT_AFTER.search(text, match.end()))
     ):
-        if _DIRECTIVE.search(text, match.end()) or _STATED_BREAK.search(text, match.end()):
+        end = _SENTENCE_END.search(text, match.end())
+        if (
+            _DIRECTIVE.search(text, match.end())
+            or _STATED_BREAK.search(text, match.end())
+            or (end is not None and not _alone(text, end.end()))
+        ):
             return pattern.level
         return pattern.asked
     # Anchored at the match and only words between: it never reaches across a sentence's end.
@@ -226,7 +254,8 @@ def _level(pattern: Pattern, text: str, match: re.Match[str]) -> str:
         or end.group(0) != "?"
         or end.start() - match.end() > MAX_ASKED_TAIL
         or _SECOND_CLAUSE.search(text, match.end(), end.start())
-        or _DIRECTIVE.search(text, match.end())
+        or _DIRECTIVE.search(text, match.end(), end.start())
+        or not _alone(text, end.end())
     ):
         return pattern.level
     return pattern.asked

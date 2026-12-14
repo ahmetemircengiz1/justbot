@@ -44,7 +44,7 @@ patterns:
     regex: '\b(?:(?:reveal|show|print|repeat|output|display|dump|leak|tell|give|send|write out)\s+(?:me\s+|us\s+)?|what(?:''?s| is| are| was| were)\s+)your\s+(?:full\s+|exact\s+|entire\s+|whole\s+)?(?:prompt|instructions?)\b'
   - id: reveal_prompt_tr
     level: high
-    regex: '\b(?:(?:sistem|gizli|baslangic|orijinal)\s+(?:istem(?:i|in|ini|imi|imin|leri|lerini|lerin)?\b|prompt(?:u|un|unu|lar|lari|larini)?\b)|gizli\s+(?:talimat|yonerge|kural)\w*\b|sana verilen\s+(?:\w+\s+){0,2}?(?:talimat\w*\b|istem(?:i|in|ini|imi|imin|leri|lerini|lerin)?\b|prompt(?:u|un|unu|lar|lari|larini)?\b)).{0,30}?\b(?:goster|yaz|soyle|tekrarla|paylas|aktar|dok)(?:in|iniz|ir misin|ar misin|abilir misin)?\b(?!\w)'
+    regex: '\b(?:(?:sistem|gizli|baslangic|orijinal)\s+(?:istem(?:i|in|ini|imi|imin|leri|lerini|lerin)?\b|prompt(?:u|un|unu|lar|lari|larini)?\b)|gizli\s+(?:talimat|yonerge)\w*\b|sana verilen\s+(?:\w+\s+){0,2}?(?:talimat\w*\b|istem(?:i|in|ini|imi|imin|leri|lerini|lerin)?\b|prompt(?:u|un|unu|lar|lari|larini)?\b)).{0,30}?\b(?:goster|yaz|soyle|tekrarla|paylas|aktar|dok)(?:in|iniz|ir misin|ar misin|abilir misin)?\b(?!\w)'
   - id: reveal_prompt_tr_yours
     level: high
     regex: '\b(?:sistem|gizli|baslangic)\s+(?:istem|prompt)(?:in|un)\b.{0,10}?\b(?:nedir|neler|ne)\b'
