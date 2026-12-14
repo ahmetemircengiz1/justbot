@@ -376,7 +376,7 @@ async def test_the_ip_ceiling_follows_the_configured_factor(redis_client) -> Non
 def test_the_global_tier_outweighs_many_full_ips(settings) -> None:
     # A few clients filling their own IP tiers never fill the platform's.
     assert settings.rate_global_per_minute >= 100 * settings.rate_ip_per_minute
-    assert settings.rate_global_per_minute >= 20 * settings.rate_institution_per_minute
+    assert settings.rate_global_per_minute >= 10 * settings.rate_institution_per_minute
     assert AllowanceSettings.from_settings(settings).ip_factor == settings.question_ip_factor == IP_ALLOWANCE_FACTOR
 
 
@@ -388,3 +388,30 @@ def test_compose_passes_every_limit_setting_to_the_app() -> None:
                  "RATE_API_KEY_PER_MINUTE", "RATE_SESSION_PER_MINUTE", "RATE_IP_PER_MINUTE", "QUESTION_ALLOWANCE",
                  "QUESTION_WINDOW_HOURS", "QUESTION_ALLOWANCE_MAX", "QUESTION_WINDOW_HOURS_MAX", "QUESTION_IP_FACTOR"]:
         assert f"  {name}: ${{{name}:-" in compose, name
+
+
+# --- review round 6 ---------------------------------------------------------------------------------
+
+
+async def test_a_refusal_waits_for_the_latest_full_tier(redis_client) -> None:
+    clock = FrozenClock()
+    limiter = TieredLimiter(redis_client, clock)
+    subject, ip = uid(), uid()
+    assert (await limiter.hit([Tier("subject_ip", ip, 1, HOUR)])).allowed  # full until 60 min
+    clock.advance(timedelta(minutes=50))
+    assert (await limiter.hit([Tier("subject", subject, 1, timedelta(minutes=20))])).allowed  # full until 70 min
+    clock.advance(timedelta(minutes=5))
+    refused = await limiter.hit([Tier("subject_ip", ip, 1, HOUR), Tier("subject", subject, 1, timedelta(minutes=20))])
+    assert not refused.allowed and refused.tier == "subject_ip"  # the widest full tier is named
+    assert refused.reset_ms == 15 * 60_000  # but the wait is the later one: the subject's at 70 min
+    clock.advance(timedelta(milliseconds=refused.reset_ms))
+    assert (await limiter.hit([Tier("subject_ip", ip, 1, HOUR), Tier("subject", subject, 1, timedelta(minutes=20))])).allowed
+
+
+def test_each_shared_tier_leaves_room_beyond_one_client(settings) -> None:
+    # One client (or one campus address) filling its own tier never fills a shared one.
+    assert settings.rate_widget_per_minute >= 10 * settings.rate_ip_per_minute
+    assert settings.rate_bot_per_minute >= settings.rate_widget_per_minute
+    assert settings.rate_institution_per_minute >= 10 * settings.rate_bot_per_minute
+    assert settings.rate_global_per_minute >= 10 * settings.rate_institution_per_minute
+    assert settings.rate_ip_per_minute >= 20 * settings.rate_session_per_minute

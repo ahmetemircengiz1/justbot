@@ -81,3 +81,17 @@ Beşinci tur 3 bulgu verdi, hepsi düzeltildi.
 1. **Global katman.** Varsayılan dakikada 60.000 oldu. Bu, IP sınırının 200 katı ve kurum sınırının 50 katı; birkaç istemci kendi katmanlarını doldurarak bütün kurumları dışarıda bırakamıyor. Tek bir kurumun payını kurum katmanı zaten sınırlıyor.
 2. **Kampüs NAT'ında soru tavanı.** IP başına tavan çarpanı `QUESTION_IP_FACTOR` ayarı oldu; varsayılanı SEC-061'deki gibi 20. Öğrencileri tek bir NAT adresinden gelen bir kurumda bu çarpan yükseltilebiliyor. OPEN-2 kararıyla birlikte ele alınacak.
 3. **Docker compose.** Yeni ayarların hepsi `docker-compose.yml` dosyasındaki `x-app-env` listesine eklendi. Bir test, compose'un her limit ayarını uygulamaya geçirdiğini kilitliyor.
+
+## Ek inceleme 6
+
+Altıncı tur 2 bulgu verdi, ikisi de düzeltildi.
+
+1. **Bekleme süresi.** Reddedilen istekte artık bütün katmanlar denetleniyor. Ret, en geniş dolu katmanı adlandırıyor, ama bekleme süresi dolu katmanların en geç açılanından hesaplanıyor. Böylece söylendiği kadar bekleyen istemci yeniden reddedilmiyor.
+2. **Katmanlar arası pay.** Her ortak katman bir alttakinin en az 10 katı. Varsayılanlar (dakikada):
+   - IP: 300;
+   - widget: 3.000;
+   - bot: 3.000;
+   - kurum: 30.000;
+   - global: 300.000.
+
+   Tek bir istemci ya da kampüs adresi kendi katmanını doldursa bile ortak katmanlar dolmuyor. Bu ilişkiyi bir test kilitliyor.

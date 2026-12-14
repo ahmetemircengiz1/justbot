@@ -125,10 +125,12 @@ class Settings(BaseSettings):
     # every tier it has an id for, widest first; the first full tier answers 429.
     # The whole platform: far above one institution's tier, so a few clients that fill their own
     # tiers cannot shut every institution out.
-    rate_global_per_minute: int = Field(default=60_000, ge=1, le=10_000_000)
-    rate_institution_per_minute: int = Field(default=1200, ge=1, le=100_000)
-    rate_bot_per_minute: int = Field(default=600, ge=1, le=100_000)
-    rate_widget_per_minute: int = Field(default=300, ge=1, le=100_000)
+    # Each shared tier holds ten of the next narrower one, so one client (or one campus address)
+    # filling its own tier leaves room for the others.
+    rate_global_per_minute: int = Field(default=300_000, ge=1, le=10_000_000)
+    rate_institution_per_minute: int = Field(default=30_000, ge=1, le=1_000_000)
+    rate_bot_per_minute: int = Field(default=3000, ge=1, le=1_000_000)
+    rate_widget_per_minute: int = Field(default=3000, ge=1, le=1_000_000)
     rate_api_key_per_minute: int = Field(default=120, ge=1, le=100_000)
     rate_session_per_minute: int = Field(default=10, ge=1, le=1000)
     # Per IP: a campus NAT puts many students behind one address, so 30 sessions' worth.

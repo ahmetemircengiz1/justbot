@@ -56,15 +56,22 @@ local function reset_of(key, window, index)
   end
   return window
 end
+-- Every tier is checked: a refusal names the widest full tier and waits for the latest of
+-- the full tiers to free a slot, so a client that waits as told is not refused again.
+local refused, wait = nil, 0
 for i = 1, #KEYS do
   local window = tonumber(ARGV[2 + 2 * i])
   local limit = tonumber(ARGV[3 + 2 * i])
   redis.call('ZREMRANGEBYSCORE', KEYS[i], '-inf', now - window)
   local count = redis.call('ZCARD', KEYS[i])
   if count >= limit then
-    return {0, i, 0, reset_of(KEYS[i], window, count - limit)}
+    refused = refused or i
+    wait = math.max(wait, reset_of(KEYS[i], window, count - limit))
   end
   counts[i] = count
+end
+if refused then
+  return {0, refused, 0, wait}
 end
 local tightest, least, reset = 1, nil, 0
 for i = 1, #KEYS do
