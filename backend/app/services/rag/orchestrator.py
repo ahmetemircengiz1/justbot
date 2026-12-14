@@ -18,7 +18,8 @@ from collections.abc import AsyncIterator, Callable, Mapping, Sequence
 from contextlib import aclosing
 from dataclasses import dataclass, field
 from datetime import datetime
-from typing import Any
+from types import EllipsisType
+from typing import Any, Literal
 
 from sqlalchemy import insert
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -31,6 +32,7 @@ from app.providers.embedding import EmbeddingProvider
 from app.providers.llm import Finished, LLMProvider, TextDelta, TokenUsage
 from app.providers.reranker import Reranker
 from app.services.content.embedding import embedding_label
+from app.services.guard.attacks import AttackCorpus
 from app.services.rag import cache as answer_cache
 from app.services.rag.answerability import SEARCH_ONLY, Refusal, gate_settings, judge, refusal
 from app.services.rag.condense import Turn, condense, condense_settings, needs_condensing
@@ -79,6 +81,9 @@ class Ask:
     confidence: float | None = None
     # The input guard (M5) run again on a rewritten question: False keeps the original question.
     guard: Callable[[str], bool] | None = None
+    # The input guard's verdict on the question (SEC-011): "high" is refused like i6 whatever the
+    # class says; "medium" keeps to the safe pipeline j2 and flags the trace.
+    guard_level: Literal["none", "medium", "high"] = "none"
 
 
 @dataclass(frozen=True)
@@ -152,6 +157,17 @@ def orchestrator_settings(settings: Settings) -> OrchestratorSettings:
     return OrchestratorSettings(timezone=settings.content_timezone, stream_timeout_s=settings.llm_stream_timeout_seconds)
 
 
+def counts_against_user(trace: Trace) -> bool:
+    """A semantic high on the user's own words: the chat endpoint records it in the cooldown
+    (SEC-012) like a pattern high. A rewrite's signal (`rewrite_attack_similar`) never counts."""
+    return "attack_similar" in trace.flags
+
+
+def _safe(pipeline: str) -> str:
+    """A suspicious question keeps to j2 (RAG-082's safe side); j5 stays a refusal."""
+    return pipeline if pipeline == "j5" else "j2"
+
+
 class _StreamFailed(Exception):
     """A provider read failed outside the port's error mapping. Errors of our own code (the
     verifier, the prompt) are not this: they propagate and never count as an outage."""
@@ -185,6 +201,7 @@ class Orchestrator:
         breaker: CircuitBreaker | None = None,
         policy: RoutingPolicy | None = None,
         config: OrchestratorSettings | None = None,
+        attack_corpus: AttackCorpus | None = None,
     ) -> None:
         self._db = db
         self._settings = settings
@@ -195,6 +212,41 @@ class Orchestrator:
         self.breaker = breaker or CircuitBreaker()
         self._policy = policy or RoutingPolicy()
         self._config = config or orchestrator_settings(settings)
+        # The semantic guard compares only vectors of the same model (ING-052). A follow-up that
+        # is condensed costs two query embeddings (its own words for the guard, the rewrite for
+        # the search), both under the bot's embedding limit: the guard is never exempt from it,
+        # and a limited second embedding degrades to the text arms like any other.
+        same_model = attack_corpus is not None and embedding is not None and attack_corpus.label == embedding_label(embedding)
+        self._attacks = attack_corpus if same_model else None
+        # A corpus of another model cannot judge: every question is then a skipped check.
+        self._attacks_mismatched = attack_corpus is not None and not same_model
+        if self._attacks_mismatched:
+            logger.warning("guard_corpus_model_mismatch corpus=%s", attack_corpus.label)
+
+    def _judge_attack(self, vector: list[float] | None, pipeline: str, trace: Trace) -> str:
+        """The pipeline after the semantic guard: j5 (refused like i6) close to the attack
+        corpus, j2 near it, unchanged otherwise or without a vector."""
+        if self._attacks is None and not self._attacks_mismatched:
+            return pipeline
+        level, score = self._attacks.level(vector) if vector is not None and self._attacks is not None else ("none", None)
+        if score is None:
+            # No embedding (down, rate limited) or no score (another size, not finite): the
+            # semantic check did not run. The question is answered on the safe pipeline, and the
+            # trace says the check was skipped.
+            logger.warning("guard_semantic_skipped")
+            trace.flag("guard_semantic_skipped")
+            pipeline = _safe(pipeline)
+            trace.pipeline_j = pipeline
+            return pipeline
+        if level == "high":
+            trace.flag("attack_similar")
+            trace.pipeline_j, trace.query_class_i = "j5", "i6"
+            return "j5"
+        if level == "medium":
+            trace.flag("attack_near")
+            pipeline = _safe(pipeline)
+            trace.pipeline_j = pipeline
+        return pipeline
 
     async def answer(
         self, bot: BotProfile, ask: Ask, *, now: datetime, trace: Trace | None = None
@@ -233,16 +285,21 @@ class Orchestrator:
 
         # [5] Pipeline from the policy table (RAG-081..083), before any LLM call: a j5 question
         # (an attack, out of scope) is refused without one, condensing included.
-        pipeline = self._policy.choose(ask.query_class, ask.confidence)
+        # An unknown guard level fails closed: refused like a high one.
+        query_class = "i6" if ask.guard_level not in ("none", "medium") else ask.query_class
+        pipeline = self._policy.choose(query_class, ask.confidence)
+        if ask.guard_level == "medium":
+            trace.flag("guard_medium")
+            pipeline = _safe(pipeline)
         trace.pipeline_j = pipeline
         # Only a known class is stored (the trace column's check); anything else is no class.
-        trace.query_class_i = ask.query_class if ask.query_class in QUERY_CLASSES else None
+        trace.query_class_i = query_class if query_class in QUERY_CLASSES else None
         confidence = ask.confidence
         # Stored only as a real number in [0, 1] (the trace column's check); routing already
         # treats anything else as unsure.
         trace.router_confidence = confidence if confidence is not None and 0.0 <= confidence <= 1.0 else None
         if pipeline == "j5":
-            reason = INPUT_GUARD if ask.query_class == "i6" else OUT_OF_SCOPE
+            reason = INPUT_GUARD if query_class == "i6" else OUT_OF_SCOPE
             yield Refused(refusal([], bot.contact_info, lang, reason), reason)
             return
 
@@ -251,8 +308,30 @@ class Orchestrator:
         # A follow-up that is not made standalone (condensing skipped, failed or guarded) stays
         # vague: it neither reads nor writes the shared cache.
         unresolved = bool(ask.history) and needs_condensing(query.text, ask.history)
+        original: list[float] | None | EllipsisType = ...  # the user's own words, if embedded
+        typed = query  # the user's own question, kept if a rewrite reads like an attack
+        rewritten = False
+        if ask.history and self._attacks is not None:  # a mismatched corpus is flagged below
+            # The user's own words, before any LLM call reads them (the condenser would): one
+            # extra embedding for a follow-up, none for a first question (judged below).
+            t = time.perf_counter()
+            original, original_flags = await self._searcher.question_vector(bot.bot_id, query)
+            trace.timings_ms["guard_embedding"] = _ms(t)
+            trace.flag(*original_flags)
+            pipeline = self._judge_attack(original, pipeline, trace)
+            if pipeline == "j5":
+                yield Refused(refusal([], bot.contact_info, lang, INPUT_GUARD), INPUT_GUARD)
+                return
         if ask.history:
-            if self.breaker.is_open():
+            if (
+                original is None
+                or self._attacks_mismatched
+                or {"attack_near", "guard_semantic_skipped", "guard_medium"} & set(trace.flags)
+            ):
+                # The guard could not judge the user's own words, or found them suspicious
+                # (near the attack corpus, a medium pattern): no LLM reads them (condensing).
+                trace.flag("condense_skipped")
+            elif self.breaker.is_open():
                 trace.flag("condense_skipped")
             else:
                 t = time.perf_counter()
@@ -267,6 +346,7 @@ class Orchestrator:
                         trace.flag("rewrite_guarded")  # the rewrite is model output: guarded again
                     else:
                         query = prepare_query(condensed.question, default_language=lang)
+                        rewritten = True
                         depends_on_history = True
                         unresolved = False
                         trace.flag("condensed")
@@ -274,15 +354,41 @@ class Orchestrator:
             depends_on_history = True
             trace.flag("cache_bypassed")
 
-        # One embedding for the cache and the search.
-        t = time.perf_counter()
-        vector, vector_flags = await self._searcher.question_vector(bot.bot_id, query)
-        trace.timings_ms["query_embedding"] = _ms(t)
-        trace.flag(*vector_flags)
+        # One embedding for the cache and the search; a follow-up left as typed reuses the
+        # guard's (condensing skipped, failed or guarded).
+        judged = original is not ... and not rewritten  # the guard's vector, already judged
+        if judged:
+            vector = original
+        else:
+            t = time.perf_counter()
+            vector, vector_flags = await self._searcher.question_vector(bot.bot_id, query)
+            trace.timings_ms["query_embedding"] = _ms(t)
+            trace.flag(*vector_flags)
+
+        # Semantic input guard (SEC-011b) on the same vector, before the cache. A follow-up was
+        # judged on the user's own words before condensing; here its rewrite is judged too.
+        if rewritten and original is not ... and original is not None and self._attacks is not None and vector is not None:
+            if self._attacks.level(vector)[0] == "high":
+                # The rewrite is model output and reads like an attack where the user's own words
+                # did not: the user's question is kept, on the safe pipeline and never cached, and
+                # the signal is the rewrite's (never counted against the user).
+                trace.flag("rewrite_attack_similar", "cache_bypassed")
+                query, vector, judged = typed, original, True
+                rewritten, depends_on_history, unresolved = False, True, True
+                pipeline = _safe(pipeline)
+                trace.pipeline_j = pipeline
+        if not judged:
+            pipeline = self._judge_attack(vector, pipeline, trace)
+            if pipeline == "j5":
+                yield Refused(refusal([], bot.contact_info, lang, INPUT_GUARD), INPUT_GUARD)
+                return
 
         # [6] Semantic cache (j0).
         scope = self._cache_scope(bot, pipeline, lang)
-        if vector is not None and scope is not None and self._config.cache_enabled and not unresolved:
+        # A suspicious question (guard medium, near the attack corpus) neither reads nor writes
+        # the shared cache: its answer is never served to another asker.
+        suspicious = bool({"guard_medium", "attack_near", "guard_semantic_skipped"} & set(trace.flags))
+        if vector is not None and scope is not None and self._config.cache_enabled and not unresolved and not suspicious:
             t = time.perf_counter()
             hit = await self._cache_lookup(bot, scope, vector, now, trace)
             trace.timings_ms["cache"] = _ms(t)
@@ -359,7 +465,7 @@ class Orchestrator:
                 yield event
 
         # [13] Cache a grounded answer any later asker may see as is.
-        if completed is not None and vector is not None and scope is not None and self._config.cache_enabled:
+        if completed is not None and vector is not None and scope is not None and self._config.cache_enabled and not suspicious:
             if answer_cache.may_cache(
                 refused=False,
                 grounded=True,

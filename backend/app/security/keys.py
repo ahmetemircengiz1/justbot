@@ -26,6 +26,7 @@ LOGIN_THROTTLE_PURPOSE = "justbot/login-throttle/v1"
 TOTP_SECRET_PURPOSE = "justbot/totp-secret/v1"
 RECOVERY_CODE_PURPOSE = "justbot/recovery-code/v1"
 LIST_CURSOR_PURPOSE = "justbot/list-cursor/v1"
+GUARD_COOLDOWN_PURPOSE = "justbot/guard-cooldown/v1"
 
 
 class MissingSecretError(ValueError):

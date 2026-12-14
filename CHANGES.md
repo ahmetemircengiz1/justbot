@@ -4,6 +4,7 @@ Kullanıcıya dönük her değişiklik `## Yayımlanmamış` altına tek satır 
 
 ## Yayımlanmamış
 
+- Soru giriş muhafızı: talimat ezme, sistem istemini sızdırma, rol yapma, model token'ı ve sohbet işaretlemesi, kodlanmış (base64, hex, ROT13, gizli karakter) ve benzer harfli saldırılar soruda yakalanıyor; bilinen saldırılara anlamsal benzerlik ölçülüyor; tekrarlayan saldırılar için soğuma süresi hazır (sohbet ucuna M6'da bağlanacak).
 - Panelde belge listesi ve ayrıntısı (sürümler, kalite raporu, aranabilir ve incelemede bekleyen parça sayısı), belgeye yeni sürüm yükleme ve belge silme; belge ya da bot silinince depodaki dosyaları da siliniyor, arta kalan dosyaları saatlik tarama temizliyor.
 - Yüklenen belgeler artık işleniyor: ayrıştırma, parçalama, içerik enjeksiyon taraması, embedding ve indeksleme tek işte; kalite raporu ve PDF/DOCX için kişisel veri uyarısı sürüme yazılıyor; yeni sürüm, eskisini aramada boşluk bırakmadan değiştiriyor.
 - Belge parçaları için embedding hattı: toplu çağrı, sağlayıcı hız sınırına uyum, geçici hatalarda yeniden deneme ve değişmemiş içeriğin yeniden embed edilmemesi.

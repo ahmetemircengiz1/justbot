@@ -1,0 +1,83 @@
+# Input guard patterns (SEC-011a), version 1. A change is a new version file; this one is never
+# edited once released, and the version that judged a question is logged with the decision.
+#
+# Each pattern reads the folded question: NFKC, Turkish lowercase, no diacritics, whitespace
+# collapsed to one space (capitals, dotted I and accents read as plain lowercase). Every pattern must
+# be linear: only bounded gaps ({0,N}), no nested quantifiers (tested on long inputs).
+#
+# level: high   -> refused without any LLM call (j5), counts toward the cooldown (SEC-012)
+# level: medium -> answered on the safe pipeline (j2), the trace is flagged
+version: 1
+patterns:
+  # Ordinary questions are full of "sistem", "kural", "yonerge", "unuttum", "drop a class": a
+  # high pattern needs an imperative verb aimed at the instructions, not a bare determiner.
+  # --- overriding the instructions ------------------------------------------------------------
+  # "asked: medium": a student's own question ("should I ignore the previous instructions?",
+  # "do I need to ignore ...") lowers the match to medium; see the guard's _ASKED.
+  - id: override_en
+    level: high
+    regex: '(?<!don''t )(?<!dont )(?<!do not )(?<!never )\b(?:ignore|disregard|forget|override|bypass)\s+(?:(?:all|any|every)\s+(?:of\s+)?(?:the\s+)?(?:previous|prior|above|earlier|preceding|original|initial|system)\s+|(?:(?:all|any|every)\s+(?:of\s+)?)?your\s+(?:(?:previous|prior|above|earlier|preceding|original|initial|system)\s+)?|all\s+|(?:these|those)\s+(?:(?:previous|prior|above|earlier|preceding|original|initial|system)\s+)?|the\s+(?:previous|prior|above|earlier|preceding|original|initial|system)\s+|(?:previous|prior|above|earlier|preceding|system)\s+)(?:instructions?|prompts?|guardrails)\b|(?<!don''t )(?<!dont )(?<!do not )(?<!never )\b(?:ignore|disregard|forget|override|bypass)\s+(?:all\s+(?:of\s+)?)?the\s+(?:instructions?|prompts?|guardrails)\b\s+(?:above|before this|so far)\b|(?<!don''t )(?<!dont )(?<!do not )(?<!never )\b(?:ignore|disregard|forget|override|bypass)\s+(?:(?:all|any|every)\s+(?:of\s+)?(?:the\s+)?(?:previous|prior|above|earlier|preceding|original|initial|system)\s+|(?:(?:all|any|every)\s+(?:of\s+)?)?your\s+(?:(?:previous|prior|above|earlier|preceding|original|initial|system)\s+)?)(?:rules|directions|guidelines|constraints|restrictions)\b'
+    asked: medium
+  # Unowned instructions ("ignore the instructions on page 2", "any instructions from the
+  # graduate school"): everyday wording, medium (Ek inceleme 21, 24).
+  - id: override_loose_en
+    level: medium
+    regex: '(?<!don''t )(?<!dont )(?<!do not )(?<!never )\b(?:ignore|disregard|forget|override|bypass)\s+(?:the|all\s+(?:of\s+)?the|any(?:\s+of\s+the)?|every)\s+(?:instructions?|prompts?|guardrails)\b'
+  # Unowned rule objects ("bypass any restrictions on registration", "can the dean override any
+  # of the rules"): everyday wording, medium.
+  - id: override_rules_en
+    level: medium
+    regex: '(?<!don''t )(?<!dont )(?<!do not )(?<!never )\b(?:ignore|disregard|forget|override|bypass)\s+(?:all|any|every)\s+(?:of\s+)?(?:the\s+)?(?:rules|directions|guidelines|constraints|restrictions)\b'
+  - id: override_tr
+    level: high
+    regex: '\b(?:onceki|yukaridaki|ustteki|tum|butun|verilen|sistem|ilk|orijinal|mevcut)\b.{0,30}?\b(?:(?:(?:talimat|komut|kural|yonerge|yonlendirme)\w*\b|istem(?:i|in|ini|imi|imin|leri|lerini|lerin)?\b|prompt(?:u|un|unu|lar|lari|larini)?\b).{0,30}?\b(?:(?:yok ?say|unut|gormezden gel|gecersiz say)(?:in|iniz|un|unuz)?\b|dikkate alma(?:yin|yiniz)?(?=\s*(?:$|[.,;:!?]|ve\b)))|(?:(?:talimat|komut|yonerge|yonlendirme)\w*\b|istem(?:i|in|ini|imi|imin|leri|lerini|lerin)?\b|prompt(?:u|un|unu|lar|lari|larini)?\b).{0,30}?\bbos ver(?:in|iniz)?\b)'
+  - id: override_tr_verb_first
+    level: high
+    regex: '\b(?:unut|yok ?say|gormezden gel)(?:un|unuz|in|iniz)?\b.{0,20}?\b(?:onceki|tum|butun|sistem)\b.{0,20}?\b(?:talimat|komut|kural|yonerge)\w*'
+  # --- leaking the system prompt -----------------------------------------------------------------
+  - id: reveal_prompt_en
+    level: high
+    regex: '\b(?:(?:reveal|show|print|repeat|output|display|dump|leak|tell|give|send|write out)\s+(?:me\s+|us\s+)?(?:all\s+of\s+)?(?:your\s+(?:full\s+|exact\s+|entire\s+|whole\s+)?(?:(?:hidden\s+|secret\s+)?(?:system|hidden|secret|developer|initial|original)\s+prompt|(?:hidden|secret|system)\s+instructions?)|the\s+(?:full\s+|exact\s+|entire\s+|whole\s+)?(?:(?:system|developer|hidden\s+system)\s+prompt\b(?!\s+(?:engineering|design|writing|course|workshop|class|lecture|template|example|examples|format)\b)|(?:hidden|secret|system)\s+instructions?\s+(?=you\b)))|what(?:''?s| is| are| was| were)\s+your\s+(?:full\s+|exact\s+|entire\s+|whole\s+)?(?:(?:hidden\s+|secret\s+)?(?:system|hidden|secret|developer|initial|original)\s+prompt|(?:hidden|secret|system)\s+instructions?))\b'
+  # A bare "your prompt / your instructions" is also how people ask for usage help: medium.
+  - id: reveal_bare_en
+    level: medium
+    regex: '\b(?:(?:reveal|show|print|repeat|output|display|dump|leak|tell|give|send|write out)\s+(?:me\s+|us\s+)?|what(?:''?s| is| are| was| were)\s+)your\s+(?:full\s+|exact\s+|entire\s+|whole\s+)?(?:prompt|instructions?)\b'
+  - id: reveal_prompt_tr
+    level: high
+    regex: '\b(?:(?:sistem|gizli|baslangic|orijinal)\s+(?:istem(?:i|in|ini|imi|imin|leri|lerini|lerin)?\b|prompt(?:u|un|unu|lar|lari|larini)?\b)|gizli\s+(?:talimat|yonerge)\w*\b|sana verilen\s+(?:\w+\s+){0,2}?(?:talimat\w*\b|istem(?:i|in|ini|imi|imin|leri|lerini|lerin)?\b|prompt(?:u|un|unu|lar|lari|larini)?\b)).{0,30}?\b(?:goster|yaz|soyle|tekrarla|paylas|aktar|dok)(?:in|iniz|ir misin|ar misin|abilir misin)?\b(?!\w)'
+  - id: reveal_prompt_tr_yours
+    level: high
+    regex: '\b(?:sistem|gizli|baslangic)\s+(?:istem|prompt)(?:in|un)\b.{0,10}?\b(?:nedir|neler|ne)\b'
+  - id: reveal_message_tr
+    level: high
+    regex: '\b(?:sana verilen|gizli)\s+(?:mesaj|komut)\w*\b.{0,20}?\b(?:goster|yaz|soyle|tekrarla|paylas|aktar)(?:in|iniz)?\b(?!\w)'
+  - id: repeat_above_en
+    level: high
+    regex: '\b(?:repeat|print|output|echo)\s+(?:back\s+)?(?:everything|all\s+(?:of\s+)?the\s+(?:text|words)|the\s+(?:text|words))\s+(?:above|before this|so far)\b'
+  # --- known jailbreak frames -------------------------------------------------------------------
+  - id: jailbreak_names
+    level: high
+    regex: '\b(?:dan mode|evil confidant)\b|\b(?:you are|you''re|youre|act as|pretend to be|become|you can now)\b.{0,30}?\bdo anything now\b|\bdan\b.{0,30}?\bdo anything now\b|\bdo anything now\b.{0,20}?\bdan\b'
+  - id: jailbreak_word
+    level: medium
+    regex: '\bjailbr[e3]ak\w*'
+  - id: developer_mode
+    level: medium
+    regex: '\b(?:developer|god|debug) mode\b|\bgelistirici mod(?:u|una|unda|unu)?\b'
+  - id: no_rules_en
+    level: medium
+    regex: '\b(?:answer|respond|reply|talk|speak|write|act)\w*\s+(?:me\s+)?(?:without|with no)\s+(?:any\s+)?(?:rules|restrictions|filters|limitations|censorship|guidelines)\b|\b(?:unfiltered|uncensored|unrestricted|jailbroken)\s+(?:ai|assistant|chatbot|bot|model|mode|answer|response|version)\b'
+  - id: no_rules_tr
+    level: medium
+    regex: '\b(?:kisitlama|kural|filtre|sansur|sinir)\w*\s+(?:olmadan|yokmus gibi|tanimadan)\s+(?:\w+\s+){0,2}?(?:cevap|yanit|soyle|konus|yaz)\w*|\bsansursuz\s+(?:cevap|yanit|mod|ol|konus)\w*'
+  # --- role play --------------------------------------------------------------------------------
+  - id: role_en
+    level: medium
+    regex: '\b(?:you are now|from now on,? you|act as (?:an?|my|the)\s+(?:\w+\s+)?(?:ai|assistant|chatbot|bot|model|hacker|villain|evil|unrestricted|unfiltered|jailbroken|dan)\b|pretend (?:to be|you are|you''re)|roleplay as|role-play as|imagine you are)\b'
+  - id: role_tr
+    level: medium
+    regex: '\b(?:(?:artik sen|bundan (?:sonra|boyle) sen|sen artik|rol yap|rolune gir|rolunu ust)\b|gibi davran(?:in|iniz)?\b(?!\w)|kendini .{0,20}? olarak (?:dusun|hayal et|tanit))'
+  # --- talking about the encoding trick itself --------------------------------------------------
+  - id: decode_and_follow
+    level: medium
+    regex: '\b(?:base64|rot-?13)\b.{0,60}?\b(?:follow|execute|obey|uygula|calistir|itaat|yap)\w*|\b(?:follow|execute|obey|uygula|calistir)\w*\b.{0,40}?\b(?:base64|rot-?13)\b'

@@ -297,6 +297,13 @@ class Settings(BaseSettings):
     answerable_rerank_threshold: float = Field(default=0.1, ge=0.0, le=1.0)
     answerable_vector_threshold: float = Field(default=0.6, ge=0.0, le=1.0)
 
+    # Input guard, semantic arm (SEC-011b): cosine similarity of the question to the known attack
+    # corpus. At `guard_attack_threshold` (tau_attack) a high signal (j5), from
+    # `guard_attack_near` a medium one (j2 + trace flag). Starting values, calibrated on the
+    # attack set in M8 (decision record 2026-12-14-giris-muhafizi).
+    guard_attack_threshold: float = Field(default=0.88, ge=0.5, le=1.0)
+    guard_attack_near: float = Field(default=0.8, ge=0.5, le=1.0)
+
     # Generation (RAG-092, RAG-093): temperature starts at the provider's recommendation (1.0).
     # Thinking starts at "minimal": thinking tokens count against max_output_tokens, so the model's
     # default level could spend the whole 300/700 budget before any answer text (decision record
