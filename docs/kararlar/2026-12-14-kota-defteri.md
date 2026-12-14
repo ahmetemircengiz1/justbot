@@ -67,3 +67,7 @@ SEC-063'e göre her ücretli çağrıdan (LLM, embedding) önce tahmini token ay
 1. **Defter kesintisi belgenin ortasında.** `LedgerUnavailable` artık embedding hattının kendi yeniden deneme döngüsünde bekleniyor (geri çekilmeyle, sağlayıcı aksaması gibi). Böylece o ana kadar hesaplanmış partiler kaybolmuyor ve tekrar ödenmiyor. Ancak son denemeden sonra iş yeniden deneniyor.
    - **Kabul edilen sınır:** belgenin ortasında bütçe dolarsa iş `embedding_quota` ile bitiyor. Belge sonradan yeniden yüklendiğinde önceki partiler yeniden hesaplanıyor, çünkü vektörler yalnız indekslenen parçalarda saklanıyor. Belgeyi baştan bütünüyle rezerve etmek, büyük belgelerde bütçeyi gereksiz yere kilitlerdi.
 2. **Sahip başına bildirim.** Her sahibe ayrı gönderiliyor; bir adresin başarısızlığı diğerlerini durdurmuyor. Hata adres olmadan loglanıyor.
+
+## Ek inceleme 3
+
+Üçüncü tur tek bulgu verdi, düzeltildi. Worker'ın sayacı (`QuotaMeter`) artık worker durumunda tutuluyor. Kapanışta veritabanı ve Redis kapatılmadan önce bekleyen düzeltmeler ve bütçe bildirimleri tamamlanıyor (`drain`). Dönem bayrağı ayarlanmış bir uyarı böylece kapanışta kaybolmuyor.

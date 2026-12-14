@@ -337,8 +337,10 @@ def test_the_worker_gets_every_ingest_stage_or_none() -> None:
 
     from redis.asyncio import Redis
 
+    from app.workers.tasks import quota_meter
+
     test = Settings(justbot_env=Environment.TEST)
-    handlers, hook = stage_handlers(test, db=None, redis=Redis())  # type: ignore[arg-type]
+    handlers, hook = stage_handlers(test, db=None, meter=quota_meter(test, None, Redis()))  # type: ignore[arg-type]
     assert set(handlers) == {("ingest", stage) for stage in stages("ingest")} and hook is not None
     # No quota ledger: no paid call may go out unbooked, so no ingest stages (SEC-063).
     handlers, hook = stage_handlers(test, db=None)  # type: ignore[arg-type]

@@ -432,3 +432,35 @@ async def test_one_failing_owner_never_keeps_the_notice_from_the_others() -> Non
     notifier._recipients = owners  # type: ignore[method-assign]
     await notifier.warn(QuotaScope(uid(), uid()), Budget("bot", "k", 10, END, 8))
     assert [m.to for m in mailer.outbox] == ["b@x.edu.tr", "c@x.edu.tr"]
+
+
+# --- review round 3 ---------------------------------------------------------------------------------
+
+
+async def test_the_worker_finishes_notices_before_it_closes_the_database() -> None:
+    from types import SimpleNamespace
+
+    from app.workers.tasks import _stop_jobs
+
+    order: list[str] = []
+
+    class SlowNotifier:
+        async def warn(self, scope, budget) -> None:
+            await asyncio.sleep(0.05)
+            order.append("notice")
+
+    class Closing:
+        def __init__(self, name: str) -> None:
+            self.name = name
+
+        async def dispose(self) -> None:
+            order.append(self.name)
+
+        async def aclose(self) -> None:
+            order.append(self.name)
+
+    meter = QuotaMeter(TokenLedger.__new__(TokenLedger), settings(), lambda: NOW, SlowNotifier())
+    meter._warn(QuotaScope(uid(), uid()), [budget(10)])
+    state = SimpleNamespace(quota_meter=meter, job_db=Closing("db"), job_redis=Closing("redis"))
+    await _stop_jobs(state)  # type: ignore[arg-type]
+    assert order[:3] == ["notice", "db", "redis"]

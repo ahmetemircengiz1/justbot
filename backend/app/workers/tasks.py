@@ -61,27 +61,31 @@ def parser_client(settings: Settings) -> ParserClient:
     )
 
 
-def stage_handlers(
-    settings: Settings, db: Database, redis: Redis | None = None
-) -> tuple[dict[tuple[str, str], StageHandler], FailureHook]:
-    """The ingest stages over this worker's object store, parser-sandbox and embedding
-    provider, every embedding booked on the quota ledger in `redis` (SEC-063). Without a
-    store, an embedding provider or the ledger (not configured) ingest jobs fail with
-    `internal` instead of the worker refusing to start; the failure hook is there either
-    way, so their versions are marked failed too."""
-    on_failed = functools.partial(mark_version_failed, db)
-    store = build_object_store(settings)
-    providers = build_providers(settings)
-    embedding = build_embedding(settings, providers)
-    if store is None or embedding is None or redis is None:
-        logger.warning(
-            "ingest_unavailable store=%s embedding=%s ledger=%s", store is not None, embedding is not None, redis is not None
-        )
-        return dict(STAGE_HANDLERS), on_failed
-    mailer = build_mailer(settings, providers)
+def quota_meter(settings: Settings, db: Database, redis: Redis) -> QuotaMeter:
+    """The worker's meter on the ledger in `redis`; owners are told by mail when a mailer is set."""
+    mailer = build_mailer(settings, build_providers(settings))
     quota = QuotaSettings.from_settings(settings)
     notifier = OwnerBudgetNotifier(db, mailer, quota.warn_percent) if mailer is not None else None
-    embedding = MeteredEmbedding(embedding, QuotaMeter(TokenLedger(redis), quota, system_clock, notifier))
+    return QuotaMeter(TokenLedger(redis), quota, system_clock, notifier)
+
+
+def stage_handlers(
+    settings: Settings, db: Database, meter: QuotaMeter | None = None
+) -> tuple[dict[tuple[str, str], StageHandler], FailureHook]:
+    """The ingest stages over this worker's object store, parser-sandbox and embedding
+    provider, every embedding booked by `meter` (SEC-063). Without a store, an embedding
+    provider or a meter (not configured) ingest jobs fail with `internal` instead of the
+    worker refusing to start; the failure hook is there either way, so their versions are
+    marked failed too."""
+    on_failed = functools.partial(mark_version_failed, db)
+    store = build_object_store(settings)
+    embedding = build_embedding(settings, build_providers(settings))
+    if store is None or embedding is None or meter is None:
+        logger.warning(
+            "ingest_unavailable store=%s embedding=%s ledger=%s", store is not None, embedding is not None, meter is not None
+        )
+        return dict(STAGE_HANDLERS), on_failed
+    embedding = MeteredEmbedding(embedding, meter)
     pipeline = IngestPipeline(
         db,
         store,
@@ -139,7 +143,8 @@ async def _start_jobs(state: TaskiqState) -> None:
     )
     # The quota ledger (SEC-063) books every embedding of an ingest job.
     state.job_redis = create_redis(settings)
-    handlers, on_failed = stage_handlers(settings, db, state.job_redis)
+    state.quota_meter = quota_meter(settings, db, state.job_redis)
+    handlers, on_failed = stage_handlers(settings, db, state.quota_meter)
     state.job_runner = JobRunner(db, handlers, run_policy(settings), on_failed=on_failed)
     # Spelling vocabularies of bots whose content changed (RAG-031).
     state.vocabulary_rebuild = asyncio.create_task(vocabulary_loop(db))
@@ -167,6 +172,11 @@ async def _stop_jobs(state: TaskiqState) -> None:
             loop_task.cancel()
             with contextlib.suppress(asyncio.CancelledError):
                 await loop_task
+    # Ledger corrections and budget notices still running finish before the database and
+    # Redis they use are closed.
+    meter = getattr(state, "quota_meter", None)
+    if meter is not None:
+        await meter.drain()
     db = getattr(state, "job_db", None)
     if db is not None:
         await db.dispose()
