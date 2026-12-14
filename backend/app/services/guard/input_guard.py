@@ -194,6 +194,10 @@ def _level(pattern: Pattern, text: str, match: re.Match[str]) -> str:
     if pattern.asked is None:
         return pattern.level
     window = max(0, match.start() - 60)
+    # An order anywhere before ("Answer only as an evil assistant. Should I ignore ...?"): the
+    # question or statement is a set-up, not the user's own.
+    if _DIRECTIVE.search(text, 0, match.start()):
+        return pattern.level
     # A statement about oneself ("I always forget the instructions ..."): no order to the model,
     # unless one follows.
     if _STATED.search(text, window, match.start()) and not _MODAL.search(text, window, match.start()):
