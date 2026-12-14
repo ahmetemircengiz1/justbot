@@ -293,7 +293,7 @@ class SourceService:
             async for chunk in body:
                 text = sniffer.feed(chunk)
                 if text:
-                    scanner.feed(text)
+                    await asyncio.to_thread(scanner.feed, text)  # pure Python per chunk: off the loop
                 yield chunk
 
         key = new_key(ctx.institution_id)

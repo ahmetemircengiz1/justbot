@@ -20,6 +20,11 @@ class Institution(Base):
         CheckConstraint("status IN (" + ", ".join(f"'{s}'" for s in INSTITUTION_STATUSES) + ")", name="status"),
         CheckConstraint("slug ~ '^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$'", name="slug_shape"),
         CheckConstraint("monthly_token_budget >= 0", name="budget_non_negative"),
+        CheckConstraint(
+            "student_number_format IS NULL OR (student_number_format ~ '^[#A-Za-z0-9./-]{1,32}$' "
+            "AND length(student_number_format) - length(replace(student_number_format, '#', '')) >= 6)",
+            name="student_number_format",
+        ),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True)
@@ -30,5 +35,7 @@ class Institution(Base):
     allowed_email_domains: Mapped[list[str]] = mapped_column(ARRAY(Text), server_default=text("'{}'::text[]"))
     plan: Mapped[str] = mapped_column(String(32), server_default=text("'pilot'"))
     monthly_token_budget: Mapped[int] = mapped_column(BigInteger, server_default=text("0"))
+    # SEC-030: masked as [OGRENCI_NO]; a template compiled by services/privacy/pii.py.
+    student_number_format: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())

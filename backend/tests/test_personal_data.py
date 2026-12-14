@@ -33,7 +33,7 @@ def test_checksums() -> None:
         (f"{TCKN} ve {DE_IBAN}", ["iban", "tckn"]),
         ("Telefon 02123834000, oda 12345678901", []),  # 11 digits without a valid checksum
         (f"9{TCKN}", []),  # part of a longer number
-        (f"{IBAN}9", []),
+        (f"{IBAN}9", ["iban"]),  # masking cuts at the registry length too: the same reading
         ("Ders kodu END1234 ve yıl 2026", []),
     ],
 )
@@ -75,3 +75,49 @@ def test_a_long_run_split_before_a_valid_tail_gives_the_same_answer_as_one_piece
         scanner.feed(joined[:cut])
         scanner.feed(joined[cut:])
         assert scanner.found == ["iban"], cut
+
+
+def test_the_upload_warning_reads_an_iban_like_masking_does() -> None:
+    """ING-054 shares the IBAN rule of SEC-030: a registry country at its length, a mostly
+    numeric account part (Turkey: all digits), mod 97."""
+
+    def with_check(country: str, body: str) -> str:
+        number = int("".join(str(int(c, 36)) for c in body + country + "00"))
+        return f"{country}{98 - number % 97:02d}{body}"
+
+    assert scan(f"hesap {with_check('DE', '0' * 18)}") == ["iban"]
+    assert scan(f"hesap {with_check('IR', '0' * 22)}") == ["iban"]  # partial IBAN users too
+    assert scan(f"hesap {with_check('XX', '0' * 20)}") == []  # no such country
+    assert scan(f"hesap {with_check('TR', '0' * 20 + 'AB')}") == []  # a Turkish account is digits
+    assert scan(f"hesap {with_check('GB', 'ABCDEFGHIJKLMNOP12')}") == []  # words, not an account
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["TR33-0006-1005-1978-6457-8413-26", "TR33.0006.1005.1978.6457.8413.26", "BE68 5390 0754 7034 ve", "IBAN:\nTR33 0006 1005\n1978 6457 8413 26"],
+)
+def test_the_upload_warning_reads_every_spelling_masking_reads(text: str) -> None:
+    assert scan(f"hesap {text} tamam") == ["iban"]
+
+
+def test_a_spelled_iban_split_between_pieces() -> None:
+    scanner = PersonalDataScanner()
+    for piece in ["x" * 300 + " TR33-0006-10", "05-1978-6457-8413-26 son"]:
+        scanner.feed(piece)
+    assert scanner.found == ["iban"]
+
+
+def test_a_long_spelling_split_between_pieces() -> None:
+    body = "0" * 29
+    number = int("".join(str(int(c, 36)) for c in body + "RU00"))
+    iban = f"RU{98 - number % 97:02d}{body}"
+    written = iban[:4] + " - " + " - ".join(iban[4:])  # three between each: past the old 64 carry
+    assert scan(written) == ["iban"]
+    scanner = PersonalDataScanner()
+    for piece in ["x" * 300 + " " + written[:90], written[90:] + " son"]:
+        scanner.feed(piece)
+    assert scanner.found == ["iban"]
+
+
+def test_the_upload_warning_reads_a_mark_on_the_country() -> None:
+    assert scan("hesap T\u0334R33 0006 1005 1978 6457 8413 26 tamam") == ["iban"]
