@@ -57,7 +57,8 @@ TOKEN_VERSION = "ws1"
 SESSION_TTL = timedelta(minutes=15)
 MAX_CHAIN = timedelta(hours=12)
 OPEN_WINDOW = timedelta(minutes=1)
-_PAYLOAD = struct.Struct(">16s16s32s32sqqqB")
+_PAYLOAD = struct.Struct(">16s16s32s32sqqqB8s")
+KEY_MARK_BYTES = 8  # the start of the key's HMAC digest: a rotated key ends the session
 MODES = ("invisible", "always")  # the human check that opened the chain, by index
 _TAG_BYTES = 32
 _PAYLOAD_CHARS = math.ceil(_PAYLOAD.size * 4 / 3)
@@ -95,6 +96,7 @@ class SessionClaims:
     issued_at: datetime
     expires_at: datetime
     mode: str = "invisible"  # the human check that opened the chain (SEC-064)
+    key_mark: bytes = b"\x00" * KEY_MARK_BYTES  # which `pk_` key opened it
 
     @property
     def subject_hex(self) -> str:
@@ -120,6 +122,7 @@ class SessionCodec:
             math.floor(claims.issued_at.timestamp()),
             math.ceil(claims.expires_at.timestamp()),
             MODES.index(claims.mode),
+            claims.key_mark,
         )
         signed_part = f"{TOKEN_VERSION}.{_b64encode(payload)}"
         return f"{signed_part}.{_b64encode(self._tag(signed_part))}"
@@ -137,7 +140,7 @@ class SessionCodec:
             return None
         if not hmac.compare_digest(tag, self._tag(f"{TOKEN_VERSION}.{match.group(1)}")):
             return None
-        widget, institution, subject, origin, started, issued, expires, mode = _PAYLOAD.unpack(payload)
+        widget, institution, subject, origin, started, issued, expires, mode, key_mark = _PAYLOAD.unpack(payload)
         if not started <= issued < expires or expires <= now.timestamp() or mode >= len(MODES):
             return None
         try:
@@ -147,6 +150,7 @@ class SessionCodec:
         return SessionClaims(
             uuid.UUID(bytes=widget), uuid.UUID(bytes=institution), subject, origin, started_at, issued_at, expires_at,
             MODES[mode],
+            key_mark,
         )
 
 
@@ -155,7 +159,7 @@ class IssuedSession:
     token: str = field(repr=False)
     expires_at: datetime
     remaining: int
-    resets_at: datetime
+    resets_at: datetime | None
 
 
 @dataclass(frozen=True)
@@ -236,6 +240,7 @@ class WidgetSessionService:
             now,
             now + SESSION_TTL,
             widget.human_check_mode,
+            digest[:KEY_MARK_BYTES],
         )
         logger.info("widget_session_opened widget=%s direct=%s", found.public_id, origin is None)
         return await self._issued(claims, found.public_id, widget.usage_limit or {})
@@ -258,6 +263,7 @@ class WidgetSessionService:
             now,
             min(now + SESSION_TTL, claims.started_at + MAX_CHAIN),
             claims.mode,
+            claims.key_mark,
         )
         return await self._issued(renewed, widget.public_id, widget.usage_limit or {})
 
@@ -267,7 +273,7 @@ class WidgetSessionService:
 
     async def _authenticated(self, token: str | None):
         """Every use re-checks what opening checked and may have changed since: the widget and
-        its institution are active, the embedding origin is still allowed (or direct access
+        its institution are active, its `pk_` key is the one that opened the chain, the embedding origin is still allowed (or direct access
         still on), and a widget switched to "always ask" ends chains opened without it."""
         claims = self._codec.decode(token, now=self._clock())
         if claims is None:
@@ -280,6 +286,8 @@ class WidgetSessionService:
                 raise _refused("unauthorized", 401, "direct_access_off")
         elif not any(hmac.compare_digest(claims.origin, origin_digest(o)) for o in widget.allowed_origins):
             raise _refused("unauthorized", 401, "embed_origin_removed")
+        if not hmac.compare_digest(claims.key_mark, bytes(widget.key_hash)[:KEY_MARK_BYTES]):
+            raise _refused("unauthorized", 401, "key_rotated")
         if widget.human_check_mode == "always" and claims.mode != "always":
             raise _refused("unauthorized", 401, "human_check_raised")
         return claims, widget
@@ -327,6 +335,7 @@ class WidgetSessionService:
                         Widget.direct_access,
                         Widget.usage_limit,
                         Widget.human_check_mode,
+                        Widget.key_hash,
                     )
                     .join(Institution, Institution.id == Widget.institution_id)
                     .where(

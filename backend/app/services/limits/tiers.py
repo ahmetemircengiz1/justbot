@@ -89,7 +89,9 @@ return {1, tightest, least, reset}
 """
 
 
-# The same counting without recording: KEYS and ARGV as in _HIT (the member is unused).
+# The same counting without recording: KEYS and ARGV as in _HIT (the member is unused). The
+# reset is when the next slot frees, as _HIT computes it (a limit lowered below the count waits
+# for count - limit + 1 entries to leave), and -1 when nothing is counted.
 _PEEK = """
 local now = tonumber(ARGV[1])
 local tightest, least, reset = 1, nil, 0
@@ -99,10 +101,14 @@ for i = 1, #KEYS do
   local count = redis.call('ZCOUNT', KEYS[i], now - window + 1, '+inf')
   local left = limit - count
   if least == nil or left < least then
-    local reset_at = window
+    local reset_at = -1
     if count > 0 then
-      local oldest = redis.call('ZRANGEBYSCORE', KEYS[i], now - window + 1, '+inf', 'WITHSCORES', 'LIMIT', 0, 1)
-      reset_at = tonumber(oldest[2]) + window - now
+      local index = 0
+      if count >= limit then
+        index = count - limit
+      end
+      local entry = redis.call('ZRANGEBYSCORE', KEYS[i], now - window + 1, '+inf', 'WITHSCORES', 'LIMIT', index, 1)
+      reset_at = tonumber(entry[2]) + window - now
     end
     tightest, least, reset = i, left, reset_at
   end
@@ -147,7 +153,8 @@ class TieredLimiter:
 
     async def peek(self, tiers: Sequence[Tier]) -> TierDecision:
         """What `hit` would leave, without recording anything: the tightest tier's remaining
-        count and when its oldest entry leaves (`allowed` is always true)."""
+        count and when its next slot frees (`allowed` is always true). `reset_ms` is -1 when
+        that tier has counted nothing."""
         return await self._run(self._peek, "tiered_limit_peek", tiers)
 
     async def _run(self, script: Any, event: str, tiers: Sequence[Tier]) -> TierDecision:
@@ -169,7 +176,9 @@ class TieredLimiter:
             event, script(keys=keys, args=[now_ms, member, CLEANUP_SLACK_MS, *args])
         )
         tier = tiers[int(index) - 1]
-        return TierDecision(bool(allowed), tier.name, tier.limit, max(0, int(remaining)), max(0, int(reset_ms)))
+        reset = int(reset_ms)  # -1 (peek only): nothing counted
+        reset = reset if reset == -1 else max(0, reset)
+        return TierDecision(bool(allowed), tier.name, tier.limit, max(0, int(remaining)), reset)
 
 
 # --- request tiers (SEC-062) ----------------------------------------------------------------------
@@ -332,7 +341,8 @@ def subject_key(secret: bytes, widget_id: str, raw_id: str) -> str:
 @dataclass(frozen=True)
 class Allowance:
     remaining: int  # returned with the answer's `done` event (SEC-060)
-    resets_at: datetime  # when the next question frees up (the oldest counted one leaves)
+    # When the next question frees up; None when nothing is counted (only from `allowance_left`).
+    resets_at: datetime | None
 
 
 class AllowanceExhausted(ProblemError):
@@ -372,6 +382,8 @@ async def allowance_left(
     Only the subject's own tier: the address ceiling is per bot and no bot is chosen yet."""
     questions, window = allowance
     decision = await limiter.peek([Tier("subject", f"{widget_id}:{subject}", questions, window)])
+    if decision.reset_ms < 0:
+        return Allowance(decision.remaining, None)
     return Allowance(decision.remaining, clock() + timedelta(milliseconds=decision.reset_ms))
 
 

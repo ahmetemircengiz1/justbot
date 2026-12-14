@@ -77,7 +77,7 @@ class SessionIn(BaseModel):
 
 class UsageOut(BaseModel):
     remaining: int
-    resets_at: datetime
+    resets_at: datetime | None  # None: no question counted yet
 
 
 class SessionOut(BaseModel):

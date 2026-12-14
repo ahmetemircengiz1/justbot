@@ -33,7 +33,7 @@ Tarayıcı dışı istemciler bu bilgileri sahteleyebildiği için asıl koruma 
    - Geçerli token aynı bağlarla yenileniyor; Turnstile tekrar sorulmuyor.
    - Zincir, insan doğrulamasından en çok 12 saat sonra bitiyor; sonra sayfa yeniden Turnstile'dan geçiyor.
    - Her kullanımda widget yeniden okunuyor: widget kapanınca ya da kurum askıya alınınca oturumlar hemen bitiyor.
-   - Anahtar döndürme çalışan oturumları bitirmiyor; yalnız yeni açılışı kapatıyor.
+   - Anahtar döndürme hem yeni açılışı kapatıyor hem de çalışan oturumları bir sonraki kullanımda bitiriyor (Ek inceleme 5).
 4. **Özne (SEC-061):** sayfanın bölümlenmiş depolamasındaki rastgele kimlik (22–64 karakter base64url) sunucuda widget'a bağlı HMAC'e çevriliyor. Ham kimlik token'da, Redis'te ve logda yok.
 5. **Kalan hak:** oturum cevabı öznenin widget'taki kalan sorusunu ve yenilenme zamanını sayaç artırmadan bildiriyor. Bunun için limiter'a salt okunur bir `peek` eklendi.
 6. **Config:** insan doğrulamasının modunu ve Turnstile site anahtarını (herkese açık değer) döndürüyor.
@@ -93,3 +93,15 @@ Düzeltme:
 - Boş dizge doğrudan erişim sayılıyor, yani yalnız `direct_access` açıksa geçiyor.
 
 Başka sitenin yolunda geçen bir host adı ya da benzer görünen bir alan adı yine reddediliyor.
+
+## Ek inceleme 5
+
+Beşinci tur 2 bulgu verdi, ikisi de düzeltildi.
+
+1. **Kalan hakkın yenilenme zamanı.**
+   - Salt okunur `peek`, limit düşürüldüğünde `hit` ile aynı girdiyi (sayı − limit) baz alıyor; bildirilen zaman, bir sonraki sorunun gerçekten kabul edileceği zamanla aynı.
+   - Hiç soru sayılmamış öznede `resets_at` artık `null`; eskiden "24 saat sonra" gibi yanıltıcı bir zaman dönüyordu.
+2. **Anahtar döndürme çalışan oturumları bitiriyor.**
+   - Token, onu açan `pk_` anahtarının HMAC özetinin ilk 8 baytını taşıyor.
+   - Her kullanımda bu işaret widget'ın güncel `key_hash`'iyle karşılaştırılıyor. Anahtar döndürülünce eski anahtarla açılmış oturumlar bir sonraki yenilemede ya da soruda 401 alıyor.
+   - Önceki kararın yerine geçti: kötüye kullanılan anahtar döndürüldüğünde 12 saat beklemek kabul edilmedi.

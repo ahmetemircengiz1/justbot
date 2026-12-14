@@ -250,14 +250,14 @@ async def test_a_session_ends_when_its_widget_is_disabled(panel_app, http, clock
     assert_problem(await refresh(http, panel_app, token), 401)
 
 
-async def test_a_rotated_key_keeps_running_sessions_but_opens_no_new_one(panel_app, http, clock, superuser_conn, redis_client) -> None:
+async def test_a_rotated_key_ends_running_sessions_and_opens_no_new_one(panel_app, http, clock, superuser_conn, redis_client) -> None:
     iid, pid, created = await widget(http, panel_app, clock, superuser_conn)
     human(panel_app, redis_client, "fake-a", "fake-b")
     token = (await open_session(http, panel_app, created["key"], token="fake-a")).json()["session_token"]
     new_hash = panel_app.state.widgets._keys.digest(panel_app.state.widgets._keys.new()[0])
     await superuser_conn.execute("UPDATE widgets SET key_hash = $1 WHERE public_id = $2", new_hash, created["widget"]["id"])
     assert_problem(await open_session(http, panel_app, created["key"], token="fake-b"), 401)
-    assert (await refresh(http, panel_app, token)).status_code == 201
+    assert_problem(await refresh(http, panel_app, token), 401)
 
 
 # --- config and the platform switch -------------------------------------------------------------------------
@@ -484,3 +484,33 @@ async def test_an_empty_referrer_is_direct_access(panel_app, http, clock, superu
     human(panel_app, redis_client, "fake-a", "fake-b")
     assert_problem(await open_session(http, panel_app, closed["key"], token="fake-a", embed=""), 403)
     assert (await open_session(http, panel_app, direct["key"], token="fake-b", embed="")).status_code == 201
+
+
+# --- review round 5 ----------------------------------------------------------------------------------------
+
+
+async def test_a_fresh_subject_has_no_reset_time(panel_app, http, clock, superuser_conn, redis_client) -> None:
+    _, _, created = await widget(http, panel_app, clock, superuser_conn)
+    human(panel_app, redis_client, "fake-a")
+    usage = (await open_session(http, panel_app, created["key"], token="fake-a")).json()["usage"]
+    assert usage == {"remaining": 10, "resets_at": None}
+
+
+async def test_peek_reports_the_reset_hit_would_wait_for(redis_client, clock) -> None:
+    from datetime import timedelta
+
+    from app.services.limits.tiers import Tier, TieredLimiter
+
+    limiter = TieredLimiter(redis_client, clock)
+    window = timedelta(hours=24)
+    key = f"peek-{uuid.uuid4().hex}"
+    for _ in range(10):
+        await limiter.hit([Tier("subject", key, 10, window)])
+        clock.advance(timedelta(minutes=1))
+    lowered = [Tier("subject", key, 5, window)]
+    peek = await limiter.peek(lowered)
+    refused = await limiter.hit(lowered)
+    assert not refused.allowed
+    assert peek.remaining == 0
+    assert peek.reset_ms == refused.reset_ms
+    assert (await limiter.peek([Tier("subject", f"fresh-{uuid.uuid4().hex}", 5, window)])).reset_ms == -1
