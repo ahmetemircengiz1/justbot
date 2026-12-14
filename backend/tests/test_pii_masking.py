@@ -92,7 +92,7 @@ def test_student_number_format() -> None:
     assert mask("no 2012x3456", student_format=fmt).text == "no 2012x3456"  # the dot is literal
 
 
-@pytest.mark.parametrize("spec", ["", "###", "(#+)+", "#" * 33, "####\\d", "####*", "A" * 10])
+@pytest.mark.parametrize("spec", ["", "###", "####", "#####A", "(#+)+", "#" * 33, "####\\d", "####*", "A" * 10])
 def test_a_bad_student_format_is_refused(spec: str) -> None:
     with pytest.raises(ValueError):
         compile_student_format(spec)
@@ -305,9 +305,9 @@ def test_iban_registry() -> None:
 
 
 def test_a_student_format_cannot_backtrack() -> None:
-    fmt = compile_student_format("#" + "-" * 27 + "###")
+    fmt = compile_student_format("###" + "-" * 26 + "###")
     started = time.perf_counter()
-    mask("1" + "-" * 60 + "x", student_format=fmt)
+    mask("111" + "-" * 60 + "x", student_format=fmt)
     mask("1" + " " * 60 + "x" + "1 " * 500, student_format=fmt)
     assert time.perf_counter() - started < 0.5
 
@@ -338,3 +338,25 @@ def test_an_iban_glued_to_a_word(prefix: str) -> None:
     once = mask(f"{prefix}{IBAN}")
     assert "8413" not in once.text and mask(once.text).text == once.text
     assert mask("TR 33 0006 1005 1978 6457 8413 26").text == "[IBAN]"
+
+
+# --- review round 5 ----------------------------------------------------------------------------------
+
+
+def test_a_false_iban_start_cannot_hide_a_real_one(monkeypatch) -> None:
+    from app.services.privacy import pii
+
+    real = pii.iban_valid
+
+    def lucky(candidate: str) -> bool:  # the 1-in-97 chance, made certain
+        compact = candidate.replace(" ", "")
+        return real(candidate) or (compact.startswith("DE12") and len(compact) == 22)
+
+    monkeypatch.setattr(pii, "iban_valid", lucky)
+    masked = mask("DE12 TR33 0006 1005 1978 6457 8413 26").text
+    assert not any(ch.isdigit() for ch in masked)
+
+
+@pytest.mark.parametrize("text", ["Beni 00905321234567 numarasından arayın", "0090 532 123 45 67"])
+def test_the_double_zero_prefix(text: str) -> None:
+    assert "[TELEFON]" in mask(text).text and "4567" not in mask(text).text

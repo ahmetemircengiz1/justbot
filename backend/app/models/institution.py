@@ -22,7 +22,7 @@ class Institution(Base):
         CheckConstraint("monthly_token_budget >= 0", name="budget_non_negative"),
         CheckConstraint(
             "student_number_format IS NULL OR (student_number_format ~ '^[#A-Za-z0-9./-]{1,32}$' "
-            "AND length(student_number_format) - length(replace(student_number_format, '#', '')) >= 4)",
+            "AND length(student_number_format) - length(replace(student_number_format, '#', '')) >= 6)",
             name="student_number_format",
         ),
     )

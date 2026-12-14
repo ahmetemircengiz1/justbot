@@ -29,7 +29,7 @@ Son kullanıcı sorusu LLM'e, embedding sağlayıcısına, loga, veritabanına y
 - **Çakışmalar:** en uzun aralık kazanıyor, eşitlikte önceki.
 - **Öğrenci numarası** kurum ayarı (`institutions.student_number_format`, migration 016):
   - Ham regex değil, şablon: `#` rakam, `A` harf, diğer karakterler kendisi (harf, rakam, `- / .`).
-  - En çok 32 karakter, en az 4 rakam yeri.
+  - En çok 32 karakter, en az 6 rakam yeri (inceleme 5'te 4'ten yükseltildi).
   - Tablo CHECK'i servisle aynı kuralı uyguluyor; testle eşitlendi. Panel yazma yolu M7'de.
 - **Idempotent:** yer tutucularda rakam, @ ya da adres sözcüğü yok.
 - **SEC-031 sorumluluğu:** maskeyi sohbet ucu (M6) uyguluyor. Orkestratör ve bütün depolar yalnız `Ask.question_masked`'i görüyor; maskelenmemiş metin istek ömrüyle bellekte kalıyor.
@@ -99,3 +99,9 @@ Son kullanıcı sorusu LLM'e, embedding sağlayıcısına, loga, veritabanına y
   - UATP (1) bilerek dışarıda: 19xx yıl listeleri kart sanılırdı.
 - **Spec'ten bilinçli sapma:** SEC-030 kart için yalnız "13–19 hane + Luhn" diyor. Biz ayrıca ihraççı öneki ve yazım şekli istiyoruz, çünkü Luhn tek başına her on sayıdan birini geçiriyor ve yıl, tutar, tarih sorularını bozuyordu. Bu öneklerin dışındaki kart türleri maskelenmiyor; kabul edilen risk.
 - **Yükleme uyarısı** (`personal_data.py`) aynı katı `iban_valid`'i kullanıyor: kayıtta olmayan ülke ya da harf ağırlıklı BBAN uyarı vermiyor.
+
+## Ek (inceleme 5)
+
+- **IBAN için her başlangıç deneniyor; kabul edilmiş bir aralığın içi de dahil.** Şans eseri geçen sahte bir başlangıç ("DE12 TR33 …") gerçek IBAN'ın başlangıcını gizleyemiyor; çakışmalar `detect` içinde birleşiyor.
+- **Öğrenci no şablonu en az 6 rakam yeri istiyor**, serviste de tabloda da. "####" gibi bir şablon her yılı ve tutarı maskelerdi.
+- **Telefon:** `0090` + 2xx–5xx (14 hane) da telefon sayılıyor.

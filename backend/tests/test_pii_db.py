@@ -12,7 +12,7 @@ from app.services.privacy.pii import compile_student_format
 pytestmark = pytest.mark.db
 
 GOOD = ["########", "AA####-##", "20##.####", "#" * 32]
-BAD = ["###", "(#+)+", "#" * 33, "####\\d", "####*", "AAAAAAAA", "#### ####", ""]
+BAD = ["###", "####", "AA####", "(#+)+", "#" * 33, "####\\d", "####*", "AAAAAAAA", "#### ####", ""]
 
 
 @pytest.mark.parametrize("spec", GOOD + BAD)

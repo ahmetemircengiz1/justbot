@@ -73,6 +73,7 @@ _IBAN_LENGTHS = {
 MIN_DIGITS, MAX_DIGITS = 10, 19  # a bare mobile number .. the longest card number
 _FORMAT_CHARS = re.compile(r"[#A-Za-z0-9./\-]{1,32}")  # the table's check, too
 MAX_FORMAT_CHARS = 32
+MIN_FORMAT_DIGITS = 6  # fewer would mask years and amounts ("2024", "1500")
 # One space between two places: no template character is a space, so a gap and a literal never
 # match the same character and the pattern stays linear. Hyphens and dots are no gap: a date
 # or an academic year ("2024-2025") is no student number.
@@ -140,7 +141,9 @@ def luhn_valid(digits: str) -> bool:
 
 
 def _phone(digits: str) -> bool:
-    """Turkish numbers: +90 or 0, then a 2xx-5xx area or mobile code; a bare 5xx mobile."""
+    """Turkish numbers: +90, 0090 or 0, then a 2xx-5xx area or mobile code; a bare 5xx mobile."""
+    if len(digits) == 14:
+        return digits.startswith("0090") and digits[4] in "2345"
     if len(digits) == 12:
         return digits.startswith("90") and digits[2] in "2345"
     if len(digits) == 11:
@@ -154,11 +157,11 @@ def _phone(digits: str) -> bool:
 def compile_student_format(spec: str) -> re.Pattern[str]:
     """An institution's student-number format as a template, never a raw regex: `#` is a digit,
     `A` a letter, anything else itself (letters, digits, `-`, `/`, `.`). At most 32 characters,
-    at least four digit places, so the pattern is linear and cannot mask ordinary words."""
+    at least six digit places, so the pattern is linear and cannot mask years or amounts."""
     if not spec or len(spec) > MAX_FORMAT_CHARS or not _FORMAT_CHARS.fullmatch(spec):
         raise ValueError("invalid student number format")
-    if spec.count("#") < 4:
-        raise ValueError("a student number format needs at least four digit places")
+    if spec.count("#") < MIN_FORMAT_DIGITS:
+        raise ValueError("a student number format needs at least six digit places")
     parts = []
     for i, ch in enumerate(spec):
         if ch == "#":
@@ -278,12 +281,10 @@ def _iban_spans(view: str) -> list[Found]:
     """A match may run on into the next word ("TR.. 26 Merhaba" reads as more characters): the
     longest prefix that ends where a group or the match ends and passes mod 97 is the IBAN."""
     found: list[Found] = []
-    covered = 0
-    # Every possible start, not finditer's non-overlapping matches: a token like "AB12" just
-    # before an IBAN must not swallow it. Each try reads at most ~70 characters: linear.
+    # Every possible start, even inside an accepted span: a false start ("DE12 TR33 ...") that
+    # passes by chance must not hide the real IBAN's start; overlaps merge in detect(). Each try
+    # reads at most ~70 characters: linear.
     for start in _IBAN_START.finditer(view):
-        if start.start() < covered:
-            continue
         m = _IBAN.match(view, start.start())
         if m is None:
             continue
@@ -294,7 +295,6 @@ def _iban_spans(view: str) -> list[Found]:
             if iban_valid(text[:end]):
                 end = len(text[:end].rstrip(" .-"))  # a trailing separator stays in the text
                 found.append(Found("iban", m.start(), m.start() + end))
-                covered = m.start() + end
                 break
     return found
 

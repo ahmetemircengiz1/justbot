@@ -2,7 +2,7 @@
 
 `institutions.student_number_format` is a template, never a regex: `#` is a digit, `A` a letter,
 other characters stand for themselves (letters, digits, `-`, `/`, `.`), at most 32 characters
-with at least four digit places. The masking service compiles it into a linear pattern; the
+with at least six digit places. The masking service compiles it into a linear pattern; the
 check here keeps a malformed value out of the table even if written around the service.
 """
 
@@ -23,7 +23,7 @@ ALTER TABLE institutions ADD CONSTRAINT ck_institutions_student_number_format
         student_number_format IS NULL
         OR (
             student_number_format ~ '^[#A-Za-z0-9./-]{1,32}$'
-            AND length(student_number_format) - length(replace(student_number_format, '#', '')) >= 4
+            AND length(student_number_format) - length(replace(student_number_format, '#', '')) >= 6
         )
     );
 """
