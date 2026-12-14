@@ -188,11 +188,62 @@ def test_address_spellings(text: str) -> None:
 
 
 def test_a_merged_region_takes_the_kind_of_its_longest_span() -> None:
-    # The phone (0-14) and a Luhn-valid 15-digit run (5-24) overlap: one [KART] region.
-    [region] = detect("0532 123 45 67 2931 9117 8364")
-    assert (region.kind, region.start, region.end) == ("card", 0, 24)
+    # The phone (0-14) and a longer e-mail starting inside it (12-) overlap: one [EPOSTA] region.
+    text = "0532 123 45 67.ogrenci.isleri.birimi@ytu.edu.tr"
+    [region] = detect(text)
+    assert (region.kind, region.start, region.end) == ("email", 0, len(text))
 
 
 def test_two_ibans_side_by_side() -> None:
     assert mask(f"{IBAN} {IBAN}").text == "[IBAN] [IBAN]"
     assert mask(f"{IBAN}, TR33 0006 1005 1978 6457 8413 26").text == "[IBAN], [IBAN]"
+
+
+# --- review round 2 ----------------------------------------------------------------------------------
+
+
+def test_date_ranges_are_no_card() -> None:
+    for a in range(1, 29):
+        for b in range(a, 29):
+            text = f"{a:02d}.09.2025 - {b:02d}.09.2025 arası kayıt var mı?"
+            assert mask(text).text == text, text
+
+
+@pytest.mark.parametrize("card", ["4111111111111111", "4111 1111 1111 1111", "4111-1111-1111-1111", "3782 822463 10005"])
+def test_cards_as_written(card: str) -> None:
+    assert mask(f"kart {card}").text == "kart [KART]"
+
+
+def test_a_card_in_odd_groups_is_no_card() -> None:
+    assert mask("41 11 11 11 11 11 11 11").text == "41 11 11 11 11 11 11 11"
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        f"IBAN {IBAN}dir",
+        "IBAN TR33.0006.1005.1978.6457.8413.26",
+        "IBAN TR33  0006  1005  1978  6457  8413  26",
+        f"IBAN {IBAN}. Teşekkürler",
+    ],
+)
+def test_iban_spellings(text: str) -> None:
+    assert "[IBAN]" in mask(text).text and "8413" not in mask(text).text
+
+
+@pytest.mark.parametrize(
+    ("written", "shaped"),
+    [
+        ("4111111111111111", True),
+        ("4111 1111 1111 1111", True),
+        ("4111 1111 1111 111", True),
+        ("4111.1111.1111.1111", False),  # dots: a date or an amount
+        ("4111 1111-1111 1111", False),  # mixed separators
+        ("4111  1111  1111  1111", False),  # two spaces
+        ("4111 1111 1111 11111", False),  # a last group of five
+    ],
+)
+def test_card_shapes(written: str, shaped: bool) -> None:
+    from app.services.privacy.pii import _card_shaped
+
+    assert _card_shaped(written) is shaped

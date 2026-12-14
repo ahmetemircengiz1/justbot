@@ -58,3 +58,15 @@ Son kullanıcı sorusu LLM'e, embedding sağlayıcısına, loga, veritabanına y
 - **E-posta yerel kısmında uzunluk sınırı yok:** başlangıç yalnız kelime başında, süre yine doğrusal.
 - **IBAN her olası başlangıçtan deneniyor:** önündeki "AB12" gibi bir parça IBAN'ı yutamıyor. Bulunan IBAN'ın içi atlanıyor.
 - **Adres yazımları:** "Mah" (noktasız), "Mh.", "Mahalesi".
+
+## Ek (inceleme 2)
+
+- **Kart için Luhn yetmiyor, yazım da kart gibi olmalı:**
+  - kabul edilenler: tek parça, dörtlü gruplar ya da Amex 4-6-5 / 4-6-4;
+  - ayırıcı: tek boşluk ya da tek tire, hepsi aynı.
+
+  Birleşmiş tarih aralıkları ("01.09.2025 - 05.09.2025") artık `[KART]` olmuyor: Eylül'ün bütün gün çiftleri testli.
+- **IBAN:**
+  - gruplar arasında en çok iki boşluk, nokta ya da tire olabiliyor;
+  - ayırıcısız bir ek ("…26dir") gelirse geçerli en uzun önek aranıyor, uzunluk 15'e kadar her konumda deneniyor;
+  - sondaki ayırıcı metinde kalıyor.

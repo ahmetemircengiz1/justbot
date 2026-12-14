@@ -46,7 +46,8 @@ _DIGIT_RUN = re.compile(r"[0-9](?:[ .\-/()\u00a0\t]{0,4}[0-9])*")  # e.g. "(0532
 # Starts only where no local-part character precedes: one attempt per word, linear.
 _EMAIL = re.compile(r"(?<![\w.%+\-])[\w.%+\-]+@[\w\-]{1,63}(?:\.[\w\-]{1,63}){1,8}")
 _IBAN_START = re.compile(r"(?<![A-Za-z0-9])[A-Za-z]{2}[0-9]{2}")
-_IBAN = re.compile(r"[A-Za-z]{2}[0-9]{2}(?:[ \-]?[A-Za-z0-9]){11,30}(?![A-Za-z0-9])")
+# Groups split by up to two of space, dot or hyphen ("TR33.0006...", "TR33  0006 ...").
+_IBAN = re.compile(r"[A-Za-z]{2}[0-9]{2}(?:[ .\-]{0,2}[A-Za-z0-9]){11,30}")
 _PASSPORT_CONTEXT = re.compile(r"pasaport|passport", re.IGNORECASE)
 _PASSPORT = re.compile(r"(?<![A-Za-z0-9])[A-Za-z][0-9]{8}(?![A-Za-z0-9])")
 # A neighbourhood ("... Mah.", "Mahallesi") and a door number within 80 characters of it.
@@ -91,7 +92,7 @@ def tckn_valid(digits: str) -> bool:
 
 def iban_valid(candidate: str) -> bool:
     """ISO 13616 mod-97 check; Turkish IBANs must also have their fixed length."""
-    compact = candidate.replace(" ", "").replace("-", "").upper()
+    compact = re.sub(r"[ .\-]", "", candidate).upper()
     if not 15 <= len(compact) <= 34 or not compact.isascii() or not compact.isalnum():
         return False
     if not (compact[:2].isalpha() and compact[2:4].isdigit()):
@@ -192,7 +193,7 @@ def _number_spans(view: str) -> list[Found]:
                 if j not in ends:
                     continue
                 candidate = string[i : j + 1]
-                kind = _number_kind(candidate)
+                kind = _number_kind(candidate, view[digits[i][0] : digits[j][0] + 1])
                 if kind is not None:
                     start, end = digits[i][0], digits[j][0] + 1
                     if start > 0 and view[start - 1] in "+(":
@@ -203,14 +204,30 @@ def _number_spans(view: str) -> list[Found]:
     return found
 
 
-def _number_kind(digits: str) -> str | None:
+def _number_kind(digits: str, written: str) -> str | None:
     if tckn_valid(digits):
         return "tckn"
     if _phone(digits):
         return "phone"
-    if luhn_valid(digits) and digits.strip("0"):
+    if luhn_valid(digits) and digits.strip("0") and _card_shaped(written):
         return "card"
     return None
+
+
+def _card_shaped(written: str) -> bool:
+    """Luhn alone passes one digit string in ten: a card must also be written like one, in one
+    piece or in groups of four (Amex 4-6-5) split by one space or one hyphen. Joined dates
+    ("01.09.2025 - 05.09.2025") are no card."""
+    groups = re.split(r"[^0-9]+", written)
+    if len(groups) == 1:
+        return True
+    separators = set(re.findall(r"[^0-9]+", written))
+    if len(separators) != 1 or separators.pop() not in (" ", "-"):
+        return False
+    lengths = [len(g) for g in groups]
+    if lengths in ([4, 6, 5], [4, 6, 4]):
+        return True
+    return all(n == 4 for n in lengths[:-1]) and 1 <= lengths[-1] <= 4
 
 
 def _iban_spans(view: str) -> list[Found]:
@@ -227,9 +244,11 @@ def _iban_spans(view: str) -> list[Found]:
         if m is None:
             continue
         text = m.group(0)
-        ends = [len(text)] + [i for i in range(len(text) - 1, 14, -1) if text[i] in " -"]
+        # Every prefix, longest first: a suffix may follow without a separator ("...26dir").
+        ends = range(len(text), 14, -1)
         for end in ends:
             if iban_valid(text[:end]):
+                end = len(text[:end].rstrip(" .-"))  # a trailing separator stays in the text
                 found.append(Found("iban", m.start(), m.start() + end))
                 covered = m.start() + end
                 break
