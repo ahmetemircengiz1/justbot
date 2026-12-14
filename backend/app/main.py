@@ -54,6 +54,7 @@ from app.services.auth.login import LoginService
 from app.services.auth.passwords import PasswordService
 from app.services.auth.sessions import SessionService
 from app.services.limits import AccountLockout, SlidingWindowLimiter
+from app.services.limits.tiers import TieredLimiter
 from app.providers import build_mailer, build_object_store
 from app.security.cursor import CursorCodec
 from app.security.platform_auth import parse_networks
@@ -191,6 +192,8 @@ def _build_auth(app: FastAPI, settings: Settings, resources: AsyncExitStack) -> 
     app.state.passwords = passwords
     app.state.sessions = SessionService.from_secret(secret, app.state.db, clock)
     app.state.limiter = SlidingWindowLimiter(app.state.redis, clock)
+    # Chat request tiers and the question allowance (SEC-060, SEC-062); the chat endpoint (M6) uses it.
+    app.state.tiered_limiter = TieredLimiter(app.state.redis, clock)
     app.state.login = LoginService(
         app.state.db,
         passwords,

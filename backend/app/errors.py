@@ -15,7 +15,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
-from app.i18n.messages import negotiate_language, problem_title
+from app.i18n.messages import negotiate_language, problem_detail, problem_title
 from app.logging_setup import request_id_var
 
 logger = logging.getLogger(__name__)
@@ -41,14 +41,24 @@ STATUS_CODES: dict[int, str] = {
 class ProblemError(Exception):
     """Raise from services/routers for an expected, client-visible failure."""
 
-    def __init__(self, status: int, code: str, headers: dict[str, str] | None = None) -> None:
+    def __init__(
+        self, status: int, code: str, headers: dict[str, str] | None = None, *, extensions: dict[str, str] | None = None
+    ) -> None:
         super().__init__(code)
         self.status = status
         self.code = code
         self.headers = headers or {}
+        # RFC 9457 extension members: values the service chose to show (never exception text).
+        self.extensions = extensions or {}
 
 
-def problem_response(request: Request, status: int, code: str, headers: dict[str, str] | None = None) -> JSONResponse:
+def problem_response(
+    request: Request,
+    status: int,
+    code: str,
+    headers: dict[str, str] | None = None,
+    extensions: dict[str, str] | None = None,
+) -> JSONResponse:
     lang = negotiate_language(request.headers.get("accept-language"))
     request_id = request_id_var.get() or ""
     body = {
@@ -58,6 +68,11 @@ def problem_response(request: Request, status: int, code: str, headers: dict[str
         "code": code,
         "request_id": request_id,
     }
+    for name, value in (extensions or {}).items():
+        body.setdefault(name, value)  # the standard members always win
+    detail = problem_detail(code, lang, extensions or {})
+    if detail is not None:
+        body["detail"] = detail
     response = JSONResponse(body, status_code=status, media_type=PROBLEM_CONTENT_TYPE, headers=headers)
     response.headers["Content-Language"] = lang
     return response
@@ -65,7 +80,7 @@ def problem_response(request: Request, status: int, code: str, headers: dict[str
 
 async def _problem_error(request: Request, exc: Exception) -> JSONResponse:
     assert isinstance(exc, ProblemError)
-    return problem_response(request, exc.status, exc.code, exc.headers)
+    return problem_response(request, exc.status, exc.code, exc.headers, exc.extensions)
 
 
 async def _http_error(request: Request, exc: Exception) -> JSONResponse:

@@ -1,0 +1,48 @@
+# Katmanlı hız sınırları ve son kullanıcı soru hakkı
+
+- **Tarih:** 2026-12-14
+- **Issue:** #84
+- **Gereksinimler:** SEC-060, SEC-061, SEC-062, SEC-065, API-003, API-004
+
+## Bağlam
+
+Sohbet ucu (M6), her soruyu katmanlı hız sınırlarından ve son kullanıcı soru hakkından geçirmeli. Mevcut `SlidingWindowLimiter` tek anahtarla çalışıyor. Katmanları sırayla ayrı ayrı çağırmak iki soruna yol açıyor:
+- bir üst katmanın reddettiği istek, alt katmanların bütçesini boşuna harcıyor;
+- eşzamanlı isteklerde katmanlar arasında yarış oluşuyor.
+
+## Karar
+
+1. **`TieredLimiter.hit(tiers)`:** tek bir Lua betiği bir isteğin bütün katmanlarını birlikte değerlendiriyor.
+   - Katmanlar sırayla budanıp sayılıyor. İlk dolu katman isteği reddediyor ve hiçbir katmana kayıt yazılmıyor.
+   - Hiçbiri dolu değilse istek bütün katmanlara aynı anda yazılıyor.
+   - Başarılı yanıtta RateLimit başlıkları en sıkı katmanın (en az hakkı kalan) değerlerini taşıyor.
+   - Reddedilen istek `429 rate_limited` dönüyor; `Retry-After` ve RateLimit başlıkları ekleniyor.
+2. **Katman sırası:** genişten dara: global, kurum, bot, widget, `sk_` anahtarı, oturum, IP. Yalnız kimliği bilinen katman denetleniyor. Değerler `Settings`'te (dakikada istek) ve `.env.example`'da.
+3. **Soru hakkı:** iki katman.
+   - **Özne:** widget'ın rastgele kimliğinin HMAC'i. HMAC widget'a göre ayrılmış (`key_pepper` ile, M6'da bağlanacak); ham kimlik Redis'e ya da loga hiç yazılmıyor.
+   - **IP:** özne hakkının 20 katı (SEC-061).
+
+   Hak dolunca `429 usage_limit_reached` dönüyor:
+   - `Retry-After` başlığı;
+   - `resets_at` (ISO, UTC) ve `resets_local` (kurum saat diliminde `HH:MM`) uzantıları;
+   - yerelleştirilmiş bir `detail` metni.
+
+   Kalan hak `Allowance.remaining` olarak `done` olayına konacak (M6).
+4. **Rakamlar (OPEN-2 açık):** geçici varsayılan 10 soru / 6 saat. Bir bot kendi rakamlarını verebilir, ama platform üst sınırları (50 soru / 24 saat) aşılamıyor. Geçersiz değerde platform varsayılanı kullanılıyor.
+5. **Problem gövdesi:** `ProblemError` artık RFC 9457 uzantı üyeleri taşıyabiliyor. Standart üyeler her zaman önce geliyor. `detail` yalnız servisin koyduğu değerden biçimleniyor; istisna metni hiçbir zaman gövdeye girmiyor.
+6. **Redis yok:** her çağrı `LimiterUnavailable` (503) veriyor; limitsiz geçiş yok (SEC-065).
+
+## Alternatifler
+
+- **Her katman için ayrı `SlidingWindowLimiter` çağrısı:** reddedilen istek alt katmanları harcıyor, katmanlar atomik değil. Reddedildi.
+- **Sabit pencere sayaçları (INCR + EXPIRE):** daha ucuz, ama pencere sınırında hakkın iki katı kullanılabiliyor. SEC-062 kayan pencere istiyor. Reddedildi.
+
+## Sonuçlar
+
+- **Mesaj metni:** spec'teki "saat HH:MM'de yenilenir" yerine "saat HH:MM itibarıyla yenilenir" kullanılıyor. Türkçede ek ("14:30'da", "18:00'de") okunan sayıya göre değişiyor; "itibarıyla" her saatle doğru.
+- **Sohbet ucuna bağlama (M6):**
+  - `check_rate` ve `spend_question` çağrıları;
+  - öznenin HMAC'i;
+  - bot ayarından hakkın okunması;
+  - kalan hakkın `done` olayına konması.
+- OPEN-2 kararlaştırılınca yalnız yapılandırma değişiyor.

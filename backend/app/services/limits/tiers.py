@@ -1,0 +1,298 @@
+"""Tiered rate limits and the end-user question allowance (SEC-060, SEC-061, SEC-062, SEC-065).
+
+`TieredLimiter.hit` checks every tier of one request in a single Lua script: each tier's
+sliding-window log is trimmed and counted, in order; the first full tier refuses the request
+and nothing is recorded anywhere, otherwise the hit is recorded in every tier at once. So a
+request refused by its bot's tier never spends its IP's or its session's budget, and concurrent
+callers can never pass a full tier. Time comes from the app clock (argument), so tests can
+freeze it.
+
+The question allowance is two tiers on top of the rate limits: the anonymous subject (the HMAC
+of the widget's random id, never the raw id) and, against an id cleared to start over, the IP
+at 20 times the subject's allowance (a campus NAT puts many students behind one address).
+
+Every Redis failure fails closed: `LimiterUnavailable` (503), never an unlimited pass.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import hmac
+import secrets
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
+from datetime import datetime, timedelta
+from typing import Any, Literal
+from zoneinfo import ZoneInfo
+
+from redis.asyncio import Redis
+
+from app.clock import Clock
+from app.errors import ProblemError
+from app.services.limits.base import LimitDecision, call_redis, seconds_ceil
+
+KEY_PREFIX = "rl:t:"
+CLEANUP_SLACK_MS = 60_000
+IP_ALLOWANCE_FACTOR = 20  # SEC-061
+MAX_TIERS = 10
+
+TierName = Literal["global", "institution", "bot", "widget", "api_key", "session", "ip", "subject", "subject_ip"]
+
+# KEYS: one per tier, in order. ARGV: now, member, slack, then (window_ms, limit) per tier.
+_HIT = """
+local now = tonumber(ARGV[1])
+local member = ARGV[2]
+local slack = tonumber(ARGV[3])
+local counts = {}
+local function reset_of(key, window)
+  local oldest = redis.call('ZRANGE', key, 0, 0, 'WITHSCORES')
+  if oldest[2] then
+    return tonumber(oldest[2]) + window - now
+  end
+  return window
+end
+for i = 1, #KEYS do
+  local window = tonumber(ARGV[2 + 2 * i])
+  local limit = tonumber(ARGV[3 + 2 * i])
+  redis.call('ZREMRANGEBYSCORE', KEYS[i], '-inf', now - window)
+  local count = redis.call('ZCARD', KEYS[i])
+  if count >= limit then
+    return {0, i, 0, reset_of(KEYS[i], window)}
+  end
+  counts[i] = count
+end
+local tightest, least, reset = 1, nil, 0
+for i = 1, #KEYS do
+  local window = tonumber(ARGV[2 + 2 * i])
+  local limit = tonumber(ARGV[3 + 2 * i])
+  redis.call('ZADD', KEYS[i], now, member)
+  redis.call('PEXPIRE', KEYS[i], window + slack)
+  local left = limit - counts[i] - 1
+  if least == nil or left < least then
+    tightest, least, reset = i, left, reset_of(KEYS[i], window)
+  end
+end
+return {1, tightest, least, reset}
+"""
+
+
+@dataclass(frozen=True)
+class Tier:
+    name: TierName
+    key: str  # the tier's subject (an id or an HMAC), never a raw secret
+    limit: int
+    window: timedelta
+
+
+@dataclass(frozen=True)
+class TierDecision:
+    """The request's verdict: on refusal the tier that refused; on a pass the tightest tier
+    (fewest hits left), whose numbers the RateLimit headers carry."""
+
+    allowed: bool
+    tier: TierName
+    limit: int
+    remaining: int
+    reset_ms: int
+
+    def headers(self) -> dict[str, str]:
+        return LimitDecision(self.allowed, self.limit, self.remaining, self.reset_ms).headers()
+
+
+class TieredLimiter:
+    def __init__(self, redis: Redis, clock: Clock) -> None:
+        self._clock = clock
+        self._script = redis.register_script(_HIT)
+
+    async def hit(self, tiers: Sequence[Tier]) -> TierDecision:
+        """Record one request in every tier if none is full; else record nothing and name the
+        first full tier."""
+        if not 1 <= len(tiers) <= MAX_TIERS:
+            raise ValueError("between 1 and 10 tiers")
+        if len({t.name for t in tiers}) != len(tiers):
+            raise ValueError("a tier may appear once")
+        args: list[int | str] = []
+        for tier in tiers:
+            window_ms = int(tier.window.total_seconds() * 1000)
+            if tier.limit < 1 or window_ms < 1:
+                raise ValueError("a tier needs a positive limit and window")
+            args += [window_ms, tier.limit]
+        now_ms = int(self._clock().timestamp() * 1000)
+        member = f"{now_ms}-{secrets.token_hex(8)}"
+        keys = [f"{KEY_PREFIX}{t.name}:{t.key}" for t in tiers]
+        allowed, index, remaining, reset_ms = await call_redis(
+            "tiered_limit_hit", self._script(keys=keys, args=[now_ms, member, CLEANUP_SLACK_MS, *args])
+        )
+        tier = tiers[int(index) - 1]
+        return TierDecision(bool(allowed), tier.name, tier.limit, max(0, int(remaining)), max(0, int(reset_ms)))
+
+
+# --- request tiers (SEC-062) ----------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class RateSettings:
+    """Requests per minute per tier. Values come from configuration (`Settings`)."""
+
+    global_per_minute: int
+    institution_per_minute: int
+    bot_per_minute: int
+    widget_per_minute: int
+    api_key_per_minute: int
+    session_per_minute: int
+    ip_per_minute: int
+
+    @classmethod
+    def from_settings(cls, settings: Any) -> RateSettings:
+        return cls(
+            global_per_minute=settings.rate_global_per_minute,
+            institution_per_minute=settings.rate_institution_per_minute,
+            bot_per_minute=settings.rate_bot_per_minute,
+            widget_per_minute=settings.rate_widget_per_minute,
+            api_key_per_minute=settings.rate_api_key_per_minute,
+            session_per_minute=settings.rate_session_per_minute,
+            ip_per_minute=settings.rate_ip_per_minute,
+        )
+
+
+@dataclass(frozen=True)
+class RequestScope:
+    """Who a request comes from and what it reaches; a tier is checked only when its id is set.
+    The IP is the client address the trusted proxy reports."""
+
+    ip: str
+    institution_id: str | None = None
+    bot_id: str | None = None
+    widget_id: str | None = None
+    api_key_id: str | None = None
+    session_id: str | None = None
+
+
+_MINUTE = timedelta(minutes=1)
+
+
+def request_tiers(scope: RequestScope, rates: RateSettings) -> list[Tier]:
+    """The tiers of one request, widest first: global, institution, bot, widget, API key,
+    session, IP. A refusal names the widest full tier."""
+    candidates: list[tuple[TierName, str | None, int]] = [
+        ("global", "all", rates.global_per_minute),
+        ("institution", scope.institution_id, rates.institution_per_minute),
+        ("bot", scope.bot_id, rates.bot_per_minute),
+        ("widget", scope.widget_id, rates.widget_per_minute),
+        ("api_key", scope.api_key_id, rates.api_key_per_minute),
+        ("session", scope.session_id, rates.session_per_minute),
+        ("ip", scope.ip, rates.ip_per_minute),
+    ]
+    return [Tier(name, key, limit, _MINUTE) for name, key, limit in candidates if key]
+
+
+async def check_rate(limiter: TieredLimiter, scope: RequestScope, rates: RateSettings) -> TierDecision:
+    """Raise 429 `rate_limited` with Retry-After and RateLimit headers when a tier is full."""
+    decision = await limiter.hit(request_tiers(scope, rates))
+    if not decision.allowed:
+        raise ProblemError(429, "rate_limited", decision.headers())
+    return decision
+
+
+# --- question allowance (SEC-060, SEC-061) ---------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class AllowanceSettings:
+    """N questions per W hours for one anonymous subject. `questions` and `window` are the
+    platform defaults; a bot may set its own, never above the platform caps."""
+
+    questions: int
+    window: timedelta
+    max_questions: int
+    max_window: timedelta
+
+    @classmethod
+    def from_settings(cls, settings: Any) -> AllowanceSettings:
+        return cls(
+            questions=settings.question_allowance,
+            window=timedelta(hours=settings.question_window_hours),
+            max_questions=settings.question_allowance_max,
+            max_window=timedelta(hours=settings.question_window_hours_max),
+        )
+
+    def for_bot(self, bot_settings: Mapping[str, Any]) -> tuple[int, timedelta]:
+        """The bot's allowance: its own numbers when set and valid, clamped to the caps."""
+        questions = _positive_int(bot_settings.get("question_allowance")) or self.questions
+        hours = _positive_int(bot_settings.get("question_window_hours"))
+        max_hours = self.max_window // timedelta(hours=1)
+        window = timedelta(hours=min(hours, max_hours)) if hours else self.window
+        return min(questions, self.max_questions), min(window, self.max_window)
+
+
+def _positive_int(value: Any) -> int | None:
+    return value if isinstance(value, int) and not isinstance(value, bool) and value > 0 else None
+
+
+def subject_key(secret: bytes, widget_id: str, raw_id: str) -> str:
+    """The anonymous subject as stored: an HMAC of the widget's random id, scoped to the widget.
+    The raw id never reaches Redis or a log."""
+    message = f"justbot-subject-v1|{widget_id}|{raw_id}".encode()
+    return hmac.new(secret, message, hashlib.sha256).hexdigest()
+
+
+@dataclass(frozen=True)
+class Allowance:
+    remaining: int  # returned with the answer's `done` event (SEC-060)
+    resets_at: datetime  # when the next question frees up (the oldest counted one leaves)
+
+
+class AllowanceExhausted(ProblemError):
+    """429 `usage_limit_reached`: the subject (or its IP) has no question left. The problem body
+    says when it renews, as a wall-clock time in the institution's zone."""
+
+    def __init__(self, resets_at: datetime, zone: str, retry_ms: int) -> None:
+        local = resets_at.astimezone(ZoneInfo(zone))
+        super().__init__(
+            429,
+            "usage_limit_reached",
+            {"Retry-After": str(seconds_ceil(retry_ms))},
+            extensions={"resets_at": resets_at.isoformat(), "resets_local": local.strftime("%H:%M")},
+        )
+        self.resets_at = resets_at
+
+
+async def spend_question(
+    limiter: TieredLimiter,
+    clock: Clock,
+    *,
+    subject: str,
+    ip: str,
+    widget_id: str,
+    allowance: tuple[int, timedelta],
+    zone: str,
+) -> Allowance:
+    """Count one question against the subject and its IP; raise `AllowanceExhausted` when
+    either has none left (nothing is counted then)."""
+    questions, window = allowance
+    tiers = [
+        Tier("subject", f"{widget_id}:{subject}", questions, window),
+        Tier("subject_ip", f"{widget_id}:{ip}", questions * IP_ALLOWANCE_FACTOR, window),
+    ]
+    decision = await limiter.hit(tiers)
+    resets_at = clock() + timedelta(milliseconds=decision.reset_ms)
+    if not decision.allowed:
+        raise AllowanceExhausted(resets_at, zone, decision.reset_ms)
+    return Allowance(decision.remaining, resets_at)
+
+
+__all__ = [
+    "Allowance",
+    "AllowanceExhausted",
+    "AllowanceSettings",
+    "IP_ALLOWANCE_FACTOR",
+    "RateSettings",
+    "RequestScope",
+    "Tier",
+    "TierDecision",
+    "TieredLimiter",
+    "check_rate",
+    "request_tiers",
+    "spend_question",
+    "subject_key",
+]

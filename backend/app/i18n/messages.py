@@ -226,6 +226,25 @@ def negotiate_language(accept_language: str | None) -> Lang:
     return best[1] if best else DEFAULT_LANG
 
 
+# Problem details that carry a value: formatted only from the extension members a service set.
+PROBLEM_DETAILS: dict[str, tuple[str, dict[Lang, str]]] = {
+    "usage_limit_reached": (
+        "resets_local",
+        {
+            "tr": "Soru hakkınız doldu; saat {value} itibarıyla yenilenir.",
+            "en": "You have used all your questions; they renew at {value}.",
+        },
+    ),
+}
+
+
+def problem_detail(code: str, lang: Lang, extensions: dict[str, str]) -> str | None:
+    template = PROBLEM_DETAILS.get(code)
+    if template is None or template[0] not in extensions:
+        return None
+    return template[1][lang].format(value=extensions[template[0]])
+
+
 def problem_title(code: str, lang: Lang) -> str:
     titles = PROBLEM_TITLES.get(code) or PROBLEM_TITLES["internal"]
     return titles[lang]
