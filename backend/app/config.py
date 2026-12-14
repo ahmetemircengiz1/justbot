@@ -28,6 +28,8 @@ class Environment(StrEnum):
     PROD = "prod"
 
 
+TURNSTILE_HOST = "challenges.cloudflare.com"
+
 SECRET_FIELDS = (
     "session_secret",
     "key_pepper",
@@ -73,6 +75,23 @@ def secret_problem(value: str) -> str | None:
     return None
 
 
+# Cloudflare's documented test secrets (always pass, always fail, always "already spent").
+TURNSTILE_TEST_SECRET_PREFIXES = ("1x0000000000000000000000000000000", "2x0000000000000000000000000000000", "3x0000000000000000000000000000000")
+
+
+def turnstile_secret_problem(settings: Settings) -> str | None:
+    """Outside local/test the API needs a real Turnstile secret (SEC-064): not missing, not a
+    placeholder, not one of Cloudflare's test secrets. The worker never gets it."""
+    if settings.justbot_env in (Environment.LOCAL, Environment.TEST):
+        return None
+    value = settings.turnstile_secret_key.get_secret_value()
+    if not value:
+        return "missing"
+    if any(marker in value.lower() for marker in PLACEHOLDER_MARKERS) or value.startswith(TURNSTILE_TEST_SECRET_PREFIXES):
+        return "placeholder or test secret"
+    return None
+
+
 # Upper bound for concurrent Argon2 memory, half of the API container's 768 MiB limit.
 ARGON2_MEMORY_BUDGET_KIB = 384 * 1024
 
@@ -93,6 +112,7 @@ class Settings(BaseSettings):
     widget_token_secret: SecretStr = SecretStr("")
     health_deep_token: SecretStr = SecretStr("")
 
+    # Turnstile's verify host is added only when its secret is set (`_turnstile_host_allowed`).
     outbound_allowed_hosts: list[str] = Field(default_factory=lambda: ["generativelanguage.googleapis.com"])
     outbound_timeout_seconds: float = 20.0
     outbound_max_response_bytes: int = 10 * 1024 * 1024
@@ -295,6 +315,10 @@ class Settings(BaseSettings):
     llm_model_id: str = ""
     embedding_model_id: str = "gemini-embedding-001"
     gemini_api_key: SecretStr = SecretStr("")
+    # Cloudflare Turnstile (SEC-064): the secret verifies widget session tokens server-side;
+    # without it outside local/test, widget sessions cannot open (fail closed).
+    turnstile_site_key: str = ""
+    turnstile_secret_key: SecretStr = SecretStr("")
     # ING-051: each worker's share of the provider limits (token buckets are per process).
     embedding_requests_per_minute: int = Field(default=60, ge=1, le=100_000)
     embedding_tokens_per_minute: int = Field(default=30_000, ge=1, le=100_000_000)
@@ -409,6 +433,21 @@ class Settings(BaseSettings):
     @classmethod
     def _hosts_lowercase(cls, value: list[str]) -> list[str]:
         return [h.strip().lower() for h in value if h.strip()]
+
+    @field_validator("turnstile_secret_key")
+    @classmethod
+    def _turnstile_secret_stripped(cls, value: SecretStr) -> SecretStr:
+        """A secret read from a file or a store often ends in a newline: stripped once here, so
+        the check, the allowlist and the adapter all see the same value."""
+        return SecretStr(value.get_secret_value().strip())
+
+    @model_validator(mode="after")
+    def _turnstile_host_allowed(self) -> Settings:
+        """With a Turnstile secret its verify host is always allowed, even when an older .env
+        lists the outbound hosts without it (SEC-064)."""
+        if self.turnstile_secret_key.get_secret_value() and TURNSTILE_HOST not in self.outbound_allowed_hosts:
+            self.outbound_allowed_hosts = [*self.outbound_allowed_hosts, TURNSTILE_HOST]
+        return self
 
     @model_validator(mode="after")
     def _refuse_weak_secrets(self) -> Settings:

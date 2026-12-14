@@ -86,4 +86,4 @@ async def test_deep_health_pings_real_postgres_and_redis(pg, redis_client, redis
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://t") as c:
             r = await c.get("/health/deep", headers={"x-internal-token": values["health_deep_token"]})
     assert r.status_code == 200
-    assert r.json()["checks"] == {"postgres": "ok", "providers": "ok", "redis": "ok"}
+    assert r.json()["checks"] == {"human_check": "ok", "postgres": "ok", "providers": "ok", "redis": "ok"}
