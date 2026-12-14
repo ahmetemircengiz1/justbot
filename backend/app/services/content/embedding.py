@@ -223,11 +223,12 @@ class EmbeddingPipeline:
                 _check(vectors, len(texts), self._provider.dim)
                 return vectors
             except ProviderError as error:
-                if isinstance(error, LedgerUnavailable):
-                    raise  # the ledger is briefly away, the budget is not full: the job is retried
-                if error.kind == ProviderErrorKind.QUOTA:
+                ledger_away = isinstance(error, LedgerUnavailable)
+                if error.kind == ProviderErrorKind.QUOTA and not ledger_away:
                     raise JobFailure("embedding_quota") from None
-                if not error.retryable:
+                # The ledger briefly away is waited out here, like a provider hiccup, so the
+                # batches already embedded are kept; past the last attempt the job retries.
+                if not error.retryable and not ledger_away:
                     raise
                 if attempt == policy.max_attempts:
                     if error.kind == ProviderErrorKind.RATE_LIMITED:

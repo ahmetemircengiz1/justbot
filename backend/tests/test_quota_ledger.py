@@ -341,8 +341,12 @@ async def test_an_unreachable_ledger_is_transient_for_a_job(dead_redis) -> None:
 
     meter = QuotaMeter(TokenLedger(dead_redis), settings(), lambda: NOW)
     embedding = FakeEmbedding()
+
+    async def no_wait(_: float) -> None:
+        return None
+
     with metered(QuotaScope(uid(), uid())), pytest.raises(LedgerUnavailable) as refused:
-        await EmbeddingPipeline(MeteredEmbedding(embedding, meter), POLICY).embed([EmbedItem("s", "metin")])
+        await EmbeddingPipeline(MeteredEmbedding(embedding, meter), POLICY, sleep=no_wait).embed([EmbedItem("s", "metin")])
     assert not isinstance(refused.value, JobFailure) and refused.value.kind == ProviderErrorKind.QUOTA
     assert embedding.calls == []
 
@@ -375,3 +379,56 @@ async def test_an_llm_refused_before_any_output_bills_nothing(redis_client) -> N
     with metered(scope), pytest.raises(ProviderError):  # output already sent: it was billed
         await MeteredLLM(FakeLLM([FakeResponse(text="x" * 40, chunk_chars=10, fail_after_chunks=2, error=cut)]), meter).generate(request())
     assert await bot_used(redis_client, scope) == estimate_llm(request())
+
+
+# --- review round 2 ---------------------------------------------------------------------------------
+
+
+async def test_a_ledger_blip_mid_document_keeps_the_batches_already_embedded() -> None:
+    from app.services.content.embedding import EmbeddingPipeline, EmbedItem
+    from app.services.limits.quota import LedgerUnavailable
+    from tests.test_embedding_pipeline import POLICY
+
+    class Blip(FakeEmbedding):
+        def __init__(self) -> None:
+            super().__init__(max_batch=1)
+            self.failed = False
+
+        async def embed(self, texts, task):
+            if len(self.calls) == 2 and not self.failed:  # the third batch meets the blip once
+                self.failed = True
+                raise LedgerUnavailable("fake-embedding")
+            return await super().embed(texts, task)
+
+    waits: list[float] = []
+
+    async def wait(seconds: float) -> None:
+        waits.append(seconds)
+
+    provider = Blip()
+    items = [EmbedItem(f"s{i}", f"metin {i}") for i in range(4)]
+    vectors = await EmbeddingPipeline(provider, POLICY, sleep=wait, jitter=lambda: 0.0).embed(items)
+    assert len(vectors) == 4 and len(provider.calls) == 4  # no batch embedded twice
+    assert waits  # waited out in the pipeline, not by a job retry
+
+
+async def test_one_failing_owner_never_keeps_the_notice_from_the_others() -> None:
+    from app.providers.fakes import FakeMailer
+    from app.services.limits.quota_notice import OwnerBudgetNotifier
+
+    class FirstFails(FakeMailer):
+        async def send(self, message) -> None:
+            if not getattr(self, "failed", False):
+                self.failed = True
+                raise ProviderError(ProviderErrorKind.UNAVAILABLE, "fake-mailer")
+            await super().send(message)
+
+    mailer = FirstFails()
+    notifier = OwnerBudgetNotifier(None, mailer, 80)  # type: ignore[arg-type]
+
+    async def owners(scope):
+        return ["a@x.edu.tr", "b@x.edu.tr", "c@x.edu.tr"], "Uni", "Bot"
+
+    notifier._recipients = owners  # type: ignore[method-assign]
+    await notifier.warn(QuotaScope(uid(), uid()), Budget("bot", "k", 10, END, 8))
+    assert [m.to for m in mailer.outbox] == ["b@x.edu.tr", "c@x.edu.tr"]

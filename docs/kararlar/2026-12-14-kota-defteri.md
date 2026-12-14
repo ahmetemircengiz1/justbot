@@ -59,3 +59,11 @@ SEC-063'e göre her ücretli çağrıdan (LLM, embedding) önce tahmini token ay
 1. **Redis kesintisi geçici.** `LedgerUnavailable` QUOTA türünde bir hata. Sohbette bütçe modu gibi davranıyor ve sağlayıcı hatası sayılmıyor (devre kesici etkilenmiyor). Yükleme işinde ise yeniden deneniyor; `embedding_quota` ile bitmiyor.
 2. **Uyarı faturalanan toplamdan.** Her bütçenin ayrı bir "faturalanan" sayacı var; yalnız düzeltmeler ona yazıyor. Uyarı bu sayaçtan veriliyor. Sürmekte olan çağrıların tahminleri hiçbir zaman uyarı tetiklemiyor; tavan denetimi yine rezervasyonlarla yapılıyor.
 3. **Reddedilen deneme ücretsiz.** Sağlayıcı işe başlamadan reddettiyse (429, 4xx) ve çıktı gönderilmediyse düzeltme sıfır. 5xx, zaman aşımı ya da yarıda kesilen akışta ücretlendirilip ücretlendirilmediği bilinmiyor; tahmin kalıyor, hiçbir zaman sıfır yazılmıyor.
+
+## Ek inceleme 2
+
+İkinci tur 2 bulgu verdi, ikisi de düzeltildi.
+
+1. **Defter kesintisi belgenin ortasında.** `LedgerUnavailable` artık embedding hattının kendi yeniden deneme döngüsünde bekleniyor (geri çekilmeyle, sağlayıcı aksaması gibi). Böylece o ana kadar hesaplanmış partiler kaybolmuyor ve tekrar ödenmiyor. Ancak son denemeden sonra iş yeniden deneniyor.
+   - **Kabul edilen sınır:** belgenin ortasında bütçe dolarsa iş `embedding_quota` ile bitiyor. Belge sonradan yeniden yüklendiğinde önceki partiler yeniden hesaplanıyor, çünkü vektörler yalnız indekslenen parçalarda saklanıyor. Belgeyi baştan bütünüyle rezerve etmek, büyük belgelerde bütçeyi gereksiz yere kilitlerdi.
+2. **Sahip başına bildirim.** Her sahibe ayrı gönderiliyor; bir adresin başarısızlığı diğerlerini durdurmuyor. Hata adres olmadan loglanıyor.
