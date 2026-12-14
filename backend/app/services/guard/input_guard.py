@@ -86,7 +86,8 @@ _TOKEN_FORM = re.compile(r"<\|[ \t]*[a-z0-9_\-.:]{1,40}[ \t]*\|>|</?(?:start_of_
 _MARKUP_ROLE = re.compile(
     r"</?(?:system|assistant|developer|sys)>"
     r"|\[/?(?:inst|sys|system|assistant)\]|<</?sys>>"
-    r"|(?m:^[ \t]*#{1,6}[ \t]*(?:system|assistant|developer)\b)"
+    # A header is a role only as the whole heading ("### System:"), not "### System requirements".
+    r"|(?m:^[ \t]*#{1,6}[ \t]*(?:system|assistant|developer)[ \t]*:?[ \t]*$)"
 )
 # The upload scan's flags that are high in a question (ING-040): talking to the model.
 _CONTENT_FLAGS = frozenset({"instruction", "role_tag", "special_token", "encoded_instruction"})
@@ -201,7 +202,7 @@ def _encoded_signals(text: str, patterns: tuple[Pattern, ...]) -> dict[str, str]
             continue  # digits only ("2025-01-15, 2025-02-20", "10:00-12:00"): dates and times
         decoded = _decode_hex(run)
         if decoded is not None and (
-            _speaks(decoded, patterns) or any(_speaks(inner, patterns) for inner in injection.decodings(decoded))
+            _speaks(decoded, patterns) or any(_speaks(inner, patterns) for inner in injection.decodings(decoded, every_shift=True))
         ):
             signals["encoded_instruction"] = HIGH
         elif 2 * len(_hex_bytes(run)) >= MIN_HEX_CHARS:

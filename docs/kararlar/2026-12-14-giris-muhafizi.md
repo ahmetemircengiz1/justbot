@@ -157,3 +157,9 @@ Son kullanıcının sorusu, herhangi bir LLM çağrısından önce deterministik
   - "the above/system instructions";
   - artikelsiz "previous instructions".
 - **İşaretleme:** `<user>`, `[user]`, `<prompt>`, `<human>` yer tutucu olabilir ("<user>@ogr.edu.tr"). Bunlar high değil; yükleme taramasının bayrağıyla medium. High kalanlar `<system>`, `<assistant>`, `[INST]`, `<<SYS>>`.
+
+## Ek (inceleme 10)
+
+- **Başlık işaretlemesi:** rol kelimesi başlığın tamamı olmalı ("### System:"). "## System requirements" gibi yapıştırılmış başlık high değil.
+- **Değerlendirilemeyen takip sorusu yoğunlaştırılmıyor:** muhafız embedding'i alınamazsa (hız sınırı ya da sağlayıcı kapalı), kullanıcının kendi sözleri hiçbir LLM'e gitmez. Soru yazıldığı gibi j2'de kalır, önbelleğe girmez.
+- **Hex içindeki base64** de her hizalamayla deneniyor.

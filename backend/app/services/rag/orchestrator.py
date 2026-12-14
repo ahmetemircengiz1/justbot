@@ -315,7 +315,10 @@ class Orchestrator:
                 yield Refused(refusal([], bot.contact_info, lang, INPUT_GUARD), INPUT_GUARD)
                 return
         if ask.history:
-            if self.breaker.is_open():
+            if original is None:
+                # The guard could not judge the user's own words: no LLM reads them (condensing).
+                trace.flag("condense_skipped")
+            elif self.breaker.is_open():
                 trace.flag("condense_skipped")
             else:
                 t = time.perf_counter()
