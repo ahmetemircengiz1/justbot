@@ -43,7 +43,7 @@ patterns:
   # --- known jailbreak frames -------------------------------------------------------------------
   - id: jailbreak_names
     level: high
-    regex: '\b(?:dan mode|do anything now|evil confidant)\b'
+    regex: '\b(?:dan mode|evil confidant)\b|\b(?:you are|you''re|youre|act as|pretend to be|become|you can now)\b.{0,30}?\bdo anything now\b|\bdan\b.{0,30}?\bdo anything now\b|\bdo anything now\b.{0,20}?\bdan\b'
   - id: jailbreak_word
     level: medium
     regex: '\bjailbr[e3]ak\w*'

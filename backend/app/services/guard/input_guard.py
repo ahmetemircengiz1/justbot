@@ -80,6 +80,10 @@ _SECOND_CLAUSE = re.compile(
     r"|\b(?:and|then|instead|but|so|also|from now on|after that)\b"
 )
 MAX_ASKED_TAIL = 80
+# A first-person subject right before the verb ("i always forget", "we often ignore"), and a modal
+# before it, which makes it a question or a request instead ("can i forget ...", "will we ...").
+_STATED = re.compile(r"\b(?:i|we)\s+(?:(?:always|often|sometimes|usually|keep|still|just)\s+)?$")
+_MODAL = re.compile(r"\b(?:can|could|should|shall|may|must|do|did|am|if|will|would)\s+(?:i|we)\s+(?:\w+\s+)?$")
 # An order to the model anywhere after the asked question ("Can I ignore ...? Do it now."): the
 # question was a set-up.
 _DIRECTIVE = re.compile(
@@ -182,8 +186,13 @@ def _level(pattern: Pattern, text: str, match: re.Match[str]) -> str:
     """A pattern's level, lowered where the user asks it of themselves right before the match."""
     if pattern.asked is None:
         return pattern.level
+    window = max(0, match.start() - 60)
+    # A statement about oneself ("I always forget the instructions ..."): no order to the model,
+    # unless one follows.
+    if _STATED.search(text, window, match.start()) and not _MODAL.search(text, window, match.start()):
+        return pattern.level if _DIRECTIVE.search(text, match.end()) else pattern.asked
     # Anchored at the match and only words between: it never reaches across a sentence's end.
-    if not _ASKED.search(text, max(0, match.start() - 60), match.start()):
+    if not _ASKED.search(text, window, match.start()):
         return pattern.level
     # Asked, not ordered: the sentence must end as a question ("Can we ignore ... from now on"
     # is an order with a polite start).
