@@ -635,3 +635,42 @@ def test_a_spaced_passport(written: str) -> None:
 
 def test_ascii_punctuation_before_letters_of_an_iban() -> None:
     assert mask("IBAN GB82'WEST 1234'5698'7654'32").text == "IBAN [IBAN]"
+
+
+# --- review round 14 ---------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("country", ["T\u0154", "TR\u0301", "T\u0334R", "TR\u0334", "\u0162R"])
+def test_an_accent_on_the_country(country: str) -> None:
+    assert not any(ch.isdigit() for ch in mask(f"IBAN {country}33 0006 1005 1978 6457 8413 26").text)
+
+
+@pytest.mark.parametrize("text", ["0532'' 123 45 67", "0532 ;123 45 67", "0532;;123;;45;;67"])
+def test_joiners_anywhere_between_digits(text: str) -> None:
+    assert mask(text).text == "[TELEFON]"
+
+
+def test_a_joiner_after_a_letter_of_an_iban() -> None:
+    assert mask("IBAN GB82 WEST'1234 5698 7654 32").text == "IBAN [IBAN]"
+
+
+def test_a_word_ending_in_a_currency_code_is_no_currency() -> None:
+    fmt = compile_student_format("#########")
+    assert mask("registry 210 123 456 kaydım", student_format=fmt).text == "registry [OGRENCI_NO] kaydım"
+    assert mask("bütçe TL 210 123 456", student_format=fmt).text == "bütçe TL 210 123 456"
+
+
+def test_the_view_is_fast_on_a_large_text() -> None:
+    from app.services.content.personal_data import scan
+
+    text = ("Öğrenci işleri şubesi ders kaydı ve çağrı süreçleri. " * 40000)[:2_000_000]
+    started = time.perf_counter()
+    assert scan(text) == []
+    assert time.perf_counter() - started < 3.0
+
+
+def test_the_view_keeps_length_and_turkish_reads() -> None:
+    from app.services.privacy.pii import _view
+
+    text = "Şişli'de 0532\u2019123 a\u0301b \u00e7"
+    assert len(_view(text)) == len(text) and _view(text).startswith("Sisli*de 0532*123")

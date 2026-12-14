@@ -117,3 +117,7 @@ def test_a_long_spelling_split_between_pieces() -> None:
     for piece in ["x" * 300 + " " + written[:90], written[90:] + " son"]:
         scanner.feed(piece)
     assert scanner.found == ["iban"]
+
+
+def test_the_upload_warning_reads_a_mark_on_the_country() -> None:
+    assert scan("hesap T\u0334R33 0006 1005 1978 6457 8413 26 tamam") == ["iban"]

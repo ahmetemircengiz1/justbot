@@ -43,11 +43,11 @@ KINDS = tuple(PLACEHOLDERS)
 # A digit, then digits each after at most two separators: linear, no nesting.
 # A comma or a colon joins only when no space follows it: "0532,123,45,67" is one number,
 # "5, 7, 12, 14" is a list.
-_DIGIT_RUN = re.compile(r"[0-9](?:(?:[ ._*\-/()\u00a0\u00b7\t\r\n]|[,:](?! )){0,4}[0-9])*")  # e.g. "(0532) / 123"
+_DIGIT_RUN = re.compile(r"[0-9](?:(?:[ ._*+\-/()\u00a0\u00b7\t\r\n]|[,:](?! )){0,4}[0-9])*")  # e.g. "(0532) / 123"
 # "12 500 000": an amount grouped in thousands with spaces, never a student number.
 _AMOUNT_SPACED = re.compile(r"[0-9]{1,3}(?:[ \u00a0][0-9]{3})+")
 _CURRENCY_AFTER = re.compile(r"\s{0,2}(?:tl\b|try\b|lira|usd\b|eur\b|euro|dolar|\u20ba|\$|\u20ac)", re.IGNORECASE)
-_CURRENCY_BEFORE = re.compile(r"(?:\u20ba|\$|\u20ac|tl|try|usd|eur)\s{0,2}$", re.IGNORECASE)
+_CURRENCY_BEFORE = re.compile(r"(?:\u20ba|\$|\u20ac|(?<![A-Za-z])(?:tl|try|usd|eur))\s{0,2}$", re.IGNORECASE)
 _AMOUNT = re.compile(r"[0-9]{1,3}(?:\.[0-9]{3})+(?:,[0-9]+)?")  # "52.500.000,00": money, never personal data
 # Starts only where no local-part character precedes: one attempt per word, linear.
 # The local part takes every RFC 5322 atext character and the typographic apostrophe a phone
@@ -58,12 +58,13 @@ _EMAIL = re.compile(rf"(?<!{_LOCAL}){_LOCAL}+@[\w\-]+(?:\.[\w\-]+)+")  # dots de
 # registry length and mod 97 keep the false starts out.
 # The separators a number may be grouped with, except comma and colon (a list or a time).
 _IBAN_SEPARATORS = r"[ .\-/_*()\u00a0\u00b7\t\r\n]"  # a line break too: pasted from an app
-# ASCII punctuation that joins two digits only in the reading view ("0532'123", "123;456"): kept
-# out of the patterns, where e-mail and address need them as they are.
-_ASCII_JOINERS = frozenset("'\";+|\\#=!?&^~<>[]{}`")
-_IBAN_START = re.compile(r"[A-Za-z]{2}" + _IBAN_SEPARATORS + r"{0,4}[0-9]{2}")  # "TR-33", "TR 33"
+# ASCII punctuation the reading view turns into the `*` separator ("0532'123", "123;;456",
+# "WEST'1234"). `*` is e-mail atext, so an e-mail holding one still reads as one.
+_ASCII_VIEW = str.maketrans({ch: "*" for ch in "'\";|\\#=!?&^~<>[]{}`"})  # "+" stays: "+90"
+_NON_ASCII = re.compile(r"[^\x00-\x7f]+")
+_IBAN_START = re.compile(r"[A-Za-z]\*{0,4}[A-Za-z]" + _IBAN_SEPARATORS + r"{0,4}[0-9]{2}")  # "TR-33", "TR 33"
 # Groups split by up to two of space, dot or hyphen ("TR33.0006...", "TR33  0006 ...").
-_IBAN = re.compile(r"[A-Za-z]{2}" + _IBAN_SEPARATORS + r"{0,4}[0-9]{2}(?:" + _IBAN_SEPARATORS + r"{0,4}[A-Za-z0-9]){11,30}")
+_IBAN = re.compile(r"[A-Za-z]\*{0,4}[A-Za-z]" + _IBAN_SEPARATORS + r"{0,4}[0-9]{2}(?:" + _IBAN_SEPARATORS + r"{0,4}[A-Za-z0-9]){11,30}")
 _PASSPORT_CONTEXT = re.compile(r"pasaport|passport", re.IGNORECASE)
 _PASSPORT = re.compile(r"(?<![A-Za-z0-9])[A-Za-z][ \-]?[0-9]{8}(?![0-9])")  # a suffix may follow ("...78dir")
 # A neighbourhood of up to three words ("Yeni Bosna Mah.", an inflected "Mahallesinde") and a door
@@ -243,37 +244,42 @@ def compile_student_format(spec: str) -> re.Pattern[str]:
 # --- detection -----------------------------------------------------------------------------------
 
 
-def _view(text: str) -> str:
-    """Same length as `text`: digits of any script as ASCII digits, one-character compatibility
-    forms (full-width letters and signs) as their plain character, any other blank as a space,
-    any other punctuation or symbol as `*` (a separator), and a combining mark that is not on a
-    letter (normalization keeps it: "0532\u0301 123") as a space: no character between two
-    digits can cut a number. A mark on a letter reads as a letter ("q\u0301" has no composed
-    form), so it cannot cut a word or an e-mail; nor can ASCII punctuation between digits."""
+def _view(text: str, letter_mark: str = "a") -> str:
+    """Same length as `text`, read so that no character between two digits can cut a number:
+    digits of any script as ASCII digits; one-character compatibility forms (full-width letters
+    and signs) as their plain character; an accented letter whose base is ASCII as that base
+    ("T\u0154" reads "TR"); any other blank as a space; ASCII punctuation outside e-mail and
+    address syntax, and any other punctuation or symbol but currency, as `*` (a separator); a
+    combining mark on a digit or a separator as a space, one on a letter as `letter_mark` ("a":
+    "q\u0301" has no composed form and stays one word for an e-mail; the IBAN view passes "*").
+    ASCII text is read by one translate call: an upload of mostly ASCII stays fast."""
+    out = text.translate(_ASCII_VIEW)
+    if out.isascii():
+        return out
+    return _NON_ASCII.sub(lambda m: _view_run(m.group(0), out[m.start() - 1 : m.start()].isalpha(), letter_mark), out)
+
+
+def _view_run(run: str, on_letter: bool, letter_mark: str) -> str:
     out: list[str] = []
-    on_letter = False  # the last base character, under any marks, is a letter
-    for ch in text:
+    for ch in run:
         category = unicodedata.category(ch)
         if category in ("Mn", "Me", "Mc"):
-            out.append("a" if on_letter else " ")  # on a digit or a separator: cannot cut a number
+            out.append(letter_mark if on_letter else " ")
             continue
         on_letter = ch.isalpha()
-        if ch.isascii():
-            if ch in _ASCII_JOINERS and out and out[-1].isdigit():
-                out.append("*")  # "0532'123|45", "GB82'WEST": what follows a digit goes on
-            else:
-                out.append(ch)
-        elif ch.isdecimal():
+        if ch.isdecimal():
             out.append(str(unicodedata.decimal(ch)))
+        elif category == "Pd" or ch == "\u2212":
+            out.append("-")  # en and em dashes, the minus sign: a phone app's hyphen
         else:
-            if unicodedata.category(ch) == "Pd" or ch == "\u2212":
-                out.append("-")  # en and em dashes, the minus sign: a phone app's hyphen
-                continue
             plain = unicodedata.normalize("NFKC", ch)
+            base = unicodedata.normalize("NFD", ch)[0]
             if len(plain) == 1 and plain.isascii():
                 out.append(plain)
+            elif on_letter and base.isascii() and base.isalpha():
+                out.append(base)
             elif category[0] == "Z" or ch.isspace():
-                out.append(" ")  # any blank (ogham space, braille blank's kin): a space
+                out.append(" ")  # any blank (ogham space, ideographic space): a space
             elif category[0] in "PS" and category != "Sc":
                 out.append("*")  # other punctuation or symbols (bullets, braille blank), not currency
             else:
@@ -368,7 +374,7 @@ def _only_years(written: str) -> bool:
 
 def iban_spans(text: str) -> list[tuple[int, int]]:
     """Where `text` holds a valid IBAN, read as masking reads it (the upload warning shares it)."""
-    return [(f.start, f.end) for f in _iban_spans(_view(text))]
+    return [(f.start, f.end) for f in _iban_spans(_view(text, letter_mark="*"))]
 
 
 def _iban_spans(view: str) -> list[Found]:
@@ -383,7 +389,7 @@ def _iban_spans(view: str) -> list[Found]:
         if m is None:
             continue
         text = m.group(0)
-        length = _IBAN_LENGTHS.get(text[:2].upper())
+        length = _IBAN_LENGTHS.get(re.sub(r"[^A-Za-z]", "", text)[:2].upper())
         if length is None:
             continue
         # One cut per start: where the alphanumeric count reaches the country's length.
@@ -405,7 +411,8 @@ def detect(text: str, *, student_format: re.Pattern[str] | None = None) -> list[
     view = _view(text)
     found = _number_spans(view)
     found += [Found("email", m.start(), m.end()) for m in _EMAIL.finditer(view)]
-    found += _iban_spans(view)
+    # The IBAN view reads a mark on a letter as a separator ("T\u0334R33"): a country stays two letters.
+    found += _iban_spans(view if text.isascii() else _view(text, letter_mark="*"))
     if student_format is not None:
         found += [
             Found("student_number", m.start(), m.end())

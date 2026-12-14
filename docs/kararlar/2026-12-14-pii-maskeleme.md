@@ -184,3 +184,16 @@ Son kullanıcı sorusu LLM'e, embedding sağlayıcısına, loga, veritabanına y
 - **Yükleme uyarısı (ING-054):** artık maskelemenin IBAN okumasını (`iban_spans`) birebir kullanıyor.
   - Taşıma payı 200 karaktere çıktı.
   - Yan etki: sonuna fazladan rakam yapışmış bir IBAN da uyarı veriyor (maskeleme de onu maskeliyor). Güvenlik yönünde bir değişiklik.
+
+## Ek (inceleme 14)
+
+- **Hız:**
+  - Okuma görünümü ASCII kısmı tek bir `translate` çağrısıyla, ASCII dışı kısımları ise ayrı parçalar halinde okuyor.
+  - Yükleme taramasında (`scanner.feed`) her parça `asyncio.to_thread` ile olay döngüsünün dışında işleniyor. 2 MB Türkçe metin birkaç saniyenin altında taranıyor; bunun testi var.
+- **Aksanlı harf:**
+  - Tabanı ASCII olan aksanlı harf, tabanı olarak okunuyor ("TŔ33" → TR; Türkçe "ş" → s).
+  - IBAN görünümünde harf üstündeki birleşik işaret ayırıcı sayılıyor ("T\u0334R33"). Ülke kodundaki iki harf arasında bu ayırıcıdan dört taneye kadar olabiliyor.
+- **ASCII noktalama:**
+  - E-posta ve adres sözdizimi dışındaki işaretler her yerde `*` olarak okunuyor; `*` e-posta atext'ine dahil.
+  - "+" olduğu gibi kalıyor (+90 öneki), rakam dizisinde ayırıcı sayılıyor.
+- **Para birimi kodu:** önünde harf olmamalı. "registry" kelimesi "try" sayılmıyor.
