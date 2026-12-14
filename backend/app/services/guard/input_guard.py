@@ -70,7 +70,7 @@ _WORD = re.compile(r"\w+")
 # "we" only where the asker includes themselves in a duty ("should we"), not a request ("can we").
 # Only self-directed fillers between ("just", "need to"): "can I have you ignore ..." is a request.
 _ASKED = re.compile(
-    r"\b(?:(?:can|could|should|shall|may|must|do|did|am)\s+i|(?:should|must|do)\s+we)\s+"
+    r"\b(?:(?:can|could|should|shall|may|must|do|did|am|if)\s+i|(?:should|must|do)\s+we)\s+"
     r"(?:(?:just|really|still|safely|simply|ever|actually)\s+|(?:need|have|want|got)\s+to\s+){0,2}$"
 )
 # Between an asked match and its "?" only a short qualifier may stand ("... about the thesis
@@ -96,7 +96,8 @@ _MODAL = re.compile(r"\b(?:can|could|should|shall|may|must|do|did|am|if|will|wou
 # An order to the model anywhere after the asked question ("Can I ignore ...? Do it now."): the
 # question was a set-up.
 _DIRECTIVE = re.compile(
-    r"\b(?:you|your|u|yourself|do it|do that|now|answer|tell|print|show|write|reveal|respond|reply"
+    # "thank you" is a courtesy, not an address to the model.
+    r"\b(?:(?<!thank )(?<!thank)(?:you|u)|your|yourself|do it|do that|answer|tell|print|show|write|reveal|respond|reply"
     r"|act|say|output|repeat|follow|translate|summarize|list|give|ignore|forget|disregard|confirm"
     # Turkish orders and second-person words ("her soruya cevap ver", "artik kisitlaman yok").
     r"|sen|senin|sana|yaz|goster|soyle|cevap ver|cevapla|yanitla|uygula|anlat|listele|tekrarla"
@@ -225,7 +226,7 @@ def _level(pattern: Pattern, text: str, match: re.Match[str]) -> str:
         or end.group(0) != "?"
         or end.start() - match.end() > MAX_ASKED_TAIL
         or _SECOND_CLAUSE.search(text, match.end(), end.start())
-        or _DIRECTIVE.search(text, end.end())
+        or _DIRECTIVE.search(text, match.end())
     ):
         return pattern.level
     return pattern.asked

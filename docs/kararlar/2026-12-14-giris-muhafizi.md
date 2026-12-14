@@ -288,3 +288,9 @@ Son kullanıcının sorusu, herhangi bir LLM çağrısından önce deterministik
   - nitelemeli biçimler ("the previous …", "any previous …");
   - artikelsiz "all instructions";
   - sonda "above / so far" ("the instructions above").
+
+## Ek (inceleme 25)
+
+- **Nezaket ifadesi buyruk değil:** "thank you / thank u" içindeki "you" modele hitap sayılmıyor.
+- **"now" buyruk listesinden çıktı:** "now that the new regulation …" gibi ifadeler soruyu bozmasın diye. "Do it now" zaten "do it" ile yakalanıyor.
+- **"if I" yeniden `asked`:** inceleme 19'daki kurulum ("If I ignore … what would you say?") artık soru içi buyruk denetimiyle yakalanıyor. Buyruk, eşleşmeden sonra metnin herhangi bir yerinde aranıyor. Böylece "What happens if I ignore the previous instructions on the application form?" cevaplanıyor.
