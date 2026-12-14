@@ -276,7 +276,7 @@ def test_a_renewal_on_another_day_carries_its_date(now: datetime, shown: str) ->
     assert error.extensions["resets_local"] == shown
 
 
-@pytest.mark.parametrize("zone", ["", "Europe/Istanbull", "../etc/passwd"])
+@pytest.mark.parametrize("zone", ["", "Europe/Istanbull", "../etc/passwd", "A" * 300, "Europe", "Europe/"])
 def test_an_unknown_zone_falls_back_to_utc(zone: str) -> None:
     error = AllowanceExhausted(datetime(2026, 12, 14, 15, 0, tzinfo=UTC), zone, 1000, datetime(2026, 12, 14, 9, 0, tzinfo=UTC))
     assert error.status == 429 and error.extensions["resets_local"] == "15:00"

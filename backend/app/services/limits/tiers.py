@@ -240,7 +240,7 @@ def _zone(name: str) -> ZoneInfo:
     into a 500."""
     try:
         return ZoneInfo(name)
-    except (ZoneInfoNotFoundError, ValueError):
+    except (ZoneInfoNotFoundError, ValueError, OSError):  # OSError: an over-long or odd name
         logger.warning("allowance_zone_unknown")
         return ZoneInfo("UTC")
 

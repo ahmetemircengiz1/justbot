@@ -57,3 +57,7 @@ Sohbet ucu (M6), her soruyu katmanlı hız sınırlarından ve son kullanıcı s
 4. **IP tavanı.** Artık bot başına ve botun bütün widget'ları için tek sayılıyor. Özne hakkı widget başına kalıyor.
 5. **Düşürülen sınır.** Kayıt sayısı yeni sınırı aşıyorsa yenilenme zamanı, ayrılması gereken kayda göre (`count - limit`) hesaplanıyor.
 6. **Redis anahtarları.** Katman kimlikleri SHA-256 ile özetleniyor; oturum belirteci ya da adres hiçbir anahtar adında açık görünmüyor.
+
+## Ek inceleme 2
+
+İkinci tur tek bulgu verdi, düzeltildi. `ZoneInfo` aşırı uzun ya da tuhaf bir adda `OSError` da veriyor; bu da UTC'ye düşüyor.
