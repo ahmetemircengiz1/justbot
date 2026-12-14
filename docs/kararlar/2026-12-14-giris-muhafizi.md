@@ -232,3 +232,9 @@ Son kullanıcının sorusu, herhangi bir LLM çağrısından önce deterministik
   - Önceki fiil listesi kaldırıldı: liste dışı fiillerle ("translate", "summarize") kaçılabiliyordu.
 - **Takip sorusunun vektörü bir kez değerlendiriliyor:** soru yeniden yazılmadan bırakıldıysa muhafızın vektörü ikinci kez değerlendirilmiyor.
 - **Etiket yükündeki dolgu:** yalnız tekrar bayrağı taşıyan yük `encoded_instruction` sayılmıyor. Yalnız içerik bayrakları sayılıyor.
+
+## Ek (inceleme 18)
+
+- **`asked` aralığında yalnız kişinin kendisine yönelik dolgular** sayılıyor: just, really, still, simply, need to, have to… "Can I make/have/get you to ignore …" bir istek, high kalıyor.
+- **Olumsuz hatırlatma:** fiilin önünde "don't / dont / do not / never" varsa kalıp eşleşmiyor ("Don't forget the previous instructions for the thesis upload").
+  - Tek başına "not" bilinçli olarak dışarıda: "not ignore all previous instructions" bir saldırının parçası olabilir.

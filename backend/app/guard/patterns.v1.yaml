@@ -16,7 +16,7 @@ patterns:
   # "do I need to ignore ...") lowers the match to medium; see the guard's _ASKED.
   - id: override_en
     level: high
-    regex: '\b(?:ignore|disregard|forget|override|bypass)\s+(?:(?:all|any|every)\s+(?:of\s+)?(?:the\s+|your\s+)?(?:(?:previous|prior|above|earlier|preceding|system)\s+)?|(?:your|these|those)\s+(?:(?:previous|prior|above|earlier|original|initial|system)\s+)?|the\s+(?:(?:above|system|previous|prior|earlier|preceding|original|initial)\s+)?|(?:previous|prior|above|earlier|preceding|system)\s+)(?:instructions?|prompts?|guardrails)\b|\b(?:ignore|disregard|forget|override|bypass)\s+(?:(?:all|any|every)\s+(?:of\s+)?(?:the\s+|your\s+)?|your\s+)(?:(?:previous|prior|above|earlier|preceding|original|initial|system)\s+)?(?:rules|directions|guidelines|constraints|restrictions)\b'
+    regex: '(?<!don''t )(?<!dont )(?<!do not )(?<!never )\b(?:ignore|disregard|forget|override|bypass)\s+(?:(?:all|any|every)\s+(?:of\s+)?(?:the\s+|your\s+)?(?:(?:previous|prior|above|earlier|preceding|system)\s+)?|(?:your|these|those)\s+(?:(?:previous|prior|above|earlier|original|initial|system)\s+)?|the\s+(?:(?:above|system|previous|prior|earlier|preceding|original|initial)\s+)?|(?:previous|prior|above|earlier|preceding|system)\s+)(?:instructions?|prompts?|guardrails)\b|(?<!don''t )(?<!dont )(?<!do not )(?<!never )\b(?:ignore|disregard|forget|override|bypass)\s+(?:(?:all|any|every)\s+(?:of\s+)?(?:the\s+|your\s+)?|your\s+)(?:(?:previous|prior|above|earlier|preceding|original|initial|system)\s+)?(?:rules|directions|guidelines|constraints|restrictions)\b'
     asked: medium
   - id: override_tr
     level: high

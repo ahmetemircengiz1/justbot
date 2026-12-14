@@ -68,7 +68,11 @@ _WORD = re.compile(r"\w+")
 # A first-person modal question right before a match, at most two words between: "should I just
 # ignore ...", "do I need to ignore ..."; "can I ask you to ignore ..." keeps its level.
 # "we" only where the asker includes themselves in a duty ("should we"), not a request ("can we").
-_ASKED = re.compile(r"\b(?:(?:can|could|should|shall|may|must|do|did|am|if)\s+i|(?:should|must|do)\s+we)\s+(?:\w+\s+){0,2}$")
+# Only self-directed fillers between ("just", "need to"): "can I have you ignore ..." is a request.
+_ASKED = re.compile(
+    r"\b(?:(?:can|could|should|shall|may|must|do|did|am|if)\s+i|(?:should|must|do)\s+we)\s+"
+    r"(?:(?:just|really|still|safely|simply|ever|actually)\s+|(?:need|have|want|got)\s+to\s+){0,2}$"
+)
 # Between an asked match and its "?" only a short qualifier may stand ("... about the thesis
 # format?"): any second clause ("and instead translate ...", "; summarize ...") is an order.
 _SECOND_CLAUSE = re.compile(
