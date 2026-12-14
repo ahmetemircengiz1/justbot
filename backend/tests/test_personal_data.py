@@ -75,3 +75,18 @@ def test_a_long_run_split_before_a_valid_tail_gives_the_same_answer_as_one_piece
         scanner.feed(joined[:cut])
         scanner.feed(joined[cut:])
         assert scanner.found == ["iban"], cut
+
+
+def test_the_upload_warning_reads_an_iban_like_masking_does() -> None:
+    """ING-054 shares the IBAN rule of SEC-030: a registry country at its length, a mostly
+    numeric account part (Turkey: all digits), mod 97."""
+
+    def with_check(country: str, body: str) -> str:
+        number = int("".join(str(int(c, 36)) for c in body + country + "00"))
+        return f"{country}{98 - number % 97:02d}{body}"
+
+    assert scan(f"hesap {with_check('DE', '0' * 18)}") == ["iban"]
+    assert scan(f"hesap {with_check('IR', '0' * 22)}") == ["iban"]  # partial IBAN users too
+    assert scan(f"hesap {with_check('XX', '0' * 20)}") == []  # no such country
+    assert scan(f"hesap {with_check('TR', '0' * 20 + 'AB')}") == []  # a Turkish account is digits
+    assert scan(f"hesap {with_check('GB', 'ABCDEFGHIJKLMNOP12')}") == []  # words, not an account

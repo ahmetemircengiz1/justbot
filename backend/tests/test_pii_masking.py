@@ -474,7 +474,7 @@ def test_a_letter_start_needs_a_boundary() -> None:
         "1.000.000.000.000 TL bütçe",
         "Saat 10:30, 11:45 ve 12:15",
         "Kontenjanlar: 532, 123, 45, 67",  # a comma and a space: a list, not a phone
-        "Dersler 5 712 141 821",  # a single digit group: no phone grouping
+        "Dersler 5 1 2141 8213",  # two single-digit groups: no phone grouping
     ],
 )
 def test_lists_and_amounts_stay(text: str) -> None:
@@ -496,3 +496,31 @@ def test_a_student_number_glued_to_a_word_before() -> None:
 
 def test_the_street_before_the_neighbourhood() -> None:
     assert mask("Atatürk Cad. Yeni Bağlar Mah. No: 5").text == "[ADRES]"
+
+
+# --- review round 9 ----------------------------------------------------------------------------------
+
+
+def test_a_tckn_written_with_dots() -> None:
+    dotted = f"{TCKN[:2]}.{TCKN[2:5]}.{TCKN[5:8]}.{TCKN[8:]}"
+    assert mask(f"TC kimlik no {dotted}").text == "TC kimlik no [TCKN]"
+
+
+@pytest.mark.parametrize("text", ["Ev telefonum (212) 555 12 34", "312 123 45 67", "2125551234", "0532 123 4 567", "532 1 234 567"])
+def test_landlines_and_a_single_digit_group(text: str) -> None:
+    assert "[TELEFON]" in mask(text).text and not any(ch.isdigit() for ch in mask(text).text)
+
+
+@pytest.mark.parametrize("sep", ["/", "_", "\u00a0", "   ", "*", "\u00b7"])
+def test_iban_separators(sep: str) -> None:
+    written = sep.join(["TR33", "0006", "1005", "1978", "6457", "8413", "26"])
+    assert mask(f"IBAN {written}").text == "IBAN [IBAN]"
+
+
+@pytest.mark.parametrize("text", ["2009202520 numaralı dosya", "200 920 25 20", "330 006 10 05"])
+def test_a_bare_ten_digit_number_needs_a_real_area_code(text: str) -> None:
+    assert mask(text).text == text
+
+
+def test_a_bare_landline_must_be_grouped_like_one() -> None:
+    assert mask("212 5 551 234").text == "212 5 551 234"

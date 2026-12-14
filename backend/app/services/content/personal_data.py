@@ -4,7 +4,9 @@ Institution content (tiers 1-3) counts as what the institution publishes, so it
 is stored as is; the institution agreed not to upload personal data, and an
 upload that looks like it holds a Turkish identity number (TCKN) or an IBAN is
 answered with a warning. Only checksummed matches count (TCKN digit rules,
-IBAN mod 97), so ordinary 11-digit numbers do not raise it.
+IBAN: a country of the ISO 13616 registry at its fixed length, a mostly numeric
+account part, mod 97), so ordinary 11-digit numbers do not raise it. The checks are
+shared with end-user masking (services/privacy/pii.py), so both read an IBAN the same way.
 
 The scanner is fed text in pieces (an upload streams); it keeps a short carry
 so a match split across two pieces is still found. It reports only which

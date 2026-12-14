@@ -52,9 +52,11 @@ _LOCAL = r"[\w.!#$%&'*+/=?^`{|}~\-\u2019]"
 _EMAIL = re.compile(rf"(?<!{_LOCAL}){_LOCAL}+@[\w\-]+(?:\.[\w\-]+)+")  # dots delimit: linear
 # No word boundary before: "IBANTR33..." or a number glued in front hides nothing; the
 # registry length and mod 97 keep the false starts out.
+# The separators a number may be grouped with, except comma and colon (a list or a time).
+_IBAN_SEPARATORS = r"[ .\-/_*()\u00a0\u00b7\t]"
 _IBAN_START = re.compile(r"[A-Za-z]{2} ?[0-9]{2}")
 # Groups split by up to two of space, dot or hyphen ("TR33.0006...", "TR33  0006 ...").
-_IBAN = re.compile(r"[A-Za-z]{2} ?[0-9]{2}(?:[ .\-]{0,2}[A-Za-z0-9]){11,30}")
+_IBAN = re.compile(r"[A-Za-z]{2} ?[0-9]{2}(?:" + _IBAN_SEPARATORS + r"{0,4}[A-Za-z0-9]){11,30}")
 _PASSPORT_CONTEXT = re.compile(r"pasaport|passport", re.IGNORECASE)
 _PASSPORT = re.compile(r"(?<![A-Za-z0-9])[A-Za-z][0-9]{8}(?![0-9])")  # a suffix may follow ("...78dir")
 # A neighbourhood of up to three words ("Yeni Bosna Mah.", an inflected "Mahallesinde") and a door
@@ -79,6 +81,15 @@ _IBAN_LENGTHS = {
     "RO": 24, "RS": 22, "SA": 24, "SC": 31, "SE": 24, "SI": 19, "SK": 24, "SM": 27, "ST": 25, "SV": 28,
     "TL": 23, "TN": 24, "TR": 26, "UA": 29, "VA": 22, "VG": 24, "XK": 20,
 }
+# Turkish geographic area codes (BTK numbering plan).
+_AREA_CODES = frozenset(
+    """212 216 222 224 226 228 232 236 242 246 248 252 256 258 262 264
+    266 272 274 276 282 284 286 288 312 318 322 324 326 328 332 338
+    342 344 346 348 352 354 356 358 362 364 366 368 370 372 374 376
+    378 380 382 384 386 388 392 412 414 416 422 424 426 428 432 434
+    436 438 442 446 452 454 456 458 462 464 466 472 474 476 478 482
+    484 486 488""".split()
+)
 MAX_PASSES = 4  # each pass only shortens the text; real input settles in two
 MIN_DIGITS, MAX_DIGITS = 10, 19  # a bare mobile number .. the longest card number
 _FORMAT_CHARS = re.compile(r"[#A-Za-z0-9./\-]{1,32}")  # the table's check, too
@@ -123,7 +134,7 @@ def tckn_valid(digits: str) -> bool:
 
 def iban_valid(candidate: str) -> bool:
     """ISO 13616 mod-97 check; Turkish IBANs must also have their fixed length."""
-    compact = re.sub(r"[ .\-]", "", candidate).upper()
+    compact = re.sub(_IBAN_SEPARATORS, "", candidate).upper()
     if not compact.isascii() or not compact.isalnum() or not compact[2:4].isdigit():
         return False
     if len(compact) != _IBAN_LENGTHS.get(compact[:2]):
@@ -163,13 +174,23 @@ def _phone_grouped(written: str) -> bool:
         else:
             lengths[0] -= prefix
             prefix = 0
-    # The ten core digits in at most four groups of two or more ("532 123 45 67", "5321234567"):
-    # a list of small numbers has single digits or more groups.
-    return 1 <= len(lengths) <= 4 and all(n >= 2 for n in lengths)
+    # The ten core digits in at most four groups, at most one of them a single digit
+    # ("532 123 45 67", "0532 123 4 567"): a list of small numbers has more groups or singles.
+    return 1 <= len(lengths) <= 4 and sum(n == 1 for n in lengths) <= 1
+
+
+def _landline(digits: str, written: str) -> bool:
+    """A landline written without its trunk zero has nothing but its area code to tell it from a
+    joined date or a student number: a real area code, and written in one piece or grouped as
+    a phone book does ("212 555 12 34", "(212) 555 1234")."""
+    if digits[:3] not in _AREA_CODES:
+        return False
+    lengths = tuple(len(g) for g in re.findall(r"[0-9]+", written))
+    return lengths in {(10,), (3, 7), (3, 3, 4), (3, 3, 2, 2)}
 
 
 def _phone(digits: str) -> bool:
-    """Turkish numbers: +90, 0090 or 0, then a 2xx-5xx area or mobile code; a bare 5xx mobile."""
+    """Turkish numbers: +90, 0090 or 0, then a 2xx-5xx area or mobile code, or that code bare."""
     if len(digits) == 14:
         return digits.startswith("0090") and digits[4] in "2345"
     if len(digits) == 13:  # "+90 0532 ...": the trunk zero kept after the country code
@@ -178,7 +199,8 @@ def _phone(digits: str) -> bool:
         return digits.startswith("90") and digits[2] in "2345"
     if len(digits) == 11:
         return digits[0] == "0" and digits[1] in "2345"
-    return len(digits) == 10 and digits[0] == "5"
+    # Without the trunk zero: a mobile (5xx) or a landline area code (2xx-4xx).
+    return len(digits) == 10 and digits[0] in "2345"
 
 
 # --- student number formats (institution setting) -----------------------------------------------
@@ -269,11 +291,11 @@ def _number_spans(view: str) -> list[Found]:
 
 
 def _number_kind(digits: str, written: str) -> str | None:
+    if tckn_valid(digits):  # a checksum first: "12.345.678.901" may be a TCKN written with dots
+        return "tckn"
     if _AMOUNT.fullmatch(written):
         return None
-    if tckn_valid(digits):
-        return "tckn"
-    if _phone(digits) and _phone_grouped(written):
+    if _phone(digits) and _phone_grouped(written) and (len(digits) != 10 or digits[0] == "5" or _landline(digits, written)):
         return "phone"
     if luhn_valid(digits) and _card_shaped(digits, written):
         return "card"

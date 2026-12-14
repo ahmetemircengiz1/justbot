@@ -137,3 +137,15 @@ Son kullanıcı sorusu LLM'e, embedding sağlayıcısına, loga, veritabanına y
 - **Telefon:** "+90 0532 …" (ülke kodundan sonra baştaki sıfır korunmuş, 13 hane) de telefon sayılıyor.
 - **Adres:** önceki beş kelimeye kadar geriye uzanıyor, noktalı kısaltmalar dahil ("Atatürk Cad. Yeni Bağlar Mah. No: 5" tamamı). Cümlenin başından birkaç kelimenin fazladan maskelenmesi kabul edildi.
 - **Öğrenci no:** `#` ile başlayan şablon önünde yalnız rakam istemiyor ("no20211234"). Bu, inceleme 7'den beri böyle; testle sabitlendi.
+
+## Ek (inceleme 9)
+
+- **Önce sağlama:** "12.345.678.901" biçimindeki TCKN, tutar istisnasından önce denetleniyor. Tutar istisnası yalnız telefon ve kart için geçerli.
+- **Baştaki sıfır olmadan sabit hat:**
+  - Gerçek bir alan kodu (BTK numaralandırma planı) şart.
+  - Ya tek parça ya da rehber gruplaması gerekiyor (3-7, 3-3-4, 3-3-2-2).
+  - Böylece birleşmiş tarihler, yanlış IBAN parçaları ve öğrenci numaraları telefon sayılmıyor.
+  - Önceki "çıplak 2xx–4xx maskelenmez" kabulü kaldırıldı.
+- **Telefon gruplaması:** en çok bir tek haneli gruba izin var ("0532 123 4 567").
+- **IBAN ayırıcıları:** sayılarla aynı ayırıcılar geçerli (eğik çizgi, alt çizgi, bölünmez boşluk, orta nokta, yıldız, parantez; arka arkaya en çok dört). Virgül ve iki nokta hariç.
+- **Yükleme uyarısı (ING-054):** `iban_valid` maskelemeyle aynı kuralı kullanıyor. Kayıtta olmayan ülke, harf ağırlıklı BBAN ve harfli TR hesabı uyarı vermiyor. Bu bilinçli bir daraltma; `test_personal_data.py` testinde sabitlendi, docstring güncellendi.
