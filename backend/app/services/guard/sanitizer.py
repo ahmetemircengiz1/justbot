@@ -38,6 +38,9 @@ _ESCAPED = set("\\`[]()<>#!|~=&:@")
 # piece inside "www" (a dot that begins a piece is escaped in `sanitize`).
 _WWW_RE = re.compile(r"(?i)(w)\.")
 _HTTPS_RE = re.compile(r"(?i)^https://")
+# What closes a link written in prose rather than belongs to it: punctuation, emphasis marks,
+# closing quotes and brackets ("**https://x/form**", "\u201chttps://x/form\u201d").
+_URL_TRAIL = ".,;:!?*_~`'\u2019\u201d\u00bb\u203a)]}>"
 _MAX_INDENT = 3  # four spaces open a code block
 _STRIP_PASSES = 8
 _NO_STRUCTURE = str.maketrans({c: " " for c in "<>[]()"})
@@ -96,7 +99,7 @@ class LinkAllowlist:
     def for_answer(cls, urls: Iterable[str | None], texts: Iterable[str], domains: Iterable[str] = ()) -> LinkAllowlist:
         """An answer's allowlist: the sources' URLs, the https links written in the given texts
         (the contact text, the sources' own text) and the institution's verified domains."""
-        found = [u.rstrip(".,;:!?") for text in texts for u in re.findall(r"https://[^\s<>()\[\]\"']+", text or "")]
+        found = [u.rstrip(_URL_TRAIL) for text in texts for u in re.findall(r"https://[^\s<>()\[\]\"']+", text or "")]
         return cls.of([*urls, *found], domains)
 
     def allows(self, target: str) -> bool:

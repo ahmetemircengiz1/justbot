@@ -111,3 +111,12 @@ Dördüncü tur 2 bulgu verdi, ikisi de düzeltildi.
 
    İkinci kontrol bugün eşdeğer mutant (iki aşama artık aynı metni okuyor); derinlemesine savunma olarak tutuluyor.
 2. **Kontrol sırası.** Sızıntı kontrolü artık çözülmüş metindeki işaret kontrolünden önce yapılıyor. Böylece işaretle birlikte gelen bir sızıntı yine sızıntı olarak raporlanıyor.
+
+## Ek inceleme 5
+
+Beşinci tur 2 kullanılabilirlik bulgusu verdi.
+
+1. **Kaynak metnindeki link.** Sonuna yapışan vurgu işaretleri, kapanan tırnak ve parantezler (`**https://…/form**`, `“…”`, `«…»`) artık linkin parçası sayılmıyor. Kaynakta yazılı form linki tıklanabilir kalıyor.
+2. **Kabul edilen sınır.** Etiketinin içinde cümle sonu olan link (`[Başvuru. Form](https://…)`) cümle bölmesinde iki parçaya ayrılıyor. Her parça ayrı temizlendiği için link olmuyor; kaçışlanmış düz metin olarak görünüyor ve önbelleğe de öyle yazılıyor. Güvenli tarafta kalan bir bozulma: link hiçbir zaman denetlenmeden çıkmıyor.
+
+   Çözümü kapalı `[`…`](` görülene kadar parçayı bekletmek. Ama bu, cümle tamponunun sınırlarını değiştiren ayrı bir iş. Nadir bir durum olduğu için M6'daki widget çıktı denetiminde ölçülecek.

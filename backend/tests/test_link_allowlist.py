@@ -81,3 +81,15 @@ def test_no_domain_and_no_url_allows_nothing() -> None:
     empty = LinkAllowlist.of([], [])
     assert not empty.allows(SOURCE)
     assert sanitize(f"[sayfa]({SOURCE})", empty) == "sayfa"
+
+
+@pytest.mark.parametrize("text", [
+    "Başvuru formu: **https://uni.edu.tr/form**",
+    "Başvuru formu: _https://uni.edu.tr/form_.",
+    "Başvuru formu: \u201chttps://uni.edu.tr/form\u201d",
+    "Başvuru formu: \u00abhttps://uni.edu.tr/form\u00bb",
+    "Başvuru formu (https://uni.edu.tr/form).",
+])
+def test_a_link_written_in_a_source_text_is_found_without_its_closing_marks(text: str) -> None:
+    allow = LinkAllowlist.for_answer([], [text])
+    assert allow.allows("https://uni.edu.tr/form")
