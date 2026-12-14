@@ -345,3 +345,22 @@ def test_format_blank_characters_and_a_capital_scheme_in_a_target_are_refused(ta
     allow = LinkAllowlist.of(["https://uni.edu.tr/duyuru/sınav-takvimi", target])
     assert not allow.allows(target)
     assert kept_links(sanitize(f"[takvim]({target})", allow)) == []
+
+
+# --- review round 4 ---------------------------------------------------------------------------------
+
+
+def test_a_link_inside_a_placeholder_span_is_checked_when_tabs_change_the_line() -> None:
+    out = sanitize("<foo" + "\t" * 300 + "[x](https://evil.example)>", ALLOW)
+    assert kept_links(out) == [] and "evil" in out
+
+
+def test_only_leading_tabs_become_spaces() -> None:
+    assert sanitize("\ta\tb", ALLOW) == "   a\tb"
+
+
+def test_a_leak_with_a_split_marker_is_reported_as_a_leak() -> None:
+    from app.services.rag.grounding import Replace
+
+    events, verifier = _verified("Kod QwErTyUiOpAsDfGh <<<i></i>NO_ANSWER>> [S1].")
+    assert isinstance(events[-1], Replace) and verifier.leak == "canary"

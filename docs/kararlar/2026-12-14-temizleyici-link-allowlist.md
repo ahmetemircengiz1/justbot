@@ -100,3 +100,14 @@ LLM çıktısı sunucuda URL, dosya yolu, SQL ya da filtre olarak kullanılmıyo
    - Karşılaştırma yüzde kodlu biçimde yapılıyor: "sınav" ile "s%C4%B1nav" aynı sayfa.
    - Kaynağın kendi URL'si büyük harfli şema yazabilir; cevaptaki hedef yazamaz.
    - Port içeren ve `http` kaynak URL'leri yine düz metin oluyor (SEC-025).
+
+## Ek inceleme 4
+
+Dördüncü tur 2 bulgu verdi, ikisi de düzeltildi.
+
+1. **Satır içi sekmeler.** Satırın içindeki sekmelerin boşluğa çevrilmesi, kaçışlama aşamasının metni ilk aşamadan farklı okumasına yol açıyordu. Böylece bir yer tutucu aralığının içindeki link izin listesine bakılmadan çıkabiliyordu. İki değişiklik yapıldı:
+   - Artık yalnız girintideki sekmeler çevriliyor.
+   - Kaçışlama aşaması her linki izin listesine yeniden soruyor.
+
+   İkinci kontrol bugün eşdeğer mutant (iki aşama artık aynı metni okuyor); derinlemesine savunma olarak tutuluyor.
+2. **Kontrol sırası.** Sızıntı kontrolü artık çözülmüş metindeki işaret kontrolünden önce yapılıyor. Böylece işaretle birlikte gelen bir sızıntı yine sızıntı olarak raporlanıyor.

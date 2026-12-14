@@ -1470,15 +1470,15 @@ class AnswerVerifier:
             # Unknown links are judged in the text as written; everything else in the text as
             # shown, its markup resolved (SEC-024): a dropped tag never joins what was checked apart.
             written, text = text, strip_markup(text, self.links)
-            # Markup the shown text drops may have split the marker ("<<i></i>NO_ANSWER>>").
-            if has_no_answer_marker(text) or _squeezed_marker(text):
-                return self._replace(MODEL_NO_ANSWER)
             # The leak check comes first: a leaking sentence is withdrawn as a leak, whatever else
             # is wrong with it. Read as written and as shown, even when nothing is left to show.
             leak = self._written_leaks.check(written) or self._leaks.check(text)
             if leak is not None:
                 self.leak = leak
                 return self._replace(OUTPUT_BLOCKED)
+            # Markup the shown text drops may have split the marker ("<<i></i>NO_ANSWER>>").
+            if has_no_answer_marker(text) or _squeezed_marker(text):
+                return self._replace(MODEL_NO_ANSWER)
             if not text.strip():
                 if self._link_problem(_from_word(self._shown_tail) + self._spacing + written):
                     return self._replace(GROUNDING_FAILED)  # an unknown link in markup nothing shows

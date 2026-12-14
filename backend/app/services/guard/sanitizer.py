@@ -182,7 +182,10 @@ def _inline(text: str, allow: LinkAllowlist | None) -> str:
         out.append(_escape(text[last : match.start()]))
         last = match.end()
         if kind == "link":
-            out.append(f"[{_inline(match['text'], None)}]({match['target']})")
+            # Checked again, never trusted from the first stage: text the line start changed
+            # may be tokenized otherwise here.
+            label = _inline(match["text"], None)
+            out.append(f"[{label}]({match['target']})" if allow is not None and allow.allows(match["target"]) else label)
         else:
             out.append(match.group())
     out.append(_escape(text[last:]))
@@ -192,7 +195,8 @@ def _inline(text: str, allow: LinkAllowlist | None) -> str:
 def _line_start(line: str) -> str:
     """A line's start as Markdown reads it: indentation capped below a code block, and a line
     of only rule characters (a thematic break or a setext underline) escaped."""
-    line = line.replace("\t", "    ")
+    lead = len(line) - len(line.lstrip(" \t"))
+    line = line[:lead].replace("\t", "    ") + line[lead:]  # only the indentation: the rest stays as checked
     body = line.lstrip(" ")
     indent = min(len(line) - len(body), _MAX_INDENT)
     if _RULE_LINE_RE.fullmatch(body.rstrip("\r")):
