@@ -55,11 +55,15 @@ PATH_PARAMS = {
     "bot_id": "bot",
     "job_id": "job",
     "document_id": "document",
+    "widget_id": "widget",
     # Not secret on their own: the foreign bot and document around them make the path foreign.
     "version_no": "version",
     "ordinal": "ordinal",
 }
 STATE_CHANGING = ("POST", "PUT", "PATCH", "DELETE")
+# Public by design, not tenant-scoped: a widget's config is meant for anyone holding its id, and
+# sessions need the publishable key (test_widgets.py and test_widget_sessions.py cover them).
+PUBLIC_PREFIXES = ("/v1/widget/",)
 
 
 @dataclass
@@ -115,7 +119,22 @@ async def make_tenant(panel_app, http, clock, superuser_conn, label: str, grant_
         " SELECT gen_random_uuid(), $2, institution_id, source_id, bot_id, title || ' 2', content_type FROM documents WHERE id = $1",
         content.document, public("doc"),
     )
-    ids = {"institution": pid, "member": viewer.public_id, "invite": invited.json()["id"], "session": session, "bot": content.bot_public, "job": content.job_public, "document": content.document_public, "version": "1", "ordinal": "0"}
+    # Two widgets (the list pages), each offering the bot; names and origins carry the tag.
+    widget_ids = []
+    for n in range(2):
+        widget_uuid, widget_public = uuid.uuid4(), public("wdg")
+        await superuser_conn.execute(
+            "INSERT INTO widgets (id, public_id, institution_id, name, allowed_origins, key_prefix, key_hash)"
+            " VALUES ($1, $2, $3, $4, $5, 'pk_test_xxxx', $6)",
+            widget_uuid, widget_public, iid, f"{tag} widget {n}", [f"https://{tag.lower()}-{n}.edu.tr"], uuid.uuid4().bytes * 2,
+        )
+        await superuser_conn.execute(
+            "INSERT INTO widget_bots (widget_id, institution_id, bot_id, position)"
+            " SELECT $1, $2, id, 0 FROM bots WHERE public_id = $3",
+            widget_uuid, iid, content.bot_public,
+        )
+        widget_ids.append(widget_public)
+    ids = {"widget": widget_ids[0], "institution": pid, "member": viewer.public_id, "invite": invited.json()["id"], "session": session, "bot": content.bot_public, "job": content.job_public, "document": content.document_public, "version": "1", "ordinal": "0"}
     tenant = Tenant(iid, ids, owner)
     for staff in grant_to:
         granted = await req(
@@ -126,7 +145,7 @@ async def make_tenant(panel_app, http, clock, superuser_conn, label: str, grant_
         ids.setdefault("grant", granted.json()["id"])
     tenant.target = f"{tag}-target"
     # Data: what only members (or staff under a grant) may read.
-    tenant.data_markers = {owner.email, viewer.email, invite_email, second_email, tenant.target, ids["member"], ids["invite"], ids["grant"], ids["session"], ids["bot"], ids["job"], ids["document"]}
+    tenant.data_markers = {owner.email, viewer.email, invite_email, second_email, tenant.target, ids["member"], ids["invite"], ids["grant"], ids["session"], ids["bot"], ids["job"], ids["document"], *widget_ids, f"https://{tag.lower()}-0.edu.tr"}
     # Everything, including the name, slug, domains and id that platform staff see in their list.
     tenant.markers = tenant.data_markers | {tag, tag.lower(), pid}
     return tenant
@@ -176,7 +195,7 @@ async def scan(http, doc: dict, access: str, own: Tenant, foreign: Tenant, *, fo
         result.own_markers_seen |= {m for m in own.markers if m in blob}
 
     for method, template, op in operations(doc):
-        if method in ("HEAD", "OPTIONS"):
+        if method in ("HEAD", "OPTIONS") or template.startswith(PUBLIC_PREFIXES):
             continue
         has_ids = "{" in template
         if method == "GET":
@@ -207,6 +226,8 @@ async def snapshot(superuser_conn, tenant: Tenant) -> list:
         "SELECT to_jsonb(t)::text FROM institutions t WHERE id = $1",
         "SELECT (to_jsonb(t) - 'embedding' - 'tsv' - 'tsv_folded')::text FROM chunks t WHERE institution_id = $1 ORDER BY id",
         "SELECT to_jsonb(t)::text FROM audit_log t WHERE institution_id = $1 ORDER BY chain_index",
+        "SELECT to_jsonb(t)::text FROM widgets t WHERE institution_id = $1 ORDER BY id",
+        "SELECT to_jsonb(t)::text FROM widget_bots t WHERE institution_id = $1 ORDER BY widget_id",
         "SELECT to_jsonb(t)::text FROM user_sessions t"
         " WHERE user_id IN (SELECT user_id FROM memberships WHERE institution_id = $1) ORDER BY id",
         "SELECT to_jsonb(t)::text FROM users t"
