@@ -81,3 +81,25 @@ def support_message(
         + "\nYou can review and revoke grants in the panel under Members > Support access.\n"
     )
     return MailMessage(to=to, subject=texts["subject"], text=text, tag=f"support_{event}")
+
+
+BUDGET_NAMES = {
+    "institution": {"tr": "aylık kurum token bütçesinin", "en": "monthly institution token budget"},
+    "bot": {"tr": "\"{bot}\" botunun günlük token bütçesinin", "en": "daily token budget of the bot \"{bot}\""},
+}
+
+
+def budget_message(*, to: str, budget: str, institution_name: str, bot_name: str, percent: int) -> MailMessage:
+    """The owners' notice when a token budget passes its warning share (SEC-063): once a period."""
+    names = BUDGET_NAMES[budget]
+    tr_name, en_name = names["tr"].format(bot=bot_name), names["en"].format(bot=bot_name)
+    text = (
+        "Merhaba,\n\n"
+        f"\"{institution_name}\" kurumunda {tr_name} %{percent}'i kullanıldı. "
+        "Bütçe dolduğunda yeni cevap üretilmez; önbellekteki cevaplar ve kaynak listesi çalışmaya devam eder. "
+        "Bütçe dönem başında yenilenir.\n\n---\n\nHello,\n\n"
+        f"{percent}% of the {en_name} of \"{institution_name}\" has been used. "
+        "When it runs out no new answers are generated; cached answers and source lists keep working. "
+        "The budget renews at the start of its period.\n"
+    )
+    return MailMessage(to=to, subject="justbot: token bütçesi uyarısı / token budget warning", text=text, tag=f"budget_{budget}")
