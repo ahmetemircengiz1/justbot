@@ -304,8 +304,11 @@ class WidgetSessionService:
         if not ip:
             logger.error("widget_session_without_client_ip")
             raise ProblemError(503, "service_degraded")
+        # Keyed hash: a client address never stands in a Redis key name (an unkeyed hash of
+        # an IPv4 address is reversed by trying all of them).
+        hashed = hmac.new(self._subject_secret, f"ip:{address_key(ip)}".encode(), hashlib.sha256).hexdigest()[:32]
         decision = await self._limiter.hit(
-            f"{kind}:ip:{address_key(ip)}", limit=self._rules.open_ip_limit_per_minute, window=OPEN_WINDOW
+            f"{kind}:ip:{hashed}", limit=self._rules.open_ip_limit_per_minute, window=OPEN_WINDOW
         )
         if not decision.allowed:
             raise ProblemError(429, "rate_limited", decision.headers())

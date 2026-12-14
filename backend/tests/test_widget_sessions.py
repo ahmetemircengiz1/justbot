@@ -514,3 +514,26 @@ async def test_peek_reports_the_reset_hit_would_wait_for(redis_client, clock) ->
     assert peek.remaining == 0
     assert peek.reset_ms == refused.reset_ms
     assert (await limiter.peek([Tier("subject", f"fresh-{uuid.uuid4().hex}", 5, window)])).reset_ms == -1
+
+
+# --- review round 6 ----------------------------------------------------------------------------------------
+
+
+async def test_session_limiter_keys_hold_no_client_address(panel_app, http, clock, superuser_conn, redis_client) -> None:
+    _, _, created = await widget(http, panel_app, clock, superuser_conn)
+    human(panel_app, redis_client, "fake-a")
+    token = (await open_session(http, panel_app, created["key"], token="fake-a")).json()["session_token"]
+    assert (await refresh(http, panel_app, token)).status_code == 201
+    keys = [k async for k in redis_client.scan_iter(match="*widget_*:ip:*")]
+    assert keys
+    assert not any("198.51.100" in (k.decode() if isinstance(k, bytes) else k) for k in keys)
+
+
+@pytest.mark.parametrize("origin", ["https://uni.edu/chat", "http://justbot_chat:8081"])
+def test_a_chat_origin_the_gate_cannot_compare_fails_in_settings(strong_secrets, origin) -> None:
+    from pydantic import ValidationError
+
+    from app.config import Environment, Settings
+
+    with pytest.raises(ValidationError, match="PUBLIC_CHAT_ORIGIN"):
+        Settings(justbot_env=Environment.TEST, public_chat_origin=origin, **strong_secrets)

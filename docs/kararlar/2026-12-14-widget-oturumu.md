@@ -105,3 +105,10 @@ Beşinci tur 2 bulgu verdi, ikisi de düzeltildi.
    - Token, onu açan `pk_` anahtarının HMAC özetinin ilk 8 baytını taşıyor.
    - Her kullanımda bu işaret widget'ın güncel `key_hash`'iyle karşılaştırılıyor. Anahtar döndürülünce eski anahtarla açılmış oturumlar bir sonraki yenilemede ya da soruda 401 alıyor.
    - Önceki kararın yerine geçti: kötüye kullanılan anahtar döndürüldüğünde 12 saat beklemek kabul edilmedi.
+
+## Ek inceleme 6
+
+Altıncı tur 2 bulgu verdi, ikisi de düzeltildi.
+
+1. **Redis anahtarında IP yok.** Oturum açma ve yenileme sınırlayıcıları istemci adresini düz metin olarak anahtar adına koyuyordu. Artık adres, widget oturum secret'ından türetilen anahtarla HMAC'leniyor. Anahtarsız bir hash, IPv4 uzayı taranarak geri çevrilebilirdi.
+2. **Sohbet origin'i ayarlarda doğrulanıyor.** Kapının karşılaştırdığı kanonik biçimin reddettiği değerler artık ayarlar yüklenirken `PUBLIC_CHAT_ORIGIN` adıyla hata veriyor; eskiden uygulama fabrikasında isimsiz bir 400 ile çöküyordu. Reddedilen değerlere örnek: yol içeren bir adres, alt çizgi içeren bir Docker servis adı.

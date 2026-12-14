@@ -451,6 +451,21 @@ class Settings(BaseSettings):
         return SecretStr(value.get_secret_value().strip())
 
     @model_validator(mode="after")
+    def _chat_origin_canonical(self) -> Settings:
+        """The session gate and CORS compare browsers' `Origin` with the chat origin's canonical
+        form: a value that form refuses (a path, an underscore in the host) fails here, named,
+        not later inside the app factory."""
+        from app.errors import ProblemError
+        from app.services.widgets.fields import canonical_origin
+
+        outside_prod = self.justbot_env != Environment.PROD
+        try:
+            canonical_origin(self.public_chat_origin, allow_local_http=outside_prod, allow_any_http=outside_prod)
+        except ProblemError:
+            raise ValueError("PUBLIC_CHAT_ORIGIN must be a plain origin: scheme://host[:port], a DNS name or IP") from None
+        return self
+
+    @model_validator(mode="after")
     def _turnstile_widgets_distinct(self) -> Settings:
         """The "always ask" widget is a second Turnstile widget: with the invisible widget's
         key or secret, an invisible token would pass where an interactive one is required."""
