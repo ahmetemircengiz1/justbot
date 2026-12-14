@@ -214,8 +214,8 @@ def test_cards_as_written(card: str) -> None:
     assert mask(f"kart {card}").text == "kart [KART]"
 
 
-def test_a_card_in_odd_groups_is_no_card() -> None:
-    assert mask("41 11 11 11 11 11 11 11").text == "41 11 11 11 11 11 11 11"
+def test_a_card_in_odd_groups_is_still_a_card() -> None:
+    assert mask("41 11 11 11 11 11 11 11").text == "[KART]"
 
 
 @pytest.mark.parametrize(
@@ -235,21 +235,18 @@ def test_iban_spellings(text: str) -> None:
     ("written", "shaped"),
     [
         ("4111111111111111", True),
+        ("1234567812345670", True),  # one piece: Luhn is enough (SEC-030)
         ("4111 1111 1111 1111", True),
-        ("4111 1111 1111 111", True),
+        ("4111 11 11 1111 1111", True),
         ("4111.1111.1111.1111", True),
-        ("4111 1111-1111 1111", True),
-        ("4111  1111  1111  1111", True),
-        ("41111111 11111111", True),
-        ("4111 1111 1111 11111", True),
-        ("4111 111 111 111 1111", True),
-        ("41 11 11 11 11 11 11 11", False),  # two-digit groups: dates
+        ("1234 5678 1234 5670", False),  # grouped, no issuer prefix
+        ("25.01.2025 - 26.01.2025", False),  # an issuer-like prefix, but dates
     ],
 )
 def test_card_shapes(written: str, shaped: bool) -> None:
     from app.services.privacy.pii import _card_shaped
 
-    assert _card_shaped(written) is shaped
+    assert _card_shaped("".join(ch for ch in written if ch.isdigit()), written) is shaped
 
 
 # --- review round 3 ----------------------------------------------------------------------------------
@@ -360,3 +357,58 @@ def test_a_false_iban_start_cannot_hide_a_real_one(monkeypatch) -> None:
 @pytest.mark.parametrize("text", ["Beni 00905321234567 numarasından arayın", "0090 532 123 45 67"])
 def test_the_double_zero_prefix(text: str) -> None:
     assert "[TELEFON]" in mask(text).text and "4567" not in mask(text).text
+
+
+# --- review round 6 ----------------------------------------------------------------------------------
+
+
+def test_a_luhn_number_in_one_piece_is_a_card_whatever_its_issuer() -> None:
+    from app.services.privacy.pii import luhn_valid
+
+    for prefix in ("1", "81", "82", "9"):
+        body = prefix + "0" * (15 - len(prefix))
+        card = next(body + str(d) for d in range(10) if luhn_valid(body + str(d)))
+        assert mask(f"kart no {card}").text == "kart no [KART]"
+
+
+def test_date_ranges_with_issuer_like_days_stay() -> None:
+    for a in range(1, 32):
+        for b in range(a, 32):
+            text = f"{a:02d}.01.2025 - {b:02d}.01.2025 arası"
+            assert mask(text).text == text, text
+
+
+@pytest.mark.parametrize("sep", ["_", ",", "\u00b7", "*", ":"])
+def test_other_separators(sep: str) -> None:
+    assert mask(sep.join(["0532", "123", "45", "67"])).text == "[TELEFON]"
+    assert mask(sep.join(["100", "000", "001", "46"])).text == "[TCKN]"
+
+
+def test_a_student_number_that_reads_as_two_years() -> None:
+    fmt = compile_student_format("########")
+    assert mask("öğrenci numaram 2020 2015", student_format=fmt).text == "öğrenci numaram [OGRENCI_NO]"
+    assert mask("2024 2025 akademik yılı", student_format=fmt).text == "2024 2025 akademik yılı"
+
+
+def test_iban_takes_one_cut_per_start() -> None:
+    text = "ab12" * 2500
+    started = time.perf_counter()
+    mask(text)
+    assert time.perf_counter() - started < 0.5
+
+
+def test_turkish_letters_bound_a_student_number() -> None:
+    fmt = compile_student_format("########")
+    # A Turkish suffix written without an apostrophe is no ASCII letter: the number is masked.
+    assert mask("numaram 20211234ın", student_format=fmt).text == "numaram [OGRENCI_NO]ın"
+    fmt = compile_student_format("AB######")
+    assert mask("no ab123456", student_format=fmt).text == "no [OGRENCI_NO]"  # literal letters ignore case
+    assert mask("no ıb123456", student_format=fmt).text == "no ıb123456"
+
+
+def test_a_grouped_rupay_card() -> None:
+    from app.services.privacy.pii import luhn_valid
+
+    card = next("8200" + "0" * 11 + str(d) for d in range(10) if luhn_valid("8200" + "0" * 11 + str(d)))
+    written = " ".join(card[i : i + 4] for i in range(0, 16, 4))
+    assert mask(f"kart {written}").text == "kart [KART]"

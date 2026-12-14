@@ -40,9 +40,8 @@ PLACEHOLDERS = {
 }
 KINDS = tuple(PLACEHOLDERS)
 
-_SEPARATORS = " .-/()\u00a0\t"
 # A digit, then digits each after at most two separators: linear, no nesting.
-_DIGIT_RUN = re.compile(r"[0-9](?:[ .\-/()\u00a0\t]{0,4}[0-9])*")  # e.g. "(0532) / 123"
+_DIGIT_RUN = re.compile(r"[0-9](?:[ .,_*:\-/()\u00a0\u00b7\t]{0,4}[0-9])*")  # e.g. "(0532) / 123"
 # Starts only where no local-part character precedes: one attempt per word, linear.
 _EMAIL = re.compile(r"(?<![\w.%+\-])[\w.%+\-]+@[\w\-]+(?:\.[\w\-]+)+")  # dots delimit: linear
 # No word boundary before: "IBANTR33..." or a number glued in front hides nothing; the
@@ -79,6 +78,7 @@ MIN_FORMAT_DIGITS = 6  # fewer would mask years and amounts ("2024", "1500")
 # or an academic year ("2024-2025") is no student number.
 _STUDENT_GAP = r"[ \u00a0]?"
 _YEARS = re.compile(r"(?:19|20)[0-9]{2}")
+_DATE = re.compile(r"(?<![0-9])[0-9]{1,2}[./][0-9]{1,2}[./][0-9]{2,4}(?![0-9])")
 
 
 @dataclass(frozen=True)
@@ -168,12 +168,14 @@ def compile_student_format(spec: str) -> re.Pattern[str]:
             parts.append("[0-9]")
         elif ch == "A":
             parts.append("[A-Za-z]")
+        elif ch.isalpha():
+            parts.append(f"(?i:{ch})")  # only literal letters ignore case (no dotless-i or Kelvin-sign surprises)
         else:
             parts.append(re.escape(ch))
         # Between two places of the template a user may group ("20211 23456").
         if i + 1 < len(spec) and ch in "#A" and spec[i + 1] in "#A":
             parts.append(_STUDENT_GAP)
-    return re.compile(r"(?<![A-Za-z0-9])" + "".join(parts) + r"(?![A-Za-z0-9])", re.IGNORECASE)
+    return re.compile(r"(?<![A-Za-z0-9])" + "".join(parts) + r"(?![A-Za-z0-9])")
 
 
 # --- detection -----------------------------------------------------------------------------------
@@ -237,7 +239,7 @@ def _number_kind(digits: str, written: str) -> str | None:
         return "tckn"
     if _phone(digits):
         return "phone"
-    if luhn_valid(digits) and _issued(digits) and _card_shaped(written):
+    if luhn_valid(digits) and _card_shaped(digits, written):
         return "card"
     return None
 
@@ -247,39 +249,34 @@ def _issued(digits: str) -> bool:
     Amex 34/37; Diners 30/36/38; JCB 35; Discover, UnionPay and Maestro 6, 50, 56-58; Troy
     9792. Years and amounts ("2021 2022 2023 2024") rarely do."""
     # UATP (1) is left out on purpose: years 19xx would read as airline cards.
-    if digits[0] in "46":  # Visa 4, Discover/UnionPay/Maestro 6
+    if digits[0] in "46":  # Visa 4; Discover, UnionPay, RuPay, Maestro 6
         return True
     two, four = int(digits[:2]), int(digits[:4])
-    return two in (30, 34, 35, 36, 37, 38, 50, 51, 52, 53, 54, 55, 56, 57, 58) or 2200 <= four <= 2204 or 2221 <= four <= 2720 or four == 9792
+    # RuPay 81/82 too.
+    return two in (30, 34, 35, 36, 37, 38, 50, 51, 52, 53, 54, 55, 56, 57, 58, 81, 82) or 2200 <= four <= 2204 or 2221 <= four <= 2720 or four == 9792
 
 
-def _card_shaped(written: str) -> bool:
-    """Luhn alone passes one digit string in ten: a card must also be grouped like one, in one
-    piece, in groups of four, as 8+8 or as Amex 4-6-5. Any separator of the run may split the
-    groups (a card written with dots is still a card); the issuer prefix keeps dates and
-    amounts out."""
-    groups = re.split(r"[^0-9]+", written)
-    if len(groups) == 1:
+def _card_shaped(digits: str, written: str) -> bool:
+    """SEC-030 asks for 13-19 digits and Luhn. Written in one piece that is all: such a number is
+    never a year, a date or an amount. Grouped, Luhn passes one joined list in ten, so a grouped
+    card also needs an issuer prefix and must not contain a written date ("25.01.2025")."""
+    if written.isdigit():
         return True
-    lengths = [len(g) for g in groups]
-    if lengths == [8, 8]:
-        return True
-    if lengths in ([4, 6, 5], [4, 6, 4]):
-        return True
-    # Any grouping of three or more digits (the issuer prefix keeps amounts out); two-digit
-    # groups read as dates.
-    return all(n >= 3 for n in lengths[:-1]) and lengths[-1] >= 1
+    return _issued(digits) and not _DATE.search(written)
 
 
 def _only_years(written: str) -> bool:
-    """"2024 2025" fits an eight-digit format, but reads as two years."""
+    """"2024 2025" fits an eight-digit format but reads as an academic year: two consecutive
+    years. Any other pair ("2020 2015") may be the student's number and is masked."""
     groups = re.findall(r"[0-9]+", written)
-    return len(groups) > 1 and all(_YEARS.fullmatch(g) for g in groups) and not re.search(r"[A-Za-z]", written)
+    if len(groups) != 2 or re.search(r"[A-Za-z]", written) or not all(_YEARS.fullmatch(g) for g in groups):
+        return False
+    return int(groups[1]) == int(groups[0]) + 1
 
 
 def _iban_spans(view: str) -> list[Found]:
-    """A match may run on into the next word ("TR.. 26 Merhaba" reads as more characters): the
-    longest prefix that ends where a group or the match ends and passes mod 97 is the IBAN."""
+    """A match may run on into the next word ("TR.. 26 Merhaba", "...26dir"): the IBAN is the
+    prefix holding exactly the registry length of its country, if it passes mod 97."""
     found: list[Found] = []
     # Every possible start, even inside an accepted span: a false start ("DE12 TR33 ...") that
     # passes by chance must not hide the real IBAN's start; overlaps merge in detect(). Each try
@@ -289,13 +286,18 @@ def _iban_spans(view: str) -> list[Found]:
         if m is None:
             continue
         text = m.group(0)
-        # Every prefix, longest first: a suffix may follow without a separator ("...26dir").
-        ends = range(len(text), 14, -1)
-        for end in ends:
-            if iban_valid(text[:end]):
-                end = len(text[:end].rstrip(" .-"))  # a trailing separator stays in the text
-                found.append(Found("iban", m.start(), m.start() + end))
-                break
+        length = _IBAN_LENGTHS.get(text[:2].upper())
+        if length is None:
+            continue
+        # One cut per start: where the alphanumeric count reaches the country's length.
+        count = 0
+        for end, ch in enumerate(text, 1):
+            if ch.isalnum():
+                count += 1
+                if count == length:
+                    if iban_valid(text[:end]):
+                        found.append(Found("iban", m.start(), m.start() + end))
+                    break
     return found
 
 

@@ -105,3 +105,13 @@ Son kullanıcı sorusu LLM'e, embedding sağlayıcısına, loga, veritabanına y
 - **IBAN için her başlangıç deneniyor; kabul edilmiş bir aralığın içi de dahil.** Şans eseri geçen sahte bir başlangıç ("DE12 TR33 …") gerçek IBAN'ın başlangıcını gizleyemiyor; çakışmalar `detect` içinde birleşiyor.
 - **Öğrenci no şablonu en az 6 rakam yeri istiyor**, serviste de tabloda da. "####" gibi bir şablon her yılı ve tutarı maskelerdi.
 - **Telefon:** `0090` + 2xx–5xx (14 hane) da telefon sayılıyor.
+
+## Ek (inceleme 6)
+
+- **Kart kuralı yeniden (inceleme 3–4'teki kuralın yerine):**
+  - **Tek parça yazılmış 13–19 hane:** yalnız Luhn yeterli (SEC-030'un harfiyen kuralı). Böyle bir sayı yıl, tarih ya da tutar olmuyor; UATP, RuPay ve bilinmeyen ihraççılar da maskeleniyor.
+  - **Gruplu yazılmış kart:** her gruplama kabul (iki haneli gruplar dahil). Ek olarak ihraççı öneki (RuPay 81/82 eklendi) şart ve metinde yazılı bir tarih (`gg.aa.yyyy`) olmamalı. Bu, inceleme 4'teki "spec'ten bilinçli sapma"yı yalnız gruplu yazıma daraltıyor. Ay içindeki bütün gün çifti tarih aralıkları testli.
+- **Ayırıcılar:** virgül, alt çizgi, yıldız, iki nokta ve orta nokta (U+00B7) da sayının parçalarını birleştiriyor.
+- **Öğrenci no ve yıl:** yalnız ardışık iki yıl ("2024 2025", akademik yıl) atlanıyor. Başka bir yıl çifti ("2020 2015") öğrencinin numarası olabilir, maskeleniyor.
+- **IBAN:** her başlangıçta tek kesim yapılıyor; harf-rakam sayısı o ülkenin kayıt uzunluğuna ulaştığı yerde kesiliyor. "ab12ab12…" gibi girdilerde karesel iş yok.
+- **Öğrenci no şablonu artık `re.IGNORECASE` kullanmıyor:** yalnız şablondaki sabit harfler büyük-küçük harf ayrımı yapmıyor. `ı`/`İ`/`ſ` ASCII harf sayılmıyor; kesmesiz Türkçe ek ("20211234ın") numaranın maskelenmesini engellemiyor.
