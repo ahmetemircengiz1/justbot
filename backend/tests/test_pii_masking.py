@@ -582,3 +582,19 @@ def test_a_literal_digit_at_an_end() -> None:
     fmt = compile_student_format("######00")
     assert mask("no ab12345600", student_format=fmt).text == "no ab[OGRENCI_NO]"
     assert mask("no 12345600dır", student_format=fmt).text == "no [OGRENCI_NO]dır"
+
+
+# --- review round 12 ---------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("written", ["TR-33-0006-1005-1978-6457-8413-26", "TR.33 0006 1005 1978 6457 8413 26", "TR  33 0006 1005 1978 6457 8413 26"])
+def test_a_separator_after_the_country(written: str) -> None:
+    assert mask(f"IBAN: {written}").text == "IBAN: [IBAN]"
+
+
+def test_nested_addresses_reach_a_fixed_point() -> None:
+    text = "Ali Mah. "
+    for i in range(8):
+        text = f"Ali Mah. {'x' * 60} {text} No: {i + 1}"
+    once = mask(text)
+    assert mask(once.text).text == once.text and "Mah" not in once.text

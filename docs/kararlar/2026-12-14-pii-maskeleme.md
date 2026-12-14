@@ -166,3 +166,11 @@ Son kullanıcı sorusu LLM'e, embedding sağlayıcısına, loga, veritabanına y
   - Sonuç: iki rakam arasına giren hiçbir karakter numarayı bölemiyor.
 - **Öğrenci no ve tutar ayrımı:** binlik gruplu dizi ancak yanında para birimi varsa (TL, ₺, $, €, lira, dolar…) tutar sayılıyor. Yoksa "210 123 456" öğrenci numarası olarak maskeleniyor.
 - **Şablon ucundaki sabit rakam** `#` gibi davranıyor: önünde ya da arkasında yalnız rakam olamaz, ek bitişik yazılabilir.
+
+## Ek (inceleme 12)
+
+- **IBAN:** ülke kodu ile kontrol hanesi arasına da aynı ayırıcılar girebilir ("TR-33-…", "TR.33 …").
+- **Maskeleme döngüsü:** sabit 4 tur yerine artık hiçbir şey bulunamayana kadar sürüyor.
+  - Döngü her zaman biter: yer tutucularda rakam, "@" ya da "Mah…No" yok. Bu yüzden her yeni tur girdiden en az bir karakter kaldırmak zorunda.
+  - İç içe adresler de sabit noktaya ulaşıyor.
+- **Gruplu kartta kurum öneki şartı (bilinçli sapma, değişmedi):** SEC-030'dan sapma ilk eklemede kayda geçti. UATP ve listede olmayan başka bir IIN ile başlayan gruplu yazım maskelenmiyor; tek parça yazım maskeleniyor. Tarih ve sayı listelerindeki yanlış pozitifler bunun bedeli olarak kabul edildi.

@@ -58,9 +58,9 @@ _EMAIL = re.compile(rf"(?<!{_LOCAL}){_LOCAL}+@[\w\-]+(?:\.[\w\-]+)+")  # dots de
 # registry length and mod 97 keep the false starts out.
 # The separators a number may be grouped with, except comma and colon (a list or a time).
 _IBAN_SEPARATORS = r"[ .\-/_*()\u00a0\u00b7\t]"
-_IBAN_START = re.compile(r"[A-Za-z]{2} ?[0-9]{2}")
+_IBAN_START = re.compile(r"[A-Za-z]{2}" + _IBAN_SEPARATORS + r"{0,4}[0-9]{2}")  # "TR-33", "TR 33"
 # Groups split by up to two of space, dot or hyphen ("TR33.0006...", "TR33  0006 ...").
-_IBAN = re.compile(r"[A-Za-z]{2} ?[0-9]{2}(?:" + _IBAN_SEPARATORS + r"{0,4}[A-Za-z0-9]){11,30}")
+_IBAN = re.compile(r"[A-Za-z]{2}" + _IBAN_SEPARATORS + r"{0,4}[0-9]{2}(?:" + _IBAN_SEPARATORS + r"{0,4}[A-Za-z0-9]){11,30}")
 _PASSPORT_CONTEXT = re.compile(r"pasaport|passport", re.IGNORECASE)
 _PASSPORT = re.compile(r"(?<![A-Za-z0-9])[A-Za-z][0-9]{8}(?![0-9])")  # a suffix may follow ("...78dir")
 # A neighbourhood of up to three words ("Yeni Bosna Mah.", an inflected "Mahallesinde") and a door
@@ -94,7 +94,6 @@ _AREA_CODES = frozenset(
     436 438 442 446 452 454 456 458 462 464 466 472 474 476 478 482
     484 486 488""".split()
 )
-MAX_PASSES = 4  # each pass only shortens the text; real input settles in two
 MIN_DIGITS, MAX_DIGITS = 10, 19  # a bare mobile number .. the longest card number
 _FORMAT_CHARS = re.compile(r"[#A-Za-z0-9./\-]{1,32}")  # the table's check, too
 MAX_FORMAT_CHARS = 32
@@ -422,7 +421,9 @@ def mask(text: str, *, student_format: re.Pattern[str] | None = None) -> Masked:
     point, so masking is idempotent."""
     current = normalize_text(text)
     kinds: set[str] = set()
-    for _ in range(MAX_PASSES):
+    # Placeholders hold no digit, '@' or "Mah"/"No": a later pass only finds spans that take in
+    # characters of the input, so each pass removes some and the loop ends; real text settles in two.
+    while True:
         spans = detect(current, student_format=student_format)
         if not spans:
             break
