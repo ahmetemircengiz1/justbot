@@ -43,6 +43,8 @@ KINDS = tuple(PLACEHOLDERS)
 # A digit, then digits each after at most two separators: linear, no nesting.
 # A comma or a colon joins only when no space follows it: "0532,123,45,67" is one number,
 # "5, 7, 12, 14" is a list.
+# What may stand between two digits of one number (see `_DIGIT_RUN`).
+_RUN_SEPARATORS = " ._*+-/()\u00a0\u00b7\t\r\n,:"
 _DIGIT_RUN = re.compile(r"[0-9](?:(?:[ ._*+\-/()\u00a0\u00b7\t\r\n]|[,:](?! )){0,4}[0-9])*")  # e.g. "(0532) / 123"
 # "12 500 000": an amount grouped in thousands with spaces, never a student number.
 _AMOUNT_SPACED = re.compile(r"[0-9]{1,3}(?:[ \u00a0][0-9]{3})+")
@@ -282,10 +284,12 @@ def spans(text: str, *, student_format: re.Pattern[str] | None = None) -> list[F
 
 def open_number(text: str) -> int | None:
     """Where the digit run that ends `text` starts, read as `detect` reads numbers; None when
-    `text` does not end in one. A number cut off there may go on."""
+    `text` does not end in one. Separators after its last digit ("0532 123 ", "123-") still
+    leave it open: a number cut off there may go on."""
     view = _view(text)
-    for run in _DIGIT_RUN.finditer(view):
-        if run.end() == len(view):
+    end = len(view.rstrip(_RUN_SEPARATORS))
+    for run in _DIGIT_RUN.finditer(view, 0, end):
+        if run.end() == end:
             return run.start()
     return None
 

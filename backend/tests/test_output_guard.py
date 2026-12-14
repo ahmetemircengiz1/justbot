@@ -507,6 +507,20 @@ def test_held_list_items_before_cut_text_keep_their_citations(finish: str) -> No
     assert isinstance(events[-1], Completed) and shown_text(events) == "Staj [S1] süresi 20\nYine [S1] 20\n"
 
 
+@pytest.mark.parametrize("cut", [" 123 ", "123-", "123 (", "123\u2013"])
+def test_a_cut_number_that_ends_in_a_separator_is_still_open(cut: str) -> None:
+    verifier = AnswerVerifier(prompt(CODES), "", "tr", ZONE)
+    events = verifier.feed("Kodlar verilir [S1].\nİletişim: 0532\n" + cut) + verifier.finish("max_tokens")
+    assert isinstance(events[-1], Completed) and "0532" not in shown_text(events)
+
+
+@pytest.mark.parametrize(("text", "start"), [
+    ("Kod 0532 123", 4), ("Kod 0532 123 ", 4), ("Kod 0532 123-", 4), ("Kod 0532 bitti", None), ("Kod", None),
+])
+def test_open_number(text: str, start) -> None:
+    assert pii.open_number(text) == start
+
+
 def test_only_the_held_pieces_a_cut_number_reaches_are_dropped() -> None:
     verifier = AnswerVerifier(prompt(CODES), "", "tr", ZONE)
     events = verifier.feed("Kodlar [S1] 45\nKod 0532\n123\n45 6") + verifier.finish("max_tokens")

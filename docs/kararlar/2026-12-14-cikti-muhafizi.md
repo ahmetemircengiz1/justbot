@@ -146,3 +146,7 @@ Sekizinci tur 3 bulgu verdi, hepsi düzeltildi.
 3. **Kaynaktaki her değer kendi türüyle biliniyor.** `pii.spans` birleştirilmemiş bölgeleri veriyor; örneğin adres bölgesine karışmış bir telefon da bilinen telefon.
 
 Bir mutant eşdeğer kaldı: birleştirilmiş bölge anahtarları. Pratikte ham bölgelerle aynı oluyor; savunma amaçlı tutuluyor.
+
+## Ek inceleme 9
+
+Dokuzuncu tur tek bulgu verdi, düzeltildi. `pii.open_number` sondaki ayraçları ("0532 123 ", "123-", "123 (") açık numara sayıyor. Ayraçla biten kesik metin de numarayı açık bırakıyor ve bekleyen parçalar düşüyor.
