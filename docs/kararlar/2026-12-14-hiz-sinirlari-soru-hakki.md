@@ -69,3 +69,7 @@ Sohbet ucu (M6), her soruyu katmanlı hız sınırlarından ve son kullanıcı s
 - IPv6 /64 önekiyle, çünkü bir abone önekin tamamını tutuyor ve arayüz kimliğini değiştirmek yeni bir istemci yaratmıyor;
 - IPv4'e eşlenmiş IPv6 kendi IPv4'üyle;
 - çözülemeyen adres ortak "unknown" kovasıyla.
+
+## Ek inceleme 4
+
+Dördüncü tur tek bulgu verdi, düzeltildi. Varsayılan IP istek sınırı dakikada 30'du; kampüs NAT'ının arkasındaki öğrencileri reddederdi. Sınır, oturum sınırının 30 katı olan dakikada 300'e çıktı. Bir test, IP sınırının en az 20 oturumluk yer bırakmasını kilitliyor.

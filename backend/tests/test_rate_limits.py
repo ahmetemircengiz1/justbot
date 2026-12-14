@@ -351,3 +351,8 @@ def test_the_request_ip_tier_counts_an_ipv6_client_by_its_prefix() -> None:
     a = request_tiers(RequestScope(ip="2001:db8:1:2::1"), RATES)[-1]
     b = request_tiers(RequestScope(ip="2001:db8:1:2:ffff::9"), RATES)[-1]
     assert a.name == b.name == "ip" and a.key == b.key == "2001:db8:1:2::/64"
+
+
+def test_the_ip_tier_leaves_room_for_a_campus_nat(settings) -> None:
+    # Many students share one campus address: the IP tier holds many sessions' worth.
+    assert settings.rate_ip_per_minute >= 20 * settings.rate_session_per_minute
