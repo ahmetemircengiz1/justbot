@@ -32,6 +32,7 @@ from zoneinfo import ZoneInfo
 
 from app.i18n.messages import Lang
 from app.services.guard.output_guard import LeakGuard, PiiFilter
+from app.services.guard.sanitizer import LinkAllowlist, strip_markup
 from app.services.privacy import pii
 from app.services.rag.answerability import Refusal, refusal, safe_url
 from app.services.rag.retrieval import Candidate
@@ -1280,6 +1281,11 @@ class AnswerVerifier:
         self._prompt = prompt
         self._ranked = list(ranked) if ranked is not None else [s.candidate for s in prompt.sources]
         self._contact = contact_info
+        # The link targets the shown answer keeps (SEC-025); the orchestrator escapes with the same.
+        self.links = LinkAllowlist.for_answer(
+            [safe_url(s.candidate.external_url) for s in prompt.sources],
+            [contact_info, *(_link_text(s) for s in prompt.sources)],
+        )
         self._lang = lang
         self._zone = ZoneInfo(timezone)
         self._by_id = {source.sid: source for source in prompt.sources}
@@ -1307,6 +1313,9 @@ class AnswerVerifier:
         # details may be repeated; the system turn and personal data from elsewhere may not.
         known = [contact_info, *(_link_text(source) for source in prompt.sources)]
         self._leaks = LeakGuard(prompt.request.system, prompt.canary, [*known, *prompt.notices], prompt.names)
+        # The same check on the text as written: a leak hidden in markup the shown text drops
+        # (a comment, a tag's attribute) is never shown but still raises the alarm.
+        self._written_leaks = LeakGuard(prompt.request.system, prompt.canary, [*known, *prompt.notices], prompt.names)
         self._pii = PiiFilter(known, student_format=student_format)
         self.closed = False
         self.reason: str | None = None
@@ -1458,15 +1467,23 @@ class AnswerVerifier:
             # An escaped marker ("&lt;&lt;NO_ANSWER&gt;&gt;") quotes a source and refuses nothing
             # (inceleme 13), but the marker itself is never shown.
             text = _SHOWN_MARKER_RE.sub("", text)
-            if not text.strip():
-                self._spacing += text
-                continue
+            # Unknown links are judged in the text as written; everything else in the text as
+            # shown, its markup resolved (SEC-024): a dropped tag never joins what was checked apart.
+            written, text = text, strip_markup(text, self.links)
             # The leak check comes first: a leaking sentence is withdrawn as a leak, whatever else
-            # is wrong with it.
-            leak = self._leaks.check(text)
+            # is wrong with it. Read as written and as shown, even when nothing is left to show.
+            leak = self._written_leaks.check(written) or self._leaks.check(text)
             if leak is not None:
                 self.leak = leak
                 return self._replace(OUTPUT_BLOCKED)
+            # Markup the shown text drops may have split the marker ("<<i></i>NO_ANSWER>>").
+            if has_no_answer_marker(text) or _squeezed_marker(text):
+                return self._replace(MODEL_NO_ANSWER)
+            if not text.strip():
+                if self._link_problem(_from_word(self._shown_tail) + self._spacing + written):
+                    return self._replace(GROUNDING_FAILED)  # an unknown link in markup nothing shows
+                self._spacing += text
+                continue
             # A list item's number is no fact only in order: 1, or one past the last item.
             # Every line-start item number of the text, in order: 1, or one past the last.
             # Before a lowercase word ("1. kimlik fotokopisi") an item counts only in a list: the
@@ -1495,7 +1512,7 @@ class AnswerVerifier:
                 return self._replace(GROUNDING_FAILED)
             # A link may span sentences ("[x](\njavascript:...)", "[a. b]: ..."): the shown text
             # as a whole is checked too.
-            if self._link_problem(_from_word(self._shown_tail) + self._spacing + text):
+            if self._link_problem(_from_word(self._shown_tail) + self._spacing + written):
                 return self._replace(GROUNDING_FAILED)
             text, self._spacing = self._spacing + text, ""
             piece = _Piece(text, self._shown_tail[-_PII_CONTEXT_CHARS:], verdict.cited)
