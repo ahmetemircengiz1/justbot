@@ -189,8 +189,10 @@ class PiiFilter:
         self._format = student_format
         self._known_keys: set[str] = set()
         for text in known:
-            for region in self._detect(text):
-                self._known_keys |= self._keys(region.kind, text[region.start : region.end])
+            # Every span of its own kind, before merging: a phone a source writes inside an
+            # address region is a known phone too.
+            for found in [*pii.spans(text, student_format=student_format), *self._detect(text)]:
+                self._known_keys |= self._keys(found.kind, text[found.start : found.end])
 
     def _detect(self, text: str) -> list[pii.Found]:
         return pii.detect(text, student_format=self._format)

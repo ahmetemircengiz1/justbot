@@ -131,5 +131,18 @@ Yedinci tur 4 bulgu verdi.
 2. **Akış kesildiğinde bekleyen her parça düşüyor.** Görünür bir metin kesildiyse bekleyen parçalar gösterilmiyor; rakam ya da adres ayrımı yapılmıyor (kapalı başarısızlık). Kesilen cevap bir satır kısalabilir.
 3. **Kabul edilen sınır (Ek 5) netleşti.** Bir adres bölgesi mahalle sözcüğünden önce beş kelimeye kadar alıyor. Bu kelimeler önceki bir satırdaysa gösterilmiş olabiliyor. Harfle biten her parçayı bekletmek akışı cümle başına bir parça geciktirirdi; bu kelimeler kendi başına kişisel veri de değil. Mahalle sözcüğünden kapı numarasına kadar her şey maskeleniyor. Davranış testle sabitlendi, `PiiFilter.mask` belgesi sınırı açıkça yazıyor.
 4. **Alarm sayacı eklendi.** `output_guard.LEAK_ALARMS` süreç içi bir sayaç; sızıntılar türüne göre sayılıyor. Metrik ucu (OPS) gelince dışa verilecek; süreçler arası sayım şimdilik `prompt_leak` iz bayrağıyla.
-   - Canary sızıntısı `counts_against_user` ile kullanıcının soğuma sayacına da sayılıyor.
-   - N-gram sızıntısı sayılmıyor: bir cevap bir kuralı tesadüfen tekrar edebilir.
+   - (Ek 8'de geri alındı: sızıntı kullanıcıya sayılmıyor.)
+
+## Ek inceleme 8
+
+Sekizinci tur 3 bulgu verdi, hepsi düzeltildi.
+
+1. **Sızıntı kullanıcının soğuma sayacına sayılmıyor.** Bulunan bir kaynak da modele canary'yi yazdırabilir. Sızıntı alarmı artırıyor ama kullanıcıyı suçlamıyor. Soğumaya yalnız kullanıcının kendi sözlerindeki saldırı sayılıyor (`attack_similar`, kalıp high).
+2. **Kesilen akışta yalnız gerçekten etkilenen parçalar düşüyor:**
+   - kesilen metne uzanan rakam dizisinin (`pii.open_number`) eriştiği bekleyen parçalar;
+   - açık bir adresle biten en yeni parça.
+
+   Diğerleri, kesilen metin de görünür bağlamda olacak şekilde maskelenip gösteriliyor. Yılla biten liste maddeleri ve atıfları korunuyor.
+3. **Kaynaktaki her değer kendi türüyle biliniyor.** `pii.spans` birleştirilmemiş bölgeleri veriyor; örneğin adres bölgesine karışmış bir telefon da bilinen telefon.
+
+Bir mutant eşdeğer kaldı: birleştirilmiş bölge anahtarları. Pratikte ham bölgelerle aynı oluyor; savunma amaçlı tutuluyor.

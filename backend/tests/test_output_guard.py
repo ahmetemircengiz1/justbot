@@ -369,10 +369,16 @@ def test_a_value_is_known_only_as_its_own_kind(known: str, text: str, masked: st
     assert PiiFilter([known]).mask(text)[0] == masked
 
 
-def test_a_number_in_a_known_address_is_no_known_student_number() -> None:
+def test_a_value_a_source_writes_inside_a_longer_region_is_known_as_its_own_kind() -> None:
     student = pii.compile_student_format("20######")
     guard = PiiFilter(["Adres Yeni Mah. Gül Sok. No 20211234"], student_format=student)
-    assert guard.mask("Numara 20211234.") == ("Numara [OGRENCI_NO].", ("student_number",))
+    assert guard.mask("Numara 20211234.") == ("Numara 20211234.", ())
+    merged = PiiFilter(["Adres: Yeni Mah. Gül Sk. Tel 0212 383 00 00 No 5"])
+    assert merged.mask("Telefon 0212 383 00 00.") == ("Telefon 0212 383 00 00.", ())
+    assert merged.mask("Numara 20211234.")[0] == "Numara 20211234."  # no format: no student number
+    # The merged region as a whole too: an answer that copies it is shown as the source has it.
+    copied = "Adres: Yeni Mah. Gül Sk. Tel 0212 383 00 00 No 5"
+    assert merged.mask(copied) == (copied, ())
 
 
 def test_a_known_number_before_an_extension_is_known() -> None:
@@ -474,7 +480,7 @@ def test_a_single_piece_past_the_bound_still_waits() -> None:
 
 def test_a_held_number_running_into_a_cut_long_piece_is_never_shown() -> None:
     verifier = AnswerVerifier(prompt(CODES), "", "tr", ZONE)
-    events = verifier.feed("Kodlar verilir [S1].\nKod 0532\n123 " + "uzun " * 300)
+    events = verifier.feed("Kodlar verilir [S1].\nKod 0532\n" + "123 " * 400 + "4")
     events += verifier.finish("max_tokens")
     assert isinstance(events[-1], Completed) and "0532" not in shown_text(events)
 
@@ -487,17 +493,32 @@ def test_a_held_number_cut_by_the_end_of_the_stream_is_never_shown(finish: str) 
     assert events[-1].truncated
 
 
-def test_held_lines_before_any_cut_text_are_never_shown() -> None:
+def test_held_lines_before_prose_cut_text_are_shown() -> None:
     verifier = AnswerVerifier(prompt(), "", "tr", ZONE)
     events = verifier.feed("Staj süresi 20 iş günüdür [S1].\nSüre 20\nDevam ed") + verifier.finish("max_tokens")
-    assert isinstance(events[-1], Completed) and shown_text(events) == "Staj süresi 20 iş günüdür [S1]."
+    assert isinstance(events[-1], Completed) and shown_text(events).endswith("Süre 20\n")
+
+
+@pytest.mark.parametrize("finish", ["max_tokens", "other"])
+def test_held_list_items_before_cut_text_keep_their_citations(finish: str) -> None:
+    verifier = AnswerVerifier(prompt(), "", "tr", ZONE)
+    answer = "Staj [S1] süresi 20\nYine [S1] 20\nSon madde ya"
+    events = verifier.feed(answer) + verifier.finish(finish)
+    assert isinstance(events[-1], Completed) and shown_text(events) == "Staj [S1] süresi 20\nYine [S1] 20\n"
+
+
+def test_only_the_held_pieces_a_cut_number_reaches_are_dropped() -> None:
+    verifier = AnswerVerifier(prompt(CODES), "", "tr", ZONE)
+    events = verifier.feed("Kodlar [S1] 45\nKod 0532\n123\n45 6") + verifier.finish("max_tokens")
+    assert isinstance(events[-1], Completed) and shown_text(events) == "Kodlar [S1] 45\n"
 
 
 @pytest.mark.parametrize("finish", ["max_tokens", "other"])
 def test_the_last_whole_piece_before_cut_text_is_held_too(finish: str) -> None:
     verifier = AnswerVerifier(prompt(CODES), "", "tr", ZONE)
     events = verifier.feed("Kodlar verilir [S1].\nBize (0532)\n123\n45 67 numarasından ula") + verifier.finish(finish)
-    assert isinstance(events[-1], Completed) and shown_text(events) == "Kodlar verilir [S1]."
+    shown = shown_text(events)
+    assert isinstance(events[-1], Completed) and "0532" not in shown and "123" not in shown
 
 
 def test_a_last_whole_sentence_left_in_the_buffer_before_cut_text_is_held() -> None:
@@ -649,16 +670,11 @@ async def test_a_leak_is_withdrawn_flagged_and_never_traced() -> None:
     assert canary not in repr(trace) and not any(canary in repr(e) for e in events)
 
 
-async def test_a_leak_raises_the_alarm_counter_and_a_canary_counts_against_the_user() -> None:
+async def test_a_leak_raises_the_alarm_counter_but_blames_no_user() -> None:
+    # A retrieved source may have made the model give the canary out: no cooldown for the user.
     before = output_guard.LEAK_ALARMS["canary"]
     events, trace = await run(orchestrator(FakeLLM(responder=_leaking)))
     assert output_guard.LEAK_ALARMS["canary"] == before + 1
-    assert counts_against_user(trace)
-
-
-def test_an_ngram_leak_alone_does_not_count_against_the_user() -> None:
-    trace = Trace()
-    trace.flag("prompt_leak", "prompt_leak:ngram")
     assert not counts_against_user(trace)
 
 

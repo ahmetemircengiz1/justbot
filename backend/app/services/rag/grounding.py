@@ -26,6 +26,7 @@ import re
 import unicodedata
 from collections.abc import Collection, Iterable, Sequence
 from dataclasses import dataclass, field, fields
+from itertools import accumulate
 from decimal import Context, Decimal, InvalidOperation
 from zoneinfo import ZoneInfo
 
@@ -1295,7 +1296,7 @@ class AnswerVerifier:
         # are read on it.
         self._shown_tail = ""
         self._pending: list[_Piece] = []  # checked pieces waiting to be shown
-        self._cut_follows = False  # finish: text after the last piece was cut off unshown
+        self._cut = ""  # finish: the text after the last piece a truncated stream left unshown
         self._raw_any = False
         self._cited: list[str] = []
         self._spacing = ""  # whitespace between sentences, sent with the next sentence
@@ -1501,7 +1502,7 @@ class AnswerVerifier:
             self._shown_tail = (self._shown_tail + text)[-_TAIL_CHARS:]
             # The last piece of a stream that was cut off is no last piece: what it holds may run on
             # into the text that was cut.
-            final = last and index == len(sentences) - 1 and not self._cut_follows
+            final = last and index == len(sentences) - 1 and not self._cut
             if _may_go_on(text) and not final:
                 # A piece that ends in a digit (any script), a number's separator or an address
                 # with no door number yet may hold the start of personal data that goes on
@@ -1546,13 +1547,19 @@ class AnswerVerifier:
 
     def _flush(self) -> list[AnswerEvent]:
         """The held pieces, when no next piece comes. If a truncated stream left text unshown
-        (`_cut_follows`), a held piece may end inside a number or an address that runs on
-        into it, so when any text was cut the held pieces are never shown, as the cut sentence
-        is not (fail closed)."""
-        if self._pending and self._cut_follows:
-            self._pending = []
-            return []
-        return self._release_pending("")
+        (`_cut`), the held pieces a number running on into it reaches are never shown, nor the
+        newest if it opens an address, as the cut sentence is not (fail closed). The others go
+        out with the rest, cut text included, in view."""
+        if not self._pending or not self._cut:
+            return self._release_pending("")
+        combined = "".join(p.text for p in self._pending) + self._cut
+        reach = pii.open_number(combined)
+        ends = list(accumulate(len(p.text) for p in self._pending))
+        keep = sum(1 for end in ends if reach is None or end <= reach)
+        if keep == len(self._pending) and _OPEN_ADDRESS_RE.search(self._pending[-1].text):
+            keep -= 1  # the newest opens an address the cut text may go on with
+        self._pending = self._pending[:keep]
+        return self._release_pending(combined[ends[keep - 1] :] if keep else "")
 
     def _at_line_start(self) -> bool:
         last = self._held or (self._raw[-1] if self._raw else "\n")  # a held line comes before the buffer
@@ -1606,7 +1613,8 @@ class AnswerVerifier:
         if self._held and not sentences:
             sentences = [""]  # a held line with nothing after it is released on its own
         # Read as it would be shown: hidden characters alone are no text.
-        self._cut_follows = bool(_visible(unescape_model_text(cut)).strip())
+        shown_cut = _visible(unescape_model_text(cut))
+        self._cut = shown_cut if shown_cut.strip() else ""
         events = self._release(sentences, last=True)
         if self.closed:
             return events

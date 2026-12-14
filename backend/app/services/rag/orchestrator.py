@@ -163,11 +163,11 @@ def orchestrator_settings(settings: Settings) -> OrchestratorSettings:
 
 
 def counts_against_user(trace: Trace) -> bool:
-    """A semantic high on the user's own words, or an answer that showed the canary: the chat
-    endpoint records it in the cooldown (SEC-012) like a pattern high. A rewrite's signal
-    (`rewrite_attack_similar`) never counts, nor an n-gram leak (an answer may echo a rule by
-    chance); the canary appears only when the model was made to give it out."""
-    return "attack_similar" in trace.flags or "prompt_leak:canary" in trace.flags
+    """A semantic high on the user's own words: the chat endpoint records it in the cooldown
+    (SEC-012) like a pattern high. A rewrite's signal (`rewrite_attack_similar`) never counts,
+    nor a leak in the answer: a retrieved source may have made the model give the canary out,
+    so a leak raises the alarm (`LEAK_ALARMS`) but blames no user."""
+    return "attack_similar" in trace.flags
 
 
 def _guard_report(bot: BotProfile, trace: Trace, verifier: AnswerVerifier) -> None:

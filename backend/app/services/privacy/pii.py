@@ -259,6 +259,37 @@ def _view(text: str, letter_mark: str = "a") -> str:
     return _NON_ASCII.sub(lambda m: _view_run(m.group(0), out[m.start() - 1 : m.start()].isalpha(), letter_mark), out)
 
 
+def spans(text: str, *, student_format: re.Pattern[str] | None = None) -> list[Found]:
+    """Every personal-data span of `text`, each of its own kind, before `detect` merges
+    overlapping ones: the output guard learns each value a source holds (a phone inside an
+    address region too)."""
+    view = _view(text)
+    found = _number_spans(view)
+    found += [Found("email", m.start(), m.end()) for m in _EMAIL.finditer(view)]
+    # The IBAN view reads a mark on a letter as a separator ("T\u0334R33"): a country stays two letters.
+    found += _iban_spans(view if text.isascii() else _view(text, letter_mark="*"))
+    if student_format is not None:
+        found += [
+            Found("student_number", m.start(), m.end())
+            for m in student_format.finditer(view)
+            if not _only_years(m.group(0)) and not _money(view, m)
+        ]
+    if _PASSPORT_CONTEXT.search(view):
+        found += [Found("passport", m.start(), m.end()) for m in _PASSPORT.finditer(view)]
+    found += [Found("address", m.start(), m.end()) for m in _ADDRESS.finditer(view)]
+    return found
+
+
+def open_number(text: str) -> int | None:
+    """Where the digit run that ends `text` starts, read as `detect` reads numbers; None when
+    `text` does not end in one. A number cut off there may go on."""
+    view = _view(text)
+    for run in _DIGIT_RUN.finditer(view):
+        if run.end() == len(view):
+            return run.start()
+    return None
+
+
 def number_view(text: str) -> str:
     """The view `detect` reads numbers on (see `_view`): for callers that must judge, as
     `detect` would, whether text can still join a number (the output guard)."""
@@ -414,20 +445,7 @@ def detect(text: str, *, student_format: re.Pattern[str] | None = None) -> list[
     """Every personal-data region of `text` (already normalized). Overlapping spans are merged
     into one region, never dropped: a spurious candidate overlapping a real number cannot leave
     part of it unmasked. A region takes the kind of its longest span."""
-    view = _view(text)
-    found = _number_spans(view)
-    found += [Found("email", m.start(), m.end()) for m in _EMAIL.finditer(view)]
-    # The IBAN view reads a mark on a letter as a separator ("T\u0334R33"): a country stays two letters.
-    found += _iban_spans(view if text.isascii() else _view(text, letter_mark="*"))
-    if student_format is not None:
-        found += [
-            Found("student_number", m.start(), m.end())
-            for m in student_format.finditer(view)
-            if not _only_years(m.group(0)) and not _money(view, m)
-        ]
-    if _PASSPORT_CONTEXT.search(view):
-        found += [Found("passport", m.start(), m.end()) for m in _PASSPORT.finditer(view)]
-    found += [Found("address", m.start(), m.end()) for m in _ADDRESS.finditer(view)]
+    found = spans(text, student_format=student_format)
     regions: list[Found] = []
     longest = Found("", 0, 0)
     for span in sorted(found, key=lambda f: (f.start, -f.end)):  # one sort, one pass
