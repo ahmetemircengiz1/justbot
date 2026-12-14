@@ -35,7 +35,7 @@ M6'nın ilk parçası. Sohbet kapısının oturum ucu (#94), SSE ucu (#95) ve ba
    - Dönmeyenler: origin, anahtar, limit ve iç kimlikler.
    - Yalnız **yayında** botlar, widget'taki sırayla listeleniyor.
    - Bilinmeyen, kapalı ya da askıdaki kurumun widget'ı aynı 404'ü alıyor.
-   - Cevap 60 sn önbelleklenebilir. Uç IP başına dakikada 120 istekle sınırlı (`WIDGET_CONFIG_IP_LIMIT_PER_MINUTE`).
+   - Cevap 60 sn önbelleklenebilir. Uç IP başına dakikada 1.200 istekle sınırlı (bkz. Ek inceleme 2) (`WIDGET_CONFIG_IP_LIMIT_PER_MINUTE`).
 5. **Herkese açık aramalar:** iki `SECURITY DEFINER` fonksiyon var:
    - `widget_lookup_public` (config ucu);
    - `widget_lookup_key` (#94'ün oturum ucu).
@@ -63,3 +63,10 @@ M6'nın ilk parçası. Sohbet kapısının oturum ucu (#94), SSE ucu (#95) ve ba
 - **Eşdeğer mutantlar:**
   - Yabancı bot filtresini kaldırmak: RLS zaten başka kurumun botunu göstermiyor.
   - Origin'deki `*` ve `\` ön denetimini kaldırmak: host denetimi bunları da reddediyor; ön denetim savunma katmanı olarak kaldı.
+
+## Ek inceleme 2
+
+İkinci tur 2 bulgu verdi, ikisi de düzeltildi.
+
+1. **Config ucu kampüs NAT'ında 429 verebilirdi.** Gömen sitenin her sayfa görüntülemesi config'i okuyor. Bir kampüsün trafiği de birkaç NAT adresinden çıkıyor. Varsayılan sınır IP başına dakikada 1.200'e çıkarıldı; bu sınır yoğun bir kampüsü değil, seli durduruyor. Asıl yükü önde paylaşılan bir önbellek (Caddy/CDN, M11) taşıyacak.
+2. **Düşürülen üst sınırın üstünde kalmış eski soru hakkı her PATCH'i reddediyordu.** Kayıtlı değer artık güncel üst sınıra kırpılıyor; soru hakkı zaten bu sınırı uyguluyor. Yalnız gönderilen alan sıkı denetleniyor.

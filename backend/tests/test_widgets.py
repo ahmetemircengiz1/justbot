@@ -375,3 +375,26 @@ async def test_a_role_lowered_after_the_check_is_refused_inside_the_write(panel_
     assert (caught.value.status, caught.value.code) == (403, "forbidden")
     assert await superuser_conn.fetchval("SELECT count(*) FROM widgets WHERE institution_id = $1", iid) == 1
     assert dict(await stored(superuser_conn, wid)) == dict(before)
+
+
+# --- review round 2 ----------------------------------------------------------------------------------------
+
+
+async def test_a_stored_limit_over_a_lowered_cap_does_not_block_other_changes(panel_app, http, clock, superuser_conn) -> None:
+    from dataclasses import replace
+
+    iid, pid = await new_institution(superuser_conn)
+    owner = await join(panel_app, http, clock, superuser_conn, iid, "owner")
+    wid = (await create(http, pid, owner, usage_limit={"question_allowance": 50})).json()["widget"]["id"]
+    service = panel_app.state.widgets
+    service._rules = replace(service._rules, max_allowance=30)
+    response = await req(http, "PATCH", f"/{pid}/widgets/{wid}", owner, {"usage_limit": {"question_window_hours": 12}})
+    assert response.status_code == 200, response.text
+    assert response.json()["usage_limit"] == {"question_allowance": 30, "question_window_hours": 12}
+    assert_problem(await req(http, "PATCH", f"/{pid}/widgets/{wid}", owner, {"usage_limit": {"question_allowance": 31}}), 400)
+
+
+def test_the_config_limit_leaves_room_for_a_campus_behind_nat() -> None:
+    from app.config import Settings
+
+    assert Settings.model_fields["widget_config_ip_limit_per_minute"].default >= 1000

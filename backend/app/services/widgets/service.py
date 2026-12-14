@@ -42,6 +42,10 @@ CONFIG_SAMPLE_QUESTIONS = 3
 _LOOKUP_PUBLIC = text("SELECT widget_id, institution_id FROM widget_lookup_public(:public_id)")
 
 
+def _clamped(value: int | None, top: int) -> int | None:
+    return None if value is None else min(value, top)
+
+
 def _invalid() -> ProblemError:
     return ProblemError(400, "invalid_request")
 
@@ -344,9 +348,11 @@ class WidgetService:
                 theme["primary_color"], theme["position"], theme["default_language"]
             ).to_json()
         if spec.usage_limit is not None:
+            # A stored value above a cap lowered since is clamped to it (the allowance applies the
+            # cap anyway), so a change of the other field is not refused for a value not sent.
             limit = {
-                "question_allowance": current_limit.question_allowance,
-                "question_window_hours": current_limit.question_window_hours,
+                "question_allowance": _clamped(current_limit.question_allowance, self._rules.max_allowance),
+                "question_window_hours": _clamped(current_limit.question_window_hours, self._rules.max_window_hours),
                 **spec.usage_limit,
             }
             values["usage_limit"] = UsageLimit.checked(
