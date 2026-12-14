@@ -356,3 +356,35 @@ def test_the_request_ip_tier_counts_an_ipv6_client_by_its_prefix() -> None:
 def test_the_ip_tier_leaves_room_for_a_campus_nat(settings) -> None:
     # Many students share one campus address: the IP tier holds many sessions' worth.
     assert settings.rate_ip_per_minute >= 20 * settings.rate_session_per_minute
+
+
+# --- review round 5 ---------------------------------------------------------------------------------
+
+
+async def test_the_ip_ceiling_follows_the_configured_factor(redis_client) -> None:
+    clock = FrozenClock()
+    limiter = TieredLimiter(redis_client, clock)
+    ip, bot = uid(), uid()
+    spent = 0
+    with pytest.raises(AllowanceExhausted):
+        while True:
+            await spend_question(limiter, clock, subject=uid(), ip=ip, widget_id="w", bot_id=bot, allowance=(2, HOUR), zone="UTC", ip_factor=50)
+            spent += 1
+    assert spent == 100
+
+
+def test_the_global_tier_outweighs_many_full_ips(settings) -> None:
+    # A few clients filling their own IP tiers never fill the platform's.
+    assert settings.rate_global_per_minute >= 100 * settings.rate_ip_per_minute
+    assert settings.rate_global_per_minute >= 20 * settings.rate_institution_per_minute
+    assert AllowanceSettings.from_settings(settings).ip_factor == settings.question_ip_factor == IP_ALLOWANCE_FACTOR
+
+
+def test_compose_passes_every_limit_setting_to_the_app() -> None:
+    from pathlib import Path
+
+    compose = (Path(__file__).resolve().parents[2] / "docker-compose.yml").read_text(encoding="utf-8")
+    for name in ["RATE_GLOBAL_PER_MINUTE", "RATE_INSTITUTION_PER_MINUTE", "RATE_BOT_PER_MINUTE", "RATE_WIDGET_PER_MINUTE",
+                 "RATE_API_KEY_PER_MINUTE", "RATE_SESSION_PER_MINUTE", "RATE_IP_PER_MINUTE", "QUESTION_ALLOWANCE",
+                 "QUESTION_WINDOW_HOURS", "QUESTION_ALLOWANCE_MAX", "QUESTION_WINDOW_HOURS_MAX", "QUESTION_IP_FACTOR"]:
+        assert f"  {name}: ${{{name}:-" in compose, name

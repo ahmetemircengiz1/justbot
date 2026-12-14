@@ -73,3 +73,11 @@ Sohbet ucu (M6), her soruyu katmanlı hız sınırlarından ve son kullanıcı s
 ## Ek inceleme 4
 
 Dördüncü tur tek bulgu verdi, düzeltildi. Varsayılan IP istek sınırı dakikada 30'du; kampüs NAT'ının arkasındaki öğrencileri reddederdi. Sınır, oturum sınırının 30 katı olan dakikada 300'e çıktı. Bir test, IP sınırının en az 20 oturumluk yer bırakmasını kilitliyor.
+
+## Ek inceleme 5
+
+Beşinci tur 3 bulgu verdi, hepsi düzeltildi.
+
+1. **Global katman.** Varsayılan dakikada 60.000 oldu. Bu, IP sınırının 200 katı ve kurum sınırının 50 katı; birkaç istemci kendi katmanlarını doldurarak bütün kurumları dışarıda bırakamıyor. Tek bir kurumun payını kurum katmanı zaten sınırlıyor.
+2. **Kampüs NAT'ında soru tavanı.** IP başına tavan çarpanı `QUESTION_IP_FACTOR` ayarı oldu; varsayılanı SEC-061'deki gibi 20. Öğrencileri tek bir NAT adresinden gelen bir kurumda bu çarpan yükseltilebiliyor. OPEN-2 kararıyla birlikte ele alınacak.
+3. **Docker compose.** Yeni ayarların hepsi `docker-compose.yml` dosyasındaki `x-app-env` listesine eklendi. Bir test, compose'un her limit ayarını uygulamaya geçirdiğini kilitliyor.

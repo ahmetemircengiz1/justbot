@@ -36,7 +36,7 @@ from app.services.limits.base import LimitDecision, call_redis, seconds_ceil
 logger = logging.getLogger(__name__)
 KEY_PREFIX = "rl:t:"
 CLEANUP_SLACK_MS = 60_000
-IP_ALLOWANCE_FACTOR = 20  # SEC-061
+IP_ALLOWANCE_FACTOR = 20  # SEC-061; the default of `Settings.question_ip_factor`
 MAX_TIERS = 10
 
 TierName = Literal["global", "institution", "bot", "widget", "api_key", "session", "ip", "subject", "subject_ip"]
@@ -229,6 +229,7 @@ class AllowanceSettings:
     window: timedelta
     max_questions: int
     max_window: timedelta
+    ip_factor: int = IP_ALLOWANCE_FACTOR
 
     @classmethod
     def from_settings(cls, settings: Any) -> AllowanceSettings:
@@ -237,6 +238,7 @@ class AllowanceSettings:
             window=timedelta(hours=settings.question_window_hours),
             max_questions=settings.question_allowance_max,
             max_window=timedelta(hours=settings.question_window_hours_max),
+            ip_factor=settings.question_ip_factor,
         )
 
     def for_bot(self, bot_settings: Mapping[str, Any]) -> tuple[int, timedelta]:
@@ -304,6 +306,7 @@ async def spend_question(
     bot_id: str,
     allowance: tuple[int, timedelta],
     zone: str,
+    ip_factor: int = IP_ALLOWANCE_FACTOR,
 ) -> Allowance:
     """Count one question against the subject and its IP; raise `AllowanceExhausted` when
     either has none left (nothing is counted then)."""
@@ -311,7 +314,7 @@ async def spend_question(
     tiers = [
         Tier("subject", f"{widget_id}:{subject}", questions, window),
         # Per bot, across its widgets: an id cleared to start over meets one ceiling (SEC-061).
-        Tier("subject_ip", f"{bot_id}:{address_key(ip)}", questions * IP_ALLOWANCE_FACTOR, window),
+        Tier("subject_ip", f"{bot_id}:{address_key(ip)}", questions * ip_factor, window),
     ]
     decision = await limiter.hit(tiers)
     resets_at = clock() + timedelta(milliseconds=decision.reset_ms)

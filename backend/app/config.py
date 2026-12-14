@@ -123,7 +123,9 @@ class Settings(BaseSettings):
     invite_ip_limit_per_minute: int = Field(default=10, ge=1, le=1000)
     # Chat request tiers (SEC-062): requests per sliding minute. A request is checked against
     # every tier it has an id for, widest first; the first full tier answers 429.
-    rate_global_per_minute: int = Field(default=6000, ge=1, le=1_000_000)
+    # The whole platform: far above one institution's tier, so a few clients that fill their own
+    # tiers cannot shut every institution out.
+    rate_global_per_minute: int = Field(default=60_000, ge=1, le=10_000_000)
     rate_institution_per_minute: int = Field(default=1200, ge=1, le=100_000)
     rate_bot_per_minute: int = Field(default=600, ge=1, le=100_000)
     rate_widget_per_minute: int = Field(default=300, ge=1, le=100_000)
@@ -138,6 +140,7 @@ class Settings(BaseSettings):
     question_window_hours: int = Field(default=6, ge=1, le=168)
     question_allowance_max: int = Field(default=50, ge=1, le=1000)
     question_window_hours_max: int = Field(default=24, ge=1, le=168)
+    question_ip_factor: int = Field(default=20, ge=1, le=10_000)
 
     # Platform staff API (/platform/api, Spec 05 section 1): client networks allowed to reach it.
     # Empty means the gate is closed for everyone (every request answers 404).
