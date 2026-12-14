@@ -15,12 +15,14 @@ import logging
 import uuid
 from datetime import timedelta
 
+from redis.asyncio import Redis
 from taskiq import TaskiqEvents, TaskiqState
 
 from app.clock import system_clock
 from app.config import Settings, get_settings
 from app.db import Database, create_database
-from app.providers import build_embedding, build_object_store, build_providers
+from app.providers import build_embedding, build_mailer, build_object_store, build_providers
+from app.redis_client import create_redis
 from app.services import http
 from app.services.content.embedding import EmbeddingPipeline, policy_from
 from app.services.content.ingest import IngestPipeline, mark_version_failed
@@ -28,6 +30,8 @@ from app.services.content.jobs import FailureHook, JobRunner, RunPolicy, StageHa
 from app.services.content.parser_client import ParserClient
 from app.services.content.storage import orphan_sweep_loop
 from app.services.content.vocabulary import vocabulary_loop
+from app.services.limits.quota import MeteredEmbedding, QuotaMeter, QuotaSettings, TokenLedger
+from app.services.limits.quota_notice import OwnerBudgetNotifier
 from app.services.rag.cache import purge_loop
 from app.workers.broker import broker
 
@@ -57,17 +61,27 @@ def parser_client(settings: Settings) -> ParserClient:
     )
 
 
-def stage_handlers(settings: Settings, db: Database) -> tuple[dict[tuple[str, str], StageHandler], FailureHook]:
+def stage_handlers(
+    settings: Settings, db: Database, redis: Redis | None = None
+) -> tuple[dict[tuple[str, str], StageHandler], FailureHook]:
     """The ingest stages over this worker's object store, parser-sandbox and embedding
-    provider. Without a store or an embedding provider (not configured) ingest jobs fail
-    with `internal` instead of the worker refusing to start; the failure hook is there either
+    provider, every embedding booked on the quota ledger in `redis` (SEC-063). Without a
+    store, an embedding provider or the ledger (not configured) ingest jobs fail with
+    `internal` instead of the worker refusing to start; the failure hook is there either
     way, so their versions are marked failed too."""
     on_failed = functools.partial(mark_version_failed, db)
     store = build_object_store(settings)
-    embedding = build_embedding(settings, build_providers(settings))
-    if store is None or embedding is None:
-        logger.warning("ingest_unavailable store=%s embedding=%s", store is not None, embedding is not None)
+    providers = build_providers(settings)
+    embedding = build_embedding(settings, providers)
+    if store is None or embedding is None or redis is None:
+        logger.warning(
+            "ingest_unavailable store=%s embedding=%s ledger=%s", store is not None, embedding is not None, redis is not None
+        )
         return dict(STAGE_HANDLERS), on_failed
+    mailer = build_mailer(settings, providers)
+    quota = QuotaSettings.from_settings(settings)
+    notifier = OwnerBudgetNotifier(db, mailer, quota.warn_percent) if mailer is not None else None
+    embedding = MeteredEmbedding(embedding, QuotaMeter(TokenLedger(redis), quota, system_clock, notifier))
     pipeline = IngestPipeline(
         db,
         store,
@@ -123,7 +137,9 @@ async def _start_jobs(state: TaskiqState) -> None:
     await http.start_client(
         settings.outbound_allowed_hosts, settings.outbound_timeout_seconds, settings.outbound_max_response_bytes
     )
-    handlers, on_failed = stage_handlers(settings, db)
+    # The quota ledger (SEC-063) books every embedding of an ingest job.
+    state.job_redis = create_redis(settings)
+    handlers, on_failed = stage_handlers(settings, db, state.job_redis)
     state.job_runner = JobRunner(db, handlers, run_policy(settings), on_failed=on_failed)
     # Spelling vocabularies of bots whose content changed (RAG-031).
     state.vocabulary_rebuild = asyncio.create_task(vocabulary_loop(db))
@@ -154,4 +170,7 @@ async def _stop_jobs(state: TaskiqState) -> None:
     db = getattr(state, "job_db", None)
     if db is not None:
         await db.dispose()
+    redis = getattr(state, "job_redis", None)
+    if redis is not None:
+        await redis.aclose()
     await http.close_client()

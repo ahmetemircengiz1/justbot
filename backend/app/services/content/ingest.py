@@ -44,10 +44,11 @@ from sqlalchemy import delete, func, insert, select, update
 from app.clock import Clock
 from app.db import Database, tenant_session
 from app.ids import uuid7
-from app.models import Bot, Chunk, Document, DocumentVersion, Job, Source
+from app.models import Bot, Chunk, Document, DocumentVersion, Institution, Job, Source
 from app.providers.object_store import ObjectStore, ObjectStoreError
 from app.services.content.chunking import STRATEGIES, chunk_document
 from app.services.content.vocabulary import content_changed, lock_bot
+from app.services.limits.quota import QuotaScope, metered
 from app.services.content.embedding import EmbeddingPipeline, EmbedItem, stored_embeddings
 from app.services.content.injection import flag_chunks, hidden_blocks, review_fields
 from app.services.content.job_states import FAILURE_CODES, JobFailure, LeaseLost
@@ -212,11 +213,14 @@ class IngestPipeline:
         # The lookup's transaction ends before the provider is called (no connection held).
         async with tenant_session(self._db, ctx.institution_id) as s:
             known = await stored_embeddings(s, ctx.institution_id, [i.content_sha for i in items], self._embedding.label)
+            scope = await self._quota_scope(s, ctx)
 
         async def progress(done: int, total: int) -> None:
             await ctx.report(embedded=done, to_embed=total)
 
-        ctx.data["vectors"] = await self._embedding.embed(items, known=known, progress=progress)
+        # The embeddings are paid calls: booked on the bot's and the institution's budgets (SEC-063).
+        with metered(scope):
+            ctx.data["vectors"] = await self._embedding.embed(items, known=known, progress=progress)
 
     async def indexing(self, ctx: StageContext) -> None:
         if ctx.data.get("indexed"):
@@ -360,6 +364,29 @@ class IngestPipeline:
         await mark_version_failed(self._db, institution_id, kind, version_id, code)
 
     # --- helpers --------------------------------------------------------------------------
+
+    @staticmethod
+    async def _quota_scope(s, ctx: StageContext) -> QuotaScope:
+        row = (
+            await s.execute(
+                select(Bot.id, Bot.settings, Institution.monthly_token_budget)
+                .join(Document, Document.bot_id == Bot.id)
+                .join(DocumentVersion, DocumentVersion.document_id == Document.id)
+                .join(Institution, Institution.id == Bot.institution_id)
+                .where(
+                    DocumentVersion.id == ctx.document_version_id,
+                    DocumentVersion.institution_id == ctx.institution_id,
+                )
+            )
+        ).one_or_none()
+        if row is None:
+            raise JobFailure("internal")
+        return QuotaScope(
+            institution_id=str(ctx.institution_id),
+            bot_id=str(row.id),
+            institution_monthly=int(row.monthly_token_budget or 0),
+            bot_settings=dict(row.settings or {}),
+        )
 
     async def _target(self, ctx: StageContext) -> Target:
         if ctx.document_version_id is None:

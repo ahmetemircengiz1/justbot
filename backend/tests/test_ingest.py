@@ -335,8 +335,14 @@ def test_the_worker_gets_every_ingest_stage_or_none() -> None:
     from app.services.content.job_states import stages
     from app.workers.tasks import stage_handlers
 
-    handlers, hook = stage_handlers(Settings(justbot_env=Environment.TEST), db=None)  # type: ignore[arg-type]
+    from redis.asyncio import Redis
+
+    test = Settings(justbot_env=Environment.TEST)
+    handlers, hook = stage_handlers(test, db=None, redis=Redis())  # type: ignore[arg-type]
     assert set(handlers) == {("ingest", stage) for stage in stages("ingest")} and hook is not None
+    # No quota ledger: no paid call may go out unbooked, so no ingest stages (SEC-063).
+    handlers, hook = stage_handlers(test, db=None)  # type: ignore[arg-type]
+    assert handlers == {} and hook is not None
     # Real mode without an object store root: no ingest stages, so jobs fail as `internal`.
     real = Settings(
         justbot_env=Environment.LOCAL, provider_mode="real", gemini_api_key="k", llm_model_id="gemini-3-test-llm-001",
@@ -437,3 +443,37 @@ async def test_a_run_that_started_before_another_one_indexed_leaves_its_work_alo
     second = await chunks_of(superuser_conn, body["document"]["id"])
     assert [c["id"] for c in second] == [c["id"] for c in first]
     assert next(c for c in second if c["flags"])["review_status"] == "approved"
+
+
+# --- quota ledger (SEC-063) -------------------------------------------------------------------------
+
+
+def metered_pipeline(panel_app, monthly_default: int, embedding: FakeEmbedding | None = None) -> IngestPipeline:
+    from app.services.limits.quota import MeteredEmbedding, QuotaMeter, QuotaSettings, TokenLedger
+
+    quota = QuotaSettings(10**9, monthly_default, 10**8, 10**8, 80, "Europe/Istanbul")
+    meter = QuotaMeter(TokenLedger(panel_app.state.redis), quota, panel_app.state.clock)
+    ingest = pipeline(panel_app, embedding=embedding)
+    ingest._embedding = EmbeddingPipeline(MeteredEmbedding(embedding or FakeEmbedding(), meter), FAST)
+    return ingest
+
+
+@pytest.mark.redis
+async def test_ingest_embeddings_are_booked_on_the_institutions_month(panel_app, http, clock, superuser_conn) -> None:
+    from app.services.limits.quota import KEY_PREFIX
+
+    iid, _, _, _, _, job = await uploaded(panel_app, http, clock, superuser_conn)
+    await superuser_conn.execute("UPDATE institutions SET monthly_token_budget = 10000000 WHERE id = $1", iid)
+    assert await run(panel_app, iid, job, metered_pipeline(panel_app, 10**8)) == "done"
+    month = clock().astimezone(__import__("zoneinfo").ZoneInfo("Europe/Istanbul")).strftime("%Y-%m")
+    assert int(await panel_app.state.redis.get(f"{KEY_PREFIX}institution:{iid}:{month}") or 0) > 0
+
+
+@pytest.mark.redis
+async def test_an_exhausted_budget_fails_the_job_without_a_call(panel_app, http, clock, superuser_conn) -> None:
+    iid, _, _, _, _, job = await uploaded(panel_app, http, clock, superuser_conn)
+    await superuser_conn.execute("UPDATE institutions SET monthly_token_budget = 1 WHERE id = $1", iid)
+    embedding = FakeEmbedding()
+    assert await run(panel_app, iid, job, metered_pipeline(panel_app, 10**8, embedding)) == "failed"
+    assert await superuser_conn.fetchval("SELECT error_code FROM jobs WHERE id = $1", job) == "embedding_quota"
+    assert embedding.calls == []
