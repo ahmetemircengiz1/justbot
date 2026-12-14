@@ -28,6 +28,8 @@ class Environment(StrEnum):
     PROD = "prod"
 
 
+TURNSTILE_HOST = "challenges.cloudflare.com"
+
 SECRET_FIELDS = (
     "session_secret",
     "key_pepper",
@@ -400,6 +402,14 @@ class Settings(BaseSettings):
     @classmethod
     def _hosts_lowercase(cls, value: list[str]) -> list[str]:
         return [h.strip().lower() for h in value if h.strip()]
+
+    @model_validator(mode="after")
+    def _turnstile_host_allowed(self) -> Settings:
+        """With a Turnstile secret its verify host is always allowed, even when an older .env
+        lists the outbound hosts without it (SEC-064)."""
+        if self.turnstile_secret_key.get_secret_value() and TURNSTILE_HOST not in self.outbound_allowed_hosts:
+            self.outbound_allowed_hosts = [*self.outbound_allowed_hosts, TURNSTILE_HOST]
+        return self
 
     @model_validator(mode="after")
     def _refuse_weak_secrets(self) -> Settings:

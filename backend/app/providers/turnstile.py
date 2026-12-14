@@ -55,8 +55,8 @@ class TurnstileHumanCheck(HumanCheck):
         body: dict[str, str] = {"secret": self._secret, "response": token}
         if remote_ip:
             body["remoteip"] = remote_ip
-        client = self._client()
         try:
+            client = self._client()
             request = client.build_request(
                 "POST", VERIFY_URL, headers={"content-type": "application/json"}, content=json.dumps(body)
             )
@@ -65,8 +65,12 @@ class TurnstileHumanCheck(HumanCheck):
             raise ProviderError(ProviderErrorKind.TIMEOUT, self.name, "timeout") from None
         except OutboundBlocked:
             raise ProviderError(ProviderErrorKind.UNAVAILABLE, self.name, "outbound blocked") from None
+        except ResponseTooLarge:  # a declared length over the client's cap is refused in send()
+            raise ProviderError(ProviderErrorKind.UNAVAILABLE, self.name, "response too large") from None
         except httpx.HTTPError as error:
             raise ProviderError(ProviderErrorKind.UNAVAILABLE, self.name, type(error).__name__) from None
+        except RuntimeError:  # the outbound client is not started
+            raise ProviderError(ProviderErrorKind.UNAVAILABLE, self.name, "no outbound client") from None
         try:
             raw = await read_capped(response, MAX_RESPONSE_BYTES)
         except ResponseTooLarge:

@@ -257,3 +257,115 @@ def test_the_human_check_is_built_from_the_secret(settings) -> None:
     with_secret = settings.model_copy(update={"turnstile_secret_key": __import__("pydantic").SecretStr(SECRET)})
     assert isinstance(build_human_check(with_secret, fake_providers()), TurnstileHumanCheck)
     assert HOST in settings.outbound_allowed_hosts
+
+
+# --- review round 1 ---------------------------------------------------------------------------------
+
+
+async def test_an_oversized_declared_reply_is_a_provider_error() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, headers={"content-length": str(50 * 1024 * 1024)}, content=b"{}")
+
+    client = build_client([HOST], 5, 1024, transport=httpx.MockTransport(handler))
+    async with client:
+        with pytest.raises(ProviderError):
+            await TurnstileHumanCheck(SECRET, lambda: client).verify("t", action="a")
+
+
+async def test_no_outbound_client_is_a_provider_error() -> None:
+    def missing():
+        raise RuntimeError("outbound client not started")
+
+    with pytest.raises(ProviderError):
+        await TurnstileHumanCheck(SECRET, missing).verify("t", action="a")
+
+
+@pytest.mark.parametrize(("origin", "host"), [
+    ("https://www.ytu.edu.tr", "www.ytu.edu.tr"),
+    ("https://WWW.YTU.EDU.TR.", "www.ytu.edu.tr"),
+    ("https://user@www.ytu.edu.tr:8443/path", "www.ytu.edu.tr"),
+    ("http://[::1]:5173", "::1"),
+    ("www.ytu.edu.tr", "www.ytu.edu.tr"),
+    ("https://*.ytu.edu.tr", "*.ytu.edu.tr"),
+    ("", ""),
+])
+def test_hosts_are_compared_in_one_form(origin, host) -> None:
+    from app.services.limits.human import _host_of
+
+    assert _host_of(origin) == host
+
+
+@pytest.mark.redis
+@pytest.mark.parametrize(("reported", "origins"), [
+    ("www.ytu.edu.tr.", ["https://www.ytu.edu.tr"]),
+    ("WWW.ytu.edu.tr", ["https://user@www.ytu.edu.tr:443/"]),
+    ("::1", ["http://[::1]:5173"]),
+])
+async def test_a_real_host_in_another_spelling_is_accepted(redis_client, reported, origins) -> None:
+    human, check = gate(redis_client, reported)
+    t = token()
+    check.valid_tokens = frozenset({t})
+    await human.require(t, action="a", remote_ip=None, allowed_origins=origins)
+
+
+@pytest.mark.redis
+async def test_a_wildcard_origin_matches_nothing(redis_client) -> None:
+    human, check = gate(redis_client, "bolum.ytu.edu.tr")
+    t = token()
+    check.valid_tokens = frozenset({t})
+    with pytest.raises(HumanCheckFailed):
+        await human.require(t, action="a", remote_ip=None, allowed_origins=["https://*.ytu.edu.tr"])
+
+
+@pytest.mark.redis
+@pytest.mark.parametrize("failure", [ProviderError(ProviderErrorKind.UNAVAILABLE, "fake-human-check"), RuntimeError("bug")])
+async def test_a_verifier_that_cannot_judge_releases_the_token(redis_client, failure) -> None:
+    human, check = gate(redis_client)
+    t = token()
+    check.valid_tokens = frozenset({t})
+    check.injection.fail_with = failure  # type: ignore[assignment]
+    with pytest.raises(HumanCheckFailed):
+        await human.require(t, action="a", remote_ip=None, allowed_origins=ORIGINS)
+    check.injection.fail_with = None
+    await human.require(t, action="a", remote_ip=None, allowed_origins=ORIGINS)  # the same token, retried
+
+
+@pytest.mark.redis
+async def test_a_refused_token_stays_used(redis_client) -> None:
+    human, check = gate(redis_client)
+    t = token()
+    with pytest.raises(HumanCheckFailed):  # the verifier said no
+        await human.require(t, action="a", remote_ip=None, allowed_origins=ORIGINS)
+    check.valid_tokens = frozenset({t})
+    with pytest.raises(HumanCheckFailed):
+        await human.require(t, action="a", remote_ip=None, allowed_origins=ORIGINS)
+    assert len(check.calls) == 1
+
+
+def test_a_turnstile_secret_always_allows_its_host(strong_secrets) -> None:
+    from app.config import Environment, Settings
+
+    old = Settings(justbot_env=Environment.TEST, outbound_allowed_hosts=["generativelanguage.googleapis.com"],
+                   turnstile_secret_key=SECRET, **strong_secrets)
+    assert HOST in old.outbound_allowed_hosts and "generativelanguage.googleapis.com" in old.outbound_allowed_hosts
+    without = Settings(justbot_env=Environment.TEST, outbound_allowed_hosts=["generativelanguage.googleapis.com"], **strong_secrets)
+    assert HOST not in without.outbound_allowed_hosts
+
+
+def test_only_the_api_gets_the_turnstile_secret() -> None:
+    from pathlib import Path
+
+    import yaml
+
+    compose = yaml.safe_load((Path(__file__).resolve().parents[2] / "docker-compose.yml").read_text(encoding="utf-8"))
+    assert "TURNSTILE_SECRET_KEY" in compose["services"]["api"]["environment"]
+    assert "TURNSTILE_SECRET_KEY" not in compose["services"]["worker"]["environment"]
+
+
+@pytest.mark.redis
+async def test_an_unparsable_origin_never_matches_an_empty_host(redis_client) -> None:
+    human, check = gate(redis_client, "")
+    t = token()
+    check.valid_tokens = frozenset({t})
+    with pytest.raises(HumanCheckFailed):
+        await human.require(t, action="a", remote_ip=None, allowed_origins=["https://", "::::"])

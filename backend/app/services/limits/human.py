@@ -18,6 +18,7 @@ import logging
 from collections.abc import Collection, Mapping
 from typing import Any, Literal
 
+import httpx
 from redis.asyncio import Redis
 
 from app.errors import ProblemError
@@ -47,9 +48,16 @@ def human_check_mode(widget_settings: Mapping[str, Any] | None) -> HumanCheckMod
 
 
 def _host_of(origin: str) -> str:
-    """`https://www.ytu.edu.tr` -> `www.ytu.edu.tr`; a bare host stays as it is."""
-    host = origin.split("://", 1)[-1].split("/", 1)[0]
-    return host.rsplit(":", 1)[0] if not host.startswith("[") else host.split("]", 1)[0] + "]"
+    """The comparable host of an origin or of a reported hostname: no scheme, user, port, path
+    or IPv6 brackets, lowercase, no trailing dot. Exact hosts only: a wildcard matches nothing."""
+    text = origin.strip()
+    if text.count(":") > 1 and "[" not in text and "://" not in text:
+        text = f"[{text}]"  # a bare IPv6 address, as a verifier reports it
+    try:
+        host = httpx.URL(text if "://" in text else "https://" + text).host
+    except (httpx.InvalidURL, ValueError, TypeError):
+        return ""
+    return host.lower().rstrip(".")
 
 
 class HumanGate:
@@ -71,13 +79,23 @@ class HumanGate:
             raise HumanCheckFailed()
         try:
             result = await self._check.verify(token, action=action, remote_ip=remote_ip)
-        except ProviderError as error:
-            logger.error("human_check_unavailable provider=%s kind=%s", error.provider, error.kind.value)
+        except Exception as error:
+            # The verifier could not judge (unreachable, confused, or a bug): refused, but the
+            # token is released, so the widget may retry it instead of solving a new challenge.
+            kind = error.kind.value if isinstance(error, ProviderError) else type(error).__name__
+            logger.error("human_check_unavailable kind=%s", kind)
+            await self._release(digest)
             raise HumanCheckFailed() from None
         if not result.ok:
             logger.warning("human_check_refused reason=%s", result.reason or "unknown")
             raise HumanCheckFailed()
-        hosts = {_host_of(o).lower() for o in allowed_origins}
-        if result.hostname.lower() not in hosts:
+        hosts = {_host_of(o) for o in allowed_origins} - {""}
+        if _host_of(result.hostname) not in hosts:
             logger.warning("human_check_refused reason=hostname")
             raise HumanCheckFailed()
+
+    async def _release(self, digest: str) -> None:
+        try:
+            await self._redis.delete(KEY_PREFIX + digest)
+        except Exception as error:  # the claim then expires on its own; the refusal stands
+            logger.warning("human_check_release_failed error=%s", type(error).__name__)

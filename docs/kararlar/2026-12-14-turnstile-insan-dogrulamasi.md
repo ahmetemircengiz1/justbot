@@ -43,3 +43,15 @@ Widget oturum ucu ve `widgets` tablosu M6'da geliyor.
 
 - Doğrulayıcı geçici olarak erişilemezse o token yanıyor; widget yeni bir token alıp yeniden deniyor (Turnstile görünmez modda bunu kendisi yapıyor).
 - Host denetimi Turnstile'ın bildirdiği hosta dayanıyor. Tarayıcı dışı bir istemci bu hostu sahteleyemiyor, çünkü token Cloudflare'de o hostta çözülüyor.
+
+## Ek inceleme 1
+
+İlk tur 5 bulgu verdi, hepsi düzeltildi.
+
+1. **500 yok.** `send()` içinde aşırı büyük bildirilen yanıt ya da başlatılmamış dış istemci artık ProviderError. Kapı da doğrulayıcıdan gelen her istisnayı reddetmeye çeviriyor.
+2. **Host tek biçimde karşılaştırılıyor.** Hem origin'ler hem bildirilen host `httpx.URL` ile ayrıştırılıyor: şema, kullanıcı bilgisi, port, yol ve IPv6 köşeli parantezleri atılıyor; küçük harfe çevriliyor; sondaki nokta siliniyor. Çıplak IPv6 da tanınıyor. Joker origin (`*.ytu.edu.tr`) hiçbir hostla eşleşmiyor, çözülemeyen origin de boş hostla. Widget'ların origin listesi M6'da tam host olarak tutulacak.
+3. **Karar veremeyen doğrulayıcı token'ı yakmıyor.** Doğrulayıcı erişilemez, kafası karışık ya da hatalıysa talep geri alınıyor ve aynı token yeniden denenebiliyor. Doğrulayıcının "hayır" dediği token ise kullanılmış sayılıyor.
+4. **Eski .env dosyaları.** Turnstile secret'ı ayarlıysa `challenges.cloudflare.com` dış istek allowlist'ine kendiliğinden ekleniyor.
+5. **Secret yalnız API'de.** `TURNSTILE_*` değişkenleri ortak ortam bloğundan çıkarıldı; yalnız `api` servisine veriliyor, worker almıyor.
+
+`.lower()` mutantı hayatta kaldı, çünkü `httpx.URL.host` zaten küçük harf döndürüyor (eşdeğer mutant). Satır savunma amaçlı tutuluyor.

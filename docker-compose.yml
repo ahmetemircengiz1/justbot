@@ -35,8 +35,6 @@ x-app-env: &app-env
   # Both api and worker call Gemini: the worker embeds documents, the api embeds queries and
   # generates answers in the chat request (Spec 01 section 7), so the key is shared on purpose.
   GEMINI_API_KEY: ${GEMINI_API_KEY:-}
-  TURNSTILE_SITE_KEY: ${TURNSTILE_SITE_KEY:-}
-  TURNSTILE_SECRET_KEY: ${TURNSTILE_SECRET_KEY:-}
   EMBEDDING_REQUESTS_PER_MINUTE: ${EMBEDDING_REQUESTS_PER_MINUTE:-60}
   EMBEDDING_TOKENS_PER_MINUTE: ${EMBEDDING_TOKENS_PER_MINUTE:-30000}
   EMBEDDING_BATCH_TOKENS: ${EMBEDDING_BATCH_TOKENS:-20000}
@@ -179,7 +177,11 @@ services:
   api:
     <<: *hardening
     image: justbot-backend:dev
-    environment: *app-env
+    environment:
+      <<: *app-env
+      # Only the api checks widget tokens (SEC-064): the worker never gets the secret.
+      TURNSTILE_SITE_KEY: ${TURNSTILE_SITE_KEY:-}
+      TURNSTILE_SECRET_KEY: ${TURNSTILE_SECRET_KEY:-}
     tmpfs: ["/tmp:size=64m"]
     volumes:
       - objects:/var/lib/justbot/objects
