@@ -50,3 +50,11 @@ Son kullanıcı sorusu LLM'e, embedding sağlayıcısına, loga, veritabanına y
 - **Test:**
   - `tests/test_pii_masking.py`, `tests/test_property_masking.py`: Hypothesis ile geçerli değerler %100 maskeleniyor, geçersiz sağlamalı 11 hane maskelenmiyor, idempotent.
   - `tests/test_pii_db.py`: tablo kuralı = servis kuralı.
+
+## Ek (inceleme 1)
+
+- **Çakışan adaylar birleştiriliyor, atılmıyor:** birleşen bölge, en uzun aralığın türünü alıyor. Sahte bir Luhn adayı gerçek bir numaranın parçasını açıkta bırakamıyor. Birleştirme tek sıralama ve tek geçiş (O(n log n)); önceki "her aday her seçilenle" karşılaştırması karesel idi.
+- **Unicode tireler (Pd) ve eksi işareti (U+2212) kısa çizgi okunuyor.** İki rakam arasında dört ayırıcıya kadar izin var ("0532 - 123", "(0532) / 123").
+- **E-posta yerel kısmında uzunluk sınırı yok:** başlangıç yalnız kelime başında, süre yine doğrusal.
+- **IBAN her olası başlangıçtan deneniyor:** önündeki "AB12" gibi bir parça IBAN'ı yutamıyor. Bulunan IBAN'ın içi atlanıyor.
+- **Adres yazımları:** "Mah" (noktasız), "Mh.", "Mahalesi".

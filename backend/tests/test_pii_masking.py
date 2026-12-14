@@ -144,3 +144,55 @@ def test_checksums() -> None:
     assert tckn_valid(TCKN) and not tckn_valid("01000000146") and not tckn_valid("1000000014")
     assert iban_valid(IBAN) and not iban_valid(IBAN[:-1] + "7") and not iban_valid("TR33" + "0" * 21)
     assert luhn_valid(CARD) and not luhn_valid(CARD[:-1] + "2") and not luhn_valid("411111111111")
+
+
+# --- review round 1 ----------------------------------------------------------------------------------
+
+
+def test_overlapping_candidates_never_leave_digits_unmasked() -> None:
+    masked = mask("4111 1111 1111 1111 532 123 45 67").text
+    assert not any(ch.isdigit() for ch in masked)
+
+
+@pytest.mark.parametrize("dash", ["\u2013", "\u2014", "\u2212", "\u2010"])
+def test_unicode_dashes_separate_like_hyphens(dash: str) -> None:
+    assert mask(dash.join(["0532", "123", "45", "67"])).text == "[TELEFON]"
+
+
+@pytest.mark.parametrize("text", ["0532 - 123 45 67", "(0532) / 123 4567"])
+def test_spaced_separators(text: str) -> None:
+    assert mask(text).text == "[TELEFON]"
+
+
+def test_many_grouped_digits_stay_fast() -> None:
+    text = " ".join(str(i % 10) for i in range(50_000))
+    started = time.perf_counter()
+    mask(text)
+    assert time.perf_counter() - started < 3
+
+
+def test_a_long_local_part_is_masked() -> None:
+    assert mask("a" * 70 + "@example.com yaz").text == "[EPOSTA] yaz"
+
+
+def test_a_token_before_an_iban_does_not_hide_it() -> None:
+    assert mask("Kod AB12 TR33 0006 1005 1978 6457 8413 26").text == "Kod AB12 [IBAN]"
+    assert mask(f"AB12 {IBAN}").text == "AB12 [IBAN]"
+
+
+@pytest.mark.parametrize(
+    "text", ["Kızılay Mah 12. Sok No: 5/3", "Kızılay Mh. Atatürk Cad. No:5", "Kızılay Mahalesi Gül Sk. No 7"]
+)
+def test_address_spellings(text: str) -> None:
+    assert mask(text).text.startswith("[ADRES]")
+
+
+def test_a_merged_region_takes_the_kind_of_its_longest_span() -> None:
+    # The phone (0-14) and a Luhn-valid 15-digit run (5-24) overlap: one [KART] region.
+    [region] = detect("0532 123 45 67 2931 9117 8364")
+    assert (region.kind, region.start, region.end) == ("card", 0, 24)
+
+
+def test_two_ibans_side_by_side() -> None:
+    assert mask(f"{IBAN} {IBAN}").text == "[IBAN] [IBAN]"
+    assert mask(f"{IBAN}, TR33 0006 1005 1978 6457 8413 26").text == "[IBAN], [IBAN]"

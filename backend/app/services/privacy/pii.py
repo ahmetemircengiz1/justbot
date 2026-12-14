@@ -10,9 +10,9 @@ of one character (full-width letters, the full-width at sign) as its plain
 form. A digit written in another script, or a full-width TR, therefore hides
 nothing, and a found span maps straight back onto the original text.
 
-Numbers may be written in groups: up to two separators ("0 (532) 123-45 67")
-may stand between two digits. A run of such digits is cut into candidates
-only at its separators, so two numbers written side by side are judged one
+Numbers may be written in groups: up to four separators ("0 (532) 123-45 67",
+"(0532) / 123 4567") may stand between two digits; any Unicode dash reads as a
+hyphen. A run of such digits is cut into candidates only at its separators, so two numbers written side by side are judged one
 by one and a long number never yields a short one from its middle.
 
 Only checksummed identity numbers count (TCKN digit rules, IBAN mod 97, card
@@ -40,17 +40,18 @@ PLACEHOLDERS = {
 }
 KINDS = tuple(PLACEHOLDERS)
 
-_SEPARATORS = " .-/() \t"
+_SEPARATORS = " .-/()\u00a0\t"
 # A digit, then digits each after at most two separators: linear, no nesting.
-_DIGIT_RUN = re.compile(r"[0-9](?:[ .\-/() \t]{0,2}[0-9])*")
+_DIGIT_RUN = re.compile(r"[0-9](?:[ .\-/()\u00a0\t]{0,4}[0-9])*")  # e.g. "(0532) / 123"
 # Starts only where no local-part character precedes: one attempt per word, linear.
-_EMAIL = re.compile(r"(?<![\w.%+\-])[\w.%+\-]{1,64}@[\w\-]{1,63}(?:\.[\w\-]{1,63}){1,8}")
-_IBAN = re.compile(r"(?<![A-Za-z0-9])[A-Za-z]{2}[0-9]{2}(?:[ \-]?[A-Za-z0-9]){11,30}(?![A-Za-z0-9])")
+_EMAIL = re.compile(r"(?<![\w.%+\-])[\w.%+\-]+@[\w\-]{1,63}(?:\.[\w\-]{1,63}){1,8}")
+_IBAN_START = re.compile(r"(?<![A-Za-z0-9])[A-Za-z]{2}[0-9]{2}")
+_IBAN = re.compile(r"[A-Za-z]{2}[0-9]{2}(?:[ \-]?[A-Za-z0-9]){11,30}(?![A-Za-z0-9])")
 _PASSPORT_CONTEXT = re.compile(r"pasaport|passport", re.IGNORECASE)
 _PASSPORT = re.compile(r"(?<![A-Za-z0-9])[A-Za-z][0-9]{8}(?![A-Za-z0-9])")
 # A neighbourhood ("... Mah.", "Mahallesi") and a door number within 80 characters of it.
 _ADDRESS = re.compile(
-    r"(?<!\w)\w{2,40}\s+mah(?:\.|alles?i\b)[^\n]{0,80}?\bno\s*[:.]?\s*[0-9]{1,5}(?:\s*/\s*[0-9]{1,5})?",
+    r"(?<!\w)\w{2,40}\s+(?:mah(?:\.|alles?i\b|alesi\b|\b)|mh\.)[^\n]{0,80}?\bno\s*[:.]?\s*[0-9]{1,5}(?:\s*/\s*[0-9]{1,5})?",
     re.IGNORECASE,
 )
 _IBAN_LENGTHS = {"TR": 26}
@@ -159,6 +160,9 @@ def _view(text: str) -> str:
         elif ch.isdecimal():
             out.append(str(unicodedata.decimal(ch)))
         else:
+            if unicodedata.category(ch) == "Pd" or ch == "\u2212":
+                out.append("-")  # en and em dashes, the minus sign: a phone app's hyphen
+                continue
             plain = unicodedata.normalize("NFKC", ch)
             out.append(plain if len(plain) == 1 and plain.isascii() else ch)
     return "".join(out)
@@ -212,20 +216,30 @@ def _number_kind(digits: str) -> str | None:
 def _iban_spans(view: str) -> list[Found]:
     """A match may run on into the next word ("TR.. 26 Merhaba" reads as more characters): the
     longest prefix that ends where a group or the match ends and passes mod 97 is the IBAN."""
-    found = []
-    for m in _IBAN.finditer(view):
+    found: list[Found] = []
+    covered = 0
+    # Every possible start, not finditer's non-overlapping matches: a token like "AB12" just
+    # before an IBAN must not swallow it. Each try reads at most ~70 characters: linear.
+    for start in _IBAN_START.finditer(view):
+        if start.start() < covered:
+            continue
+        m = _IBAN.match(view, start.start())
+        if m is None:
+            continue
         text = m.group(0)
         ends = [len(text)] + [i for i in range(len(text) - 1, 14, -1) if text[i] in " -"]
         for end in ends:
             if iban_valid(text[:end]):
                 found.append(Found("iban", m.start(), m.start() + end))
+                covered = m.start() + end
                 break
     return found
 
 
 def detect(text: str, *, student_format: re.Pattern[str] | None = None) -> list[Found]:
-    """Every personal-data span of `text` (already normalized), overlaps resolved: the longest
-    span wins, then the earlier one."""
+    """Every personal-data region of `text` (already normalized). Overlapping spans are merged
+    into one region, never dropped: a spurious candidate overlapping a real number cannot leave
+    part of it unmasked. A region takes the kind of its longest span."""
     view = _view(text)
     found = _number_spans(view)
     found += [Found("email", m.start(), m.end()) for m in _EMAIL.finditer(view)]
@@ -235,11 +249,17 @@ def detect(text: str, *, student_format: re.Pattern[str] | None = None) -> list[
     if _PASSPORT_CONTEXT.search(view):
         found += [Found("passport", m.start(), m.end()) for m in _PASSPORT.finditer(view)]
     found += [Found("address", m.start(), m.end()) for m in _ADDRESS.finditer(view)]
-    chosen: list[Found] = []
-    for span in sorted(found, key=lambda f: (-(f.end - f.start), f.start)):
-        if all(span.end <= c.start or span.start >= c.end for c in chosen):
-            chosen.append(span)
-    return sorted(chosen, key=lambda f: f.start)
+    regions: list[Found] = []
+    longest = Found("", 0, 0)
+    for span in sorted(found, key=lambda f: (f.start, -f.end)):  # one sort, one pass
+        if regions and span.start < regions[-1].end:
+            if span.end - span.start > longest.end - longest.start:
+                longest = span
+            regions[-1] = Found(longest.kind, regions[-1].start, max(regions[-1].end, span.end))
+        else:
+            longest = span
+            regions.append(span)
+    return regions
 
 
 def mask(text: str, *, student_format: re.Pattern[str] | None = None) -> Masked:
