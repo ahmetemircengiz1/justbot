@@ -194,7 +194,31 @@ _TAIL_CHARS = 2000  # a link or a marker spans far less; a list's intro line too
 # A digit of any script, maybe followed by what may join it to more digits ("0532 (", "123-").
 _DIGIT_END_RE = re.compile(r"\d[\s.,:;/()+*\-\u00a0\u00b7]*$")
 _PENDING_CHARS = 4 * MAX_SENTENCE_CHARS
-_PII_BEFORE_CHARS = 300  # an address region spans five words and 80 characters at most
+# The text read around a piece for personal data: an address region is at most five words of
+# 40 characters, the neighbourhood word, 80 characters and a door number (about 400).
+_PII_CONTEXT_CHARS = 512
+# An address begun on the piece's last line, with no door number after it yet.
+_OPEN_ADDRESS_RE = re.compile(r"(?i)(?<!\w)(?:mah(?:alle\w*|ale\w*)?|mh)(?!\w)\.?(?P<rest>[^\n]{0,80})$")
+_DOOR_RE = re.compile(r"(?i)\bno[ \t]{0,3}[:.]?[ \t]{0,3}[0-9]")
+# Text that continues a number: maybe separators, then a digit of any script.
+_CONTINUES_RE = re.compile(r"[\s.,:;/()+*\-\u00a0\u00b7]*\d")
+
+
+def _may_go_on(text: str) -> bool:
+    """The piece may end inside personal data that goes on in the next piece."""
+    if _DIGIT_END_RE.search(text):
+        return True
+    address = _OPEN_ADDRESS_RE.search(text)
+    return address is not None and _DOOR_RE.search(address["rest"]) is None
+
+
+@dataclass(frozen=True)
+class _Piece:
+    """A checked piece of the answer: its text, the unmasked text before it, its citations."""
+
+    text: str
+    before: str
+    cited: tuple[str, ...]
 
 
 def _from_word(tail: str) -> str:
@@ -1267,7 +1291,7 @@ class AnswerVerifier:
         # The checked text, unmasked (in memory only): links and personal data spanning pieces
         # are read on it.
         self._shown_tail = ""
-        self._pending: list[tuple[str, str]] = []  # checked pieces waiting to be shown, each with its text before
+        self._pending: list[_Piece] = []  # checked pieces waiting to be shown
         self._raw_any = False
         self._cited: list[str] = []
         self._spacing = ""  # whitespace between sentences, sent with the next sentence
@@ -1468,43 +1492,60 @@ class AnswerVerifier:
             # as a whole is checked too.
             if self._link_problem(_from_word(self._shown_tail) + self._spacing + text):
                 return self._replace(GROUNDING_FAILED)
-            self._cited.extend(sid for sid in verdict.cited if sid not in self._cited)
             text, self._spacing = self._spacing + text, ""
-            before = self._shown_tail[-_PII_BEFORE_CHARS:]
+            piece = _Piece(text, self._shown_tail[-_PII_CONTEXT_CHARS:], verdict.cited)
             self._shown_tail = (self._shown_tail + text)[-_TAIL_CHARS:]
             final = last and index == len(sentences) - 1
-            if _DIGIT_END_RE.search(text) and not final:
-                # A piece that ends in a digit (any script) or a number's separator may hold the
-                # start of a number that goes on ("(0532)\n123\n45 67"). Checked as it stands, it
-                # is shown only once a piece arrives that ends no number, with the pieces after it
-                # in view, so personal data is masked whole, never shown in part (SEC-022).
-                self._pending.append((text, before))
-                if sum(len(piece) for piece, _ in self._pending) <= _PENDING_CHARS:
-                    continue
-                text, before = self._pending.pop()  # bounded: the oldest go out with what follows
+            if _may_go_on(text) and not final:
+                # A piece that ends in a digit (any script), a number's separator or an address
+                # with no door number yet may hold the start of personal data that goes on
+                # ("(0532)\n123\n45 67", "Yeni Mh. Gul Sk. No 5"). Checked as it stands, it is
+                # shown only once a piece arrives that ends none, with the pieces after it in
+                # view, so personal data is masked whole, never shown in part (SEC-022).
+                self._pending.append(piece)
+                events += self._release_oldest()
+                continue
             events += self._release_pending(text)
-            events.append(self._emit(text, before))
+            events.append(self._emit(piece))
         return events
 
     def _release_pending(self, following: str) -> list[AnswerEvent]:
         """The held pieces, each masked with every piece after it in view."""
         events: list[AnswerEvent] = []
         pending, self._pending = self._pending, []
-        for n, (piece, before) in enumerate(pending):
-            after = "".join(p for p, _ in pending[n + 1 :]) + following
-            events.append(self._emit(piece, before, after=after[:_PII_BEFORE_CHARS]))
+        for n, piece in enumerate(pending):
+            after = "".join(p.text for p in pending[n + 1 :]) + following
+            events.append(self._emit(piece, after=after[:_PII_CONTEXT_CHARS]))
         return events
 
-    def _emit(self, text: str, before: str, after: str = "") -> Delta:
+    def _release_oldest(self) -> list[AnswerEvent]:
+        """Held text is bounded: past the bound the oldest pieces go out, with the rest in view;
+        the newest piece, whose number may go on, stays held."""
+        events: list[AnswerEvent] = []
+        while len(self._pending) > 1 and sum(len(p.text) for p in self._pending) > _PENDING_CHARS:
+            piece = self._pending.pop(0)
+            after = "".join(p.text for p in self._pending)
+            events.append(self._emit(piece, after=after[:_PII_CONTEXT_CHARS]))
+        return events
+
+    def _emit(self, piece: _Piece, after: str = "") -> Delta:
         """A checked piece as shown: personal data no source holds is masked, read with the text
-        around it, so a region cut by the sentence split is found whole."""
-        text, kinds = self._pii.mask(text, before=before, after=after)
+        around it, so a region cut by the sentence split is found whole. Its citations count
+        only once it is shown."""
+        text, kinds = self._pii.mask(piece.text, before=piece.before, after=after)
         self.masked.update(kinds)
+        self._cited.extend(sid for sid in piece.cited if sid not in self._cited)
         self._shown.append(text)
         return Delta(text)
 
-    def _flush(self) -> list[AnswerEvent]:
-        """The held pieces, when no next piece comes."""
+    def _flush(self, cut: str = "") -> list[AnswerEvent]:
+        """The held pieces, when no next piece comes. `cut` is the model's text a truncated
+        stream left unshown: if the held text's number runs on into it, the held pieces are
+        never shown, as the cut sentence is not (fail closed). A piece ends at a line break or a
+        sentence end, so nothing else in the cut text continues a held region."""
+        if self._pending and _CONTINUES_RE.match(cut):
+            self._pending = []
+            return []
         return self._release_pending("")
 
     def _at_line_start(self) -> bool:
@@ -1531,16 +1572,18 @@ class AnswerVerifier:
             return self._replace(MODEL_NO_ANSWER)  # also withdraws a half answer that ends in the marker
         sentences, _ = split_sentences(self._buffer, final=True, at_line_start=self._at_line_start())
         self._buffer = ""
+        cut = ""  # the model's text a truncated stream leaves unshown
         if finish_reason in ("max_tokens", "other"):
             if self._held:
                 # A held marker start or a long piece cut for length: the text after it in the
                 # buffer is its continuation, never shown without it.
+                cut = self._held + "".join(sentences)
                 self._held = ""
                 sentences = []
             while sentences and not sentences[-1].strip():
                 sentences.pop()  # trailing blanks hide the cut piece before them
             if sentences and not _ENDED_RE.search(sentences[-1]):
-                sentences.pop()  # cut off mid-sentence ("Harc ucreti 1.5"): not shown, not checked
+                cut = sentences.pop()  # cut off mid-sentence ("Harc ucreti 1.5"): not shown, not checked
         # "<<NO_ANS" at the very end, held or still in the buffer: a broken marker, never shown.
         while sentences and not sentences[-1].strip():
             sentences.pop()
@@ -1559,7 +1602,7 @@ class AnswerVerifier:
         events = self._release(sentences, last=True)
         if self.closed:
             return events
-        events += self._flush()
+        events += self._flush(cut)
         if not self._cited:
             return events + self._replace(GROUNDING_FAILED)  # RAG-100: at least one valid citation
         self.closed = True

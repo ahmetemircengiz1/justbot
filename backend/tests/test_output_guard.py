@@ -14,6 +14,7 @@ import pytest
 from app.providers.fakes import FakeLLM, FakeResponse
 from app.services.guard import output_guard
 from app.services.guard.output_guard import CANARY, LEAK_WORDS, NGRAM, LeakGuard, PiiFilter
+from app.services.rag.grounding import _may_go_on
 from app.services.rag.grounding import (
     OUTPUT_BLOCKED,
     AnswerVerifier,
@@ -447,6 +448,67 @@ def test_the_held_pieces_are_bounded() -> None:
     for _ in range(8):
         events += verifier.feed(line)
     assert any(isinstance(e, Delta) for e in events)
+
+
+@pytest.mark.parametrize("lines", [4, 5])
+def test_past_the_bound_the_newest_held_piece_still_waits(lines: int) -> None:
+    line = "Staj süresi " + "uzun " * 236 + "ab 20\n"  # 4 lines and "Kod 0532" pass the bound
+    verifier = AnswerVerifier(prompt(STAJ, CODES), "", "tr", ZONE)
+    events = []
+    for _ in range(lines):
+        events += verifier.feed(line)
+    events += verifier.feed("Kod 0532\n123\n")
+    events += verifier.feed("45 67 [S2].") + verifier.finish("stop")
+    assert isinstance(events[-1], Completed) and "0532" not in shown_text(events)
+    assert shown_text(events).count("20\n") == lines
+
+
+def test_a_single_piece_past_the_bound_still_waits() -> None:
+    verifier = AnswerVerifier(prompt(STAJ, CODES), "", "tr", ZONE)
+    out = verifier.feed("Staj süresi " + "uzun " * 1000 + "0532\n")
+    assert "0532" not in shown_text(out)
+
+
+def test_a_held_number_running_into_a_cut_long_piece_is_never_shown() -> None:
+    verifier = AnswerVerifier(prompt(CODES), "", "tr", ZONE)
+    events = verifier.feed("Kodlar verilir [S1].\nKod 0532\n123 " + "uzun " * 300)
+    events += verifier.finish("max_tokens")
+    assert isinstance(events[-1], Completed) and "0532" not in shown_text(events)
+
+
+@pytest.mark.parametrize("finish", ["max_tokens", "other"])
+def test_a_held_number_cut_by_the_end_of_the_stream_is_never_shown(finish: str) -> None:
+    verifier = AnswerVerifier(prompt(CODES), "", "tr", ZONE)
+    events = verifier.feed("Kodlar verilir [S1].\nKod 0532\n123\n45 6") + verifier.finish(finish)
+    assert isinstance(events[-1], Completed) and shown_text(events) == "Kodlar verilir [S1]."
+    assert events[-1].truncated
+
+
+def test_a_held_line_before_cut_prose_is_shown() -> None:
+    verifier = AnswerVerifier(prompt(), "", "tr", ZONE)
+    events = verifier.feed("Staj süresi 20 iş günüdür [S1].\nSüre 20\nDevam ed") + verifier.finish("max_tokens")
+    assert isinstance(events[-1], Completed) and shown_text(events).endswith("Süre 20\n")
+
+
+def test_a_held_pieces_citations_count_only_once_shown() -> None:
+    verifier = AnswerVerifier(prompt(CODES), "", "tr", ZONE)
+    events = verifier.feed("Kod [S1] 0532\n123\n45 6") + verifier.finish("max_tokens")
+    assert isinstance(events[-1], Replace) and events[-1].reason == "grounding_failed"
+
+
+@pytest.mark.parametrize("size", [1, 5, 1000])
+def test_an_address_cut_after_its_neighbourhood_is_never_shown_in_part(size: int) -> None:
+    events, verifier = stream("Adresi Yeni Bosna Mh. Gül Sk. No 5 [S1].", size)
+    assert isinstance(events[-1], Completed) and "Bosna" not in shown_text(events)
+    assert verifier.masked == {"address"}
+
+
+@pytest.mark.parametrize(("piece", "held"), [
+    ("Adres Yeni Mah.\n", True), ("Adres Yeni Mahallesi.", True), ("Yeni Mh. Gül Sk.", True),
+    ("Yeni Mah. No 5 [S1].", False), ("Mahmut Bey [S1].", False),
+])
+def test_an_address_waits_only_until_its_door_number(piece: str, held: bool) -> None:
+    assert _may_go_on(piece) is held
 
 
 def test_a_digit_line_held_at_the_end_of_the_stream_is_shown() -> None:

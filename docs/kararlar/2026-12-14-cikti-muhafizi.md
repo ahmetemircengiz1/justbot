@@ -100,3 +100,16 @@ Dördüncü tur 5 bulgu verdi, hepsi düzeltildi ve her biri regresyon testi ald
 5. **Adres bölgesinden yalnız kendi başına hâlâ adres olan sonekler bilinen değer oluyor.** Bir adresin sonundaki sayı bilinen bir öğrenci numarası sayılmıyor.
 
 Mutasyon denetiminde bir mutant eşdeğer kaldı: anahtardaki tür öneki. Şekilleri farklı türlerin aynı harf ve rakam dizisini üretmesi pratikte yok; önek savunma amaçlı.
+
+## Ek inceleme 5
+
+Beşinci tur 4 bulgu verdi, hepsi düzeltildi.
+
+1. **Sınır aşılınca en eski bekleyen parçalar bırakılıyor**, sonrakiler ileri bakış olarak okunuyor. Numarası sürebilecek en yeni parça beklemeye devam ediyor.
+2. **Kesilen akışta bekleyen parçalar düşürülebiliyor.** Akış `max_tokens`/`other` ile kesildiğinde, gösterilmeyen metin bekleyen numarayı sürdürüyorsa ("0532 123\n" + "45 6") bekleyen parçalar hiç gösterilmiyor; kesilen cümle gibi (kapalı başarısızlık). Bu yüzden bir parçanın kaynak kimlikleri ancak gösterildiğinde sayılıyor; gösterilmeyen parçanın atfı cevabı dayanaklı yapmıyor.
+3. **Başlamış ama kapı numarası gelmemiş adres bekletiliyor.** Son satırında mahalle sözcüğü (`mah…`, `mh`) olan ve ardından kapı numarası gelmemiş parça bekliyor. "Yeni Bosna Mh." tek başına gösterilmiyor.
+4. **Bağlam penceresi 512 karakter**, en uzun adres bölgesine göre hesaplandı.
+
+Bir mutant eşdeğer kaldı: tek bir bekleyen parçanın sınırı aşması. Parçalar 4.800 karakter civarında kesildiği için pratikte oluşmuyor; en yeni parçanın beklemesi savunma amaçlı.
+
+**Kabul edilen sınır:** adresin mahalle sözcüğünden önceki kelimeleri ayrı bir satırdaysa ("Adresi Yeni\nBosna Mh. …"), o kelimeler gösterilmiş olabiliyor. Bunlar kendi başına kişisel veri sayılmıyor; bölgenin geri kalanı maskeleniyor.
