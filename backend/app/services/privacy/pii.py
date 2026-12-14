@@ -44,6 +44,8 @@ KINDS = tuple(PLACEHOLDERS)
 # A comma or a colon joins only when no space follows it: "0532,123,45,67" is one number,
 # "5, 7, 12, 14" is a list.
 _DIGIT_RUN = re.compile(r"[0-9](?:(?:[ ._*\-/()\u00a0\u00b7\t]|[,:](?! )){0,4}[0-9])*")  # e.g. "(0532) / 123"
+# "12 500 000": an amount grouped in thousands with spaces, never a student number.
+_AMOUNT_SPACED = re.compile(r"[0-9]{1,3}(?:[ \u00a0][0-9]{3})+")
 _AMOUNT = re.compile(r"[0-9]{1,3}(?:\.[0-9]{3})+(?:,[0-9]+)?")  # "52.500.000,00": money, never personal data
 # Starts only where no local-part character precedes: one attempt per word, linear.
 # The local part takes every RFC 5322 atext character and the typographic apostrophe a phone
@@ -62,7 +64,7 @@ _PASSPORT = re.compile(r"(?<![A-Za-z0-9])[A-Za-z][0-9]{8}(?![0-9])")  # a suffix
 # A neighbourhood of up to three words ("Yeni Bosna Mah.", an inflected "Mahallesinde") and a door
 # number within 80 characters of it.
 _ADDRESS = re.compile(
-    r"(?<!\w)(?:\w{2,40}\.?\s+){1,5}?(?:mah(?:alle\w*|ale\w*|\.|\b)|mh\.)[^\n]{0,80}?\bno\s*[:.]?\s*[0-9]{1,5}(?:\s*/\s*[0-9]{1,5})?",
+    r"(?<!\w)(?:\w{2,40}\.?\s+){1,5}?(?:mah(?:alle\w*|ale\w*|\.|\b)|mh\.)[^\n]{0,80}?\bno[ \t]{0,3}[:.]?[ \t]{0,3}[0-9]{1,5}(?:[ \t]{0,3}/[ \t]{0,3}[0-9]{1,5})?",  # bounded: linear
     re.IGNORECASE,
 )
 # ISO 13616 registry (SWIFT IBAN registry, 2025 release): an IBAN has its country's fixed length (a random code passes mod 97
@@ -239,9 +241,13 @@ def compile_student_format(spec: str) -> re.Pattern[str]:
 
 def _view(text: str) -> str:
     """Same length as `text`: digits of any script as ASCII digits, one-character compatibility
-    forms (full-width letters and signs) as their plain character."""
-    out = []
+    forms (full-width letters and signs) as their plain character, and a combining mark left on
+    a digit (normalization keeps it: "0532\u0301 123") as a space, so it cannot cut a number."""
+    out: list[str] = []
     for ch in text:
+        if unicodedata.category(ch) in ("Mn", "Me") and out and (out[-1].isdigit() or out[-1] == " "):
+            out.append(" ")
+            continue
         if ch.isascii():
             out.append(ch)
         elif ch.isdecimal():
@@ -297,7 +303,7 @@ def _number_kind(digits: str, written: str) -> str | None:
         return None
     if _phone(digits) and _phone_grouped(written) and (len(digits) != 10 or digits[0] == "5" or _landline(digits, written)):
         return "phone"
-    if luhn_valid(digits) and _card_shaped(digits, written):
+    if luhn_valid(digits) and digits.strip("0") and _card_shaped(digits, written):  # zeros pass Luhn
         return "card"
     return None
 
@@ -371,7 +377,7 @@ def detect(text: str, *, student_format: re.Pattern[str] | None = None) -> list[
         found += [
             Found("student_number", m.start(), m.end())
             for m in student_format.finditer(view)
-            if not _only_years(m.group(0))
+            if not _only_years(m.group(0)) and not _AMOUNT_SPACED.fullmatch(m.group(0))
         ]
     if _PASSPORT_CONTEXT.search(view):
         found += [Found("passport", m.start(), m.end()) for m in _PASSPORT.finditer(view)]

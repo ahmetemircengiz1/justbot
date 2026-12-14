@@ -149,3 +149,10 @@ Son kullanıcı sorusu LLM'e, embedding sağlayıcısına, loga, veritabanına y
 - **Telefon gruplaması:** en çok bir tek haneli gruba izin var ("0532 123 4 567").
 - **IBAN ayırıcıları:** sayılarla aynı ayırıcılar geçerli (eğik çizgi, alt çizgi, bölünmez boşluk, orta nokta, yıldız, parantez; arka arkaya en çok dört). Virgül ve iki nokta hariç.
 - **Yükleme uyarısı (ING-054):** `iban_valid` maskelemeyle aynı kuralı kullanıyor. Kayıtta olmayan ülke, harf ağırlıklı BBAN ve harfli TR hesabı uyarı vermiyor. Bu bilinçli bir daraltma; `test_personal_data.py` testinde sabitlendi, docstring güncellendi.
+
+## Ek (inceleme 10)
+
+- **Öğrenci no:** binlik gruplu ve boşluklu tutarlar ("12 500 000") atlanıyor.
+- **Adres:** "No"dan sonraki boşluklar sınırlı (`[ \t]{0,3}`); desen doğrusal.
+- **Rakamın üstündeki birleşik işaret** (Mn/Me; normalizasyon bunu koruyor) okuma görünümünde boşluk sayılıyor, numarayı bölemiyor. Harf üstündeki işaret olduğu gibi kalıyor.
+- **Tamamı sıfır olan dizi** Luhn'u geçse de kart sayılmıyor.

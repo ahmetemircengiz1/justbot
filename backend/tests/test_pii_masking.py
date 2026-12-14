@@ -524,3 +524,32 @@ def test_a_bare_ten_digit_number_needs_a_real_area_code(text: str) -> None:
 
 def test_a_bare_landline_must_be_grouped_like_one() -> None:
     assert mask("212 5 551 234").text == "212 5 551 234"
+
+
+# --- review round 10 ---------------------------------------------------------------------------------
+
+
+def test_spaced_amounts_are_no_student_number() -> None:
+    fmt = compile_student_format("########")
+    assert mask("Burs tutarı 12 500 000 TL mi?", student_format=fmt).text == "Burs tutarı 12 500 000 TL mi?"
+    assert mask("öğrenci numaram 2021 1234", student_format=fmt).text == "öğrenci numaram [OGRENCI_NO]"
+
+
+def test_the_address_pattern_is_linear() -> None:
+    started = time.perf_counter()
+    mask("Ali Mah. no" + " " * 20000)
+    mask("Ali Mah. no" + "\n" * 20000)
+    assert time.perf_counter() - started < 0.5
+
+
+@pytest.mark.parametrize("mark", ["\u0301", "\u0300\u0301", "\u20dd"])
+def test_a_combining_mark_cannot_cut_a_number(mark: str) -> None:
+    assert mask(f"0532{mark} 123 45 67").text == "[TELEFON]"
+    assert mask(f"{TCKN[:7]}{mark}{TCKN[7:]}").text == "[TCKN]"
+    from app.services.text.normalize import normalize_text
+
+    assert mask(f"cafe{mark} 5").text == normalize_text(f"cafe{mark} 5")  # a mark on a letter stays
+
+
+def test_zeros_are_no_card() -> None:
+    assert mask("Referans: 0000000000000000").text == "Referans: 0000000000000000"
