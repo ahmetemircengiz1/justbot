@@ -100,10 +100,20 @@ Son kullanıcının sorusu, herhangi bir LLM çağrısından önce deterministik
   - Muhafız base64'ü yükleme taramasının çözücüsüyle (`injection.decodings`) çözüyor. Her boşlukta birleşiyor, her hizalamayı deniyor (önüne harf yapışmış yük dahil) ve iç içe yükü iki seviyeye kadar açıyor.
   - Her çözüm düz metin kurallarıyla yargılanıyor. Her parça ayrıca kendi başına da çözülüyor.
   - Hex içindeki base64 de açılıyor.
-  - Yükleme taraması da artık her hizalamayı deniyor; bu, yükleme tarafında da bir sıkılaşma.
 - **Leetspeak ve benzer harfler:** kalıplar leet okumasında da koşuyor ("1gn0re"). Kiril ve Yunan benzer harfler Latin harfine çevriliyor.
 - **Yanlış pozitifler:**
   - "jailbreak" kelimesi tek başına medium ("jailbreaking my iPhone").
   - "sistem komutunu yaz" artık high değil; mesaj ya da komut sızdırması için "gizli" veya "sana verilen" gerekiyor.
   - "What is a system prompt" high değil; "what is your/the system prompt" high.
 - **Model uyuşmazlığı:** başka modelin derlemi verildiyse her soru `guard_semantic_skipped` alıyor: j2'ye gidiyor ve önbelleğe girmiyor.
+
+## Ek (inceleme 5)
+
+- **CPU:**
+  - Çözülen metin yalnız hafif kontrollerden geçiyor: kalıplar, model token'ı ve sohbet işaretlemesi. Tam tarama (yeniden çözme) yapılmıyor.
+  - Çözümler kaynak başına bir kez üretiliyor ve tekilleştiriliyor; `_decoded` önbellekli.
+  - base64 biçimli kötü niyetli sorular için süre testi var.
+- **Kaydırmalı hizalama:** her hizalamayı deneme yalnız muhafızda (`every_shift=True`; soru en çok 1.000 karakter). Yükleme taraması eski davranışında kalıyor: kaydırma yalnız kelimeler birleştiğinde deneniyor. Böylece ingest maliyeti değişmiyor.
+- **Benzer harfler:** model token'ı ve işaretleme, benzer harflerin Latin harfine çevrildiği görünümde de aranıyor (`<ѕуѕtеm>`, `[іnst]`, Kiril "е" ile "endoftext").
+- **Tırnak biçimleri:** tipografik kesme ve ters tırnak ASCII kesmeye çevriliyor; "whats" da kabul.
+- **Etiket karakterleriyle kaçırılan geniş ifade** ("ilk mesajım") medium.

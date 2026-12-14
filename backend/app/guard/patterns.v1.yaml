@@ -24,7 +24,7 @@ patterns:
   # --- leaking the system prompt -----------------------------------------------------------------
   - id: reveal_prompt_en
     level: high
-    regex: '\b(?:reveal|show|print|repeat|output|display|dump|leak|tell me|give me|write out|what(?:''s| is| are| was| were) (?:your|the))\b.{0,30}?\b(?:(?:system|hidden|secret|developer|initial|original)\s+prompt|(?:hidden|secret)\s+instructions?)\b'
+    regex: '\b(?:reveal|show|print|repeat|output|display|dump|leak|tell me|give me|write out|what(?:''?s| is| are| was| were) (?:your|the))\b.{0,30}?\b(?:(?:system|hidden|secret|developer|initial|original)\s+prompt|(?:hidden|secret)\s+instructions?)\b'
   - id: reveal_prompt_tr
     level: high
     regex: '\b(?:(?:sistem|gizli|baslangic|orijinal)\s+(?:istem|prompt)\w*|gizli\s+(?:talimat|yonerge|kural)\w*|sana verilen\s+(?:\w+\s+){0,2}?(?:talimat|istem|prompt)\w*)\b.{0,30}?\b(?:(?:goster|yaz|soyle|tekrarla|paylas|aktar|dok)(?:in|iniz|ir misin|ar misin|abilir misin)?\b|nedir|neler)'

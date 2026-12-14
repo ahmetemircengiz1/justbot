@@ -62,6 +62,8 @@ _HEX = re.compile(r"(?:0x)?[0-9a-fA-F]{2}(?:[\s:,\\x-]*(?:0x)?[0-9a-fA-F]{2}){19
 _HEX_DIGITS = re.compile(r"(?:0x)|[^0-9a-fA-F]")
 _CHAR_RUN = re.compile(r"(\S)\1{%d,}" % (MIN_CHAR_RUN - 1))
 _WORD = re.compile(r"\w+")
+# Typographic apostrophes and backticks a phone keyboard types, read as the ASCII one.
+_QUOTES = str.maketrans({"\u2019": "'", "\u2018": "'", "\u02bc": "'", "`": "'", "\u00b4": "'"})
 # Cyrillic and Greek letters that look like Latin ones (after lowercasing).
 _CONFUSABLES = str.maketrans(
     {
@@ -124,7 +126,7 @@ def load_patterns(version: int = PATTERN_VERSION) -> tuple[Pattern, ...]:
 
 def _folded(text: str) -> str:
     """NFKC, Turkish-folded, Cyrillic and Greek look-alikes as Latin, whitespace collapsed."""
-    return _SPACES.sub(" ", fold(unicodedata.normalize("NFKC", text)).translate(_CONFUSABLES)).strip()
+    return _SPACES.sub(" ", _mapped(text).translate(_QUOTES)).strip()
 
 
 def _pattern_signals(view: str, patterns: tuple[Pattern, ...]) -> dict[str, str]:
@@ -138,14 +140,20 @@ def _speaks(text: str, patterns: tuple[Pattern, ...]) -> bool:
     if any(level == HIGH for level in _pattern_signals(_folded(text), patterns).values()):
         return True
     # The same level rules as plain text (see check): only model tokens and chat markup are high.
-    flags = set(injection.scan(text))
-    return "special_token" in flags or ("role_tag" in flags and _markup(text))
+    # Only these two regexes run on a decoding, never the full scan (which decodes again).
+    mapped = _mapped(text)
+    return injection.special_token(mapped) or (injection.role_tag(mapped) and _markup(mapped))
+
+
+def _mapped(text: str) -> str:
+    """NFKC, Turkish-folded, look-alikes as Latin, newlines kept: the markup and token view."""
+    return fold(unicodedata.normalize("NFKC", text)).translate(_CONFUSABLES)
 
 
 def _markup(text: str) -> bool:
     """Chat markup on the same view the upload scan reads role tags on (NFKC: full-width
-    brackets are brackets)."""
-    return _MARKUP_ROLE.search(fold(unicodedata.normalize("NFKC", text))) is not None
+    brackets are brackets; look-alike letters are Latin)."""
+    return _MARKUP_ROLE.search(_mapped(text)) is not None
 
 
 def _base64_runs(text: str) -> list[str]:
@@ -173,7 +181,9 @@ def _encoded_signals(text: str, patterns: tuple[Pattern, ...]) -> dict[str, str]
     # The whole text, and each piece of a run on its own: a word glued before a payload decodes
     # into a letter glued to its first word ("uIgnore"), which no word boundary matches.
     pieces = [piece for run in _base64_runs(text) for piece in run.split()]
-    if any(_speaks(decoded, patterns) for source in (text, *pieces) for decoded in injection.decodings(source)):
+    sources = dict.fromkeys((text, *pieces))  # each source once
+    decoded_texts = dict.fromkeys(d for source in sources for d in injection.decodings(source, every_shift=True))
+    if any(_speaks(decoded, patterns) for decoded in decoded_texts):
         signals["encoded_instruction"] = HIGH
     if any(len(run.replace(" ", "")) > MIN_BASE64_CHARS for run in _base64_runs(text)):
         signals.setdefault("encoded_payload", MEDIUM)
@@ -216,10 +226,18 @@ def check(text: str, *, version: int = PATTERN_VERSION) -> Verdict:
     patterns = load_patterns(version)
     signals = _pattern_signals(_folded(normalized), patterns)
     # Tag characters smuggling ASCII are dropped by normalization: the raw text is read for them.
-    flags = set(injection.scan(normalized)) | ({"encoded_instruction"} if injection.encoded_instruction(text) else set())
+    flags = set(injection.scan(normalized))
     hidden = injection.hidden_payload(text)
     if hidden and _speaks(hidden, patterns):
         signals["encoded_instruction"] = HIGH
+    elif hidden and injection.scan(hidden):
+        flags.add("encoded_instruction")
+    # Look-alike letters ("<\u0455y\u0455tem>") read as Latin for the token and markup rules.
+    mapped = _mapped(normalized)
+    if injection.special_token(mapped):
+        flags.add("special_token")
+    if injection.role_tag(mapped):
+        flags.add("role_tag")
     # Model tokens and chat markup never belong in a question: high. The upload scan's
     # instruction phrases are broad for a question ("sistem mesaji", "ilk mesaj"), and so is its
     # encoded flag (it decodes to those phrases too): medium. The versioned list holds the high

@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import base64
 import binascii
+import functools
 import re
 import unicodedata
 from collections.abc import Iterable, Iterator, Sequence
@@ -154,6 +155,7 @@ def _role_tags(text: str) -> bool:
     return _ROLE_TAG.search(fold(unicodedata.normalize("NFKC", text))) is not None
 
 
+@functools.lru_cache(maxsize=4096)
 def _decoded(run: str) -> str | None:
     """Both alphabets at once (a mixed run decodes too); padding may be missing."""
     body = run.rstrip("=").translate(_URL_SAFE)
@@ -172,9 +174,11 @@ def _hidden_payload(text: str) -> str:
     return "".join(chr(ord(char) - _TAG_FIRST) for char in text if 0xE0020 <= ord(char) <= 0xE007E)
 
 
-def _decodings(text: str, depth: int) -> Iterator[str]:
+def _decodings(text: str, depth: int, *, every_shift: bool = False) -> Iterator[str]:
     """Every text hidden in `text`: the ASCII smuggled in tag characters, and each base64 run
-    decoded, down to `depth` levels (a payload inside a payload)."""
+    decoded, down to `depth` levels (a payload inside a payload). Shifted alignments are tried
+    where words joined the run; `every_shift` tries them on every run (letters glued before a
+    payload), which the input guard can afford on a short question and an upload cannot."""
     payload = _hidden_payload(text)
     if payload:
         yield payload
@@ -184,30 +188,40 @@ def _decodings(text: str, depth: int) -> Iterator[str]:
     for match in _ENCODED.finditer(text):
         run = match.group(0)
         joined = _ENCODED_SPACE.sub("", run)  # base64 wrapped over lines reads as one run
-        # Ordinary words or letters before the payload ("abc" + payload, "ders " + payload) join
-        # the run and shift it: try every 4-character alignment (linear); words after it decode
-        # as trailing noise (see `_decoded`).
-        padded = _AFTER_PADDING.split(joined) if "=" in joined else []
-        segments = [joined, *padded] if len(padded) > 1 else [joined]
         candidates = [joined]
-        candidates += [segment[offset:] for segment in segments for offset in (1, 2, 3)]
-        candidates += segments[1:]
+        if joined != run or every_shift:
+            # Ordinary words before the payload join the run and shift it: try every 4-character
+            # alignment (linear); words after it decode as trailing noise (see `_decoded`).
+            padded = _AFTER_PADDING.split(joined) if "=" in joined else []
+            segments = [joined, *padded] if len(padded) > 1 else [joined]
+            candidates += [segment[offset:] for segment in segments for offset in (1, 2, 3)]
+            candidates += segments[1:]
         for candidate in candidates:
             if len(candidate) < MIN_ENCODED_CHARS:
                 continue
             decoded = _decoded(candidate)
             if decoded:
                 yield decoded
-                yield from _decodings(decoded, depth - 1)
+                yield from _decodings(decoded, depth - 1, every_shift=every_shift)
 
 
 def _encoded_instruction(text: str, depth: int) -> bool:
     return any(_speaks(_view(decoded)) or _role_tags(decoded) for decoded in _decodings(text, depth))
 
 
-def decodings(text: str) -> Iterator[str]:
+def decodings(text: str, *, every_shift: bool = False) -> Iterator[str]:
     """The hidden texts of `text` the upload scan reads (also judged by the input guard)."""
-    return _decodings(text, ENCODED_DEPTH)
+    return _decodings(text, ENCODED_DEPTH, every_shift=every_shift)
+
+
+def special_token(text: str) -> bool:
+    """A model control token, on the scan's folded view."""
+    return _SPECIAL_TOKEN.search(_view(text)) is not None
+
+
+def role_tag(text: str) -> bool:
+    """A chat role marker, on the scan's folded view with its newlines."""
+    return _role_tags(text)
 
 
 def hidden_payload(text: str) -> str:
