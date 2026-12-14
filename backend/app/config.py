@@ -451,6 +451,17 @@ class Settings(BaseSettings):
         return SecretStr(value.get_secret_value().strip())
 
     @model_validator(mode="after")
+    def _turnstile_widgets_distinct(self) -> Settings:
+        """The "always ask" widget is a second Turnstile widget: with the invisible widget's
+        key or secret, an invisible token would pass where an interactive one is required."""
+        secret = self.turnstile_secret_key.get_secret_value()
+        if secret and secret == self.turnstile_always_secret_key.get_secret_value():
+            raise ValueError("TURNSTILE_ALWAYS_SECRET_KEY must differ from TURNSTILE_SECRET_KEY")
+        if self.turnstile_site_key and self.turnstile_site_key == self.turnstile_always_site_key:
+            raise ValueError("TURNSTILE_ALWAYS_SITE_KEY must differ from TURNSTILE_SITE_KEY")
+        return self
+
+    @model_validator(mode="after")
     def _turnstile_host_allowed(self) -> Settings:
         """With a Turnstile secret its verify host is always allowed, even when an older .env
         lists the outbound hosts without it (SEC-064)."""

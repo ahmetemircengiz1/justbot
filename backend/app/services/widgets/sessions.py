@@ -57,7 +57,8 @@ TOKEN_VERSION = "ws1"
 SESSION_TTL = timedelta(minutes=15)
 MAX_CHAIN = timedelta(hours=12)
 OPEN_WINDOW = timedelta(minutes=1)
-_PAYLOAD = struct.Struct(">16s16s32s32sqqq")
+_PAYLOAD = struct.Struct(">16s16s32s32sqqqB")
+MODES = ("invisible", "always")  # the human check that opened the chain, by index
 _TAG_BYTES = 32
 _PAYLOAD_CHARS = math.ceil(_PAYLOAD.size * 4 / 3)
 _SHAPE = re.compile(r"ws1\.([A-Za-z0-9_-]{%d})\.([A-Za-z0-9_-]{43})" % _PAYLOAD_CHARS)
@@ -93,6 +94,7 @@ class SessionClaims:
     started_at: datetime
     issued_at: datetime
     expires_at: datetime
+    mode: str = "invisible"  # the human check that opened the chain (SEC-064)
 
     @property
     def subject_hex(self) -> str:
@@ -117,6 +119,7 @@ class SessionCodec:
             math.floor(claims.started_at.timestamp()),
             math.floor(claims.issued_at.timestamp()),
             math.ceil(claims.expires_at.timestamp()),
+            MODES.index(claims.mode),
         )
         signed_part = f"{TOKEN_VERSION}.{_b64encode(payload)}"
         return f"{signed_part}.{_b64encode(self._tag(signed_part))}"
@@ -134,15 +137,16 @@ class SessionCodec:
             return None
         if not hmac.compare_digest(tag, self._tag(f"{TOKEN_VERSION}.{match.group(1)}")):
             return None
-        widget, institution, subject, origin, started, issued, expires = _PAYLOAD.unpack(payload)
-        if not started <= issued < expires or expires <= now.timestamp():
+        widget, institution, subject, origin, started, issued, expires, mode = _PAYLOAD.unpack(payload)
+        if not started <= issued < expires or expires <= now.timestamp() or mode >= len(MODES):
             return None
         try:
             started_at, issued_at, expires_at = (datetime.fromtimestamp(t, UTC) for t in (started, issued, expires))
         except (OverflowError, OSError, ValueError):
             return None
         return SessionClaims(
-            uuid.UUID(bytes=widget), uuid.UUID(bytes=institution), subject, origin, started_at, issued_at, expires_at
+            uuid.UUID(bytes=widget), uuid.UUID(bytes=institution), subject, origin, started_at, issued_at, expires_at,
+            MODES[mode],
         )
 
 
@@ -224,7 +228,14 @@ class WidgetSessionService:
         now = self._clock()
         subject = subject_key(self._subject_secret, found.public_id, subject_id)
         claims = SessionClaims(
-            found.widget_id, found.institution_id, bytes.fromhex(subject), origin_digest(origin), now, now, now + SESSION_TTL
+            found.widget_id,
+            found.institution_id,
+            bytes.fromhex(subject),
+            origin_digest(origin),
+            now,
+            now,
+            now + SESSION_TTL,
+            widget.human_check_mode,
         )
         logger.info("widget_session_opened widget=%s direct=%s", found.public_id, origin is None)
         return await self._issued(claims, found.public_id, widget.usage_limit or {})
@@ -234,13 +245,10 @@ class WidgetSessionService:
         younger than MAX_CHAIN and the widget is still active."""
         self._require_chat_origin(request_origin)
         await self._throttle(ip, "widget_refresh")
-        claims = await self.authenticate(token)
+        claims, widget = await self._authenticated(token)
         now = self._clock()
         if now - claims.started_at >= MAX_CHAIN:
             raise _refused("unauthorized", 401, "chain_expired")
-        widget = await self._widget(claims.widget_id, claims.institution_id)
-        if widget is None:
-            raise _refused("unauthorized", 401, "widget_inactive")
         renewed = SessionClaims(
             claims.widget_id,
             claims.institution_id,
@@ -249,17 +257,32 @@ class WidgetSessionService:
             claims.started_at,
             now,
             min(now + SESSION_TTL, claims.started_at + MAX_CHAIN),
+            claims.mode,
         )
         return await self._issued(renewed, widget.public_id, widget.usage_limit or {})
 
     async def authenticate(self, token: str | None) -> SessionClaims:
         """The claims of a valid session of an active widget; 401 otherwise (for #95's routes)."""
+        return (await self._authenticated(token))[0]
+
+    async def _authenticated(self, token: str | None):
+        """Every use re-checks what opening checked and may have changed since: the widget and
+        its institution are active, the embedding origin is still allowed (or direct access
+        still on), and a widget switched to "always ask" ends chains opened without it."""
         claims = self._codec.decode(token, now=self._clock())
         if claims is None:
             raise _refused("unauthorized", 401, "token_invalid")
-        if await self._widget(claims.widget_id, claims.institution_id) is None:
+        widget = await self._widget(claims.widget_id, claims.institution_id)
+        if widget is None:
             raise _refused("unauthorized", 401, "widget_inactive")
-        return claims
+        if claims.origin == _DIRECT:
+            if not widget.direct_access:
+                raise _refused("unauthorized", 401, "direct_access_off")
+        elif not any(hmac.compare_digest(claims.origin, origin_digest(o)) for o in widget.allowed_origins):
+            raise _refused("unauthorized", 401, "embed_origin_removed")
+        if widget.human_check_mode == "always" and claims.mode != "always":
+            raise _refused("unauthorized", 401, "human_check_raised")
+        return claims, widget
 
     # --- helpers ----------------------------------------------------------------------------
 

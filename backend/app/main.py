@@ -105,6 +105,12 @@ async def _start_job_queue(settings: Settings, resources: AsyncExitStack) -> Job
     return TaskiqJobQueue()
 
 
+def canonical_chat_origin(settings: Settings) -> str:
+    """The chat origin in the form the session gate and CORS compare with. Settings already
+    require https in production; other environments may serve it over http."""
+    return canonical_origin(settings.public_chat_origin, allow_local_http=settings.justbot_env != Environment.PROD)
+
+
 def create_app(settings: Settings | None = None, providers: Providers | None = None) -> FastAPI:
     """Build the app. Settings validation (weak secrets refused) happens before anything starts."""
     settings = settings or get_settings()
@@ -188,9 +194,7 @@ def create_app(settings: Settings | None = None, providers: Providers | None = N
     # Outermost: a preflight is answered before anything else runs (SEC-102).
     app.add_middleware(
         ChatCors,
-        chat_origin=canonical_origin(
-            settings.public_chat_origin, allow_local_http=settings.justbot_env in (Environment.LOCAL, Environment.TEST)
-        ),
+        chat_origin=canonical_chat_origin(settings),
     )
     app.include_router(health.router)
     app.include_router(panel_sessions.router)
@@ -283,7 +287,6 @@ def _build_auth(app: FastAPI, settings: Settings, resources: AsyncExitStack) -> 
     app.state.members = MemberService(app.state.db, list_cursors, clock)
     app.state.audit = AuditLogService(app.state.db, list_cursors, clock)
     app.state.bots = BotService(app.state.db, list_cursors, clock, app.state.object_store)
-    local = settings.justbot_env in (Environment.LOCAL, Environment.TEST)
     widget_secret = resolve_secret(settings, "widget_token_secret")
     # One instance: an unset KEY_PEPPER resolves to a random one per call in local/test, and the
     # panel (hashing new keys) and the session gate (looking them up) must share it.
@@ -301,7 +304,7 @@ def _build_auth(app: FastAPI, settings: Settings, resources: AsyncExitStack) -> 
         app.state.limiter,
         app.state.tiered_limiter,
         WidgetSessionRules(
-            chat_origin=canonical_origin(settings.public_chat_origin, allow_local_http=local),
+            chat_origin=canonical_chat_origin(settings),
             open_ip_limit_per_minute=settings.widget_session_ip_limit_per_minute,
             allowance=AllowanceSettings.from_settings(settings),
         ),

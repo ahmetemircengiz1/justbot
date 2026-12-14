@@ -375,3 +375,77 @@ async def test_cors_allows_only_the_chat_origin_and_only_on_the_chat_gate(panel_
     simple = await http.get("/v1/widget/wdg_x/config", headers={"Origin": chat_origin(panel_app)})
     assert simple.headers["access-control-allow-origin"] == chat_origin(panel_app)
     assert "retry-after" in simple.headers.get("access-control-expose-headers", "").lower()
+
+
+# --- review round 2 ----------------------------------------------------------------------------------------
+
+
+async def test_a_removed_origin_ends_its_sessions(panel_app, http, clock, superuser_conn, redis_client) -> None:
+    _, _, created = await widget(http, panel_app, clock, superuser_conn)
+    human(panel_app, redis_client, "fake-a")
+    token = (await open_session(http, panel_app, created["key"], token="fake-a")).json()["session_token"]
+    await superuser_conn.execute(
+        "UPDATE widgets SET allowed_origins = '{https://other.ytu.edu.tr}' WHERE public_id = $1", created["widget"]["id"]
+    )
+    assert_problem(await refresh(http, panel_app, token), 401)
+    from app.errors import ProblemError
+
+    with pytest.raises(ProblemError):
+        await panel_app.state.widget_sessions.authenticate(token)
+
+
+async def test_turning_direct_access_off_ends_direct_sessions(panel_app, http, clock, superuser_conn, redis_client) -> None:
+    _, _, created = await widget(http, panel_app, clock, superuser_conn, direct_access=True)
+    human(panel_app, redis_client, "fake-a")
+    token = (await open_session(http, panel_app, created["key"], token="fake-a", embed=None)).json()["session_token"]
+    assert (await refresh(http, panel_app, token)).status_code == 201
+    await superuser_conn.execute("UPDATE widgets SET direct_access = false WHERE public_id = $1", created["widget"]["id"])
+    assert_problem(await refresh(http, panel_app, token), 401)
+
+
+async def test_switching_to_always_ask_ends_invisible_sessions_but_not_interactive_ones(
+    panel_app, http, clock, superuser_conn, redis_client
+) -> None:
+    _, _, invisible_widget = await widget(http, panel_app, clock, superuser_conn)
+    _, _, interactive_widget = await widget(http, panel_app, clock, superuser_conn)
+    human(panel_app, redis_client, "fake-a", "fake-b")
+    invisible = (await open_session(http, panel_app, invisible_widget["key"], token="fake-a")).json()["session_token"]
+    await superuser_conn.execute("UPDATE widgets SET human_check_mode = 'always' WHERE public_id = $1", invisible_widget["widget"]["id"])
+    assert_problem(await refresh(http, panel_app, invisible), 401)
+    await superuser_conn.execute(
+        "UPDATE widgets SET human_check_mode = 'always' WHERE public_id = $1", interactive_widget["widget"]["id"]
+    )
+    host = httpx.URL(chat_origin(panel_app)).host
+    panel_app.state.widget_sessions._gates["always"] = HumanGate(
+        FakeHumanCheck(valid_tokens=frozenset({_TOKENS["fake-b"]}), hostname=host), redis_client
+    )
+    interactive = (await open_session(http, panel_app, interactive_widget["key"], token="fake-b")).json()["session_token"]
+    renewed = await refresh(http, panel_app, interactive)
+    assert renewed.status_code == 201
+    claims = panel_app.state.widget_sessions._codec.decode(renewed.json()["session_token"], now=clock())
+    assert claims.mode == "always"
+
+
+def test_a_staging_chat_origin_over_http_boots(strong_secrets) -> None:
+    from app.config import Environment, Settings
+    from app.main import canonical_chat_origin
+
+    staging = Settings(
+        justbot_env=Environment.STAGING, public_chat_origin="http://localhost:8081", provider_mode="real",
+        gemini_api_key="test-key", llm_model_id="gemini-3-test-llm-001", embedding_model_id="test-embedding-001",
+        **strong_secrets,
+    )
+    assert canonical_chat_origin(staging) == "http://localhost:8081"
+
+
+@pytest.mark.parametrize("field", ["secret", "site"])
+def test_the_two_turnstile_widgets_must_differ(strong_secrets, field) -> None:
+    from pydantic import ValidationError
+
+    from app.config import Environment, Settings
+
+    same = {"turnstile_secret_key": "0xSAME", "turnstile_always_secret_key": "0xSAME"} if field == "secret" else {
+        "turnstile_site_key": "0xSAME", "turnstile_always_site_key": "0xSAME"
+    }
+    with pytest.raises(ValidationError):
+        Settings(justbot_env=Environment.TEST, **same, **strong_secrets)

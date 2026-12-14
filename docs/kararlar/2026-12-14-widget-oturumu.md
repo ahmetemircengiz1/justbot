@@ -67,3 +67,14 @@ Tarayıcı dışı istemciler bu bilgileri sahteleyebildiği için asıl koruma 
    - Yalnız `/v1/` uçlarında ve yalnız sohbet origin'ine izin veriliyor; kimlik bilgisi yok.
    - Panel ve platform uçları CORS başlığı almıyor.
 4. **Yenileme de sınırlı.** Yenileme ucu, açılışla aynı IP sınırına tabi; ayrı bir sayaç tutuluyor.
+
+## Ek inceleme 2
+
+İkinci tur 4 bulgu verdi, hepsi düzeltildi.
+
+1. **Staging'de http sohbet origin'i.** Ayarlar yalnız prod'da https istiyor. API, staging'de http sohbet origin'iyle açılışta çöküyordu; artık prod dışındaki her ortamda http kabul ediliyor.
+2. **Kaldırılan origin ya da kapatılan doğrudan erişim oturumu bitiriyor.** Token'ın her kullanımında bağlar yeniden denetleniyor: gömen origin hâlâ `allowed_origins`'te mi, ya da doğrudan erişim hâlâ açık mı. Değilse 401.
+3. **"Her zaman sor"a geçiş açık oturumları bitiriyor.** Token, zinciri açan insan doğrulamasının modunu taşıyor. Widget "her zaman sor"a geçince görünmez modla açılmış zincirler bir sonraki kullanımda 401 alıyor. Etkileşimli doğrulamayla açılanlar sürüyor.
+4. **İki Turnstile widget'ı farklı olmalı.** İki secret ya da iki site anahtarı aynıysa ayarlar reddediliyor. Aksi halde görünmez token "her zaman sor"da geçerdi.
+
+Eşdeğer mutant: yenilemede zincir sınırı denetimini kaldırmak. Token'ın ömrü zaten zincir sonunda bitiyor (`min(now + 15 dk, başlangıç + 12 sa)`); denetim savunma katmanı olarak kaldı.
