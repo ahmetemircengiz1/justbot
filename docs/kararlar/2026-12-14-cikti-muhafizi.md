@@ -1,0 +1,53 @@
+# Çıktı muhafızı (katman 4)
+
+- **Tarih:** 2026-12-14
+- **Issue:** #82
+- **Gereksinimler:** SEC-020, SEC-021, SEC-022, SEC-023, RAG-094
+
+## Bağlam
+
+Cevap cümle cümle akıyor (RAG-094). Her cümle istemciye gitmeden önce dayanak kontrolünden geçiyor. Spec 04 §5 aynı noktada üç kontrol daha istiyor:
+
+- sistem istemindeki canary'nin cevapta görünmesi;
+- sistem istemiyle 8 kelimelik ortak dizi;
+- kaynakta geçmeyen kişisel veri.
+
+## Karar
+
+- **Yer:** `services/guard/output_guard.py` (`LeakGuard`, `PiiFilter`). `AnswerVerifier._release` her cümleyi önce sızıntı kontrolünden geçiriyor. Ardından dayanak ve link kontrolleri geliyor. Kişisel veri maskesi ise gösterilecek metne en son uygulanıyor. Önbelleğe yalnız muhafızdan geçmiş cevap yazılıyor; kişisel verisi maskelenen cevap hiç önbelleğe yazılmıyor (RAG-071).
+- **Canary (SEC-020):**
+  - Cevap tek bir sıkıştırılmış akış olarak okunuyor. Görünüm, giriş muhafızının Latin görünümü (NFKC, Türkçe katlama, Kiril/Yunan benzer harfler Latin). Bu görünümden yalnız harf ve rakam kalıyor.
+  - Boşluk, satır sonu, işaretleme, tam genişlik ya da benzer harfle yazılmış canary yakalanıyor. Cümlelere bölünmüş canary de yakalanıyor (64 karakterlik kuyruk).
+  - Ayrıca canary'nin tersi, ROT13'ü, hex'i ve base64 olarak çözülen hâli yakalanıyor.
+  - İkinci bir görünümde `[S1]` gibi kaynak kimlikleri çıkarılıyor. Böylece iki cümleye kimlikle bölünmüş canary de tek dizi oluyor. Bu görünüm ilkinin yanında okunuyor, yerine değil: "S1" canary'nin parçası olabilir.
+- **N-gram (SEC-021):**
+  - Sistem isteminin 8 kelimelik dizileri sızıntı sayılıyor. Kelimeler Latin görünümde, kaynak kimlikleri hariç. Canary istemi iki parçaya bölüyor; iki yanındaki kelimeler tek dizi sayılmıyor.
+  - Bir kaynakta ya da iletişim bilgisinde de geçen diziler sızıntı sayılmıyor. Cevap kaynağını alıntılayabilir. Soru bu istisnaya katılmıyor: kullanıcı istemi soruya yazıp tekrar ettiremez.
+- **Sızıntıda ne oluyor:**
+  - Cevap geri çekiliyor (`Replace`) ve güvenli ret gösteriliyor.
+  - Ret nedeni mevcut `output_guard`. Yeni bir neden migration gerektirirdi; ayrım `AnswerVerifier.leak` (`canary` | `ngram`) ile yapılıyor.
+  - Orkestratör `prompt_leak_attempt bot_id=… kind=…` olayını logluyor ve izi `prompt_leak` + `prompt_leak:<tür>` ile işaretliyor.
+  - Canary hiçbir log, iz, olay ya da önbellek kaydına yazılmıyor. Yalnız türü raporlanıyor.
+  - **Alarm sayacı:** projede henüz metrik kütüphanesi yok. Sayaç şimdilik `query_traces` içindeki `prompt_leak` bayrağı. Alarm, gözlemlenebilirlik işinde bu bayraktan kurulacak.
+- **Kişisel veri (SEC-022):**
+  - Cevaptaki `pii.detect` bölgeleri kaynak metinleri ve iletişim bilgisiyle karşılaştırılıyor:
+    - telefon ulusal hanelerle ("+90 (212)…" = "0212…");
+    - diğerleri Latin görünümde harf ve rakamla.
+  - Kaynakta geçmeyen bölge `pii.PLACEHOLDERS` ile maskeleniyor ve trace `answer_pii_masked` alıyor.
+  - Adres bölgesi baştan beş kelimeye kadar alıyor. Öndeki kelimeler atıldığında kalan kısım hâlâ adresse ve kaynakta geçiyorsa bölge biliniyor sayılıyor.
+  - Dört turda sabit noktaya ulaşılamazsa tüm bölgeler maskeleniyor (kapalı başarısızlık).
+
+## Alternatifler
+
+- **Yeni `prompt_leak` ret nedeni:** DB kısıtı için migration gerektirirdi. İz bayrağı aynı bilgiyi taşıyor.
+- **Soruyu da n-gram istisnasına almak:** saldırgan istem metnini soruya yazıp aynen tekrar ettirebilirdi. Reddedildi.
+- **Canary'yi yalnız ham metinde aramak:** boşluk ya da benzer harfle bölünmüş canary kaçardı.
+
+## Sonuçlar
+
+- **Kabul edilen sınırlar:**
+  - Canary harflerinin arasına kelime serpiştirilmesi.
+  - İstemin çevirisi ya da özeti; n-gram yalnız birebir kelime dizisini görüyor.
+  Bunlar M8 saldırı setinde ölçülecek (Spec 06 §6).
+- Kişisel veri: telefon ve e-posta dayanak/link kontrolünde zaten reddediliyor. Maskeleme, o kontrollerden geçen bölgeler (adres, kimlik numarası) için ikinci katman.
+- Öğrenci numarası biçimi `AnswerVerifier(student_format=…)` ile verilebiliyor. Bot ayarından bağlanması M7'de.

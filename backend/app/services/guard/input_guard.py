@@ -296,6 +296,11 @@ def _mapped(text: str) -> str:
     return folded.translate(_CONFUSABLES)
 
 
+def latin_view(text: str) -> str:
+    """The guard's Latin view (NFKC, Turkish-folded, look-alikes as Latin), for the output guard."""
+    return _mapped(text)
+
+
 def _markup(text: str) -> bool:
     """Chat markup on the same view the upload scan reads role tags on (NFKC: full-width
     brackets are brackets; look-alike letters are Latin)."""

@@ -163,6 +163,16 @@ def counts_against_user(trace: Trace) -> bool:
     return "attack_similar" in trace.flags
 
 
+def _guard_report(bot: BotProfile, trace: Trace, verifier: AnswerVerifier) -> None:
+    """The output guard's findings, once each: a leak is a `prompt_leak_attempt` event (SEC-020)
+    and the `prompt_leak` flag that counts it; masked personal data flags the trace."""
+    if verifier.leak is not None and "prompt_leak" not in trace.flags:
+        trace.flag("prompt_leak", f"prompt_leak:{verifier.leak}")
+        logger.warning("prompt_leak_attempt bot_id=%s kind=%s", bot.bot_id, verifier.leak)
+    if verifier.masked:
+        trace.flag("answer_pii_masked")
+
+
 def _safe(pipeline: str) -> str:
     """A suspicious question keeps to j2 (RAG-082's safe side); j5 stays a refusal."""
     return pipeline if pipeline == "j5" else "j2"
@@ -470,7 +480,8 @@ class Orchestrator:
                 refused=False,
                 grounded=True,
                 truncated=completed.truncated,
-                pii_found=ask.pii_found,
+                # Personal data the model made up and the output guard masked: a suspect answer.
+                pii_found=ask.pii_found or "answer_pii_masked" in trace.flags,
                 depends_on_history=depends_on_history,
             ):
                 await self._cache_store(bot, scope, query.text, vector, completed, prompt.sources, now, trace)
@@ -516,6 +527,7 @@ class Orchestrator:
                             out = verifier.finish(event.finish_reason)
                         else:
                             continue
+                        _guard_report(bot, trace, verifier)
                         for item in out:
                             if isinstance(item, Delta) and not shown:
                                 shown = True
@@ -533,7 +545,9 @@ class Orchestrator:
                 if not charged:  # closed early or no Finished event: billed, count unknown
                     trace.charge(None, True)
                 if not verifier.closed:  # the stream ended without a Finished event
-                    for item in verifier.finish("other"):
+                    out = verifier.finish("other")
+                    _guard_report(bot, trace, verifier)
+                    for item in out:
                         yield item
                 return
             except ProviderError as error:

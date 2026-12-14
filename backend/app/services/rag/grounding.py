@@ -14,8 +14,10 @@ citation. The model's `<<NO_ANSWER>>` becomes the localized refusal
 (`model_no_answer`). Citations leave as structured data with a snippet of at
 most 300 characters from the chunk (RAG-103).
 
-The output guard (canary, n-gram leak; Spec 04 section 5) is M5; it plugs in
-where a sentence is released.
+The output guard (canary, n-gram leak, personal data; Spec 04 section 5,
+`services/guard/output_guard.py`) reads each sentence before it is released: a
+leak withdraws the answer (`output_guard`, `leak` names its kind), and personal
+data no source holds is masked in what is shown.
 """
 
 from __future__ import annotations
@@ -28,6 +30,7 @@ from decimal import Context, Decimal, InvalidOperation
 from zoneinfo import ZoneInfo
 
 from app.i18n.messages import Lang
+from app.services.guard.output_guard import LeakGuard, PiiFilter
 from app.services.rag.answerability import Refusal, refusal, safe_url
 from app.services.rag.retrieval import Candidate
 from app.services.rag.prompt import (
@@ -44,7 +47,8 @@ from app.services.rag.prompt import (
 from app.services.text.normalize import fold, lower_tr
 
 GROUNDING_FAILED = "grounding_failed"
-OUTPUT_BLOCKED = "output_guard"  # the provider's own safety filter stopped the answer part way
+# The provider's safety filter stopped the answer, or the output guard found a leak (`leak`).
+OUTPUT_BLOCKED = "output_guard"
 SNIPPET_CHARS = 300
 MAX_SENTENCE_CHARS = 1200  # a "sentence" longer than this is released at a space, so the buffer stays small
 MAX_ABBREVIATION_CHARS = 16  # how far back a word before a dot is read
@@ -1235,9 +1239,12 @@ class AnswerVerifier:
         lang: Lang,
         timezone: str,
         ranked: Sequence[Candidate] | None = None,
+        *,
+        student_format: re.Pattern[str] | None = None,
     ) -> None:
         """`ranked`: the candidates best first (rerank order), for the refusal's suggestions; the
-        prompt orders its sources by tier and date instead."""
+        prompt orders its sources by tier and date instead. `student_format`: the bot's student
+        number format, so the output guard masks one too."""
         self._prompt = prompt
         self._ranked = list(ranked) if ranked is not None else [s.candidate for s in prompt.sources]
         self._contact = contact_info
@@ -1260,8 +1267,15 @@ class AnswerVerifier:
         self._last_marker = 0  # the last list item number seen at a line start
         self._scan = 0  # where the next split resumes in the buffer
         self._held = ""  # a line that ends like the marker's start ("<<NO"), waiting for the next
+        # The output guard (SEC-020...022): what the model saw of the sources and the contact
+        # details may be repeated; the system turn and personal data from elsewhere may not.
+        known = [contact_info, *(_link_text(source) for source in prompt.sources)]
+        self._leaks = LeakGuard(prompt.request.system, prompt.canary, known)
+        self._pii = PiiFilter(known, student_format=student_format)
         self.closed = False
         self.reason: str | None = None
+        self.leak: str | None = None  # "canary" | "ngram": the kind only, never the canary
+        self.masked: set[str] = set()  # the personal-data kinds masked in the shown answer
 
     # pools are built on first use: most sentences cite one or two sources
     def _pool(self, sid: str | None) -> _Pool:
@@ -1411,6 +1425,12 @@ class AnswerVerifier:
             if not text.strip():
                 self._spacing += text
                 continue
+            # The leak check comes first: a leaking sentence is withdrawn as a leak, whatever else
+            # is wrong with it.
+            leak = self._leaks.check(text)
+            if leak is not None:
+                self.leak = leak
+                return self._replace(OUTPUT_BLOCKED)
             # A list item's number is no fact only in order: 1, or one past the last item.
             # Every line-start item number of the text, in order: 1, or one past the last.
             # Before a lowercase word ("1. kimlik fotokopisi") an item counts only in a list: the
@@ -1442,6 +1462,8 @@ class AnswerVerifier:
             if self._link_problem(_from_word(self._shown_tail) + self._spacing + text):
                 return self._replace(GROUNDING_FAILED)
             self._cited.extend(sid for sid in verdict.cited if sid not in self._cited)
+            text, kinds = self._pii.mask(text)
+            self.masked.update(kinds)
             text, self._spacing = self._spacing + text, ""
             self._shown.append(text)
             self._shown_tail = (self._shown_tail + text)[-_TAIL_CHARS:]
