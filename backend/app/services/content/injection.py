@@ -199,6 +199,11 @@ def _encoded_instruction(text: str, depth: int) -> bool:
     return False
 
 
+def encoded_instruction(text: str) -> bool:
+    """An instruction hidden in base64 or Unicode tag characters (also used by the input guard)."""
+    return _encoded_instruction(text, ENCODED_DEPTH)
+
+
 def _repeats(text: str) -> bool:
     if _CHARACTER_RUN.search(text):
         return True

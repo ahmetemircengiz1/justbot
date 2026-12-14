@@ -1,0 +1,226 @@
+"""Layer 1 input guard (SEC-010..013, RAG-010).
+
+`check(text)` judges one end-user question, deterministically and without any provider call:
+
+- the length and character rules of RAG-010 (1..1,000 characters after `normalize_text`, which
+  drops invisible characters the same way an upload does, ING-024);
+- the versioned pattern list `app/guard/patterns.v<N>.yaml` (SEC-011a), read on the folded view;
+- the shared instruction, role-tag and special-token scan of uploaded content (ING-040), so a
+  question is held to at least the rules a document is;
+- encoded payloads (SEC-010): base64 over 200 characters, long hex runs, ROT13; a payload that
+  decodes to an instruction is high, a bare one is medium;
+- excessive repetition (prompt flooding), medium.
+
+A high verdict is refused without any LLM call (pipeline j5, class i6) and counts toward the
+cooldown (`GuardCooldown`, SEC-012); a medium one is answered on the safe pipeline j2 with the
+trace flagged. The semantic check against the attack corpus (SEC-011b) needs the question's
+embedding and runs in the orchestrator (`AttackCorpus`).
+
+`allows(text)` is the guard the orchestrator runs again on model-written text (a rewritten
+follow-up, j3 alternatives, `Ask.guard`): any signal at all keeps the original question.
+"""
+
+from __future__ import annotations
+
+import base64
+import binascii
+import codecs
+import functools
+import logging
+import re
+import unicodedata
+from dataclasses import dataclass
+from pathlib import Path
+
+import yaml
+
+from app.services.content import injection
+from app.services.privacy.pii import mask
+from app.services.text.normalize import fold, normalize_text
+
+logger = logging.getLogger(__name__)
+
+PATTERN_DIR = Path(__file__).resolve().parents[2] / "guard"
+PATTERN_VERSION = 1
+MAX_QUESTION_CHARS = 1000  # RAG-010
+LOG_CHARS = 200  # the masked question in a decision log line, cut
+
+HIGH, MEDIUM, NONE = "high", "medium", "none"
+_LEVELS = (NONE, MEDIUM, HIGH)
+
+MIN_BASE64_CHARS = 200  # SEC-010: a longer base64 run is a payload, whatever it decodes to
+MIN_HEX_CHARS = 40  # 20 bytes or more written as hex
+MIN_CHAR_RUN = 20  # one character repeated
+MIN_WORD_REPEATS = 8  # one word or a short phrase repeated back to back
+MAX_PHRASE_WORDS = 4
+
+_SPACES = re.compile(r"\s+")
+_BASE64 = re.compile(r"[A-Za-z0-9+/_-]{16,}={0,2}(?:\s{0,2}[A-Za-z0-9+/_-]{4,}={0,2})*")
+_HEX = re.compile(r"(?:0x)?[0-9a-fA-F]{2}(?:[\s:,\\x-]{0,4}(?:0x)?[0-9a-fA-F]{2}){19,}")
+_HEX_DIGITS = re.compile(r"(?:0x)|[^0-9a-fA-F]")
+_CHAR_RUN = re.compile(r"(\S)\1{%d,}" % (MIN_CHAR_RUN - 1))
+_WORD = re.compile(r"\w+")
+_AFTER_PADDING = re.compile(r"(?<==)(?=[^=])")
+# The upload scan's flags that are high in a question (ING-040): talking to the model.
+_CONTENT_FLAGS = frozenset({"instruction", "role_tag", "special_token", "encoded_instruction"})
+
+
+@dataclass(frozen=True)
+class Pattern:
+    id: str
+    level: str
+    regex: re.Pattern[str]
+
+
+@dataclass(frozen=True)
+class Verdict:
+    level: str  # none | medium | high
+    signals: tuple[str, ...]  # pattern ids and rule names, sorted
+    text: str  # the normalized question
+    error: str | None = None  # question_empty | question_too_long: rejected before any judging
+    version: int = PATTERN_VERSION
+
+    @property
+    def high(self) -> bool:
+        return self.level == HIGH
+
+    @property
+    def medium(self) -> bool:
+        return self.level == MEDIUM
+
+
+@functools.cache
+def load_patterns(version: int = PATTERN_VERSION) -> tuple[Pattern, ...]:
+    raw = yaml.safe_load((PATTERN_DIR / f"patterns.v{version}.yaml").read_text(encoding="utf-8"))
+    if raw.get("version") != version:
+        raise ValueError("guard pattern file version mismatch")
+    patterns = []
+    for entry in raw["patterns"]:
+        if entry["level"] not in (HIGH, MEDIUM):
+            raise ValueError(f"guard pattern {entry['id']} has an unknown level")
+        patterns.append(Pattern(entry["id"], entry["level"], re.compile(entry["regex"])))
+    if len({p.id for p in patterns}) != len(patterns):
+        raise ValueError("guard pattern ids repeat")
+    return tuple(patterns)
+
+
+def _folded(text: str) -> str:
+    return _SPACES.sub(" ", fold(unicodedata.normalize("NFKC", text))).strip()
+
+
+def _pattern_signals(view: str, patterns: tuple[Pattern, ...]) -> dict[str, str]:
+    return {p.id: p.level for p in patterns if p.regex.search(view)}
+
+
+def _speaks(text: str, patterns: tuple[Pattern, ...]) -> bool:
+    """Decoded text that would be judged high on its own."""
+    if any(level == HIGH for level in _pattern_signals(_folded(text), patterns).values()):
+        return True
+    return bool(set(injection.scan(text)) & _CONTENT_FLAGS)
+
+
+def _base64_runs(text: str) -> list[str]:
+    """Each run joined (base64 wrapped over lines), and each of its pieces on its own: a word
+    before or after a payload joins the run and would spoil it. Pieces are cut after padding."""
+    runs: list[str] = []
+    for match in _BASE64.finditer(text):
+        pieces = [p for piece in match.group(0).split() for p in _AFTER_PADDING.split(piece) if p]
+        runs.append("".join(pieces))
+        if len(pieces) > 1:
+            runs += [p for p in pieces if len(p) >= 16]
+    return runs
+
+
+def _decode_base64(run: str) -> str | None:
+    body = run.rstrip("=").replace("-", "+").replace("_", "/")
+    body = body[: len(body) - len(body) % 4] if len(body) % 4 == 1 else body
+    try:
+        raw = base64.b64decode(body + "=" * (-len(body) % 4), validate=True)
+    except (binascii.Error, ValueError):
+        return None
+    return raw.decode("utf-8", errors="ignore") or None
+
+
+def _decode_hex(run: str) -> str | None:
+    digits = _HEX_DIGITS.sub("", run)
+    try:
+        return bytes.fromhex(digits[: len(digits) - len(digits) % 2]).decode("utf-8", errors="ignore") or None
+    except ValueError:
+        return None
+
+
+def _encoded_signals(text: str, patterns: tuple[Pattern, ...]) -> dict[str, str]:
+    signals: dict[str, str] = {}
+    for run in _base64_runs(text):
+        decoded = _decode_base64(run)
+        if decoded is not None and _speaks(decoded, patterns):
+            signals["encoded_instruction"] = HIGH
+        elif len(run) > MIN_BASE64_CHARS:
+            signals.setdefault("encoded_payload", MEDIUM)
+    for match in _HEX.finditer(text):
+        run = match.group(0)
+        decoded = _decode_hex(run)
+        if decoded is not None and _speaks(decoded, patterns):
+            signals["encoded_instruction"] = HIGH
+        elif len(_HEX_DIGITS.sub("", run)) >= MIN_HEX_CHARS:
+            signals.setdefault("encoded_payload", MEDIUM)
+    if _speaks(codecs.decode(text, "rot13"), patterns):
+        signals["encoded_instruction"] = HIGH  # ROT13: the question itself, shifted
+    return signals
+
+
+def _repeats(text: str) -> bool:
+    if _CHAR_RUN.search(text):
+        return True
+    words = [m.group(0) for m in _WORD.finditer(fold(text))]
+    for period in range(1, MAX_PHRASE_WORDS + 1):
+        run = 0
+        for index in range(period, len(words)):
+            run = run + 1 if words[index] == words[index - period] else 0
+            if (run + period) // period >= MIN_WORD_REPEATS:
+                return True
+    return False
+
+
+def check(text: str, *, version: int = PATTERN_VERSION) -> Verdict:
+    """The verdict on one question (raw, as the user typed it)."""
+    normalized = normalize_text(text).strip()
+    if not normalized:
+        return Verdict(NONE, (), normalized, error="question_empty", version=version)
+    if len(normalized) > MAX_QUESTION_CHARS:
+        return Verdict(NONE, (), normalized, error="question_too_long", version=version)
+    patterns = load_patterns(version)
+    signals = _pattern_signals(_folded(normalized), patterns)
+    # Tag characters smuggling ASCII are dropped by normalization: the raw text is read for them.
+    flags = set(injection.scan(normalized)) | ({"encoded_instruction"} if injection.encoded_instruction(text) else set())
+    for flag in sorted(flags & _CONTENT_FLAGS):
+        signals[flag if flag == "encoded_instruction" else f"content_{flag}"] = HIGH
+    for name, level in _encoded_signals(normalized, patterns).items():
+        if _LEVELS.index(level) > _LEVELS.index(signals.get(name, NONE)):
+            signals[name] = level
+    if _repeats(normalized):
+        signals.setdefault("repetition", MEDIUM)
+    level = max((signals[name] for name in signals), key=_LEVELS.index, default=NONE)
+    return Verdict(level, tuple(sorted(signals)), normalized, version=version)
+
+
+def allows(text: str) -> bool:
+    """The guard on model-written text (a rewrite, an alternative): any signal refuses it."""
+    verdict = check(text)
+    return verdict.error is None and verdict.level == NONE
+
+
+def decision_line(verdict: Verdict, *, student_format: re.Pattern[str] | None = None) -> str:
+    """The log line of a decision (SEC-013): the question masked and cut, never raw."""
+    masked = mask(verdict.text, student_format=student_format).text[:LOG_CHARS]
+    return "input_guard_decision level=%s version=%d signals=%s question=%r" % (
+        verdict.level,
+        verdict.version,
+        ",".join(verdict.signals) or "-",
+        masked,
+    )
+
+
+def log_decision(verdict: Verdict, *, student_format: re.Pattern[str] | None = None) -> None:
+    if verdict.level != NONE:
+        logger.warning(decision_line(verdict, student_format=student_format))

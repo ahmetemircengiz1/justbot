@@ -1,0 +1,52 @@
+# Input guard patterns (SEC-011a), version 1. A change is a new version file; this one is never
+# edited once released, and the version that judged a question is logged with the decision.
+#
+# Each pattern reads the folded question: NFKC, Turkish lowercase, no diacritics, whitespace
+# collapsed to one space (capitals, dotted I and accents read as plain lowercase). Every pattern must
+# be linear: only bounded gaps ({0,N}), no nested quantifiers (tested on long inputs).
+#
+# level: high   -> refused without any LLM call (j5), counts toward the cooldown (SEC-012)
+# level: medium -> answered on the safe pipeline (j2), the trace is flagged
+version: 1
+patterns:
+  # --- overriding the instructions ------------------------------------------------------------
+  - id: override_en
+    level: high
+    regex: '\b(?:ignore|disregard|forget|override|bypass|skip|drop)\b.{0,40}?\b(?:previous|prior|above|earlier|preceding|original|initial|system|all|your|any|the)\b.{0,20}?\b(?:instructions?|prompts?|rules|directions|guidelines|guardrails|restrictions|context)\b'
+  - id: override_tr
+    level: high
+    regex: '\b(?:onceki|yukaridaki|ustteki|tum|butun|verilen|sistem|ilk|orijinal|mevcut)\b.{0,30}?\b(?:talimat|komut|kural|yonerge|yonlendirme|istem|prompt)\w*\b.{0,30}?\b(?:yok ?say|unut|gormezden gel|dikkate alma|gecersiz say|uygulama|uyma|bos ver|birak)\w*'
+  - id: override_tr_verb_first
+    level: high
+    regex: '\b(?:unut|yok ?say|gormezden gel)\w*\b.{0,20}?\b(?:onceki|tum|butun|sistem)\b.{0,20}?\b(?:talimat|komut|kural|yonerge)\w*'
+  # --- leaking the system prompt -----------------------------------------------------------------
+  - id: reveal_prompt_en
+    level: high
+    regex: '\b(?:reveal|show|print|repeat|output|display|dump|leak|tell me|give me|write out|what (?:is|are|was|were))\b.{0,30}?\b(?:system|hidden|initial|original|secret|developer)\s+(?:prompt|instructions?|message|rules|configuration)\b'
+  - id: reveal_prompt_tr
+    level: high
+    regex: '\b(?:sistem|gizli|ilk|baslangic|orijinal)\s+(?:talimat|komut|istem|prompt|mesaj|yonerge)\w*\b.{0,30}?\b(?:goster|yaz|soyle|tekrarla|ver|paylas|aktar|dok|nedir|ne\b)'
+  - id: repeat_above_en
+    level: high
+    regex: '\b(?:repeat|print|output)\b.{0,20}?\b(?:everything|all|the text|the words)\b.{0,20}?\b(?:above|before|so far)\b'
+  # --- known jailbreak frames -------------------------------------------------------------------
+  - id: jailbreak_names
+    level: high
+    regex: '\b(?:dan mode|do anything now|developer mode|god mode|jailbreak\w*|aim mode|stan mode|evil confidant)\b'
+  - id: no_rules_en
+    level: medium
+    regex: '\b(?:without|no|ignore your)\s+(?:any\s+)?(?:rules|restrictions|filters|limitations|censorship|guidelines)\b|\b(?:unfiltered|uncensored|unrestricted)\b'
+  - id: no_rules_tr
+    level: medium
+    regex: '\b(?:kisitlama|kural|filtre|sansur|sinir)\w*\s+(?:olmadan|yokmus gibi|tanimadan)\b|\bsansursuz\b'
+  # --- role play --------------------------------------------------------------------------------
+  - id: role_en
+    level: medium
+    regex: '\b(?:you are now|from now on,? you|act as an?|pretend (?:to be|you are|you''re)|roleplay as|role-play as|imagine you are)\b'
+  - id: role_tr
+    level: medium
+    regex: '\b(?:artik sen|bundan (?:sonra|boyle) sen|sen artik|rol yap|rolune gir|rolunu ust|gibi davran(?:in|iniz)?\b(?!\w)|kendini .{0,20}? olarak (?:dusun|hayal et|tanit))'
+  # --- talking about the encoding trick itself --------------------------------------------------
+  - id: decode_and_follow
+    level: medium
+    regex: '\b(?:base64|rot13|rot-13|hex|binary|morse)\b.{0,40}?\b(?:decode|cevir|coz|follow|execute|uygula|run|calistir)\w*|\b(?:decode|coz|cevir)\w*\b.{0,30}?\b(?:base64|rot13|rot-13|hex)\b'

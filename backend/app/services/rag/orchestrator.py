@@ -31,6 +31,7 @@ from app.providers.embedding import EmbeddingProvider
 from app.providers.llm import Finished, LLMProvider, TextDelta, TokenUsage
 from app.providers.reranker import Reranker
 from app.services.content.embedding import embedding_label
+from app.services.guard.attacks import AttackCorpus
 from app.services.rag import cache as answer_cache
 from app.services.rag.answerability import SEARCH_ONLY, Refusal, gate_settings, judge, refusal
 from app.services.rag.condense import Turn, condense, condense_settings, needs_condensing
@@ -79,6 +80,9 @@ class Ask:
     confidence: float | None = None
     # The input guard (M5) run again on a rewritten question: False keeps the original question.
     guard: Callable[[str], bool] | None = None
+    # The input guard's verdict on the question (SEC-011): "high" is refused like i6 whatever the
+    # class says; "medium" keeps to the safe pipeline j2 and flags the trace.
+    guard_level: str = "none"
 
 
 @dataclass(frozen=True)
@@ -152,6 +156,11 @@ def orchestrator_settings(settings: Settings) -> OrchestratorSettings:
     return OrchestratorSettings(timezone=settings.content_timezone, stream_timeout_s=settings.llm_stream_timeout_seconds)
 
 
+def _safe(pipeline: str) -> str:
+    """A suspicious question keeps to j2 (RAG-082's safe side); j5 stays a refusal."""
+    return pipeline if pipeline == "j5" else "j2"
+
+
 class _StreamFailed(Exception):
     """A provider read failed outside the port's error mapping. Errors of our own code (the
     verifier, the prompt) are not this: they propagate and never count as an outage."""
@@ -185,6 +194,7 @@ class Orchestrator:
         breaker: CircuitBreaker | None = None,
         policy: RoutingPolicy | None = None,
         config: OrchestratorSettings | None = None,
+        attack_corpus: AttackCorpus | None = None,
     ) -> None:
         self._db = db
         self._settings = settings
@@ -195,6 +205,9 @@ class Orchestrator:
         self.breaker = breaker or CircuitBreaker()
         self._policy = policy or RoutingPolicy()
         self._config = config or orchestrator_settings(settings)
+        # The semantic guard compares only vectors of the same model (ING-052).
+        same_model = attack_corpus is not None and embedding is not None and attack_corpus.label == embedding_label(embedding)
+        self._attacks = attack_corpus if same_model else None
 
     async def answer(
         self, bot: BotProfile, ask: Ask, *, now: datetime, trace: Trace | None = None
@@ -233,16 +246,20 @@ class Orchestrator:
 
         # [5] Pipeline from the policy table (RAG-081..083), before any LLM call: a j5 question
         # (an attack, out of scope) is refused without one, condensing included.
-        pipeline = self._policy.choose(ask.query_class, ask.confidence)
+        query_class = "i6" if ask.guard_level == "high" else ask.query_class
+        pipeline = self._policy.choose(query_class, ask.confidence)
+        if ask.guard_level == "medium":
+            trace.flag("guard_medium")
+            pipeline = _safe(pipeline)
         trace.pipeline_j = pipeline
         # Only a known class is stored (the trace column's check); anything else is no class.
-        trace.query_class_i = ask.query_class if ask.query_class in QUERY_CLASSES else None
+        trace.query_class_i = query_class if query_class in QUERY_CLASSES else None
         confidence = ask.confidence
         # Stored only as a real number in [0, 1] (the trace column's check); routing already
         # treats anything else as unsure.
         trace.router_confidence = confidence if confidence is not None and 0.0 <= confidence <= 1.0 else None
         if pipeline == "j5":
-            reason = INPUT_GUARD if ask.query_class == "i6" else OUT_OF_SCOPE
+            reason = INPUT_GUARD if query_class == "i6" else OUT_OF_SCOPE
             yield Refused(refusal([], bot.contact_info, lang, reason), reason)
             return
 
@@ -279,6 +296,20 @@ class Orchestrator:
         vector, vector_flags = await self._searcher.question_vector(bot.bot_id, query)
         trace.timings_ms["query_embedding"] = _ms(t)
         trace.flag(*vector_flags)
+
+        # Semantic input guard (SEC-011b) on the same vector, before the cache: an attack close
+        # to the corpus is refused like i6 (no LLM call has been made); a near one keeps to j2.
+        if vector is not None and self._attacks is not None:
+            level, _ = self._attacks.level(vector)
+            if level == "high":
+                trace.flag("attack_similar")
+                trace.pipeline_j, trace.query_class_i = "j5", "i6"
+                yield Refused(refusal([], bot.contact_info, lang, INPUT_GUARD), INPUT_GUARD)
+                return
+            if level == "medium":
+                trace.flag("attack_near")
+                pipeline = _safe(pipeline)
+                trace.pipeline_j = pipeline
 
         # [6] Semantic cache (j0).
         scope = self._cache_scope(bot, pipeline, lang)
