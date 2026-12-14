@@ -34,10 +34,17 @@ def chat_origin(panel_app) -> str:
     return panel_app.state.widget_sessions._rules.chat_origin
 
 
+# Turnstile tokens are single-use and their claims outlive a test in Redis: each test's token
+# names map to fresh values.
+_TOKENS: dict[str, str] = {}
+
+
 def human(panel_app, redis_client, *tokens: str) -> FakeHumanCheck:
     """A fake Turnstile accepting `tokens`, solved on the chat page's host."""
     host = httpx.URL(chat_origin(panel_app)).host
-    check = FakeHumanCheck(valid_tokens=frozenset(tokens), hostname=host)
+    _TOKENS.clear()
+    _TOKENS.update({name: f"{name}-{uuid.uuid4().hex}" for name in tokens})
+    check = FakeHumanCheck(valid_tokens=frozenset(_TOKENS.values()), hostname=host)
     panel_app.state.widget_sessions._gate = HumanGate(check, redis_client)
     return check
 
@@ -56,7 +63,7 @@ async def open_session(http, panel_app, key: str, *, token: str = "fake-ok", emb
         headers["Origin"] = chat_origin(panel_app)
     elif origin is not None:
         headers["Origin"] = origin
-    body = {"key": key, "embed_origin": embed, "subject_id": subject, "human_check_token": token}
+    body = {"key": key, "embed_origin": embed, "subject_id": subject, "human_check_token": _TOKENS.get(token, token)}
     return await http.post("/v1/widget/sessions", json=body, headers=headers)
 
 
