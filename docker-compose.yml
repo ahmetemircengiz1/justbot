@@ -35,6 +35,8 @@ x-app-env: &app-env
   # Both api and worker call Gemini: the worker embeds documents, the api embeds queries and
   # generates answers in the chat request (Spec 01 section 7), so the key is shared on purpose.
   GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+  TURNSTILE_SITE_KEY: ${TURNSTILE_SITE_KEY:-}
+  TURNSTILE_SECRET_KEY: ${TURNSTILE_SECRET_KEY:-}
   EMBEDDING_REQUESTS_PER_MINUTE: ${EMBEDDING_REQUESTS_PER_MINUTE:-60}
   EMBEDDING_TOKENS_PER_MINUTE: ${EMBEDDING_TOKENS_PER_MINUTE:-30000}
   EMBEDDING_BATCH_TOKENS: ${EMBEDDING_BATCH_TOKENS:-20000}

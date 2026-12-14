@@ -256,10 +256,11 @@ class FakeMailer(Mailer):
 
 @dataclass
 class FakeHumanCheck(HumanCheck):
-    """Accepts only tokens in `valid_tokens` (default: "fake-pass")."""
+    """Accepts only tokens in `valid_tokens` (default: "fake-pass"), solved on `hostname`."""
 
     name: str = "fake-human-check"
     valid_tokens: frozenset[str] = frozenset({"fake-pass"})
+    hostname: str = "localhost"
     injection: _Injection = field(default_factory=_Injection)
     calls: list[str] = field(default_factory=list)
 
@@ -267,7 +268,7 @@ class FakeHumanCheck(HumanCheck):
         self.calls.append(action)
         await self.injection.apply()
         if token in self.valid_tokens:
-            return HumanCheckResult(ok=True)
+            return HumanCheckResult(ok=True, hostname=self.hostname)
         return HumanCheckResult(ok=False, reason="invalid_token")
 
 

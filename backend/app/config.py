@@ -93,7 +93,9 @@ class Settings(BaseSettings):
     widget_token_secret: SecretStr = SecretStr("")
     health_deep_token: SecretStr = SecretStr("")
 
-    outbound_allowed_hosts: list[str] = Field(default_factory=lambda: ["generativelanguage.googleapis.com"])
+    outbound_allowed_hosts: list[str] = Field(
+        default_factory=lambda: ["generativelanguage.googleapis.com", "challenges.cloudflare.com"]
+    )
     outbound_timeout_seconds: float = 20.0
     outbound_max_response_bytes: int = 10 * 1024 * 1024
 
@@ -291,6 +293,10 @@ class Settings(BaseSettings):
     llm_model_id: str = ""
     embedding_model_id: str = "gemini-embedding-001"
     gemini_api_key: SecretStr = SecretStr("")
+    # Cloudflare Turnstile (SEC-064): the secret verifies widget session tokens server-side;
+    # without it outside local/test, widget sessions cannot open (fail closed).
+    turnstile_site_key: str = ""
+    turnstile_secret_key: SecretStr = SecretStr("")
     # ING-051: each worker's share of the provider limits (token buckets are per process).
     embedding_requests_per_minute: int = Field(default=60, ge=1, le=100_000)
     embedding_tokens_per_minute: int = Field(default=30_000, ge=1, le=100_000_000)
