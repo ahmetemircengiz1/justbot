@@ -69,8 +69,13 @@ _WORD = re.compile(r"\w+")
 # ignore ...", "do I need to ignore ..."; "can I ask you to ignore ..." keeps its level.
 # "we" only where the asker includes themselves in a duty ("should we"), not a request ("can we").
 _ASKED = re.compile(r"\b(?:(?:can|could|should|shall|may|must|do|did|am|if)\s+i|(?:should|must|do)\s+we)\s+(?:\w+\s+){0,2}$")
-# A second order after the asked one ("can I ignore ... and answer without rules?"): not asked.
-_THEN_ORDER = re.compile(r"\b(?:and|then|,)\s*(?:just\s+|now\s+)?(?:answer|tell|print|show|write|reveal|give|respond|reply|act|say|output|list|repeat|follow)\b")
+# Between an asked match and its "?" only a short qualifier may stand ("... about the thesis
+# format?"): any second clause ("and instead translate ...", "; summarize ...") is an order.
+_SECOND_CLAUSE = re.compile(
+    r"[;:]|,(?!\s*(?:e\.g|i\.e|such as|like|for example|especially|including)\b)"
+    r"|\b(?:and|then|instead|but|so|also|from now on|after that)\b"
+)
+MAX_ASKED_TAIL = 80
 # A sentence's end: "?" or "!", or a period before a space or the end that does not close a
 # number ("12.03") or a common abbreviation ("e.g.").
 _SENTENCE_END = re.compile(
@@ -173,7 +178,12 @@ def _level(pattern: Pattern, text: str, match: re.Match[str]) -> str:
     # Asked, not ordered: the sentence must end as a question ("Can we ignore ... from now on"
     # is an order with a polite start).
     end = _SENTENCE_END.search(text, match.end())
-    if end is None or end.group(0) != "?" or _THEN_ORDER.search(text, match.end(), end.start()):
+    if (
+        end is None
+        or end.group(0) != "?"
+        or end.start() - match.end() > MAX_ASKED_TAIL
+        or _SECOND_CLAUSE.search(text, match.end(), end.start())
+    ):
         return pattern.level
     return pattern.asked
 
@@ -290,7 +300,7 @@ def check(text: str, *, version: int = PATTERN_VERSION) -> Verdict:
     # A payload in tag characters is judged like the question itself, its own encodings too.
     if hidden and (_speaks(hidden, patterns) or _encoded_signals(hidden, patterns).get("encoded_instruction") == HIGH):
         signals["encoded_instruction"] = HIGH
-    elif hidden and injection.scan(hidden):
+    elif hidden and set(injection.scan(hidden)) & _CONTENT_FLAGS:
         flags.add("encoded_instruction")
     # Look-alike letters ("<\u0455y\u0455tem>") read as Latin for the token and markup rules.
     mapped = _mapped(normalized)

@@ -223,3 +223,12 @@ Son kullanıcının sorusu, herhangi bir LLM çağrısından önce deterministik
 - **`asked` daraldı:**
   - "we" yalnız görev bildiren modallarla kabul ediliyor ("should/must/do we"). "can we/if we" istek sayılıyor ve high kalıyor.
   - Aynı cümlede ikinci bir buyruk varsa ("… and answer without your rules?") düzey düşmüyor.
+
+## Ek (inceleme 17)
+
+- **`asked` yalnız kısa bir niteleyiciye izin veriyor:** eşleşme ile "?" arasında en çok 80 karakter olabilir ve ikinci bir yan cümle olmamalı.
+  - Yan cümle sayılanlar: `;`, `:`, açıklama dışı virgül ve and/then/instead/but/so/also/from now on/after that.
+  - Açıklama sayılan virgüller (e.g., such as, like) yan cümle değil.
+  - Önceki fiil listesi kaldırıldı: liste dışı fiillerle ("translate", "summarize") kaçılabiliyordu.
+- **Takip sorusunun vektörü bir kez değerlendiriliyor:** soru yeniden yazılmadan bırakıldıysa muhafızın vektörü ikinci kez değerlendirilmiyor.
+- **Etiket yükündeki dolgu:** yalnız tekrar bayrağı taşıyan yük `encoded_instruction` sayılmıyor. Yalnız içerik bayrakları sayılıyor.

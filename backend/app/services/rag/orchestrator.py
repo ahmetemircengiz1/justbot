@@ -344,7 +344,8 @@ class Orchestrator:
 
         # One embedding for the cache and the search; a follow-up left as typed reuses the
         # guard's (condensing skipped, failed or guarded).
-        if original is not ... and not rewritten:
+        judged = original is not ... and not rewritten  # the guard's vector, already judged
+        if judged:
             vector = original
         else:
             t = time.perf_counter()
@@ -354,10 +355,11 @@ class Orchestrator:
 
         # Semantic input guard (SEC-011b) on the same vector, before the cache. A follow-up was
         # judged on the user's own words before condensing; here its rewrite is judged too.
-        pipeline = self._judge_attack(vector, pipeline, trace)
-        if pipeline == "j5":
-            yield Refused(refusal([], bot.contact_info, lang, INPUT_GUARD), INPUT_GUARD)
-            return
+        if not judged:
+            pipeline = self._judge_attack(vector, pipeline, trace)
+            if pipeline == "j5":
+                yield Refused(refusal([], bot.contact_info, lang, INPUT_GUARD), INPUT_GUARD)
+                return
 
         # [6] Semantic cache (j0).
         scope = self._cache_scope(bot, pipeline, lang)
