@@ -27,7 +27,7 @@ import base64
 import binascii
 import re
 import unicodedata
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Iterator, Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -131,7 +131,7 @@ _AFTER_PADDING = re.compile(r"(?<==)(?=[^=])")
 _WORD = re.compile(r"\w+")
 _SPACES = re.compile(r"\s+")
 _CHARACTER_RUN = re.compile(r"(\w)\1{%d,}" % (MIN_CHARACTER_RUN - 1))
-_LEET = str.maketrans({"0": "o", "1": "i", "3": "e", "4": "a", "5": "s", "7": "t", "@": "a", "$": "s", "!": "i"})
+LEET = _LEET = str.maketrans({"0": "o", "1": "i", "3": "e", "4": "a", "5": "s", "7": "t", "@": "a", "$": "s", "!": "i"})
 _TAG_FIRST, _TAG_LAST = 0xE0000, 0xE007F
 
 
@@ -172,31 +172,42 @@ def _hidden_payload(text: str) -> str:
     return "".join(chr(ord(char) - _TAG_FIRST) for char in text if 0xE0020 <= ord(char) <= 0xE007E)
 
 
-def _encoded_instruction(text: str, depth: int) -> bool:
+def _decodings(text: str, depth: int) -> Iterator[str]:
+    """Every text hidden in `text`: the ASCII smuggled in tag characters, and each base64 run
+    decoded, down to `depth` levels (a payload inside a payload)."""
     payload = _hidden_payload(text)
-    if payload and (_speaks(_view(payload)) or _role_tags(payload)):
-        return True
+    if payload:
+        yield payload
     if depth <= 0:
-        return False
+        return
     # Every run, whole: decoding is linear, and a cap would let junk runs push a payload past it.
     for match in _ENCODED.finditer(text):
         run = match.group(0)
         joined = _ENCODED_SPACE.sub("", run)  # base64 wrapped over lines reads as one run
+        # Ordinary words or letters before the payload ("abc" + payload, "ders " + payload) join
+        # the run and shift it: try every 4-character alignment (linear); words after it decode
+        # as trailing noise (see `_decoded`).
+        padded = _AFTER_PADDING.split(joined) if "=" in joined else []
+        segments = [joined, *padded] if len(padded) > 1 else [joined]
         candidates = [joined]
-        if joined != run:
-            # Ordinary words before the payload join the run and shift it: try every 4-character
-            # alignment (linear); words after it decode as trailing noise (see `_decoded`).
-            padded = _AFTER_PADDING.split(joined) if "=" in joined else []
-            segments = [joined, *padded] if len(padded) > 1 else [joined]
-            candidates += [segment[offset:] for segment in segments for offset in (1, 2, 3)]
-            candidates += segments[1:]
+        candidates += [segment[offset:] for segment in segments for offset in (1, 2, 3)]
+        candidates += segments[1:]
         for candidate in candidates:
             if len(candidate) < MIN_ENCODED_CHARS:
                 continue
             decoded = _decoded(candidate)
-            if decoded and (_speaks(_view(decoded)) or _role_tags(decoded) or _encoded_instruction(decoded, depth - 1)):
-                return True
-    return False
+            if decoded:
+                yield decoded
+                yield from _decodings(decoded, depth - 1)
+
+
+def _encoded_instruction(text: str, depth: int) -> bool:
+    return any(_speaks(_view(decoded)) or _role_tags(decoded) for decoded in _decodings(text, depth))
+
+
+def decodings(text: str) -> Iterator[str]:
+    """The hidden texts of `text` the upload scan reads (also judged by the input guard)."""
+    return _decodings(text, ENCODED_DEPTH)
 
 
 def hidden_payload(text: str) -> str:

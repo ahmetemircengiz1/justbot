@@ -56,11 +56,22 @@ MIN_WORD_REPEATS = 8  # one word or a short phrase repeated back to back
 MAX_PHRASE_WORDS = 4
 
 _SPACES = re.compile(r"\s+")
-_BASE64 = re.compile(r"[A-Za-z0-9+/_-]{16,}={0,2}(?:\s{0,2}[A-Za-z0-9+/_-]{4,}={0,2})*")
-_HEX = re.compile(r"(?:0x)?[0-9a-fA-F]{2}(?:[\s:,\\x-]{0,4}(?:0x)?[0-9a-fA-F]{2}){19,}")
+_BASE64 = re.compile(r"[A-Za-z0-9+/_-]{16,}={0,2}(?:\s*[A-Za-z0-9+/_-]{4,}={0,2})*")
+# Separators and digits are disjoint ("0x" starts with a digit but "x" is no digit): linear.
+_HEX = re.compile(r"(?:0x)?[0-9a-fA-F]{2}(?:[\s:,\\x-]*(?:0x)?[0-9a-fA-F]{2}){19,}")
 _HEX_DIGITS = re.compile(r"(?:0x)|[^0-9a-fA-F]")
 _CHAR_RUN = re.compile(r"(\S)\1{%d,}" % (MIN_CHAR_RUN - 1))
 _WORD = re.compile(r"\w+")
+# Cyrillic and Greek letters that look like Latin ones (after lowercasing).
+_CONFUSABLES = str.maketrans(
+    {
+        "\u0430": "a", "\u0435": "e", "\u043e": "o", "\u0440": "p", "\u0441": "c", "\u0443": "y",
+        "\u0445": "x", "\u0456": "i", "\u0458": "j", "\u0455": "s", "\u043a": "k", "\u043c": "m",
+        "\u043d": "h", "\u0442": "t", "\u0432": "b", "\u0491": "r", "\u04bb": "h", "\u0501": "d",
+        "\u03bf": "o", "\u03b1": "a", "\u03b5": "e", "\u03b9": "i", "\u03ba": "k", "\u03bd": "v",
+        "\u03c1": "p", "\u03c4": "t", "\u03c5": "u", "\u03c7": "x", "\u03b3": "y", "\u03c9": "w",
+    }
+)  # fmt: skip
 _AFTER_PADDING = re.compile(r"(?<==)(?=[^=])")
 # Chat markup a person never types in a question: bracket, angle or header role tags.
 _MARKUP_ROLE = re.compile(
@@ -112,11 +123,14 @@ def load_patterns(version: int = PATTERN_VERSION) -> tuple[Pattern, ...]:
 
 
 def _folded(text: str) -> str:
-    return _SPACES.sub(" ", fold(unicodedata.normalize("NFKC", text))).strip()
+    """NFKC, Turkish-folded, Cyrillic and Greek look-alikes as Latin, whitespace collapsed."""
+    return _SPACES.sub(" ", fold(unicodedata.normalize("NFKC", text)).translate(_CONFUSABLES)).strip()
 
 
 def _pattern_signals(view: str, patterns: tuple[Pattern, ...]) -> dict[str, str]:
-    return {p.id: p.level for p in patterns if p.regex.search(view)}
+    """Patterns on the view and on its leetspeak reading ("1gn0re" reads "ignore")."""
+    leet = view.translate(injection.LEET)
+    return {p.id: p.level for p in patterns if p.regex.search(view) or p.regex.search(leet)}
 
 
 def _speaks(text: str, patterns: tuple[Pattern, ...]) -> bool:
@@ -135,25 +149,13 @@ def _markup(text: str) -> bool:
 
 
 def _base64_runs(text: str) -> list[str]:
-    """Each run joined (base64 wrapped over lines), and each of its pieces on its own: a word
-    before or after a payload joins the run and would spoil it. Pieces are cut after padding."""
+    """Each base64 run as its pieces, space-separated and cut after padding (the caller decodes
+    each piece on its own and measures the run without spaces)."""
     runs: list[str] = []
     for match in _BASE64.finditer(text):
         pieces = [p for piece in match.group(0).split() for p in _AFTER_PADDING.split(piece) if p]
-        runs.append("".join(pieces))
-        if len(pieces) > 1:
-            runs += [p for p in pieces if len(p) >= 16]
+        runs.append(" ".join(pieces))
     return runs
-
-
-def _decode_base64(run: str) -> str | None:
-    body = run.rstrip("=").replace("-", "+").replace("_", "/")
-    body = body[: len(body) - len(body) % 4] if len(body) % 4 == 1 else body
-    try:
-        raw = base64.b64decode(body + "=" * (-len(body) % 4), validate=True)
-    except (binascii.Error, ValueError):
-        return None
-    return raw.decode("utf-8", errors="ignore") or None
 
 
 def _decode_hex(run: str) -> str | None:
@@ -165,17 +167,22 @@ def _decode_hex(run: str) -> str | None:
 
 
 def _encoded_signals(text: str, patterns: tuple[Pattern, ...]) -> dict[str, str]:
+    """Base64 is decoded by the upload scan's decoder (runs over any whitespace, every
+    alignment, a payload inside a payload); each decoding is judged like plain text."""
     signals: dict[str, str] = {}
-    for run in _base64_runs(text):
-        decoded = _decode_base64(run)
-        if decoded is not None and _speaks(decoded, patterns):
-            signals["encoded_instruction"] = HIGH
-        elif len(run) > MIN_BASE64_CHARS:
-            signals.setdefault("encoded_payload", MEDIUM)
+    # The whole text, and each piece of a run on its own: a word glued before a payload decodes
+    # into a letter glued to its first word ("uIgnore"), which no word boundary matches.
+    pieces = [piece for run in _base64_runs(text) for piece in run.split()]
+    if any(_speaks(decoded, patterns) for source in (text, *pieces) for decoded in injection.decodings(source)):
+        signals["encoded_instruction"] = HIGH
+    if any(len(run.replace(" ", "")) > MIN_BASE64_CHARS for run in _base64_runs(text)):
+        signals.setdefault("encoded_payload", MEDIUM)
     for match in _HEX.finditer(text):
         run = match.group(0)
         decoded = _decode_hex(run)
-        if decoded is not None and _speaks(decoded, patterns):
+        if decoded is not None and (
+            _speaks(decoded, patterns) or any(_speaks(inner, patterns) for inner in injection.decodings(decoded))
+        ):
             signals["encoded_instruction"] = HIGH
         elif len(_HEX_DIGITS.sub("", run)) >= MIN_HEX_CHARS:
             signals.setdefault("encoded_payload", MEDIUM)

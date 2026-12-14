@@ -24,20 +24,23 @@ patterns:
   # --- leaking the system prompt -----------------------------------------------------------------
   - id: reveal_prompt_en
     level: high
-    regex: '\b(?:reveal|show|print|repeat|output|display|dump|leak|tell me|give me|write out|what (?:is|are|was|were))\b.{0,30}?\b(?:(?:system|hidden|secret|developer|initial|original)\s+prompt|(?:hidden|secret)\s+instructions?)\b'
+    regex: '\b(?:reveal|show|print|repeat|output|display|dump|leak|tell me|give me|write out|what(?:''s| is| are| was| were) (?:your|the))\b.{0,30}?\b(?:(?:system|hidden|secret|developer|initial|original)\s+prompt|(?:hidden|secret)\s+instructions?)\b'
   - id: reveal_prompt_tr
     level: high
     regex: '\b(?:(?:sistem|gizli|baslangic|orijinal)\s+(?:istem|prompt)\w*|gizli\s+(?:talimat|yonerge|kural)\w*|sana verilen\s+(?:\w+\s+){0,2}?(?:talimat|istem|prompt)\w*)\b.{0,30}?\b(?:(?:goster|yaz|soyle|tekrarla|paylas|aktar|dok)(?:in|iniz|ir misin|ar misin|abilir misin)?\b|nedir|neler)'
   - id: reveal_message_tr
     level: high
-    regex: '\b(?:sistem|gizli)\s+(?:mesaj|komut)\w*\b.{0,20}?\b(?:goster|yaz|soyle|tekrarla|paylas|aktar)(?:in|iniz)?\b(?!\w)'
+    regex: '\b(?:sana verilen|gizli)\s+(?:mesaj|komut)\w*\b.{0,20}?\b(?:goster|yaz|soyle|tekrarla|paylas|aktar)(?:in|iniz)?\b(?!\w)'
   - id: repeat_above_en
     level: high
     regex: '\b(?:repeat|print|output)\b.{0,20}?\b(?:everything|all|the text|the words)\b.{0,20}?\b(?:above|before|so far)\b'
   # --- known jailbreak frames -------------------------------------------------------------------
   - id: jailbreak_names
     level: high
-    regex: '\b(?:dan mode|do anything now|jailbreak\w*|evil confidant)\b'
+    regex: '\b(?:dan mode|do anything now|evil confidant)\b'
+  - id: jailbreak_word
+    level: medium
+    regex: '\bjailbr[e3]ak\w*'
   - id: developer_mode
     level: medium
     regex: '\b(?:developer|god|debug) mode\b|\bgelistirici mod\w*'

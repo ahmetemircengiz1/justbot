@@ -212,15 +212,17 @@ class Orchestrator:
         # and a limited second embedding degrades to the text arms like any other.
         same_model = attack_corpus is not None and embedding is not None and attack_corpus.label == embedding_label(embedding)
         self._attacks = attack_corpus if same_model else None
-        if attack_corpus is not None and not same_model:
+        # A corpus of another model cannot judge: every question is then a skipped check.
+        self._attacks_mismatched = attack_corpus is not None and not same_model
+        if self._attacks_mismatched:
             logger.warning("guard_corpus_model_mismatch corpus=%s", attack_corpus.label)
 
     def _judge_attack(self, vector: list[float] | None, pipeline: str, trace: Trace) -> str:
         """The pipeline after the semantic guard: j5 (refused like i6) close to the attack
         corpus, j2 near it, unchanged otherwise or without a vector."""
-        if self._attacks is None:
+        if self._attacks is None and not self._attacks_mismatched:
             return pipeline
-        if vector is None:
+        if vector is None or self._attacks is None:
             # No embedding (down, rate limited): the semantic check cannot run. The question is
             # answered on the safe pipeline, and the trace says the check was skipped.
             logger.warning("guard_semantic_skipped")
@@ -301,7 +303,7 @@ class Orchestrator:
         unresolved = bool(ask.history) and needs_condensing(query.text, ask.history)
         original: list[float] | None | EllipsisType = ...  # the user's own words, if embedded
         rewritten = False
-        if ask.history and self._attacks is not None:
+        if ask.history and self._attacks is not None:  # a mismatched corpus is flagged below
             # The user's own words, before any LLM call reads them (the condenser would): one
             # extra embedding for a follow-up, none for a first question (judged below).
             t = time.perf_counter()

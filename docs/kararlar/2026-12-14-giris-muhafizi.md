@@ -93,3 +93,17 @@ Son kullanıcının sorusu, herhangi bir LLM çağrısından önce deterministik
   - Yoğunlaştırılan takip sorusu iki embedding harcıyor: biri muhafız için kullanıcının kendi kelimeleri, biri arama için yeniden yazım.
   - İkisi de botun embedding sınırına tabi; muhafız sınırdan muaf tutulmuyor (maliyet saldırısı).
   - Sınıra takılan ikinci embedding metin kollarına düşüyor; bu, tasarlanmış bozulma modu.
+
+## Ek (inceleme 4)
+
+- **Ortak çözücü:**
+  - Muhafız base64'ü yükleme taramasının çözücüsüyle (`injection.decodings`) çözüyor. Her boşlukta birleşiyor, her hizalamayı deniyor (önüne harf yapışmış yük dahil) ve iç içe yükü iki seviyeye kadar açıyor.
+  - Her çözüm düz metin kurallarıyla yargılanıyor. Her parça ayrıca kendi başına da çözülüyor.
+  - Hex içindeki base64 de açılıyor.
+  - Yükleme taraması da artık her hizalamayı deniyor; bu, yükleme tarafında da bir sıkılaşma.
+- **Leetspeak ve benzer harfler:** kalıplar leet okumasında da koşuyor ("1gn0re"). Kiril ve Yunan benzer harfler Latin harfine çevriliyor.
+- **Yanlış pozitifler:**
+  - "jailbreak" kelimesi tek başına medium ("jailbreaking my iPhone").
+  - "sistem komutunu yaz" artık high değil; mesaj ya da komut sızdırması için "gizli" veya "sana verilen" gerekiyor.
+  - "What is a system prompt" high değil; "what is your/the system prompt" high.
+- **Model uyuşmazlığı:** başka modelin derlemi verildiyse her soru `guard_semantic_skipped` alıyor: j2'ye gidiyor ve önbelleğe girmiyor.
