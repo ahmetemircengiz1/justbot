@@ -40,6 +40,7 @@ from app.routers import (
     platform_support,
     widget_public,
     hosted_page,
+    widget_loader,
     chat_public,
 )
 from app.services import http
@@ -218,6 +219,7 @@ def create_app(settings: Settings | None = None, providers: Providers | None = N
     app.include_router(panel_widgets.router)
     app.include_router(widget_public.router)
     app.include_router(hosted_page.router)
+    app.include_router(widget_loader.router)
     app.include_router(chat_public.router)
     app.include_router(panel_jobs.router)
     app.include_router(panel_sources.router)
@@ -226,6 +228,8 @@ def create_app(settings: Settings | None = None, providers: Providers | None = N
     app.include_router(platform_institutions.router)
     app.include_router(platform_support.router)
     _enforce_route_auth(app, settings)
+    if settings.justbot_env == Environment.PROD:
+        widget_loader.require_released_loader()  # a live snippet pins its file for good
     return app
 
 

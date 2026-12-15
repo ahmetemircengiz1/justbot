@@ -178,6 +178,92 @@ describe("the hosted chat page", () => {
   });
 });
 
+describe("framed by widget.js (#98)", () => {
+  it("offers a close button only once the loader links, and Esc closes when nothing else is open", () => {
+    const { app, root } = mount([]);
+    expect(root.querySelector(".jb-frame-close")).toBeNull();
+    const close = vi.fn();
+    app.setEmbedded(close);
+    app.setEmbedded(close);
+    const buttons = root.querySelectorAll<HTMLButtonElement>(".jb-frame-close");
+    expect(buttons).toHaveLength(1);
+    expect(buttons[0]!.getAttribute("aria-label")).toBe(tr.closeChat);
+    buttons[0]!.click();
+    expect(close).toHaveBeenCalledTimes(1);
+    (root.querySelector(".jb-menu-button") as HTMLButtonElement).click();
+    root.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    expect(close).toHaveBeenCalledTimes(1); // the menu closed first
+    root.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    expect(close).toHaveBeenCalledTimes(2);
+    // Review round 14: Esc that cancels an IME composition does not close the chat.
+    const input = root.querySelector(".jb-input") as HTMLTextAreaElement;
+    input.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, isComposing: true }));
+    expect(close).toHaveBeenCalledTimes(2);
+  });
+
+  it("asks the host's question, and keeps it waiting (never over a draft) until the page is free", async () => {
+    const { app, calls } = mount(ANSWER);
+    app.askFromHost("Harç ne kadar?");
+    await vi.waitFor(() => expect(calls.ask).toHaveLength(1));
+    expect(calls.ask![0]).toMatchObject({ message: "Harç ne kadar?" });
+
+    // Review rounds 3-4: while an answer streams the host's question is neither dropped nor
+    // written over the visitor's draft; it is asked once the answer ends.
+    let finish!: () => void;
+    const slow = mount([], CONFIG.bots[0]!.id);
+    const asked: string[] = [];
+    (slow.app as unknown as { deps: { api: { ask: unknown } } }).deps.api.ask = vi.fn(
+      (_t: string, body: { message: string }) => {
+        asked.push(body.message);
+        return new Promise<void>((resolve) => (finish = resolve));
+      },
+    );
+    const input = slow.root.querySelector(".jb-input") as HTMLTextAreaElement;
+    const first = slow.app.ask("İlk soru");
+    await vi.waitFor(() => expect(asked).toEqual(["İlk soru"]));
+    input.value = "yarım taslak";
+    slow.app.askFromHost("Harç ne kadar?");
+    expect(input.value).toBe("yarım taslak");
+    finish();
+    await first;
+    await vi.waitFor(() => expect(asked).toEqual(["İlk soru", "Harç ne kadar?"]));
+    expect(input.value).toBe("yarım taslak");
+
+    // Review round 7: a host question equal to the visitor's draft is still not "typed": the box
+    // keeps the draft, and a failed answer does not put the host's text into it.
+    const same = mount(new Error("down"));
+    const draftBox = same.root.querySelector(".jb-input") as HTMLTextAreaElement;
+    draftBox.value = "Kayıt tarihleri?";
+    same.app.askFromHost("Kayıt tarihleri?");
+    await vi.waitFor(() => expect(same.calls.ask).toHaveLength(1));
+    await vi.waitFor(() => expect(same.root.querySelector(".jb-send")?.textContent).toBe(tr.send));
+    expect(draftBox.value).toBe("Kayıt tarihleri?");
+    draftBox.value = "";
+    same.app.askFromHost("Başka soru");
+    await vi.waitFor(() => expect(same.calls.ask).toHaveLength(2));
+    await vi.waitFor(() => expect(same.root.querySelector(".jb-send")?.textContent).toBe(tr.send));
+    // Review round 11: a host question that got no answer goes into the empty box (the loader
+    // already let go of it), so it is not lost; a draft is never replaced (above).
+    expect(draftBox.value).toBe("Başka soru");
+
+    // No assistant chosen: the hint shows, the draft stays, and choosing one asks the question.
+    const none = mount([], null);
+    const box = none.root.querySelector(".jb-input") as HTMLTextAreaElement;
+    box.value = "taslak";
+    const taken = vi.fn();
+    none.app.askFromHost("Yurt başvurusu?", taken);
+    expect(taken).not.toHaveBeenCalled(); // review round 10: parked is not taken
+    expect(box.value).toBe("taslak");
+    expect(none.calls.ask).toHaveLength(0);
+    expect(none.root.textContent).toContain(tr.chooseBotFirst);
+    (none.root.querySelector(".jb-card") as HTMLButtonElement).click();
+    await vi.waitFor(() => expect(none.calls.ask).toHaveLength(1));
+    expect(none.calls.ask![0]).toMatchObject({ message: "Yurt başvurusu?" });
+    expect(taken).toHaveBeenCalledTimes(1);
+    expect(box.value).toBe("taslak");
+  });
+});
+
 describe("i18n", () => {
   it("has the same keys in Turkish and English", () => {
     expect(Object.keys(en).sort()).toEqual(Object.keys(tr).sort());

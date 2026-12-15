@@ -80,7 +80,7 @@ def page(api_origin: str) -> str:
     )
 
 
-def _on_chat_origin(request: Request) -> None:
+def require_chat_origin(request: Request) -> None:
     """The page lives on the chat origin alone. Served on the API or panel host it would run
     Turnstile's script and render answers beside the panel's session (SEC-100, SEC-102): any
     other host gets the generic 404. The proxy in front must pass the Host on unchanged."""
@@ -116,7 +116,7 @@ async def _throttle(request: Request) -> None:
 @router.get("/assets/{name}", responses={404: PROBLEM})
 async def hosted_asset(request: Request, name: Annotated[str, Path(max_length=40)]) -> FileResponse:
     # PUBLIC ENDPOINT: the hosted page's own built script and style, the same for everyone.
-    _on_chat_origin(request)
+    require_chat_origin(request)
     files = manifest()
     if name not in (files["js"], files["css"]):
         raise ProblemError(404, "not_found")
@@ -128,7 +128,7 @@ async def hosted_asset(request: Request, name: Annotated[str, Path(max_length=40
 @router.get("/{widget_id}", response_class=HTMLResponse, responses={404: PROBLEM, 429: PROBLEM, 503: PROBLEM})
 async def hosted_page(request: Request, widget_id: Annotated[str, Path(max_length=40)]) -> HTMLResponse:
     # PUBLIC ENDPOINT: the chat page itself, no data; it may be framed only by the widget's allowed origins. IP-limited, generic 404.
-    _on_chat_origin(request)
+    require_chat_origin(request)
     await _throttle(request)
     origins = await request.app.state.widgets.frame_origins(widget_id)
     settings = request.app.state.settings

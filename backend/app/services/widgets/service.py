@@ -118,6 +118,12 @@ class BotCard:
 
 
 @dataclass(frozen=True)
+class EmbedView:
+    allowed_origins: list[str]
+    theme: Theme
+
+
+@dataclass(frozen=True)
 class PublicConfig:
     public_id: str
     name: str
@@ -313,6 +319,12 @@ class WidgetService:
     async def frame_origins(self, widget_public_id: str) -> list[str]:
         """The sites an active widget may be embedded in (its `frame-ancestors`, SEC-100);
         404 for an unknown or inactive one."""
+        return (await self.embed_view(widget_public_id)).allowed_origins
+
+    async def embed_view(self, widget_public_id: str) -> EmbedView:
+        """What the embedding side needs of an active widget: its allowed sites and its theme
+        (the hosted page's `frame-ancestors`, widget.js's button); 404 for an unknown or
+        inactive one."""
         if not is_public_id(widget_public_id, "wdg"):
             raise _not_found()
         async with unscoped_session(self._db) as s:
@@ -320,18 +332,18 @@ class WidgetService:
         if found is None:
             raise _not_found()
         async with tenant_session(self._db, found.institution_id) as s:
-            origins = (
+            row = (
                 await s.execute(
-                    select(Widget.allowed_origins).where(
+                    select(Widget.allowed_origins, Widget.theme).where(
                         Widget.id == found.widget_id,
                         Widget.institution_id == found.institution_id,
                         Widget.status == "active",
                     )
                 )
-            ).scalar_one_or_none()
-        if origins is None:
+            ).first()
+        if row is None:
             raise _not_found()
-        return list(origins)
+        return EmbedView(list(row.allowed_origins), Theme.from_json(row.theme or {}))
 
     async def public_config(self, widget_public_id: str) -> PublicConfig:
         if not is_public_id(widget_public_id, "wdg"):

@@ -67,6 +67,10 @@ export class ChatApp {
   private usage: Usage | null = null;
   private usageText: string | null = null;
   private unlockTimer: ReturnType<typeof setTimeout> | null = null;
+  /** Set when widget.js frames the page: its close button and what it does. */
+  private frameClose: { button: HTMLButtonElement; close: () => void } | null = null;
+  /** A Justbot.ask question waiting for the running answer to end or an assistant to be chosen. */
+  private hostQuestion: { text: string; taken: () => void } | null = null;
 
   private readonly el: {
     header: HTMLElement;
@@ -91,6 +95,37 @@ export class ChatApp {
     const bots = deps.config.bots;
     this.bot = bots.find((b) => b.id === deps.botId) ?? (bots.length === 1 ? (bots[0] ?? null) : null);
     this.el = this.build();
+  }
+
+  /** widget.js frames the page (bridge/page.ts): a close button that hides the frame, and Esc
+   * does the same when no panel or menu is open. */
+  setEmbedded(close: () => void): void {
+    if (this.frameClose) return;
+    const button = this.make("button", "jb-frame-close", "×");
+    button.type = "button";
+    button.setAttribute("aria-label", this.t.closeChat);
+    button.addEventListener("click", () => close());
+    this.el.header.append(button);
+    this.el.header.classList.add("jb-framed");
+    this.frameClose = { button, close };
+  }
+
+  /** A question the host page passed with Justbot.ask(text). It never touches the box (a typed
+   * draft stays): while an answer runs, or before an assistant is chosen, it waits, and it is
+   * asked as soon as the page is free. Only the latest one waits. `taken` is called when it is
+   * really asked, so the loader can send a waiting one again after a reload. */
+  askFromHost(text: string, taken: () => void = () => undefined): void {
+    this.hostQuestion = { text, taken };
+    if (!this.bot && !this.running) void this.ask(text, false); // says "choose an assistant first"
+    this.flushHostQuestion();
+  }
+
+  private flushHostQuestion(): void {
+    if (this.hostQuestion === null || this.running || !this.bot) return;
+    const { text, taken } = this.hostQuestion;
+    this.hostQuestion = null;
+    taken(); // from here a failure gives it back into the box, not to the loader
+    void this.ask(text, false, true);
   }
 
   get checkHost(): HTMLElement {
@@ -175,9 +210,11 @@ export class ChatApp {
     });
     input.addEventListener("input", () => this.updateCounter());
     root.addEventListener("keydown", (event) => {
-      if (event.key !== "Escape") return;
+      // Esc that ends an IME composition belongs to the composition, not to the page.
+      if (event.key !== "Escape" || event.isComposing) return;
       if (!panel.hidden) this.closePanel();
       else if (!menu.hidden) this.toggleMenu(false);
+      else this.frameClose?.close();
     });
     panel.addEventListener("keydown", (event) => this.trapFocus(event, panel));
 
@@ -191,6 +228,7 @@ export class ChatApp {
     this.doc.documentElement.setAttribute("lang", this.lang);
     this.doc.title = this.deps.config.name;
     this.el.menuButton.setAttribute("aria-label", t.menu);
+    this.frameClose?.button.setAttribute("aria-label", t.closeChat);
     this.el.input.placeholder = t.askPlaceholder;
     (this.el.form.querySelector("label") as HTMLLabelElement).textContent = t.askPlaceholder;
     this.el.send.textContent = this.running ? t.stop : t.send;
@@ -248,6 +286,7 @@ export class ChatApp {
           this.el.log.replaceChildren();
           this.render();
           this.el.input.focus();
+          this.flushHostQuestion();
         });
         cards.append(card);
       }
@@ -257,7 +296,7 @@ export class ChatApp {
       for (const question of this.bot.sample_questions.slice(0, 3)) {
         const chip = this.make("button", "jb-chip", question);
         chip.type = "button";
-        chip.addEventListener("click", () => void this.ask(question));
+        chip.addEventListener("click", () => void this.ask(question, false));
         samples.append(chip);
       }
       intro.append(samples);
@@ -375,7 +414,12 @@ export class ChatApp {
 
   // --- a question -----------------------------------------------------------------------------
 
-  async ask(raw: string): Promise<void> {
+  /** `fromInput`: the question is the box's own text (the send button, Enter), so the box is
+   * cleared. A sample chip or the host page's question passes false and leaves whatever the
+   * visitor is typing alone. `giveBack`: a question that got no answer goes into the box when it
+   * is empty, so it need not be typed again (typed and host questions; a chip can be clicked
+   * again). */
+  async ask(raw: string, fromInput = true, giveBack = fromInput): Promise<void> {
     const message = raw.trim();
     if (!message || this.running) return;
     if (!this.bot) {
@@ -385,8 +429,6 @@ export class ChatApp {
       return;
     }
     if (message.length > MAX_CHARS) return;
-    // A sample question leaves a typed draft where it is.
-    const fromInput = raw === this.el.input.value;
     if (fromInput) {
       this.el.input.value = "";
       this.updateCounter();
@@ -442,7 +484,7 @@ export class ChatApp {
     } finally {
       // A question that got no answer is given back, so it need not be typed again (not one left
       // behind by a bot change: it belongs to the old bot).
-      if (fromInput && failed && !started && this.running === controller && this.el.input.value === "") {
+      if (giveBack && failed && !started && this.running === controller && this.el.input.value === "") {
         this.el.input.value = message;
         this.updateCounter();
       }
@@ -455,6 +497,7 @@ export class ChatApp {
         this.el.send.textContent = this.t.send;
         this.renderUsage();
         this.renderMenu();
+        this.flushHostQuestion();
       }
     }
   }

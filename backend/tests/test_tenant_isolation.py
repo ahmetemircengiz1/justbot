@@ -68,8 +68,9 @@ STATE_CHANGING = ("POST", "PUT", "PATCH", "DELETE")
 # test_chat_helpers.py). Their tables stay in the RLS catalog scan (forced RLS, no foreign rows);
 # the HTTP snapshot below does not read them.
 # The hosted page (/w/) is the same page for anyone holding a widget's id: it serves no data, only
-# the widget's frame policy (test_hosted_page.py).
-PUBLIC_PREFIXES = ("/v1/widget/", "/v1/chat/", "/w/")
+# the widget's frame policy (test_hosted_page.py). widget.js and its button theme (/widget/) are
+# the same file for all and a widget's color for its own allowed sites (test_widget_loader.py).
+PUBLIC_PREFIXES = ("/v1/widget/", "/v1/chat/", "/w/", "/widget/")
 
 
 @dataclass

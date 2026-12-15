@@ -146,6 +146,10 @@ class Settings(BaseSettings):
     # embedding site reads it, and a campus leaves through a few NAT addresses, so the bound is
     # loose: it stops a flood, not a busy campus. A shared cache in front (M11) carries the rest.
     widget_config_ip_limit_per_minute: int = Field(default=1200, ge=1, le=100_000)
+    # widget.js's button theme is read on every page view of an embedding site (not on a click),
+    # so a busy campus behind one NAT address reaches far more of it; its own, looser bound.
+    # Over it the loader falls back to the default look rather than hide the button.
+    widget_theme_ip_limit_per_minute: int = Field(default=6000, ge=1, le=100_000)
     # Widget sessions opened per client address (SEC-092). A page opens one on the visitor's
     # first click and renews it silently, so far fewer than config reads; NAT still shares it.
     widget_session_ip_limit_per_minute: int = Field(default=300, ge=1, le=100_000)
