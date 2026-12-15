@@ -1,7 +1,7 @@
 // The hosted chat page's entry: /w/{widget_id}#k=pk_... (the publishable key travels in the
 // fragment, which no request carries, so it reaches no server log), ?bot= and ?lang= optional.
 
-import { Api, ApiError } from "./api";
+import { Api, ApiError, type WidgetConfig } from "./api";
 import { ChatApp } from "./app";
 import { messages, pickLanguage } from "./i18n";
 import { SessionKeeper, subjectFor } from "./session";
@@ -47,6 +47,12 @@ export function originOf(referrer: string): string | null {
   }
 }
 
+/** No session opens without a human check (SEC-064): with no site key configured the page says
+ * the chat is unavailable once, instead of failing the check on every question. */
+export function canOpenSessions(config: Pick<WidgetConfig, "human_check">): boolean {
+  return config.human_check.site_key.trim() !== "";
+}
+
 function fatal(root: HTMLElement, text: string): void {
   root.replaceChildren();
   const p = document.createElement("p");
@@ -76,6 +82,10 @@ async function start(): Promise<void> {
     return;
   }
   const lang = pickLanguage(where.lang, navigator.languages ?? [], config.theme.default_language, config.languages);
+  if (!canOpenSessions(config)) {
+    fatal(root, messages(lang).errorUnavailable);
+    return;
+  }
   let app: ChatApp | null = null;
   let storage: Storage | null = null;
   try {

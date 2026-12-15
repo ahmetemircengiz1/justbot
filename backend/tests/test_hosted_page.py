@@ -77,6 +77,14 @@ async def test_unknown_or_closed_widgets_are_a_404(panel_app, http, clock, super
     assert (await http.get(f"/w/{created['widget']['id']}", headers=on_chat(panel_app))).status_code == 404
 
 
+async def test_a_suspended_institutions_page_is_a_404(panel_app, http, clock, superuser_conn) -> None:
+    iid, _, created = await widget(http, panel_app, clock, superuser_conn)
+    page = f"/w/{created['widget']['id']}"
+    assert (await http.get(page, headers=on_chat(panel_app))).status_code == 200
+    await superuser_conn.execute("UPDATE institutions SET status = 'suspended' WHERE id = $1", iid)
+    assert (await http.get(page, headers=on_chat(panel_app))).status_code == 404
+
+
 async def test_the_page_lives_on_the_chat_origin_alone(panel_app, http, clock, superuser_conn) -> None:
     # On the API or panel host it would run Turnstile and answers beside the panel's session.
     _, _, created = await widget(http, panel_app, clock, superuser_conn)

@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import type { Api, Session } from "../src/api";
 import { ApiError } from "../src/api";
-import { embeddingOrigin, readLocation } from "../src/main";
+import { canOpenSessions, embeddingOrigin, readLocation } from "../src/main";
 import { SessionKeeper, newSubject, subjectFor } from "../src/session";
 
 const random = (bytes: Uint8Array<ArrayBuffer>) => bytes.fill(7);
@@ -122,6 +122,14 @@ describe("SessionKeeper", () => {
       expect(await k.token()).toBe("t-new");
     });
   }
+});
+
+describe("the human check's key", () => {
+  it("is needed before any session can open", () => {
+    expect(canOpenSessions({ human_check: { mode: "invisible", site_key: "" } })).toBe(false);
+    expect(canOpenSessions({ human_check: { mode: "always", site_key: "  " } })).toBe(false);
+    expect(canOpenSessions({ human_check: { mode: "invisible", site_key: "0x4AAA" } })).toBe(true);
+  });
 });
 
 describe("the page's address", () => {

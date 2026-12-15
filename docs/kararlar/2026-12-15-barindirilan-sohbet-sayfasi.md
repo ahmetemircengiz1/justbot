@@ -175,3 +175,12 @@ Düzeltmeyi geri alan 8 mutantın 7'sini testler yakaladı. Kalan mutantın gös
 **Akış sürerken açılan kaynak paneli kapanınca odak kayboluyordu.** Paneli açan rozet, akışın yeniden çizdiği cevapla birlikte sayfadan kalkıyordu. Rozet ve kaynak kartları artık atıf kimliğini taşıyor. Panel kapanırken açan öğe yerinde değilse odak aynı türden, aynı atfın yeni öğesine gidiyor; o da yoksa giriş kutusuna.
 
 Düzeltmeyi geri alan 4 mutantı da testler yakaladı.
+
+## Ek inceleme 11 (code review, medium: 2 bulgu)
+
+1. **Turnstile site anahtarı tanımlı değilse her soru doğrulama hatası veriyordu.** Sayfa artık anahtar yoksa bir kez "sohbet şu an kullanılamıyor" diyor ve doğrulamayı denemiyor.
+   - İnsan doğrulamasız oturum yok (SEC-064); istemciye bir geliştirme baypası konmadı.
+   - Yerel ve test kurulumunda Cloudflare'in her zaman geçen test anahtarları kullanılıyor (site `1x00000000000000000000AA`).
+2. **Askıya alınmış kurumun sayfası:** kod değişmedi. `frame_origins`'in kullandığı `widget_lookup_public` (migration 017) kurumun `active` olmasını zaten şart koşuyor; askıya alınmış kurumun sayfası 404 alıyor. Bu davranış bir testle kilitlendi.
+
+Düzeltmeyi geri alan 2 mutantı da testler yakaladı.
