@@ -159,3 +159,13 @@ Düzeltmeyi geri alan 5 mutantı da testler yakaladı.
 - Vekil `Host`'u değiştirmeden iletmeli; dağıtım notuna eklendi.
 
 Düzeltmeyi geri alan 3 mutantı da testler yakaladı. Rota, başlık ve kiracı izolasyonu suite'leri yeşil.
+
+## Ek inceleme 9 (code review, medium: 3 bulgu)
+
+1. **Host karşılaştırması harfi harfineydi.** `chat.uni.edu:443` ya da sondaki nokta 404 alıyordu. Karşılaştırma artık büyük-küçük harfe, sondaki noktaya ve şemanın varsayılan portunun yazılmasına bakmıyor. Vekilin `Host`'u değiştirmeden iletmesi gerekiyor; bu, dağıtım notunda yazılı. Upstream adını (`api:8000`) gönderen bir vekil bilerek 404 alıyor.
+2. **Örnek soru düğmesi kullanıcının yazdığı taslağı siliyordu.** Giriş kutusu yalnız soru oradan geldiyse boşalıyor; geri verme de yalnız o soru için yapılıyor.
+3. **Bot seçilmeden sorulan soru sessizce yok sayılıyordu.** Sunucu otomatik yönlendirme yapmıyor; birden çok botta bot kimliği şart.
+   - Kart ekranında sorulan soruda sayfa "önce bir asistan seçin" diyor, odağı ilk karta taşıyor ve metni kutuda bırakıyor.
+   - Hiç bot yoksa giriş kapalı.
+
+Düzeltmeyi geri alan 8 mutantın 7'sini testler yakaladı. Kalan mutantın gösterdiği koşul (boş host) gereksizdi, çünkü beklenen host hiçbir zaman boş değil; kaldırıldı.

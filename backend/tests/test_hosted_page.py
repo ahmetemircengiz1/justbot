@@ -9,7 +9,7 @@ import re
 
 import pytest
 
-from app.routers.hosted_page import STATIC, content_security_policy, manifest
+from app.routers.hosted_page import STATIC, content_security_policy, host_matches, manifest
 from tests.test_platform_invites import gate_open  # noqa: F401  (fixture)
 from tests.test_panel_sessions import (  # noqa: F401  (fixtures)
     clock,
@@ -112,6 +112,15 @@ def test_the_build_fits_its_budget_and_holds_no_raw_html_sink() -> None:
     css = (STATIC / files["css"]).read_bytes()
     assert len(gzip.compress(js + css)) < 60 * 1024  # API-040
     assert not re.search(rb"\.(innerHTML|outerHTML)\s*=[^=]|insertAdjacentHTML|document\.write\(", js)
+
+
+def test_the_chat_host_is_recognised_however_it_is_written() -> None:
+    for host in ("chat.uni.edu", "CHAT.uni.edu", "chat.uni.edu.", "chat.uni.edu:443", "chat.uni.edu.:443", " chat.uni.edu "):
+        assert host_matches(host, "https://chat.uni.edu"), host
+    for host in ("chat.uni.edu:8443", "api.uni.edu", "chat.uni.edu.evil", "api:8000", "", ":443", "chat.uni.edu:80"):
+        assert not host_matches(host, "https://chat.uni.edu"), host
+    assert host_matches("localhost:8081", "http://localhost:8081") and host_matches("chat.test:80", "http://chat.test")
+    assert not host_matches("localhost:8080", "http://localhost:8081")
 
 
 def test_the_policy_names_well_formed_origins_only() -> None:

@@ -302,6 +302,7 @@ describe("review fixes, round 4", () => {
   it("gives an unsent question back to the input", async () => {
     const api = { ask: async () => Promise.reject(new ApiError(503, "service_degraded")) } as unknown as Api;
     const { app, root } = mount(api);
+    (root.querySelector(".jb-input") as HTMLTextAreaElement).value = "geri gelsin";
     await app.ask("geri gelsin");
     expect((root.querySelector(".jb-input") as HTMLTextAreaElement).value).toBe("geri gelsin");
   });
@@ -422,6 +423,7 @@ describe("review fixes, round 7", () => {
       },
     } as unknown as Api;
     const { app, root } = mount(api);
+    (root.querySelector(".jb-input") as HTMLTextAreaElement).value = "tekrar sorulacak";
     await app.ask("tekrar sorulacak");
     expect(root.querySelector(".jb-turn-status")?.textContent).toBe(tr.errorBusy);
     expect((root.querySelector(".jb-input") as HTMLTextAreaElement).value).toBe("tekrar sorulacak");
@@ -437,5 +439,46 @@ describe("review fixes, round 7", () => {
     const { app, root } = mount(api);
     await app.ask("cevaplandı");
     expect((root.querySelector(".jb-input") as HTMLTextAreaElement).value).toBe("");
+  });
+});
+
+describe("review fixes, round 9", () => {
+  it("keeps a typed draft when a sample question is asked", async () => {
+    const asked: Array<Record<string, unknown>> = [];
+    const api = { ask: async (_t: string, body: Record<string, unknown>) => void asked.push(body) } as unknown as Api;
+    const root = document.createElement("div");
+    document.body.replaceChildren(root);
+    const config = { ...CONFIG, bots: [{ ...CONFIG.bots[0]!, sample_questions: ["Harç ne kadar?"] }] };
+    const app = new ChatApp({ doc: document, root, api, config, session: { token: async () => "t", drop: () => undefined } as unknown as SessionKeeper, lang: "tr", botId: null });
+    app.render();
+    const input = root.querySelector(".jb-input") as HTMLTextAreaElement;
+    input.value = "yarım kalmış uzun soru";
+    (root.querySelector(".jb-chip") as HTMLElement).click();
+    await vi.waitFor(() => expect(asked).toEqual([expect.objectContaining({ message: "Harç ne kadar?" })]));
+    expect(input.value).toBe("yarım kalmış uzun soru");
+  });
+
+  it("asks for a bot first instead of dropping a question on the card screen", async () => {
+    const asked = vi.fn();
+    const root = document.createElement("div");
+    document.body.replaceChildren(root);
+    const app = new ChatApp({ doc: document, root, api: { ask: asked } as unknown as Api, config: CONFIG, session: {} as SessionKeeper, lang: "tr", botId: null });
+    app.render();
+    const input = root.querySelector(".jb-input") as HTMLTextAreaElement;
+    input.value = "Harç ne kadar?";
+    await app.ask(input.value);
+    expect(asked).not.toHaveBeenCalled();
+    expect(root.querySelector(".jb-status")?.textContent).toBe(tr.chooseBotFirst);
+    expect(input.value).toBe("Harç ne kadar?");
+    expect(document.activeElement?.classList.contains("jb-card")).toBe(true);
+  });
+
+  it("closes the input when the widget has no bot to answer", () => {
+    const root = document.createElement("div");
+    document.body.replaceChildren(root);
+    const app = new ChatApp({ doc: document, root, api: {} as Api, config: { ...CONFIG, bots: [] }, session: {} as SessionKeeper, lang: "tr", botId: null });
+    app.render();
+    expect((root.querySelector(".jb-input") as HTMLTextAreaElement).disabled).toBe(true);
+    expect((root.querySelector(".jb-send") as HTMLButtonElement).disabled).toBe(true);
   });
 });

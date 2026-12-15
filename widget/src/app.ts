@@ -324,8 +324,9 @@ export class ChatApp {
     const usage = this.usage;
     const exhausted = usage !== null && usage.remaining <= 0;
     this.scheduleUnlock(exhausted ? usage.resets_at : undefined);
-    this.el.input.disabled = exhausted;
-    this.el.send.disabled = exhausted && !this.running;
+    const noBots = this.deps.config.bots.length === 0;
+    this.el.input.disabled = exhausted || noBots;
+    this.el.send.disabled = (exhausted || noBots) && !this.running;
     let text: string | null = null;
     if (exhausted) text = this.resetText(usage.resets_at);
     else if (usage !== null && usage.remaining <= LOW_ALLOWANCE) text = format(this.t.remaining, { n: usage.remaining });
@@ -375,10 +376,20 @@ export class ChatApp {
 
   async ask(raw: string): Promise<void> {
     const message = raw.trim();
-    if (!message || this.running || !this.bot) return;
+    if (!message || this.running) return;
+    if (!this.bot) {
+      // Asked on the card screen: say so rather than drop it (the text stays in the box).
+      this.say(this.deps.config.bots.length === 0 ? this.t.errorUnavailable : this.t.chooseBotFirst);
+      this.el.log.querySelector<HTMLElement>(".jb-card")?.focus();
+      return;
+    }
     if (message.length > MAX_CHARS) return;
-    this.el.input.value = "";
-    this.updateCounter();
+    // A sample question leaves a typed draft where it is.
+    const fromInput = raw === this.el.input.value;
+    if (fromInput) {
+      this.el.input.value = "";
+      this.updateCounter();
+    }
     this.say("");
     this.el.log.querySelector(".jb-welcome")?.remove();
 
@@ -430,7 +441,7 @@ export class ChatApp {
     } finally {
       // A question that got no answer is given back, so it need not be typed again (not one left
       // behind by a bot change: it belongs to the old bot).
-      if (failed && !started && this.running === controller && this.el.input.value === "") {
+      if (fromInput && failed && !started && this.running === controller && this.el.input.value === "") {
         this.el.input.value = message;
         this.updateCounter();
       }

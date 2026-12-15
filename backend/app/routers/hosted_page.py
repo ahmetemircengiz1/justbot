@@ -83,15 +83,22 @@ def page(api_origin: str) -> str:
 def _on_chat_origin(request: Request) -> None:
     """The page lives on the chat origin alone. Served on the API or panel host it would run
     Turnstile's script and render answers beside the panel's session (SEC-100, SEC-102): any
-    other host gets the generic 404."""
-    expected = request.app.state.chat_host
-    if (request.headers.get("host") or "").lower() != expected:
+    other host gets the generic 404. The proxy in front must pass the Host on unchanged."""
+    if not host_matches(request.headers.get("host") or "", request.app.state.chat_origin):
         raise ProblemError(404, "not_found")
 
 
-def chat_host(chat_origin: str) -> str:
-    """The Host header a request to the canonical chat origin carries (default port left out)."""
-    return chat_origin.split("://", 1)[1].lower()
+def host_matches(host: str, chat_origin: str) -> bool:
+    """Whether a Host header names the canonical chat origin: case, a trailing dot and the
+    scheme's default port written out make no difference."""
+    scheme, expected = chat_origin.split("://", 1)
+    default = ":443" if scheme == "https" else ":80"
+    seen = host.strip().lower()
+    if seen.endswith(default):
+        seen = seen[: -len(default)]
+    name, colon, port = seen.rpartition(":") if not seen.endswith("]") and ":" in seen else (seen, "", "")
+    seen = name.rstrip(".") + colon + port
+    return seen == expected.lower()
 
 
 async def _throttle(request: Request) -> None:

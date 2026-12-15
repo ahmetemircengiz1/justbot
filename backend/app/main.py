@@ -205,8 +205,8 @@ def create_app(settings: Settings | None = None, providers: Providers | None = N
         ChatCors,
         chat_origin=canonical_chat_origin(settings),
     )
-    # The hosted page answers on this Host only (routers/hosted_page.py).
-    app.state.chat_host = hosted_page.chat_host(canonical_chat_origin(settings))
+    # The hosted page answers on this origin's Host only (routers/hosted_page.py).
+    app.state.chat_origin = canonical_chat_origin(settings)
     app.include_router(health.router)
     app.include_router(panel_sessions.router)
     app.include_router(panel_mfa.router)
