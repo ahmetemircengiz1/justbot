@@ -18,6 +18,7 @@ Sayfanın `</body>` etiketinden hemen önce:
 ```
 
 - `integrity` değeri panelde gösterilir (kaynak: `backend/app/static/loader/manifest.json`). Değeri değiştirmeyin; tarayıcı uyuşmayan dosyayı çalıştırmaz.
+- Platform ekibi için: bir sürümün snippet'i ilk kez bir kuruma verilmeden önce o sürüm `widget/loader-release.json` → `released` altına özetiyle yazılır. Üretim ortamı sabitlenmemiş sürümle açılmaz; sabitlenmiş sürüm bir daha değişmez, değişiklik yeni sürümle gelir.
 - İsteğe bağlı öznitelikler:
   - `data-bot="bot_…"` sohbeti belirli bir asistanla açar.
   - `data-lang="tr"` ya da `"en"` arayüz dilini sabitler. Verilmezse sayfanın `lang`'ı, o da yoksa ziyaretçinin tarayıcı dili, en son widget'ın varsayılan dili kullanılır.

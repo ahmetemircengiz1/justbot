@@ -228,6 +228,8 @@ def create_app(settings: Settings | None = None, providers: Providers | None = N
     app.include_router(platform_institutions.router)
     app.include_router(platform_support.router)
     _enforce_route_auth(app, settings)
+    if settings.justbot_env == Environment.PROD:
+        widget_loader.require_released_loader()  # a live snippet pins its file for good
     return app
 
 

@@ -111,7 +111,7 @@ async function start(): Promise<void> {
   const chat = app;
   const bridge = startBridge(window, embedOrigin, {
     embedded: () => chat.setEmbedded(() => bridge?.close()),
-    ask: (text) => chat.askFromHost(text),
+    ask: (text, taken) => chat.askFromHost(text, taken),
   });
   // Opened ahead of the first question: the check runs while the asker reads the page.
   session.token().catch(() => undefined);

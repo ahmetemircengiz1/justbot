@@ -43,6 +43,21 @@ THEME_MAX_AGE = 300
 PROBLEM = {"description": "Problem details (RFC 9457)"}
 
 
+def unreleased_versions() -> list[str]:
+    """Versions served but not pinned in widget/loader-release.json (manifest `released`)."""
+    data = json.loads((STATIC / "manifest.json").read_text(encoding="utf-8"))
+    loader_files()  # the manifest is well formed and every file matches it
+    return sorted(version for version, entry in data.items() if entry["released"] is not True)
+
+
+def require_released_loader() -> None:
+    """Production only: every served widget.js version must be pinned. An institution's snippet
+    carries its integrity for good, so a file that can still change must never go live."""
+    pending = unreleased_versions()
+    if pending:
+        raise RuntimeError("widget loader versions not released (pin them in widget/loader-release.json): " + ", ".join(pending))
+
+
 @lru_cache(maxsize=1)
 def loader_files() -> dict[str, tuple[bytes, str]]:
     """Every published widget.js version and its SRI value (`v1` -> `v1/widget.js`). A file that
@@ -58,6 +73,7 @@ def loader_files() -> dict[str, tuple[bytes, str]]:
             and isinstance(entry, dict)
             and entry.get("file") == f"{version}/widget.js"
             and _INTEGRITY.fullmatch(entry.get("integrity", ""))
+            and isinstance(entry.get("released"), bool)
         ):
             raise RuntimeError("widget loader manifest is malformed")
         body = (STATIC / version / "widget.js").read_bytes()

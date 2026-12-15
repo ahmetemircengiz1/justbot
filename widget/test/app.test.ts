@@ -244,13 +244,16 @@ describe("framed by widget.js (#98)", () => {
     const none = mount([], null);
     const box = none.root.querySelector(".jb-input") as HTMLTextAreaElement;
     box.value = "taslak";
-    none.app.askFromHost("Yurt başvurusu?");
+    const taken = vi.fn();
+    none.app.askFromHost("Yurt başvurusu?", taken);
+    expect(taken).not.toHaveBeenCalled(); // review round 10: parked is not taken
     expect(box.value).toBe("taslak");
     expect(none.calls.ask).toHaveLength(0);
     expect(none.root.textContent).toContain(tr.chooseBotFirst);
     (none.root.querySelector(".jb-card") as HTMLButtonElement).click();
     await vi.waitFor(() => expect(none.calls.ask).toHaveLength(1));
     expect(none.calls.ask![0]).toMatchObject({ message: "Yurt başvurusu?" });
+    expect(taken).toHaveBeenCalledTimes(1);
     expect(box.value).toBe("taslak");
   });
 });

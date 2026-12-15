@@ -70,7 +70,7 @@ export class ChatApp {
   /** Set when widget.js frames the page: its close button and what it does. */
   private frameClose: { button: HTMLButtonElement; close: () => void } | null = null;
   /** A Justbot.ask question waiting for the running answer to end or an assistant to be chosen. */
-  private hostQuestion: string | null = null;
+  private hostQuestion: { text: string; taken: () => void } | null = null;
 
   private readonly el: {
     header: HTMLElement;
@@ -112,17 +112,19 @@ export class ChatApp {
 
   /** A question the host page passed with Justbot.ask(text). It never touches the box (a typed
    * draft stays): while an answer runs, or before an assistant is chosen, it waits, and it is
-   * asked as soon as the page is free. Only the latest one waits. */
-  askFromHost(text: string): void {
-    this.hostQuestion = text;
+   * asked as soon as the page is free. Only the latest one waits. `taken` is called when it is
+   * really asked, so the loader can send a waiting one again after a reload. */
+  askFromHost(text: string, taken: () => void = () => undefined): void {
+    this.hostQuestion = { text, taken };
     if (!this.bot && !this.running) void this.ask(text, false); // says "choose an assistant first"
     this.flushHostQuestion();
   }
 
   private flushHostQuestion(): void {
     if (this.hostQuestion === null || this.running || !this.bot) return;
-    const text = this.hostQuestion;
+    const { text, taken } = this.hostQuestion;
     this.hostQuestion = null;
+    taken();
     void this.ask(text, false);
   }
 

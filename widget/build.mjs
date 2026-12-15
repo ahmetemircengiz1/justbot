@@ -79,7 +79,9 @@ try {
 }
 mkdirSync(`${LOADER_OUT}/${release.current}`, { recursive: true });
 writeFileSync(`${LOADER_OUT}/${release.current}/widget.js`, loaderJs);
-loaderManifest[release.current] = { file: `${release.current}/widget.js`, integrity };
+// `released` tells the backend the version is pinned; production refuses to start with one that
+// is not (app/routers/widget_loader.py), so the first live snippet can only carry a frozen file.
+loaderManifest[release.current] = { file: `${release.current}/widget.js`, integrity, released: pinned === integrity };
 const ordered = Object.fromEntries(Object.entries(loaderManifest).sort(([a], [b]) => Number(a.slice(1)) - Number(b.slice(1))));
 writeFileSync(`${LOADER_OUT}/manifest.json`, JSON.stringify(ordered, null, 2) + "\n");
 const loaderGzip = gzipSync(loaderJs).length;

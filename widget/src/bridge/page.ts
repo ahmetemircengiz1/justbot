@@ -8,8 +8,10 @@ import { parseLoaderMessage, wire, type PageMessage } from "./protocol";
 export interface BridgeHandlers {
   /** The loader answered: the page is in its frame and may offer a close button. */
   embedded(): void;
-  /** The host page called Justbot.ask(text); `text` is already a valid question. */
-  ask(text: string): void;
+  /** The host page called Justbot.ask(text); `text` is already a valid question. Call `taken`
+   * once it is really asked (not while it only waits): until then the loader keeps it and sends
+   * it again if this page reloads. */
+  ask(text: string, taken: () => void): void;
 }
 
 export interface Bridge {
@@ -32,8 +34,8 @@ export function startBridge(win: Window, embedOrigin: string | null, handlers: B
         handlers.embedded();
       }
     } else if (linked) {
-      handlers.ask(message.text);
-      post({ type: "taken", text: message.text });
+      const text = message.text;
+      handlers.ask(text, () => post({ type: "taken", text }));
     }
   });
   post({ type: "ready" });

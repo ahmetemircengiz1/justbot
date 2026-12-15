@@ -48,7 +48,7 @@ def test_the_committed_loader_matches_its_manifest_and_budget() -> None:
     manifest = json.loads((STATIC / "manifest.json").read_text(encoding="utf-8"))
     assert set(manifest) == set(files) and "v1" in files
     for version, (body, integrity) in files.items():
-        assert manifest[version] == {"file": f"{version}/widget.js", "integrity": integrity}
+        assert manifest[version]["file"] == f"{version}/widget.js" and manifest[version]["integrity"] == integrity
         assert integrity == "sha384-" + base64.b64encode(hashlib.sha384(body).digest()).decode()
         assert len(gzip.compress(body)) < 10 * 1024  # API-030
         assert not re.search(rb"\.(innerHTML|outerHTML)\s*=[^=]|insertAdjacentHTML|document\.write\(|eval\(", body)
@@ -60,6 +60,33 @@ def test_a_released_version_never_changes_or_disappears() -> None:
     assert release["current"] in loader_files()
     for version, pinned in release["released"].items():
         assert loader_files()[version][1] == pinned, version
+    manifest = json.loads((STATIC / "manifest.json").read_text(encoding="utf-8"))
+    for version, entry in manifest.items():
+        assert entry["released"] is (release["released"].get(version) == entry["integrity"]), version
+
+
+def test_production_refuses_an_unreleased_loader(tmp_path, monkeypatch) -> None:
+    # Review round 10: the pin must not stay a promise; the first live deploy needs it.
+    manifest = json.loads((STATIC / "manifest.json").read_text(encoding="utf-8"))
+    (tmp_path / "v1").mkdir()
+    (tmp_path / "v1" / "widget.js").write_bytes((STATIC / "v1" / "widget.js").read_bytes())
+    monkeypatch.setattr(widget_loader, "STATIC", tmp_path)
+    try:
+        for released, expected in ((False, ["v1"]), (True, [])):
+            (tmp_path / "manifest.json").write_text(json.dumps({"v1": {**manifest["v1"], "released": released}}))
+            loader_files.cache_clear()
+            assert widget_loader.unreleased_versions() == expected
+            if expected:
+                with pytest.raises(RuntimeError, match="v1"):
+                    widget_loader.require_released_loader()
+            else:
+                widget_loader.require_released_loader()
+        (tmp_path / "manifest.json").write_text(json.dumps({"v1": {k: v for k, v in manifest["v1"].items() if k != "released"}}))
+        loader_files.cache_clear()
+        with pytest.raises(RuntimeError):
+            loader_files()
+    finally:
+        loader_files.cache_clear()
 
 
 def test_a_loader_that_differs_from_its_manifest_is_never_served(tmp_path, monkeypatch) -> None:

@@ -26,6 +26,7 @@ Kurum, sohbeti kendi sitesine tek bir `<script>` etiketiyle ekliyor. Betik kurum
   - Her sürüm kendi klasöründe: `static/loader/<sürüm>/widget.js`; manifest her sürümün özetini tutuyor ve sunucu hepsini `/widget/<sürüm>/widget.js`'ten veriyor.
   - `widget/loader-release.json` derlenen sürümü (`current`) ve yayımlanmış her sürümün özetini (`released`) tutuyor. Yayımlanmış bir sürümün dosyası değişmez: değiştirecek bir derleme `build.mjs`'te hata veriyor, backend testi de manifest ve dosyanın sabitlenen özetle aynı kaldığını denetliyor. Değişiklik yeni bir sürüm (`v2`) olarak çıkıyor; eski sürümün klasörü ve manifest kaydı yerinde kalıyor.
   - İlk kurum canlıya alınırken `v1`'in özeti `released`'a yazılıyor. O güne kadar `v1` güncellenebiliyor.
+  - Bu adım unutulamaz: derleme her sürüm için manifeste `released` yazıyor ve üretim ortamı (`JUSTBOT_ENV=prod`) sabitlenmemiş bir sürümle açılmayı reddediyor.
 
 ### Sayfadaki iz
 
@@ -63,7 +64,7 @@ Neden ayrı uç: API'nin CORS'u yalnız sohbet origin'ine açık (SEC-102), yani
 - Mesaj biçimi `{source: "justbot", v: 1, type, text?}`. Şema anahtar kümesine kadar birebir denetleniyor; düz nesne dışındaki her şey düşüyor.
 - **Sayfa → yükleyici:** `ready`, `close`, `taken` (metniyle: o `ask` sayfaya ulaştı; yükleyici soruyu kendi metnini taşıyan `taken` gelene kadar tutuyor ve her `ready`'de yeniden gönderiyor). Yükleyici yalnız kendi iframe'inin penceresinden (`event.source`) ve tam sohbet origin'inden geleni kabul ediyor. Gönderirken hedef origin sohbet origin'i.
 - **Yükleyici → sayfa:** `init`, `ask`. Sayfa yalnız doğrudan ebeveyninden ve kendi hesapladığı gömen origin'den geleni kabul ediyor. Gönderirken hedef origin o. Gömen origin bilinmiyorsa (doğrudan açılış) köprü hiç kurulmuyor.
-- Sayfa `init` gelene kadar kapat düğmesi göstermiyor ve `ask` kabul etmiyor.
+- Sayfa `init` gelene kadar kapat düğmesi göstermiyor ve `ask` kabul etmiyor. `taken` soru gerçekten sorulduğunda gidiyor; beklemeye alınan soru için gitmiyor.
 - `ask` metni 1–1.000 karakter. Giriş kutusuna hiç dokunmuyor (ziyaretçinin taslağı kalıyor). Cevap sürerken ya da bot seçilmemişken gelen soru bekletiliyor ve sayfa boşalır boşalmaz (cevap bitince, bot seçilince) soruluyor; yalnız en son soru bekliyor.
 - Cevap, soru geçmişi ya da token hiçbir yönde geçmiyor (API-031). Kurum sayfasından sohbet sayfasına giden tek kullanıcı metni, kurumun kendi `Justbot.ask(text)` çağrısı.
 
@@ -127,3 +128,8 @@ Neden ayrı uç: API'nin CORS'u yalnız sohbet origin'ine açık (SEC-102), yani
 - **Geç gelen `taken` sonraki soruyu silebiliyordu.** Onay hangi soruya ait olduğunu söylemiyordu. `taken` artık metni taşıyor ve yalnız aynı metinli bekleyen soruyu siliyor. Test: "keeps a question until the page takes it…" (geç onay bölümü).
 - Üç düzeltme de geri alındığında ilgili test kırılıyor.
 - Not: 1. push'un pre-push doğrulaması dört rota denetimi testinde kırmızı çıktı. Neden doğrulama sürerken `widget_loader.py`'nin düzenlenmesiydi (`inspect.getsource` diskteki yeni dosyayı bellekteki eski satır numaralarıyla okudu); kod hatası değil. Push yeniden koşuldu.
+
+## Ek inceleme 9 (code review, 10. tur)
+
+- **`v1` sabitlenmemişti.** Canlıya alınmış kurum olmadığı için bu bilinçli bir karardı (yukarıdaki sürüm politikası), ama yalnız yazıyla korunuyordu. Artık derleme her sürüm için manifeste `released` yazıyor ve üretim ortamı sabitlenmemiş bir sürümle başlamıyor; ilk canlı kurulum sabitlemeyi zorunlu kılıyor. Testler: `test_app_factory.py` "…refuses an unreleased widget loader in prod" (yalnız üretimde denetlendiği de), `test_widget_loader.py` "production refuses an unreleased loader". `main.py`'deki çağrı kaldırılınca test kırılıyor.
+- **Sayfa beklemeye aldığı soru için de `taken` diyordu.** Asistan seçilmemişken ya da cevap sürerken bekletilen soru onaylanmış sayılıyor, sayfa o arada yeniden yüklenirse kayboluyordu. `taken` artık soru gerçekten sorulduğunda gidiyor. Testler: `loader.test.ts` sayfa tarafı, `app.test.ts` bekletme. Üç değişiklik tek tek geri alınınca testler kırılıyor.

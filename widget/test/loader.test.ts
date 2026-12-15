@@ -361,7 +361,10 @@ describe("the bridge, page side", () => {
     expect(embedded).toHaveBeenCalledTimes(1);
     deliver(page, wire({ type: "ask", text: " Harç? " }), SITE, parent);
     deliver(page, wire({ type: "ask", text: "evil" }), "https://evil.example", parent);
-    expect(ask.mock.calls).toEqual([["Harç?"]]);
+    expect(ask.mock.calls.map((call) => call[0])).toEqual(["Harç?"]);
+    // Review round 10: no `taken` while the page only parks the question; it goes once asked.
+    expect(toParent.some((entry) => (entry as [{ type: string }])[0].type === "taken")).toBe(false);
+    (ask.mock.calls[0]![1] as () => void)();
     expect(toParent.at(-1)).toEqual([wire({ type: "taken", text: "Harç?" }), SITE]); // only the valid ask, by its text
     expect(toParent.filter((entry) => (entry as [{ type: string }])[0].type === "taken")).toHaveLength(1);
     bridge.close();
