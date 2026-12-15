@@ -225,6 +225,21 @@ describe("framed by widget.js (#98)", () => {
     await vi.waitFor(() => expect(asked).toEqual(["İlk soru", "Harç ne kadar?"]));
     expect(input.value).toBe("yarım taslak");
 
+    // Review round 7: a host question equal to the visitor's draft is still not "typed": the box
+    // keeps the draft, and a failed answer does not put the host's text into it.
+    const same = mount(new Error("down"));
+    const draftBox = same.root.querySelector(".jb-input") as HTMLTextAreaElement;
+    draftBox.value = "Kayıt tarihleri?";
+    same.app.askFromHost("Kayıt tarihleri?");
+    await vi.waitFor(() => expect(same.calls.ask).toHaveLength(1));
+    await vi.waitFor(() => expect(same.root.querySelector(".jb-send")?.textContent).toBe(tr.send));
+    expect(draftBox.value).toBe("Kayıt tarihleri?");
+    draftBox.value = "";
+    same.app.askFromHost("Başka soru");
+    await vi.waitFor(() => expect(same.calls.ask).toHaveLength(2));
+    await vi.waitFor(() => expect(same.root.querySelector(".jb-send")?.textContent).toBe(tr.send));
+    expect(draftBox.value).toBe(""); // not given back as if typed
+
     // No assistant chosen: the hint shows, the draft stays, and choosing one asks the question.
     const none = mount([], null);
     const box = none.root.querySelector(".jb-input") as HTMLTextAreaElement;

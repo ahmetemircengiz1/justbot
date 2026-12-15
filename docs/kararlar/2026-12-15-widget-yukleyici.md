@@ -116,3 +116,7 @@ Neden ayrı uç: API'nin CORS'u yalnız sohbet origin'ine açık (SEC-102), yani
 ## Ek inceleme 6 (code review, 6. tur)
 
 - **iframe yeniden yüklenince `Justbot.ask` kayboluyordu.** Yükleyici sayfayı ilk `ready`'den sonra hep hazır sayıyordu; yeniden yüklenen sayfa dinleyicisini kurmadan gönderilen soru düşüyordu. Sayfa artık aldığı her soruya `taken` diyor; yükleyici soruyu o gelene kadar tutuyor ve yeni `ready`'de yeniden gönderiyor. Test: `loader.test.ts` "keeps a question until the page takes it…"; onayı kaldırmak, soruyu gönderir göndermez silmek, sayfanın onayı ve şemadaki `taken` tek tek geri alınınca testler kırılıyor.
+
+## Ek inceleme 7 (code review, 7. tur)
+
+- **Kurumun sorusu taslakla aynıysa taslak siliniyordu.** Sayfa bir sorunun kutudan gelip gelmediğini metni kutudakiyle karşılaştırarak anlıyordu; ziyaretçinin gönderilmemiş taslağıyla aynı `Justbot.ask` metni kutuyu boşaltıyor, cevap başarısızsa kurumun sorusunu kutuya "geri" yazıyordu. Sorunun kaynağı artık açık bir bayrakla geliyor: gönder düğmesi ve Enter kutudan, örnek soru ve kurumun sorusu değil. Test: `app.test.ts` "asks the host's question…" (aynı metin durumu). Kurumun sorusunu kutudan gelmiş saymak testi kırıyor; karşılaştırmayı bayrağa ek koşul olarak geri getiren mutant eşdeğer (kutudan gelen yol her zaman kutunun kendi metnini gönderiyor).

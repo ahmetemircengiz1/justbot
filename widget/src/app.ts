@@ -115,7 +115,7 @@ export class ChatApp {
    * asked as soon as the page is free. Only the latest one waits. */
   askFromHost(text: string): void {
     this.hostQuestion = text;
-    if (!this.bot && !this.running) void this.ask(text); // says "choose an assistant first"
+    if (!this.bot && !this.running) void this.ask(text, false); // says "choose an assistant first"
     this.flushHostQuestion();
   }
 
@@ -123,7 +123,7 @@ export class ChatApp {
     if (this.hostQuestion === null || this.running || !this.bot) return;
     const text = this.hostQuestion;
     this.hostQuestion = null;
-    void this.ask(text);
+    void this.ask(text, false);
   }
 
   get checkHost(): HTMLElement {
@@ -293,7 +293,7 @@ export class ChatApp {
       for (const question of this.bot.sample_questions.slice(0, 3)) {
         const chip = this.make("button", "jb-chip", question);
         chip.type = "button";
-        chip.addEventListener("click", () => void this.ask(question));
+        chip.addEventListener("click", () => void this.ask(question, false));
         samples.append(chip);
       }
       intro.append(samples);
@@ -411,7 +411,10 @@ export class ChatApp {
 
   // --- a question -----------------------------------------------------------------------------
 
-  async ask(raw: string): Promise<void> {
+  /** `fromInput`: the question is the box's own text (the send button, Enter), so the box is
+   * cleared and a failed question given back. A sample chip or the host page's question passes
+   * false and leaves whatever the visitor is typing alone. */
+  async ask(raw: string, fromInput = true): Promise<void> {
     const message = raw.trim();
     if (!message || this.running) return;
     if (!this.bot) {
@@ -421,8 +424,6 @@ export class ChatApp {
       return;
     }
     if (message.length > MAX_CHARS) return;
-    // A sample question leaves a typed draft where it is.
-    const fromInput = raw === this.el.input.value;
     if (fromInput) {
       this.el.input.value = "";
       this.updateCounter();
