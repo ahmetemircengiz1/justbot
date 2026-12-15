@@ -87,6 +87,28 @@ jobs:
           REDIS_PORT: "6379"
         run: python -m pytest -q -m "not live"
 
+  widget:
+    name: Hosted chat page (vitest, axe, committed build)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "22.17.0"
+      - name: Install exact dependencies from the lockfile (no install scripts)
+        run: npm --prefix widget ci --ignore-scripts --no-audit --no-fund
+      - name: Type check
+        run: npm --prefix widget run check
+      - name: vitest (renderer contract, properties, axe)
+        run: npm --prefix widget run test -- --run
+      # The page the backend serves is the committed build: rebuilt here, it must not differ.
+      - name: Rebuild and compare with the committed bundle
+        run: |
+          npm --prefix widget run build
+          git diff --exit-code -- backend/app/static/chat
+          test -z "$(git status --porcelain -- backend/app/static/chat)"
+
   parser:
     name: Parser sandbox tests (limits on Linux)
     runs-on: ubuntu-24.04

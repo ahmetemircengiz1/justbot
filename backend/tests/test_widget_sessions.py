@@ -89,6 +89,7 @@ async def test_a_session_opens_with_every_proof(panel_app, http, clock, superuse
     assert len(body["session_token"]) == TOKEN_LENGTH and body["usage"]["remaining"] == 7
     claims = panel_app.state.widget_sessions._codec.decode(body["session_token"], now=clock())
     assert claims.expires_at - claims.issued_at == SESSION_TTL and claims.origin == origin_digest(EMBED)
+    assert body["expires_in"] == SESSION_TTL.total_seconds()  # the page's refresh timer, clock-free
     assert SUBJECT.encode() not in bytes.fromhex(claims.subject_hex) and check.calls == ["widget_session"]
     assert SUBJECT not in response.text and created["key"] not in response.text
 
@@ -237,7 +238,9 @@ async def test_a_renewal_chain_ends_after_the_cap(panel_app, http, clock, superu
         if response.status_code != 201:
             break
         token = response.json()["session_token"]
-        assert codec.decode(token, now=clock()).expires_at <= started + MAX_CHAIN
+        claims = codec.decode(token, now=clock())
+        assert claims.expires_at <= started + MAX_CHAIN
+        assert abs(response.json()["expires_in"] - (claims.expires_at - claims.issued_at).total_seconds()) <= 1
     assert_problem(response, 401)
     assert clock() - started <= MAX_CHAIN + SESSION_TTL
 

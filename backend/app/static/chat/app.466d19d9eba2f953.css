@@ -1,0 +1,93 @@
+/* The hosted chat page. The institution's colour comes in as --jb-primary / --jb-on-primary
+   (the server refuses pairs below 4.5:1, API-051); everything else meets AA on its own. */
+:root {
+  color-scheme: light dark;
+  --jb-bg: #ffffff;
+  --jb-fg: #1b1f24;
+  --jb-muted: #4a5360;
+  --jb-surface: #f2f4f7;
+  --jb-border: #c9d0d9;
+  --jb-danger: #a4161a;
+  --jb-focus: #0b57d0;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --jb-bg: #14171b;
+    --jb-fg: #eef1f4;
+    --jb-muted: #b3bcc7;
+    --jb-surface: #1f242a;
+    --jb-border: #3a434d;
+    --jb-danger: #ff8a8a;
+    --jb-focus: #8ab4f8;
+  }
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; height: 100%; background: var(--jb-bg); color: var(--jb-fg);
+  font: 16px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+.jb { display: flex; flex-direction: column; height: 100%; max-width: 760px; margin: 0 auto;
+  padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left); }
+.jb-header { display: grid; grid-template-columns: 1fr auto; align-items: center; gap: 0 .5rem;
+  padding: .75rem 1rem; background: var(--jb-primary, #0b57d0); color: var(--jb-on-primary, #ffffff); }
+.jb-title { margin: 0; font-size: 1.1rem; }
+.jb-bot-line { grid-column: 1; margin: 0; font-size: .9rem; }
+.jb-menu-button { grid-row: 1 / span 2; grid-column: 2; font-size: 1.4rem; }
+.jb-header button { background: transparent; color: inherit; border: 0; cursor: pointer; }
+.jb-link { text-decoration: underline; padding: 0; font: inherit; }
+.jb-menu { display: flex; flex-direction: column; border-bottom: 1px solid var(--jb-border); background: var(--jb-surface); }
+.jb-menu[hidden] { display: none; }
+.jb-menu-item { text-align: left; padding: .75rem 1rem; background: none; border: 0; color: var(--jb-fg); font: inherit; cursor: pointer; }
+.jb-danger { color: var(--jb-danger); }
+.jb-log { flex: 1; overflow-y: auto; padding: 1rem; }
+.jb-welcome .jb-privacy { color: var(--jb-muted); font-size: .9rem; }
+.jb-cards { display: grid; gap: .5rem; }
+.jb-card { display: flex; flex-direction: column; text-align: left; gap: .25rem; padding: .75rem; border: 1px solid var(--jb-border);
+  border-radius: .5rem; background: var(--jb-surface); color: var(--jb-fg); font: inherit; cursor: pointer; }
+.jb-samples { display: flex; flex-wrap: wrap; gap: .5rem; }
+.jb-chip { padding: .4rem .75rem; border: 1px solid var(--jb-border); border-radius: 999px; background: var(--jb-surface);
+  color: var(--jb-fg); font: inherit; cursor: pointer; }
+.jb-turn { margin: .75rem 0; }
+.jb-user { display: flex; justify-content: flex-end; }
+.jb-user .jb-bubble { background: var(--jb-primary, #0b57d0); color: var(--jb-on-primary, #ffffff); white-space: pre-wrap; }
+.jb-bubble { margin: 0; padding: .6rem .8rem; border-radius: .75rem; background: var(--jb-surface); max-width: 100%; overflow-wrap: anywhere; }
+.jb-answer p { margin: 0 0 .5rem; }
+.jb-answer p:last-child { margin-bottom: 0; }
+.jb-turn-status { margin: 0 0 .25rem; color: var(--jb-muted); font-size: .9rem; }
+.jb-error { color: var(--jb-danger); }
+.jb-busy::after { content: " \2026"; animation: jb-pulse 1.2s infinite; }
+@keyframes jb-pulse { 50% { opacity: .3; } }
+.jb-badge { display: inline-block; min-width: 1.4rem; margin: 0 .1rem; padding: 0 .3rem; border: 1px solid var(--jb-border);
+  border-radius: .4rem; background: var(--jb-bg); color: var(--jb-fg); font: inherit; font-size: .75rem; vertical-align: super; cursor: pointer; }
+.jb-sources { margin-top: .5rem; }
+.jb-sources-title { margin: .5rem 0 .25rem; font-size: .85rem; color: var(--jb-muted); }
+.jb-source-list { list-style: none; margin: 0; padding: 0; }
+.jb-source { display: flex; gap: .4rem; width: 100%; text-align: left; padding: .4rem; border: 0; background: none; color: var(--jb-fg);
+  font: inherit; font-size: .9rem; cursor: pointer; }
+.jb-source-n { color: var(--jb-muted); }
+.jb-refusal h3, .jb-suggestions h3 { font-size: .9rem; margin: .5rem 0 .25rem; }
+.jb-pre { white-space: pre-line; }
+.jb-excerpt { margin: .25rem 0 0; color: var(--jb-muted); font-size: .9rem; }
+.jb-notice { color: var(--jb-muted); font-size: .9rem; }
+.jb-feedback { display: flex; gap: .25rem; margin-top: .25rem; }
+.jb-thumb { border: 1px solid var(--jb-border); border-radius: .4rem; background: var(--jb-bg); padding: .2rem .5rem; cursor: pointer; }
+.jb-reasons fieldset { border: 0; padding: 0; margin: 0; display: flex; flex-wrap: wrap; gap: .5rem; }
+.jb-comment, .jb-input { width: 100%; font: inherit; color: var(--jb-fg); background: var(--jb-bg); border: 1px solid var(--jb-border);
+  border-radius: .5rem; padding: .5rem; resize: none; }
+.jb-status { margin: 0; padding: 0 1rem; min-height: 1.5rem; color: var(--jb-muted); font-size: .9rem; }
+.jb-form { display: grid; grid-template-columns: 1fr auto; gap: .5rem; align-items: end; padding: .75rem 1rem;
+  border-top: 1px solid var(--jb-border); position: sticky; bottom: 0; background: var(--jb-bg); }
+.jb-counter { grid-column: 1; font-size: .8rem; color: var(--jb-muted); }
+.jb-send { padding: .6rem 1rem; border: 0; border-radius: .5rem; background: var(--jb-primary, #0b57d0);
+  color: var(--jb-on-primary, #ffffff); font: inherit; cursor: pointer; }
+.jb-send:disabled, .jb-input:disabled { opacity: .6; cursor: not-allowed; }
+.jb-panel { position: fixed; inset: auto 0 0 0; max-height: 70%; overflow-y: auto; padding: 1rem; background: var(--jb-bg);
+  border-top: 2px solid var(--jb-primary, #0b57d0); box-shadow: 0 -4px 16px rgb(0 0 0 / 25%); }
+.jb-panel[hidden] { display: none; }
+.jb-panel-title { margin-top: 0; font-size: 1rem; }
+.jb-snippet { margin: .5rem 0; padding-left: .75rem; border-left: 3px solid var(--jb-border); white-space: pre-line; }
+.jb-close { margin-top: .5rem; padding: .4rem .8rem; border: 1px solid var(--jb-border); border-radius: .4rem;
+  background: var(--jb-surface); color: var(--jb-fg); font: inherit; cursor: pointer; }
+.jb-fatal { padding: 2rem 1rem; text-align: center; }
+.jb-visually-hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+a { color: var(--jb-focus); }
+:focus-visible { outline: 3px solid var(--jb-focus); outline-offset: 2px; }
+@media (prefers-reduced-motion: reduce) { * { animation: none !important; transition: none !important; } }

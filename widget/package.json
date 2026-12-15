@@ -1,0 +1,20 @@
+{
+  "name": "justbot-widget",
+  "private": true,
+  "version": "0.1.0",
+  "description": "The hosted chat page (/w/{widget_id}) and, later, the widget.js loader.",
+  "type": "module",
+  "scripts": {
+    "build": "node build.mjs",
+    "check": "tsc --noEmit -p tsconfig.json",
+    "test": "vitest"
+  },
+  "devDependencies": {
+    "axe-core": "4.14.1",
+    "esbuild": "0.28.2",
+    "fast-check": "4.11.0",
+    "jsdom": "29.1.1",
+    "typescript": "7.0.2",
+    "vitest": "5.1.2"
+  }
+}

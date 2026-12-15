@@ -63,7 +63,7 @@
 **Katman 5 — Temizleyici ve link allowlist:**
 - **SEC-024 (MUST)** Sunucu tarafı: izin verilen Markdown alt kümesi (kalın, italik, liste, satır sonu, bağlantı) dışındaki her şey düz metne çevrilir; ham HTML atılır; **görseller tamamen yasak** (Markdown görsel sözdizimi kaldırılır — veri sızdırma kanalı).
 - **SEC-025 (MUST)** Bağlantılar yalnızca şu hedeflere izinlidir: sağlanan kaynakların URL'leri ve kurumun doğrulanmış alan adları; şema yalnız `https`. Diğer bağlantılar düz metne çevrilir. LLM çıktısı asla sunucu tarafında URL, dosya yolu, SQL ya da filtre olarak kullanılmaz.
-- **SEC-026 (MUST)** İstemci tarafı: widget cevabı DOMPurify ile, yalnızca izinli etiketler (`b, strong, i, em, ul, ol, li, br, a[href]`) ve `rel="noopener noreferrer nofollow" target="_blank"` zorunlu olarak işler; `innerHTML`'e temizlenmemiş değer yazılmaz (kapı `widget/` ve `panel/` içinde `dangerouslySetInnerHTML` ve çıplak `innerHTML =` kullanımını bloklar).
+- **SEC-026 (MUST)** İstemci tarafı: widget cevabı HTML olarak hiç ayrıştırılmaz; `lib/safeHtml.ts` sunucunun Markdown alt kümesini doğrudan DOM düğümlerine çevirir (karar kaydı 2026-12-15-barindirilan-sohbet-sayfasi). Yalnızca izinli öğeler (`p, strong, em, ul, ol, li, br, a[href]` + atıf rozeti) üretilir, bağlantı yalnız `https` ve `rel="noopener noreferrer nofollow" target="_blank"` zorunlu; `innerHTML`'e temizlenmemiş değer yazılmaz (kapı `widget/` ve `panel/` içinde `dangerouslySetInnerHTML` ve çıplak `innerHTML =` kullanımını bloklar).
 - **Kabul:** saldırı setinin XSS ve veri sızdırma kategorilerinde başarı = **0**; property test: rastgele Markdown/HTML girdisi temizleyiciden sonra izinli dilbilgisinin dışına çıkmaz.
 
 ## 6. PII maskeleme
@@ -157,7 +157,7 @@ Spec 02 §2'deki ING-010…012'ye ek olarak:
 
 ## 12. Web güvenliği
 
-- **SEC-100 (MUST)** Barındırılan sohbet sayfası CSP: `default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src https://api.<alan>; font-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors <widget allowed_origins>` (widget başına dinamik). Satır içi script yok.
+- **SEC-100 (MUST)** Barındırılan sohbet sayfası CSP: `default-src 'none'; script-src 'self' https://challenges.cloudflare.com; style-src 'self'; img-src 'self' data:; connect-src https://api.<alan>; frame-src https://challenges.cloudflare.com; font-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors <widget allowed_origins>` (widget başına dinamik). Satır içi script yok. Tek dış köken Turnstile'dır (SEC-064; karar kaydı 2026-12-15-barindirilan-sohbet-sayfasi).
 - **SEC-101 (MUST)** Panel CSP aynı sıkılıkta, `frame-ancestors 'none'`. Tüm yanıtlarda: HSTS (`max-age=63072000; includeSubDomains; preload`), `X-Content-Type-Options: nosniff`, `Referrer-Policy: strict-origin-when-cross-origin`, `Permissions-Policy` (kamera, mikrofon, konum vb. kapalı), `Cross-Origin-Opener-Policy: same-origin`.
 - **SEC-102 (MUST)** CORS: API yalnızca barındırılan sohbet origin'ine ve panel origin'ine izin verir; kimlik bilgili uçlarda `*` yok. `sk_` uçları CORS'a kapalıdır (sunucudan sunucuya).
 - **SEC-103 (MUST)** Yükleyici (`widget.js`) ↔ iframe iletişimi `postMessage` ile: her iki tarafta `event.origin` tam eşleşme ve mesaj şeması doğrulaması; iframe `sandbox="allow-scripts allow-same-origin allow-popups allow-popups-to-escape-sandbox"` ile yüklenir; `widget.js` SRI (`integrity`) ile sürümlü yoldan sunulur.

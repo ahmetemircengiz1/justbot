@@ -310,6 +310,29 @@ class WidgetService:
 
     # --- public -----------------------------------------------------------------------------
 
+    async def frame_origins(self, widget_public_id: str) -> list[str]:
+        """The sites an active widget may be embedded in (its `frame-ancestors`, SEC-100);
+        404 for an unknown or inactive one."""
+        if not is_public_id(widget_public_id, "wdg"):
+            raise _not_found()
+        async with unscoped_session(self._db) as s:
+            found = (await s.execute(_LOOKUP_PUBLIC, {"public_id": widget_public_id})).first()
+        if found is None:
+            raise _not_found()
+        async with tenant_session(self._db, found.institution_id) as s:
+            origins = (
+                await s.execute(
+                    select(Widget.allowed_origins).where(
+                        Widget.id == found.widget_id,
+                        Widget.institution_id == found.institution_id,
+                        Widget.status == "active",
+                    )
+                )
+            ).scalar_one_or_none()
+        if origins is None:
+            raise _not_found()
+        return list(origins)
+
     async def public_config(self, widget_public_id: str) -> PublicConfig:
         if not is_public_id(widget_public_id, "wdg"):
             raise _not_found()
