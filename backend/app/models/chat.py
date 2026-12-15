@@ -43,6 +43,7 @@ REFUSAL_REASONS = (
     "input_guard",
     "output_guard",
     "search_only",
+    "interrupted",  # an answer the client left, the time limit cut or an outage stopped (#95)
 )
 PIPELINES = ("j0", "j1", "j2", "j3", "j5")
 QUERY_CLASSES = ("i1", "i2", "i3", "i4", "i5", "i6")

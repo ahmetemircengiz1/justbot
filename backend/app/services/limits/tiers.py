@@ -117,6 +117,14 @@ return {1, tightest, least, reset}
 """
 
 
+_FORGET = """
+for i = 1, #KEYS do
+  redis.call('ZREM', KEYS[i], ARGV[1])
+end
+return 1
+"""
+
+
 @dataclass(frozen=True)
 class Tier:
     name: TierName
@@ -143,13 +151,20 @@ class TierDecision:
 class TieredLimiter:
     def __init__(self, redis: Redis, clock: Clock) -> None:
         self._clock = clock
+        self._redis = redis
         self._script = redis.register_script(_HIT)
         self._peek = redis.register_script(_PEEK)
 
-    async def hit(self, tiers: Sequence[Tier]) -> TierDecision:
+    async def hit(self, tiers: Sequence[Tier], *, member: str | None = None) -> TierDecision:
         """Record one request in every tier if none is full; else record nothing and name the
-        first full tier."""
-        return await self._run(self._script, "tiered_limit_hit", tiers)
+        first full tier. A caller that may take the request back names it (`member`)."""
+        return await self._run(self._script, "tiered_limit_hit", tiers, member)
+
+    async def forget(self, tiers: Sequence[Tier], member: str) -> None:
+        """Take back one request recorded by `hit` under `member` (work it paid for never
+        happened)."""
+        keys = self._keys(tiers)
+        await call_redis("tiered_limit_forget", self._redis.eval(_FORGET, len(keys), *keys, member))
 
     async def peek(self, tiers: Sequence[Tier]) -> TierDecision:
         """What `hit` would leave, without recording anything: the tightest tier's remaining
@@ -157,7 +172,12 @@ class TieredLimiter:
         that tier has counted nothing."""
         return await self._run(self._peek, "tiered_limit_peek", tiers)
 
-    async def _run(self, script: Any, event: str, tiers: Sequence[Tier]) -> TierDecision:
+    @staticmethod
+    def _keys(tiers: Sequence[Tier]) -> list[str]:
+        # Ids are hashed: a session token or an address never stands in a Redis key name.
+        return [f"{KEY_PREFIX}{t.name}:{hashlib.sha256(t.key.encode()).hexdigest()[:32]}" for t in tiers]
+
+    async def _run(self, script: Any, event: str, tiers: Sequence[Tier], member: str | None = None) -> TierDecision:
         if not 1 <= len(tiers) <= MAX_TIERS:
             raise ValueError("between 1 and 10 tiers")
         if len({t.name for t in tiers}) != len(tiers):
@@ -169,9 +189,8 @@ class TieredLimiter:
                 raise ValueError("a tier needs a positive limit and window")
             args += [window_ms, tier.limit]
         now_ms = int(self._clock().timestamp() * 1000)
-        member = f"{now_ms}-{secrets.token_hex(8)}"
-        # Ids are hashed: a session token or an address never stands in a Redis key name.
-        keys = [f"{KEY_PREFIX}{t.name}:{hashlib.sha256(t.key.encode()).hexdigest()[:32]}" for t in tiers]
+        member = member or f"{now_ms}-{secrets.token_hex(8)}"
+        keys = self._keys(tiers)
         allowed, index, remaining, reset_ms = await call_redis(
             event, script(keys=keys, args=[now_ms, member, CLEANUP_SLACK_MS, *args])
         )
@@ -387,6 +406,42 @@ async def allowance_left(
     return Allowance(decision.remaining, clock() + timedelta(milliseconds=decision.reset_ms))
 
 
+async def require_question(
+    limiter: TieredLimiter,
+    clock: Clock,
+    *,
+    subject: str,
+    ip: str,
+    widget_id: str,
+    bot_id: str,
+    allowance: tuple[int, timedelta],
+    zone: str,
+    ip_factor: int = IP_ALLOWANCE_FACTOR,
+) -> None:
+    """What `spend_question` would refuse, counting nothing: raise `AllowanceExhausted` when the
+    subject or its IP has no question left. The chat path checks before its stream starts (an
+    ordinary 429 with Retry-After) and spends once the conversation is its own."""
+    decision = await limiter.peek(_allowance_tiers(subject, ip, widget_id, bot_id, allowance, ip_factor))
+    if decision.remaining <= 0:
+        reset_ms = max(0, decision.reset_ms)
+        raise AllowanceExhausted(clock() + timedelta(milliseconds=reset_ms), zone, reset_ms, clock())
+
+
+async def refund_question(
+    limiter: TieredLimiter,
+    *,
+    subject: str,
+    ip: str,
+    widget_id: str,
+    bot_id: str,
+    allowance: tuple[int, timedelta],
+    member: str,
+    ip_factor: int = IP_ALLOWANCE_FACTOR,
+) -> None:
+    """Give back a question `spend_question` counted under `member`."""
+    await limiter.forget(_allowance_tiers(subject, ip, widget_id, bot_id, allowance, ip_factor), member)
+
+
 async def spend_question(
     limiter: TieredLimiter,
     clock: Clock,
@@ -398,10 +453,12 @@ async def spend_question(
     allowance: tuple[int, timedelta],
     zone: str,
     ip_factor: int = IP_ALLOWANCE_FACTOR,
+    member: str | None = None,
 ) -> Allowance:
     """Count one question against the subject and its IP; raise `AllowanceExhausted` when
-    either has none left (nothing is counted then)."""
-    decision = await limiter.hit(_allowance_tiers(subject, ip, widget_id, bot_id, allowance, ip_factor))
+    either has none left (nothing is counted then). `member` lets `refund_question` take it
+    back."""
+    decision = await limiter.hit(_allowance_tiers(subject, ip, widget_id, bot_id, allowance, ip_factor), member=member)
     resets_at = clock() + timedelta(milliseconds=decision.reset_ms)
     if not decision.allowed:
         raise AllowanceExhausted(resets_at, zone, decision.reset_ms, clock())
@@ -414,6 +471,8 @@ __all__ = [
     "allowance_left",
     "AllowanceSettings",
     "IP_ALLOWANCE_FACTOR",
+    "refund_question",
+    "require_question",
     "RateSettings",
     "RequestScope",
     "Tier",

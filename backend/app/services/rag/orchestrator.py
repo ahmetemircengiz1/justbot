@@ -243,6 +243,12 @@ class Orchestrator:
         # is condensed costs two query embeddings (its own words for the guard, the rewrite for
         # the search), both under the bot's embedding limit: the guard is never exempt from it,
         # and a limited second embedding degrades to the text arms like any other.
+        self.use_attack_corpus(attack_corpus)
+
+    def use_attack_corpus(self, attack_corpus: AttackCorpus | None) -> None:
+        """Install the semantic guard's corpus; the chat replaces an unavailable one once it
+        could be built."""
+        embedding = self._embedding
         same_model = attack_corpus is not None and embedding is not None and attack_corpus.label == embedding_label(embedding)
         self._attacks = attack_corpus if same_model else None
         # A corpus of another model cannot judge: every question is then a skipped check.
