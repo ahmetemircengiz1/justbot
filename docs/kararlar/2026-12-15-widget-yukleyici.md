@@ -63,7 +63,7 @@ Neden ayrı uç: API'nin CORS'u yalnız sohbet origin'ine açık (SEC-102), yani
 - **Sayfa → yükleyici:** `ready`, `close`. Yükleyici yalnız kendi iframe'inin penceresinden (`event.source`) ve tam sohbet origin'inden geleni kabul ediyor. Gönderirken hedef origin sohbet origin'i.
 - **Yükleyici → sayfa:** `init`, `ask`. Sayfa yalnız doğrudan ebeveyninden ve kendi hesapladığı gömen origin'den geleni kabul ediyor. Gönderirken hedef origin o. Gömen origin bilinmiyorsa (doğrudan açılış) köprü hiç kurulmuyor.
 - Sayfa `init` gelene kadar kapat düğmesi göstermiyor ve `ask` kabul etmiyor.
-- `ask` metni 1–1.000 karakter. Cevap sürerken ya da bot seçilmemişken gelen soru giriş kutusuna yazılıyor; ziyaretçi uygun olunca gönderiyor.
+- `ask` metni 1–1.000 karakter. Giriş kutusuna hiç dokunmuyor (ziyaretçinin taslağı kalıyor). Cevap sürerken ya da bot seçilmemişken gelen soru bekletiliyor ve sayfa boşalır boşalmaz (cevap bitince, bot seçilince) soruluyor; yalnız en son soru bekliyor.
 - Cevap, soru geçmişi ya da token hiçbir yönde geçmiyor (API-031). Kurum sayfasından sohbet sayfasına giden tek kullanıcı metni, kurumun kendi `Justbot.ask(text)` çağrısı.
 
 ## Alternatifler
@@ -102,3 +102,7 @@ Neden ayrı uç: API'nin CORS'u yalnız sohbet origin'ine açık (SEC-102), yani
 ## Ek inceleme 3 (code review, 3. tur)
 
 - **Cevap akarken gelen `Justbot.ask` sorusu kayboluyordu.** Sayfa soruyu sessizce bırakıyordu; yükleyici ise kuruma `true` dönmüştü. Soru artık giriş kutusuna yazılıyor (bot seçilmemiş durumdaki gibi). Test: `app.test.ts` "asks the host's question…"; düzeltme geri alındığında kırılıyor.
+
+## Ek inceleme 4 (code review, 4. tur)
+
+- **3. turdaki düzeltme ziyaretçinin taslağını siliyordu.** Soruyu kutuya yazmak, ziyaretçinin o anda yazdığı metnin üstüne yazıyordu ve soru cevap bitince de gönderilmiyordu. Kurumun sorusu artık kutuya hiç yazılmıyor; bekletiliyor ve cevap bitince ya da asistan seçilince kendiliğinden soruluyor. Test: `app.test.ts` "asks the host's question, and keeps it waiting…"; bekletmeyi kaldırınca ve kutuya yazmaya dönünce test kırılıyor.

@@ -69,6 +69,8 @@ export class ChatApp {
   private unlockTimer: ReturnType<typeof setTimeout> | null = null;
   /** Set when widget.js frames the page: its close button and what it does. */
   private frameClose: { button: HTMLButtonElement; close: () => void } | null = null;
+  /** A Justbot.ask question waiting for the running answer to end or an assistant to be chosen. */
+  private hostQuestion: string | null = null;
 
   private readonly el: {
     header: HTMLElement;
@@ -108,18 +110,19 @@ export class ChatApp {
     this.frameClose = { button, close };
   }
 
-  /** A question the host page passed with Justbot.ask(text). While an answer runs, or with no
-   * assistant chosen yet, it waits in the box, as a typed one would; nothing is dropped. */
+  /** A question the host page passed with Justbot.ask(text). It never touches the box (a typed
+   * draft stays): while an answer runs, or before an assistant is chosen, it waits, and it is
+   * asked as soon as the page is free. Only the latest one waits. */
   askFromHost(text: string): void {
-    if (this.running) {
-      this.el.input.value = text;
-      this.updateCounter();
-      return;
-    }
-    if (!this.bot) {
-      this.el.input.value = text;
-      this.updateCounter();
-    }
+    this.hostQuestion = text;
+    if (!this.bot && !this.running) void this.ask(text); // says "choose an assistant first"
+    this.flushHostQuestion();
+  }
+
+  private flushHostQuestion(): void {
+    if (this.hostQuestion === null || this.running || !this.bot) return;
+    const text = this.hostQuestion;
+    this.hostQuestion = null;
     void this.ask(text);
   }
 
@@ -280,6 +283,7 @@ export class ChatApp {
           this.el.log.replaceChildren();
           this.render();
           this.el.input.focus();
+          this.flushHostQuestion();
         });
         cards.append(card);
       }
@@ -487,6 +491,7 @@ export class ChatApp {
         this.el.send.textContent = this.t.send;
         this.renderUsage();
         this.renderMenu();
+        this.flushHostQuestion();
       }
     }
   }

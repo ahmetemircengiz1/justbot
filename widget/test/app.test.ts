@@ -197,27 +197,46 @@ describe("framed by widget.js (#98)", () => {
     expect(close).toHaveBeenCalledTimes(2);
   });
 
-  it("asks the host's question, and with no assistant chosen keeps it in the box", async () => {
+  it("asks the host's question, and keeps it waiting (never over a draft) until the page is free", async () => {
     const { app, calls } = mount(ANSWER);
     app.askFromHost("Harç ne kadar?");
     await vi.waitFor(() => expect(calls.ask).toHaveLength(1));
     expect(calls.ask![0]).toMatchObject({ message: "Harç ne kadar?" });
-    // Review round 3: while an answer streams, the host's question waits in the box (not dropped).
+
+    // Review rounds 3-4: while an answer streams the host's question is neither dropped nor
+    // written over the visitor's draft; it is asked once the answer ends.
     let finish!: () => void;
     const slow = mount([], CONFIG.bots[0]!.id);
+    const asked: string[] = [];
     (slow.app as unknown as { deps: { api: { ask: unknown } } }).deps.api.ask = vi.fn(
-      () => new Promise<void>((resolve) => (finish = resolve)),
+      (_t: string, body: { message: string }) => {
+        asked.push(body.message);
+        return new Promise<void>((resolve) => (finish = resolve));
+      },
     );
+    const input = slow.root.querySelector(".jb-input") as HTMLTextAreaElement;
     const first = slow.app.ask("İlk soru");
+    await vi.waitFor(() => expect(asked).toEqual(["İlk soru"]));
+    input.value = "yarım taslak";
     slow.app.askFromHost("Harç ne kadar?");
-    expect((slow.root.querySelector(".jb-input") as HTMLTextAreaElement).value).toBe("Harç ne kadar?");
-    await vi.waitFor(() => expect(finish).toBeTypeOf("function"));
+    expect(input.value).toBe("yarım taslak");
     finish();
     await first;
+    await vi.waitFor(() => expect(asked).toEqual(["İlk soru", "Harç ne kadar?"]));
+    expect(input.value).toBe("yarım taslak");
+
+    // No assistant chosen: the hint shows, the draft stays, and choosing one asks the question.
     const none = mount([], null);
+    const box = none.root.querySelector(".jb-input") as HTMLTextAreaElement;
+    box.value = "taslak";
     none.app.askFromHost("Yurt başvurusu?");
-    expect((none.root.querySelector(".jb-input") as HTMLTextAreaElement).value).toBe("Yurt başvurusu?");
+    expect(box.value).toBe("taslak");
     expect(none.calls.ask).toHaveLength(0);
+    expect(none.root.textContent).toContain(tr.chooseBotFirst);
+    (none.root.querySelector(".jb-card") as HTMLButtonElement).click();
+    await vi.waitFor(() => expect(none.calls.ask).toHaveLength(1));
+    expect(none.calls.ask![0]).toMatchObject({ message: "Yurt başvurusu?" });
+    expect(box.value).toBe("taslak");
   });
 });
 
