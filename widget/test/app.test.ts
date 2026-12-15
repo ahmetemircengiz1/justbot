@@ -195,6 +195,10 @@ describe("framed by widget.js (#98)", () => {
     expect(close).toHaveBeenCalledTimes(1); // the menu closed first
     root.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
     expect(close).toHaveBeenCalledTimes(2);
+    // Review round 14: Esc that cancels an IME composition does not close the chat.
+    const input = root.querySelector(".jb-input") as HTMLTextAreaElement;
+    input.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, isComposing: true }));
+    expect(close).toHaveBeenCalledTimes(2);
   });
 
   it("asks the host's question, and keeps it waiting (never over a draft) until the page is free", async () => {

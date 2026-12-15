@@ -210,7 +210,8 @@ export class ChatApp {
     });
     input.addEventListener("input", () => this.updateCounter());
     root.addEventListener("keydown", (event) => {
-      if (event.key !== "Escape") return;
+      // Esc that ends an IME composition belongs to the composition, not to the page.
+      if (event.key !== "Escape" || event.isComposing) return;
       if (!panel.hidden) this.closePanel();
       else if (!menu.hidden) this.toggleMenu(false);
       else this.frameClose?.close();

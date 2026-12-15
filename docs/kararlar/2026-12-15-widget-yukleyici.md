@@ -147,3 +147,7 @@ Neden ayrı uç: API'nin CORS'u yalnız sohbet origin'ine açık (SEC-102), yani
 ## Ek inceleme 12 (code review, 13. tur)
 
 - **Tema isteği 500/502 ya da ağ hatası alırsa düğme hiç çıkmıyordu.** CORS başlığı olmayan her yanıt tarayıcıda ağ hatası gibi görünüyor; betik bunu "izinsiz site" sayıp düğmeyi çizmiyordu. Artık tema ucunun her reddi (404, 429, 503) okunabilir; betik yalnız okunabilir 4xx'te düğmeyi çizmiyor, 5xx'te ve okunamayan her hatada varsayılan görünümle çiziyor. İzinsiz bir sitede bu durumda düğme çıksa bile iframe `frame-ancestors` ile reddediliyor. Testler: `loader.test.ts` "draws the default button when the chat origin is busy…", `test_widget_loader.py` 404 testleri. Dört değişiklik tek tek geri alınınca testler kırılıyor.
+
+## Ek inceleme 13 (code review, 14. tur)
+
+- **IME bileşimini iptal eden Esc sohbeti kapatıyordu.** Sayfanın Esc işleyicisi `isComposing`'e bakmıyordu (Enter bakıyordu). Bileşim sırasındaki Esc artık sayfaya hiçbir şey yaptırmıyor. Test: `app.test.ts` "offers a close button only once the loader links…"; denetim kaldırılınca kırılıyor.
