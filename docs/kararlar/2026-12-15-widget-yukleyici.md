@@ -63,7 +63,7 @@ Neden ayrı uç: API'nin CORS'u yalnız sohbet origin'ine açık (SEC-102), yani
 - **Sayfa → yükleyici:** `ready`, `close`. Yükleyici yalnız kendi iframe'inin penceresinden (`event.source`) ve tam sohbet origin'inden geleni kabul ediyor. Gönderirken hedef origin sohbet origin'i.
 - **Yükleyici → sayfa:** `init`, `ask`. Sayfa yalnız doğrudan ebeveyninden ve kendi hesapladığı gömen origin'den geleni kabul ediyor. Gönderirken hedef origin o. Gömen origin bilinmiyorsa (doğrudan açılış) köprü hiç kurulmuyor.
 - Sayfa `init` gelene kadar kapat düğmesi göstermiyor ve `ask` kabul etmiyor.
-- `ask` metni 1–1.000 karakter. Cevap sürerken gelen soru yok sayılıyor; bot seçilmemişse soru kutuya yazılıyor.
+- `ask` metni 1–1.000 karakter. Cevap sürerken ya da bot seçilmemişken gelen soru giriş kutusuna yazılıyor; ziyaretçi uygun olunca gönderiyor.
 - Cevap, soru geçmişi ya da token hiçbir yönde geçmiyor (API-031). Kurum sayfasından sohbet sayfasına giden tek kullanıcı metni, kurumun kendi `Justbot.ask(text)` çağrısı.
 
 ## Alternatifler
@@ -98,3 +98,7 @@ Neden ayrı uç: API'nin CORS'u yalnız sohbet origin'ine açık (SEC-102), yani
   - Sohbetin dili artık: `data-lang`, yoksa kurum sayfasının `lang`'ı. İkisi de yoksa `?lang=` hiç gönderilmiyor ve sayfa doğrudan açıldığındaki gibi tarayıcıyı, sonra widget varsayılanını izliyor.
   - Düğme metninin dili: aynı sıra, sonra tarayıcı, en son widget varsayılanı.
   - Test: "speaks the snippet's language, else the host page's…". Üç değişiklik de geri alındığında test kırılıyor.
+
+## Ek inceleme 3 (code review, 3. tur)
+
+- **Cevap akarken gelen `Justbot.ask` sorusu kayboluyordu.** Sayfa soruyu sessizce bırakıyordu; yükleyici ise kuruma `true` dönmüştü. Soru artık giriş kutusuna yazılıyor (bot seçilmemiş durumdaki gibi). Test: `app.test.ts` "asks the host's question…"; düzeltme geri alındığında kırılıyor.

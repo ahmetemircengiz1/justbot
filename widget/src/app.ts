@@ -108,10 +108,14 @@ export class ChatApp {
     this.frameClose = { button, close };
   }
 
-  /** A question the host page passed with Justbot.ask(text); ignored while an answer runs. */
+  /** A question the host page passed with Justbot.ask(text). While an answer runs, or with no
+   * assistant chosen yet, it waits in the box, as a typed one would; nothing is dropped. */
   askFromHost(text: string): void {
-    if (this.running) return;
-    // With no assistant chosen yet the question waits in the box, as a typed one would.
+    if (this.running) {
+      this.el.input.value = text;
+      this.updateCounter();
+      return;
+    }
     if (!this.bot) {
       this.el.input.value = text;
       this.updateCounter();

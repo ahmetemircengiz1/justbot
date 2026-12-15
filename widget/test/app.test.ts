@@ -202,6 +202,18 @@ describe("framed by widget.js (#98)", () => {
     app.askFromHost("Harç ne kadar?");
     await vi.waitFor(() => expect(calls.ask).toHaveLength(1));
     expect(calls.ask![0]).toMatchObject({ message: "Harç ne kadar?" });
+    // Review round 3: while an answer streams, the host's question waits in the box (not dropped).
+    let finish!: () => void;
+    const slow = mount([], CONFIG.bots[0]!.id);
+    (slow.app as unknown as { deps: { api: { ask: unknown } } }).deps.api.ask = vi.fn(
+      () => new Promise<void>((resolve) => (finish = resolve)),
+    );
+    const first = slow.app.ask("İlk soru");
+    slow.app.askFromHost("Harç ne kadar?");
+    expect((slow.root.querySelector(".jb-input") as HTMLTextAreaElement).value).toBe("Harç ne kadar?");
+    await vi.waitFor(() => expect(finish).toBeTypeOf("function"));
+    finish();
+    await first;
     const none = mount([], null);
     none.app.askFromHost("Yurt başvurusu?");
     expect((none.root.querySelector(".jb-input") as HTMLTextAreaElement).value).toBe("Yurt başvurusu?");
