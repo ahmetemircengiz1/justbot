@@ -190,3 +190,7 @@ Düzeltmeyi geri alan 2 mutantı da testler yakaladı.
 **SEC-103'ün iframe `sandbox` değerinde `allow-forms` yok; tarayıcı soru ve 👎 formlarının gönderimini engelleyecekti.** Sayfada artık hiç `<form>` yok: soru Gönder düğmesinin tıklamasıyla ve Enter'la, geri bildirim düğme tıklamasıyla gönderiliyor. Sandbox gevşetilmedi; `allow-forms` eklemek gereksiz bir yetki olurdu.
 
 Düzeltmeyi geri alan 3 mutantı da testler yakaladı; biri yakalanana kadar test güçlendirildi.
+
+## Ek inceleme 13 (code review, medium: 1 bulgu, tekrar)
+
+Firefox'ta referrer göndermeyen site bulgusu Ek inceleme 3/1'in tekrarı; karar değişmedi. Gömme betiğinin iframe'e `referrerpolicy="strict-origin-when-cross-origin"` vermesi #98'in kabul ölçütü olarak issue'ya yazıldı. Yükleyici (#98) gelene dek sayfa yalnız doğrudan bağlantıyla (QR, WebView) kullanılıyor.
