@@ -10,9 +10,10 @@ export const SOURCE = "justbot";
 export const VERSION = 1;
 export const MAX_ASK_CHARS = 1000;
 
-/** Page to loader. `taken`: an `ask` reached the page (the loader keeps it until then and sends
- * it again after a reload's `ready`, so a question is not lost while the frame reloads). */
-export type PageMessage = { type: "ready" } | { type: "close" } | { type: "taken" };
+/** Page to loader. `taken`: the `ask` with this text reached the page (the loader keeps a
+ * question until then and sends it again after a reload's `ready`, so none is lost while the
+ * frame reloads). */
+export type PageMessage = { type: "ready" } | { type: "close" } | { type: "taken"; text: string };
 /** Loader to page. */
 export type LoaderMessage = { type: "init" } | { type: "ask"; text: string };
 
@@ -45,9 +46,12 @@ function envelope(data: unknown, keys: string[]): Record<string, unknown> | null
 }
 
 export function parsePageMessage(data: unknown): PageMessage | null {
-  const record = envelope(data, ["source", "v", "type"]);
-  if (!record) return null;
-  return record.type === "ready" || record.type === "close" || record.type === "taken" ? { type: record.type } : null;
+  const bare = envelope(data, ["source", "v", "type"]);
+  if (bare?.type === "ready" || bare?.type === "close") return { type: bare.type };
+  const record = envelope(data, ["source", "v", "type", "text"]);
+  if (record?.type !== "taken") return null;
+  const text = askText(record.text);
+  return text === null || text !== record.text ? null : { type: "taken", text };
 }
 
 export function parseLoaderMessage(data: unknown): LoaderMessage | null {

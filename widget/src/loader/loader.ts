@@ -189,7 +189,8 @@ export class Launcher {
       this.post({ type: "init" });
       this.flush();
     } else if (message.type === "taken") {
-      this.pending = null;
+      // Only the question it names: a later one asked meanwhile still waits.
+      if (message.text === this.pending) this.pending = null;
     } else {
       this.close();
     }
@@ -277,7 +278,9 @@ export async function fetchTheme(fetchFn: FetchLike, options: LoaderOptions): Pr
 
 /** The whole start: one global, `window.Justbot`, defined once and never overwritten. */
 export async function boot(win: Window, script: HTMLOrSVGScriptElement | null, fetchFn: FetchLike): Promise<Launcher | null> {
-  if ("Justbot" in win) return null;
+  // An own global only: an element with id="Justbot" also shows as window.Justbot (named
+  // access, on the prototype chain) and must not keep the button away; our property shadows it.
+  if (Object.getOwnPropertyDescriptor(win, "Justbot") !== undefined) return null;
   const options = readScript(script);
   if (!options) return null;
   const queued: ((ready: Launcher) => void)[] = [];

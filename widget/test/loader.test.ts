@@ -262,15 +262,24 @@ describe("the bridge, loader side", () => {
       [wire({ type: "init" }), CHAT],
       [wire({ type: "ask", text: "Kayıt tarihleri?" }), CHAT],
     ]);
-    deliver(window, wire({ type: "taken" }), CHAT, child);
+    deliver(window, wire({ type: "taken", text: "Kayıt tarihleri?" }), CHAT, child);
     const count = sent.length;
     deliver(window, wire({ type: "ready" }), CHAT, child);
     expect(sent.slice(count)).toEqual([[wire({ type: "init" }), CHAT]]); // taken: not sent again
     // A "taken" from anywhere else changes nothing.
     launcher.api.ask("Yurt?");
-    deliver(window, wire({ type: "taken" }), "https://evil.example", child);
+    deliver(window, wire({ type: "taken", text: "Yurt?" }), "https://evil.example", child);
     deliver(window, wire({ type: "ready" }), CHAT, child);
     expect(sent.at(-1)).toEqual([wire({ type: "ask", text: "Yurt?" }), CHAT]);
+    // Review round 9: a late "taken" for an earlier question does not clear a later one.
+    launcher.api.ask("Burs?");
+    deliver(window, wire({ type: "taken", text: "Yurt?" }), CHAT, child);
+    deliver(window, wire({ type: "ready" }), CHAT, child);
+    expect(sent.at(-1)).toEqual([wire({ type: "ask", text: "Burs?" }), CHAT]);
+    deliver(window, wire({ type: "taken", text: "Burs?" }), CHAT, child);
+    const after = sent.length;
+    deliver(window, wire({ type: "ready" }), CHAT, child);
+    expect(sent.slice(after)).toEqual([[wire({ type: "init" }), CHAT]]);
   });
 
   it("refuses an empty or too long question", () => {
@@ -353,7 +362,7 @@ describe("the bridge, page side", () => {
     deliver(page, wire({ type: "ask", text: " Harç? " }), SITE, parent);
     deliver(page, wire({ type: "ask", text: "evil" }), "https://evil.example", parent);
     expect(ask.mock.calls).toEqual([["Harç?"]]);
-    expect(toParent.at(-1)).toEqual([wire({ type: "taken" }), SITE]); // only the valid ask is acknowledged
+    expect(toParent.at(-1)).toEqual([wire({ type: "taken", text: "Harç?" }), SITE]); // only the valid ask, by its text
     expect(toParent.filter((entry) => (entry as [{ type: string }])[0].type === "taken")).toHaveLength(1);
     bridge.close();
     expect(toParent.at(-1)).toEqual([wire({ type: "close" }), SITE]);
@@ -458,6 +467,19 @@ describe("boot", () => {
     for (const status of [404, 400, 500]) {
       expect(await boot(freshWindow(), script({ "data-widget": WIDGET, "data-key": KEY }), busy(status))).toBeNull();
     }
+  });
+
+  it("is not kept away by an element named Justbot", async () => {
+    // Review round 9: id="Justbot" shows as window.Justbot (named access) and stopped boot.
+    const win = freshWindow() as Window & { Justbot?: unknown };
+    const holder = win.document.createElement("div");
+    holder.id = "Justbot";
+    win.document.body.append(holder);
+    expect("Justbot" in win).toBe(true);
+    const launcher = await boot(win, script({ "data-widget": WIDGET, "data-key": KEY }), okFetch());
+    expect(launcher).not.toBeNull();
+    expect(Object.isFrozen(win.Justbot)).toBe(true);
+    expect(win.Justbot).not.toBe(holder);
   });
 
   it("never overwrites an existing Justbot", async () => {

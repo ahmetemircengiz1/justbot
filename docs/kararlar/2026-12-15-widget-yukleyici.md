@@ -31,7 +31,7 @@ Kurum, sohbeti kendi sitesine tek bir `<script>` etiketiyle ekliyor. Betik kurum
 
 - **Tek global:** betik yalnız `window.Justbot` tanımlıyor (`open()`, `close()`, `ask(text)`).
   - Nesne dondurulmuş; özellik yazılamaz ve silinemez.
-  - Sayfada zaten bir `Justbot` varsa betik hiçbir şey yapmıyor.
+  - Sayfada zaten gerçek (own) bir `Justbot` globali varsa betik hiçbir şey yapmıyor. `id="Justbot"` taşıyan bir öğe (adla erişim) betiği durdurmuyor; tanımlanan özellik onu gölgeliyor.
   - Tema gelmeden yapılan çağrılar (en çok 10) sırayla sonra uygulanıyor.
   - Derlenmiş dosyanın sayfaya yalnız bu adı eklediği testte denetleniyor.
 - **Düğme:** kapalı (closed) Shadow DOM içinde, kendi `<justbot-launcher>` öğesinde.
@@ -61,7 +61,7 @@ Neden ayrı uç: API'nin CORS'u yalnız sohbet origin'ine açık (SEC-102), yani
 ### Köprü (SEC-103)
 
 - Mesaj biçimi `{source: "justbot", v: 1, type, text?}`. Şema anahtar kümesine kadar birebir denetleniyor; düz nesne dışındaki her şey düşüyor.
-- **Sayfa → yükleyici:** `ready`, `close`, `taken` (bir `ask` sayfaya ulaştı; yükleyici soruyu o gelene kadar tutuyor ve her `ready`'de yeniden gönderiyor). Yükleyici yalnız kendi iframe'inin penceresinden (`event.source`) ve tam sohbet origin'inden geleni kabul ediyor. Gönderirken hedef origin sohbet origin'i.
+- **Sayfa → yükleyici:** `ready`, `close`, `taken` (metniyle: o `ask` sayfaya ulaştı; yükleyici soruyu kendi metnini taşıyan `taken` gelene kadar tutuyor ve her `ready`'de yeniden gönderiyor). Yükleyici yalnız kendi iframe'inin penceresinden (`event.source`) ve tam sohbet origin'inden geleni kabul ediyor. Gönderirken hedef origin sohbet origin'i.
 - **Yükleyici → sayfa:** `init`, `ask`. Sayfa yalnız doğrudan ebeveyninden ve kendi hesapladığı gömen origin'den geleni kabul ediyor. Gönderirken hedef origin o. Gömen origin bilinmiyorsa (doğrudan açılış) köprü hiç kurulmuyor.
 - Sayfa `init` gelene kadar kapat düğmesi göstermiyor ve `ask` kabul etmiyor.
 - `ask` metni 1–1.000 karakter. Giriş kutusuna hiç dokunmuyor (ziyaretçinin taslağı kalıyor). Cevap sürerken ya da bot seçilmemişken gelen soru bekletiliyor ve sayfa boşalır boşalmaz (cevap bitince, bot seçilince) soruluyor; yalnız en son soru bekliyor.
@@ -120,3 +120,10 @@ Neden ayrı uç: API'nin CORS'u yalnız sohbet origin'ine açık (SEC-102), yani
 ## Ek inceleme 7 (code review, 7. tur)
 
 - **Kurumun sorusu taslakla aynıysa taslak siliniyordu.** Sayfa bir sorunun kutudan gelip gelmediğini metni kutudakiyle karşılaştırarak anlıyordu; ziyaretçinin gönderilmemiş taslağıyla aynı `Justbot.ask` metni kutuyu boşaltıyor, cevap başarısızsa kurumun sorusunu kutuya "geri" yazıyordu. Sorunun kaynağı artık açık bir bayrakla geliyor: gönder düğmesi ve Enter kutudan, örnek soru ve kurumun sorusu değil. Test: `app.test.ts` "asks the host's question…" (aynı metin durumu). Kurumun sorusunu kutudan gelmiş saymak testi kırıyor; karşılaştırmayı bayrağa ek koşul olarak geri getiren mutant eşdeğer (kutudan gelen yol her zaman kutunun kendi metnini gönderiyor).
+
+## Ek inceleme 8 (code review, 9. tur; 8. tur temizdi, property testi için yapılan refaktörden sonra yeniden koşuldu)
+
+- **`id="Justbot"` taşıyan bir öğe düğmeyi engelliyordu.** Tarayıcılar böyle bir öğeyi `window.Justbot` olarak gösteriyor; `"Justbot" in window` doğru dönüp betiği durduruyordu. Artık yalnız gerçek bir global özellik betiği durduruyor. Test: "is not kept away by an element named Justbot".
+- **Geç gelen `taken` sonraki soruyu silebiliyordu.** Onay hangi soruya ait olduğunu söylemiyordu. `taken` artık metni taşıyor ve yalnız aynı metinli bekleyen soruyu siliyor. Test: "keeps a question until the page takes it…" (geç onay bölümü).
+- Üç düzeltme de geri alındığında ilgili test kırılıyor.
+- Not: 1. push'un pre-push doğrulaması dört rota denetimi testinde kırmızı çıktı. Neden doğrulama sürerken `widget_loader.py`'nin düzenlenmesiydi (`inspect.getsource` diskteki yeni dosyayı bellekteki eski satır numaralarıyla okudu); kod hatası değil. Push yeniden koşuldu.
