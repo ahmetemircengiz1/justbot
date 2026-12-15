@@ -91,3 +91,10 @@ Neden ayrı uç: API'nin CORS'u yalnız sohbet origin'ine açık (SEC-102), yani
   - Köprü bağlandı, sayfada kapat düğmesi çıktı. `Justbot.ask` bot seçilmeden soruyu kutuya yazdı; bot seçilince soruyu gönderdi ve cevap geldi.
   - Sayfanın kapat düğmesi ve sohbet içindeki Esc çerçeveyi gizledi, odak düğmeye döndü; Enter ile yeniden açıldı.
   - Masaüstünde çerçeve düğmenin köşesinde; 390 px genişlikte ekranı düğmenin üstüne kadar dolduruyor.
+
+## Ek inceleme 2 (code review, 2. tur)
+
+- **Widget'ın varsayılan dili sayfayı ve tarayıcıyı eziyordu.** `data-lang` yokken yükleyici iframe'e her zaman `?lang=<widget varsayılanı>` geçiriyordu; barındırılan sayfa sorgudaki dili tarayıcı dilinden önce tuttuğu için İngilizce bir kurum sayfasındaki İngilizce tarayıcılı ziyaretçi sohbeti Türkçe görüyordu.
+  - Sohbetin dili artık: `data-lang`, yoksa kurum sayfasının `lang`'ı. İkisi de yoksa `?lang=` hiç gönderilmiyor ve sayfa doğrudan açıldığındaki gibi tarayıcıyı, sonra widget varsayılanını izliyor.
+  - Düğme metninin dili: aynı sıra, sonra tarayıcı, en son widget varsayılanı.
+  - Test: "speaks the snippet's language, else the host page's…". Üç değişiklik de geri alındığında test kırılıyor.

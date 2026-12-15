@@ -14,11 +14,11 @@ export const loaderMessages: Record<LoaderLang, LoaderMessages> = {
   en: { open: "Open chat", close: "Close chat", frameTitle: "Chat assistant" },
 };
 
-/** `data-lang` first, then the widget's default, then the host page's own `lang`. */
-export function loaderLang(...candidates: (string | null | undefined)[]): LoaderLang {
+/** The first candidate naming Turkish or English ("en-GB" counts as English), or null. */
+export function firstLang(...candidates: readonly (string | null | undefined)[]): LoaderLang | null {
   for (const candidate of candidates) {
     const base = (candidate ?? "").trim().toLowerCase().split("-")[0];
     if (base === "tr" || base === "en") return base;
   }
-  return "tr";
+  return null;
 }

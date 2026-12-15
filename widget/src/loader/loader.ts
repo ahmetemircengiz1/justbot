@@ -3,7 +3,7 @@
 // hosted page in a sandboxed iframe, made on the first open. Nothing the asker reads or writes in
 // the chat ever reaches the host page (API-031).
 
-import { loaderLang, loaderMessages, type LoaderLang, type LoaderMessages } from "./i18n";
+import { firstLang, loaderMessages, type LoaderLang, type LoaderMessages } from "./i18n";
 import { LOADER_CSS } from "./styles";
 import { askText, parsePageMessage, wire, type LoaderMessage } from "../bridge/protocol";
 
@@ -74,10 +74,12 @@ export function parseTheme(data: unknown): LoaderTheme | null {
   return { primary_color, on_primary, position, default_language };
 }
 
-/** The hosted page's address. The key goes in the fragment, which no request carries. */
-export function frameUrl(options: LoaderOptions, lang: LoaderLang): string {
+/** The hosted page's address. The key goes in the fragment, which no request carries. `lang`
+ * only when the snippet or the host page names one: otherwise the page picks from the
+ * visitor's browser, then the widget's default, as it does when opened directly. */
+export function frameUrl(options: LoaderOptions, lang: LoaderLang | null): string {
   const url = new URL(`/w/${options.widgetId}`, options.chatOrigin);
-  url.searchParams.set("lang", lang);
+  if (lang) url.searchParams.set("lang", lang);
   if (options.botId) url.searchParams.set("bot", options.botId);
   url.hash = `k=${options.key}`;
   return url.href;
@@ -100,7 +102,7 @@ export class Launcher {
   private ready = false;
   private pending: string | null = null;
   private opened = false;
-  private readonly lang: LoaderLang;
+  private readonly lang: LoaderLang | null;
 
   constructor(
     private readonly win: Window,
@@ -109,8 +111,11 @@ export class Launcher {
     private readonly shadow: ShadowRoot,
   ) {
     this.doc = win.document;
-    this.lang = loaderLang(options.lang, theme.default_language, this.doc.documentElement.lang);
-    this.t = loaderMessages[this.lang];
+    // The chat's language: data-lang, else the host page's own lang (the page it sits on).
+    this.lang = firstLang(options.lang, this.doc.documentElement.lang);
+    // The button's: the same, else the visitor's browser, else the widget's default.
+    const nav = win.navigator;
+    this.t = loaderMessages[firstLang(this.lang, ...(nav.languages ?? []), nav.language, theme.default_language) ?? "tr"];
     this.button = this.doc.createElement("button");
     this.button.type = "button";
     this.button.className = `jb-launcher jb-${theme.position}`;

@@ -166,7 +166,8 @@ describe("the launcher", () => {
     expect(SANDBOX).not.toContain("allow-top-navigation");
     expect(frame.getAttribute("referrerpolicy")).toBe(FRAME_REFERRER_POLICY);
     expect(frame.getAttribute("referrerpolicy")).toBe("strict-origin-when-cross-origin");
-    expect(frame.src).toBe(frameUrl(OPTIONS, "en"));
+    expect(frame.src).toBe(frameUrl(OPTIONS, null));
+    expect(new URL(frame.src).searchParams.has("lang")).toBe(false);
     expect(frame.classList.contains("jb-left")).toBe(true); // the button's corner (THEME is left)
     expect(frame.title).toBe("Chat assistant");
     expect(button.getAttribute("aria-expanded")).toBe("true");
@@ -183,13 +184,25 @@ describe("the launcher", () => {
     expect(results.violations.filter((v) => v.impact === "serious" || v.impact === "critical")).toEqual([]);
   });
 
-  it("speaks the snippet's language, else the widget's, else the page's", () => {
+  it("speaks the snippet's language, else the host page's, else the visitor's browser", () => {
+    // Review round 2: the widget default was always sent as ?lang=, overriding page and browser.
+    const lang = (launcher: ReturnType<typeof mount>) => {
+      launcher.open();
+      const shadow = shadowOf(launcher);
+      return [shadow.querySelector("button")!.getAttribute("aria-label"), new URL(shadow.querySelector("iframe")!.src).searchParams.get("lang")];
+    };
+    const trDefault = { ...THEME, default_language: "tr" as const };
     document.documentElement.lang = "en";
-    const tr = mount(window, { ...OPTIONS, lang: "tr" }, THEME);
-    expect(shadowOf(tr).querySelector("button")!.getAttribute("aria-label")).toBe("Sohbeti aç");
-    const widgetDefault = mount(window, OPTIONS, { ...THEME, default_language: "tr" });
-    expect(shadowOf(widgetDefault).querySelector("button")!.getAttribute("aria-label")).toBe("Sohbeti aç");
+    expect(lang(mount(window, { ...OPTIONS, lang: "tr" }, THEME))).toEqual(["Sohbeti kapat", "tr"]);
+    expect(lang(mount(window, OPTIONS, trDefault))).toEqual(["Close chat", "en"]);
     document.documentElement.lang = "";
+    // No snippet or page language: no ?lang=, so the hosted page follows the browser (jsdom: en-US).
+    expect(lang(mount(window, OPTIONS, trDefault))).toEqual(["Close chat", null]);
+    const languages = vi.spyOn(window.navigator, "languages", "get").mockReturnValue([]);
+    const language = vi.spyOn(window.navigator, "language", "get").mockReturnValue("");
+    expect(lang(mount(window, OPTIONS, trDefault))).toEqual(["Sohbeti kapat", null]);
+    languages.mockRestore();
+    language.mockRestore();
   });
 
   it("closes on Escape and returns focus to the button", () => {
