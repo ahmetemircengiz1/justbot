@@ -39,6 +39,7 @@ from app.routers import (
     platform_institutions,
     platform_support,
     widget_public,
+    hosted_page,
     chat_public,
 )
 from app.services import http
@@ -196,6 +197,7 @@ def create_app(settings: Settings | None = None, providers: Providers | None = N
         RequestContextMiddleware,
         hsts=settings.is_production,
         csp_exempt_prefixes=("/docs",) if docs else (),
+        frame_exempt_prefixes=("/w/",),  # the hosted page: its own CSP frame-ancestors decide (SEC-100)
         no_store_prefixes=("/admin/api", "/platform/api"),
     )
     # Outermost: a preflight is answered before anything else runs (SEC-102).
@@ -213,6 +215,7 @@ def create_app(settings: Settings | None = None, providers: Providers | None = N
     app.include_router(panel_bots.router)
     app.include_router(panel_widgets.router)
     app.include_router(widget_public.router)
+    app.include_router(hosted_page.router)
     app.include_router(chat_public.router)
     app.include_router(panel_jobs.router)
     app.include_router(panel_sources.router)

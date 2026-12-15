@@ -52,8 +52,10 @@ class RequestContextMiddleware:
         hsts: bool,
         csp_exempt_prefixes: tuple[str, ...] = (),
         no_store_prefixes: tuple[str, ...] = (),
+        frame_exempt_prefixes: tuple[str, ...] = (),
     ) -> None:
         self.app = app
+        self.frame_exempt_prefixes = frame_exempt_prefixes
         self.hsts = hsts
         self.csp_exempt_prefixes = csp_exempt_prefixes
         self.no_store_prefixes = no_store_prefixes
@@ -71,6 +73,9 @@ class RequestContextMiddleware:
         token = request_id_var.set(request_id)
         path = scope.get("path", "")
         skip_csp = _under_any(path, self.csp_exempt_prefixes)
+        # A framable page sets its own CSP frame-ancestors; X-Frame-Options DENY would override it
+        # in browsers that read both.
+        skip_frame = _under_any(path, self.frame_exempt_prefixes)
         # Authenticated panel responses (and their session cookies) must never be cached.
         no_store = _under_any(path, self.no_store_prefixes)
         started = False
@@ -84,6 +89,8 @@ class RequestContextMiddleware:
                 headers.append((REQUEST_ID_HEADER, request_id.encode()))
                 for name, value in SECURITY_HEADERS:
                     if skip_csp and name == b"content-security-policy":
+                        continue
+                    if skip_frame and name == b"x-frame-options":
                         continue
                     if name not in present:
                         headers.append((name, value))

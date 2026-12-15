@@ -67,7 +67,9 @@ STATE_CHANGING = ("POST", "PUT", "PATCH", "DELETE")
 # subject's (another subject's, widget's or institution's are 404 in test_chat_messages.py and
 # test_chat_helpers.py). Their tables stay in the RLS catalog scan (forced RLS, no foreign rows);
 # the HTTP snapshot below does not read them.
-PUBLIC_PREFIXES = ("/v1/widget/", "/v1/chat/")
+# The hosted page (/w/) is the same page for anyone holding a widget's id: it serves no data, only
+# the widget's frame policy (test_hosted_page.py).
+PUBLIC_PREFIXES = ("/v1/widget/", "/v1/chat/", "/w/")
 
 
 @dataclass
