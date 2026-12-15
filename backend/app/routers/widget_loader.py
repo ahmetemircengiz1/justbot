@@ -68,12 +68,26 @@ def loader_files() -> dict[str, tuple[bytes, str]]:
     return files
 
 
+def busy_headers(origin: str | None) -> dict[str, str]:
+    """The CORS header for a 429/503 theme answer: only for a well-formed origin, echoed as is
+    (no value from the request can add a header or a directive of its own)."""
+    if origin is None or not _SITE.fullmatch(origin):
+        return {}
+    return {"Access-Control-Allow-Origin": origin, "Vary": "Origin"}
+
+
+def admits(origin: str | None, allowed_origins: list[str]) -> bool:
+    """Whether the theme goes to this page: its Origin is exactly one of the widget's sites
+    (stored canonical, and browsers send Origin in that same form)."""
+    return origin is not None and origin in allowed_origins
+
+
 async def _throttle(request: Request) -> None:
     """IP-limited. A 429 or 503 here is readable cross-origin (it names no widget and holds no
     data), so widget.js can tell "busy" from "not this site" and draw the default button."""
     state = request.app.state
     origin = request.headers.get("origin")
-    readable = {"Access-Control-Allow-Origin": origin, "Vary": "Origin"} if origin and _SITE.fullmatch(origin) else {}
+    readable = busy_headers(origin)
     ip_key = state.sessions.ip_key(client_ip(request))
     if ip_key is None:
         raise ProblemError(503, "service_degraded", readable)
@@ -112,7 +126,7 @@ async def widget_theme(request: Request, widget_id: Annotated[str, Path(max_leng
     origin = request.headers.get("origin")
     view = await request.app.state.widgets.embed_view(widget_id)
     # Exact match with the stored canonical origins: browsers send Origin in that same form.
-    if origin is None or origin not in view.allowed_origins:
+    if not admits(origin, view.allowed_origins):
         raise ProblemError(404, "not_found")
     theme = view.theme
     return JSONResponse(
