@@ -766,3 +766,67 @@ async def test_events_queued_before_the_deadline_still_go_out() -> None:
     async for item in stream:
         frames.append(item)
     assert [f.split(b"\n", 1)[0] for f in frames] == [b"event: meta", b"event: done"]
+
+
+# --- review round 8 ------------------------------------------------------------------------------
+
+
+async def test_the_conversation_is_free_when_done_arrives(panel_app, http, clock, superuser_conn, redis_client) -> None:
+    _, _, _, token, _ = await setup(panel_app, http, clock, superuser_conn, redis_client)
+    service = panel_app.state.chat
+    question = await service.prepare(
+        token, request_origin=chat_origin(panel_app), ip="198.51.100.20", message=QUESTION,
+        bot_id=None, conversation_id=None, language=None,
+    )
+    stream = service.answer(question)  # read directly: paused at each event it yields
+    conversation = None
+    async for event in stream:
+        if event.name == "meta":
+            conversation = event.data["conversation_id"]
+        if event.name == "done":
+            break
+    cid = await superuser_conn.fetchval("SELECT id FROM conversations WHERE public_id = $1", conversation)
+    assert not await redis_client.exists(f"rag:conv:{cid}")  # a client leaving now leaves no lock
+    await stream.aclose()
+
+
+async def test_a_question_whose_commit_fails_is_given_back(panel_app, http, clock, superuser_conn, redis_client) -> None:
+    _, _, _, token, _ = await setup(panel_app, http, clock, superuser_conn, redis_client)
+    service = panel_app.state.chat
+    original = service._insert_and_spend
+
+    async def commit_fails(*args, **kwargs):
+        await original(*args, **kwargs)
+        raise ConnectionError("lost at commit")
+
+    service._insert_and_spend = commit_fails
+    got = events(await ask(http, panel_app, token))
+    assert got[-1][0] == "error"
+    service._insert_and_spend = original
+    assert events(await ask(http, panel_app, token))[-1][1]["usage"]["remaining"] == 9
+
+
+async def test_drain_waits_for_answers_still_running(panel_app, http, clock, superuser_conn, redis_client) -> None:
+    from app.routers.chat_public import pumped
+
+    _, _, _, token, _ = await setup(panel_app, http, clock, superuser_conn, redis_client)
+    service = panel_app.state.chat
+    inner = service.orchestrator.answer
+
+    async def slow(*args, **kwargs):
+        await asyncio.sleep(0.3)
+        async for event in inner(*args, **kwargs):
+            yield event
+
+    service.orchestrator.answer = slow
+    question = await service.prepare(
+        token, request_origin=chat_origin(panel_app), ip="198.51.100.20", message=QUESTION,
+        bot_id=None, conversation_id=None, language=None,
+    )
+    stream = pumped(service.answer(question))
+    meta = await stream.__anext__()
+    conversation = json.loads(meta.split(b"data: ", 1)[1])["conversation_id"]
+    await service.drain()  # a shutdown: the running answer finishes first
+    rows = await stored(superuser_conn, conversation)
+    assert [r["role"] for r in rows] == ["user", "assistant"]
+    await stream.aclose()

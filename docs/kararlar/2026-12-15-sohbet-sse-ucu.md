@@ -111,3 +111,11 @@ Yedinci tur 2 bulgu verdi, ikisi de düzeltildi.
    - Kabul edilen kalan risk: hak harcandıktan sonra commit'in kendisi başarısız olursa o soru hakkı geri verilmiyor.
    - Gerekçe: sınırlayıcının iade işlemi yok ve pencere tek bir commit kadar dar.
 2. **Süre dolduğunda önce kuyruk boşaltılıyor.** Süre dolduğunda üreticinin kuyruğa koyduklarını pompa önce gönderiyor. Sınırın hemen içinde biten cevap artık zaman aşımı diye bildirilmiyor.
+
+## Ek inceleme 8
+
+Sekizinci tur 3 bulgu verdi, hepsi düzeltildi.
+
+1. **`done`, kilit bırakıldıktan sonra gidiyor.** `done` olayı konuşma kilidi bırakıldıktan sonra gönderiliyor, bırakma da (`ConversationLock.hold`) iptale karşı korunuyor. `done` gelir gelmez ayrılan istemci, sonraki sorusunda 409 almıyor. Süre dolduğunda boşaltılan bir `done` akışın sonu sayılıyor; ardından zaman aşımı olayı gelmiyor.
+2. **Commit başarısız olursa soru hakkı geri veriliyor.** Harcama, sorunun kimliğiyle (`member`) kaydediliyor. Commit ya da sonrası başarısız olursa `refund_question` aynı kaydı sınırlayıcıdan siliyor (`TieredLimiter.forget`). Ek inceleme 7'deki kabul edilen risk böylece kapandı. İadenin kendisi de başarısız olursa yalnız loglanıyor; pencere hakkı kendiliğinden geri getiriyor.
+3. **Kapanış, süren cevapları da bekliyor.** Her cevap akışı çalıştığı sürece `ChatService._pending`'de duruyor. `drain` (kapanışta, veritabanı ve Redis kapanmadan önce) süren cevapların cevap satırını ve izini yazmasını bekliyor.

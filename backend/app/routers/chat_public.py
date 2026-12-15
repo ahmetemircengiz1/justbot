@@ -83,6 +83,8 @@ async def pumped(
                     if item is _END:
                         return
                     yield frame(item)  # type: ignore[arg-type]
+                    if item.name == "done":  # type: ignore[attr-defined]
+                        return  # the answer is whole; only the producer's last steps remain
                 logger.warning("chat_stream_timeout")
                 yield frame(StreamEvent("error", {"code": "request_timeout", "status": 504}))
                 return

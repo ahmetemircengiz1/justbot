@@ -36,12 +36,14 @@ from app.services.guard.cooldown import GuardCooldown
 from app.services.limits.quota import QuotaScope, metered
 from app.services.limits.tiers import (
     Allowance,
+    AllowanceExhausted,
     Tier,
     AllowanceSettings,
     RateSettings,
     RequestScope,
     TieredLimiter,
     check_rate,
+    refund_question,
     require_question,
     spend_question,
 )
@@ -206,8 +208,9 @@ class ChatService:
 
     async def drain(self) -> None:
         """Wait for answers still being stored after their stream ended (shutdown, tests)."""
-        while self._pending:
-            await asyncio.gather(*list(self._pending), return_exceptions=True)
+        current = asyncio.current_task()
+        while waiting := [task for task in self._pending if task is not current]:
+            await asyncio.gather(*waiting, return_exceptions=True)
 
     # --- before the stream ---------------------------------------------------------------------
 
@@ -396,6 +399,17 @@ class ChatService:
         only a conversation that exists and a question that counts; a question refused by the
         cooldown starts no conversation (null)."""
         message_public = public_id("msg")
+        run = asyncio.current_task()
+        if run is not None:  # a shutdown waits for answers still running (`drain`)
+            self._pending.add(run)  # type: ignore[arg-type]
+        try:
+            async for event in self._answer(q, message_public):
+                yield event
+        finally:
+            if run is not None:
+                self._pending.discard(run)  # type: ignore[arg-type]
+
+    async def _answer(self, q: Question, message_public: str) -> AsyncIterator[StreamEvent]:
         if q.cooling:
             yield self._meta(q, message_public, None if q.conversation_id is None else q.conversation_public_id)
             if q.masked.pii_found:
@@ -406,9 +420,17 @@ class ChatService:
             return
         conversation_id = q.conversation_id or uuid7()  # a new one is nobody else's to lock
         try:
+            # `done` waits until the lock is released: a client that leaves on `done` finds its
+            # conversation free for the next question.
+            done: StreamEvent | None = None
             async with self._lock.hold(conversation_id):
                 async for event in self._answered(q, conversation_id, message_public):
-                    yield event
+                    if event.name == "done":
+                        done = event
+                    else:
+                        yield event
+            if done is not None:
+                yield done
         except ConversationBusy:
             yield StreamEvent("error", {"code": "conversation_busy", "status": 409})
         except ProblemError as error:
@@ -540,6 +562,34 @@ class ChatService:
                 logger.error("guard_signal_not_recorded")
 
     async def _store_question(self, q: Question, conversation_id: uuid.UUID, question_id: uuid.UUID, now: datetime) -> Allowance:
+        member = str(question_id)
+        spent: list[Allowance] = []
+        try:
+            return await self._insert_and_spend(q, conversation_id, question_id, now, member, spent)
+        except AllowanceExhausted:
+            raise  # nothing was counted
+        except BaseException:
+            # The commit (or anything after the spend) failed: the rows are gone, so is the
+            # question's cost. A refund that fails too is logged; the window frees it.
+            if spent:
+                try:
+                    await refund_question(
+                        self._limiter,
+                        subject=q.claims.subject_hex,
+                        ip=q.ip,
+                        widget_id=q.widget_public_id,
+                        bot_id=str(q.bot.bot_id),
+                        allowance=q.question_allowance,
+                        member=member,
+                        ip_factor=self._rules.allowance.ip_factor,
+                    )
+                except Exception as error:
+                    logger.error("question_refund_failed error=%s", type(error).__name__)
+            raise
+
+    async def _insert_and_spend(
+        self, q: Question, conversation_id: uuid.UUID, question_id: uuid.UUID, now: datetime, member: str, spent: list[Allowance]
+    ) -> Allowance:
         async with tenant_session(self._db, q.claims.institution_id) as s:
             if q.conversation_id is None:
                 await s.execute(
@@ -571,7 +621,7 @@ class ChatService:
             )
             # Last, before the commit: AllowanceExhausted (a parallel question took the last
             # one) leaves nothing stored and nothing announced.
-            return await spend_question(
+            allowance = await spend_question(
                 self._limiter,
                 self._clock,
                 subject=q.claims.subject_hex,
@@ -581,7 +631,10 @@ class ChatService:
                 allowance=q.question_allowance,
                 zone=self._rules.zone,
                 ip_factor=self._rules.allowance.ip_factor,
+                member=member,
             )
+            spent.append(allowance)
+        return allowance
 
     async def _store_answer(self, q: Question, conversation_id: uuid.UUID, message_public: str, outcome: _Outcome, trace: Trace) -> None:
         """The answer as shown, masked again for storage (a source may quote personal data the

@@ -160,8 +160,11 @@ class ConversationLock:
                 raise
         finally:
             renewer.cancel()
+            # Shielded: a cancel landing here (the client left on `done`) still frees the
+            # conversation instead of leaving it to the TTL.
+            release = asyncio.ensure_future(self._redis.eval(_RELEASE, 1, key, token))
             try:
-                await self._redis.eval(_RELEASE, 1, key, token)
+                await asyncio.shield(release)
             except RedisError as error:  # the TTL frees it
                 logger.warning("conversation_unlock_failed error=%s", type(error).__name__)
             except asyncio.CancelledError:
