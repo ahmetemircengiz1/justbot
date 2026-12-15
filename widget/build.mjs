@@ -6,6 +6,7 @@ import { build } from "esbuild";
 import { createHash } from "node:crypto";
 import { mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { gzipSync } from "node:zlib";
+import { nextManifest } from "./release.mjs";
 
 const OUT = "../backend/app/static/chat";
 const BUDGET_GZIP = 60 * 1024; // API-040
@@ -50,10 +51,6 @@ if (gzipped > BUDGET_GZIP) {
 const LOADER_OUT = "../backend/app/static/loader";
 const LOADER_BUDGET_GZIP = 10 * 1024;
 const release = JSON.parse(readFileSync("loader-release.json", "utf8"));
-if (!/^v[1-9][0-9]{0,2}$/.test(release.current)) {
-  console.error("loader-release.json: current must look like v1");
-  process.exit(1);
-}
 const loader = await build({
   entryPoints: ["src/loader/index.ts"],
   bundle: true,
@@ -65,25 +62,32 @@ const loader = await build({
   charset: "utf8",
 });
 const loaderJs = loader.outputFiles[0].contents;
-const integrity = "sha384-" + createHash("sha384").update(loaderJs).digest("base64");
-const pinned = release.released?.[release.current];
-if (pinned && pinned !== integrity) {
-  console.error(`widget.js ${release.current} is released (${pinned}) and this build differs: ship it as a new version`);
-  process.exit(1);
-}
-let loaderManifest = {};
+const sha384 = (bytes) => "sha384-" + createHash("sha384").update(bytes).digest("base64");
+const integrity = sha384(loaderJs);
+let previous = {};
 try {
-  loaderManifest = JSON.parse(readFileSync(`${LOADER_OUT}/manifest.json`, "utf8"));
+  previous = JSON.parse(readFileSync(`${LOADER_OUT}/manifest.json`, "utf8"));
 } catch {
-  loaderManifest = {};
+  previous = {};
+}
+let manifest;
+try {
+  manifest = nextManifest(previous, release, integrity, (version) => {
+    try {
+      return sha384(readFileSync(`${LOADER_OUT}/${version}/widget.js`));
+    } catch {
+      return null;
+    }
+  });
+} catch (error) {
+  console.error(error.message);
+  process.exit(1);
 }
 mkdirSync(`${LOADER_OUT}/${release.current}`, { recursive: true });
 writeFileSync(`${LOADER_OUT}/${release.current}/widget.js`, loaderJs);
-// `released` tells the backend the version is pinned; production refuses to start with one that
+// `released` tells the backend a version is pinned; production refuses to start with one that
 // is not (app/routers/widget_loader.py), so the first live snippet can only carry a frozen file.
-loaderManifest[release.current] = { file: `${release.current}/widget.js`, integrity, released: pinned === integrity };
-const ordered = Object.fromEntries(Object.entries(loaderManifest).sort(([a], [b]) => Number(a.slice(1)) - Number(b.slice(1))));
-writeFileSync(`${LOADER_OUT}/manifest.json`, JSON.stringify(ordered, null, 2) + "\n");
+writeFileSync(`${LOADER_OUT}/manifest.json`, JSON.stringify(manifest, null, 2) + "\n");
 const loaderGzip = gzipSync(loaderJs).length;
 console.log(`loader: ${release.current}/widget.js ${integrity}, ${loaderGzip} bytes gzip (budget ${LOADER_BUDGET_GZIP})`);
 if (loaderGzip > LOADER_BUDGET_GZIP) {
