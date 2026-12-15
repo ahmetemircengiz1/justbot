@@ -105,3 +105,15 @@ async def test_other_hosts_get_a_404(panel_app, http) -> None:
         host = {"host": origin.split("://", 1)[1]}
         assert (await http.get("/admin/", headers=host)).status_code == 404, origin
         assert (await http.get("/admin/assets/" + sorted(assets())[0], headers=host)).status_code == 404, origin
+
+
+@pytest.mark.db
+async def test_unknown_paths_are_a_404_for_every_method_and_host(panel_app, http) -> None:
+    # Review round 1: the GET-only page route made unknown POSTs under /admin a 405 on every host.
+    settings = panel_app.state.settings
+    hosts = [ON_PANEL] + [{"host": o.split("://", 1)[1]} for o in (settings.public_api_origin, settings.public_chat_origin)]
+    for host in hosts:
+        for method in ("POST", "PUT", "PATCH", "DELETE"):
+            for path in ("/admin/api/does-not-exist", "/admin/foo", "/admin/api/institutions/x/nonexistent"):
+                response = await http.request(method, path, headers=host)
+                assert response.status_code == 404, (method, path, host)

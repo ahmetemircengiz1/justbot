@@ -43,3 +43,7 @@ M7'deki tüm ekranlar aynı temel üzerine kurulacak: giriş ve zorunlu iki adı
 
 - Yerelde panel `PUBLIC_PANEL_ORIGIN`'in host'unda açılıyor (varsayılan `http://localhost:8082`); tek backend portuyla denemek için `PUBLIC_PANEL_ORIGIN=http://localhost:8000` verilebilir (`docs/runbooks/panel-yerel.md`).
 - Sonraki M7 ekranları `src/pages/` altına ekleniyor; her biri yönlendiriciye bir rota, menüye rol koşullu bir öğe ve vitest + axe testi getiriyor.
+
+## Ek inceleme 1 (code review, 1. tur)
+
+- **Bilinmeyen POST'lar 405 alıyordu.** Yalnız GET kabul eden `/admin/{sayfa}` yolu her yolla kısmen eşleştiği için `/admin` altındaki bilinmeyen bir POST/PUT/PATCH/DELETE her host'ta 404 yerine 405 alıyordu; bu, sayfa rotasının varlığını panel dışındaki host'larda da belli ediyordu. Aynı yola diğer yöntemler için yalnız genel 404 dönen bir rota eklendi. Yan etkisi: var olan bir API yoluna yanlış yöntemle gelen istek de artık 405 değil 404 alıyor. Test: `test_unknown_paths_are_a_404_for_every_method_and_host`; rota kaldırılınca kırılıyor.
