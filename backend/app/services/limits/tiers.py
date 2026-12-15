@@ -387,6 +387,27 @@ async def allowance_left(
     return Allowance(decision.remaining, clock() + timedelta(milliseconds=decision.reset_ms))
 
 
+async def require_question(
+    limiter: TieredLimiter,
+    clock: Clock,
+    *,
+    subject: str,
+    ip: str,
+    widget_id: str,
+    bot_id: str,
+    allowance: tuple[int, timedelta],
+    zone: str,
+    ip_factor: int = IP_ALLOWANCE_FACTOR,
+) -> None:
+    """What `spend_question` would refuse, counting nothing: raise `AllowanceExhausted` when the
+    subject or its IP has no question left. The chat path checks before its stream starts (an
+    ordinary 429 with Retry-After) and spends once the conversation is its own."""
+    decision = await limiter.peek(_allowance_tiers(subject, ip, widget_id, bot_id, allowance, ip_factor))
+    if decision.remaining <= 0:
+        reset_ms = max(0, decision.reset_ms)
+        raise AllowanceExhausted(clock() + timedelta(milliseconds=reset_ms), zone, reset_ms, clock())
+
+
 async def spend_question(
     limiter: TieredLimiter,
     clock: Clock,
@@ -414,6 +435,7 @@ __all__ = [
     "allowance_left",
     "AllowanceSettings",
     "IP_ALLOWANCE_FACTOR",
+    "require_question",
     "RateSettings",
     "RequestScope",
     "Tier",

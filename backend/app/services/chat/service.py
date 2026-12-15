@@ -35,13 +35,13 @@ from app.services.guard import input_guard
 from app.services.guard.cooldown import GuardCooldown
 from app.services.limits.quota import QuotaScope, metered
 from app.services.limits.tiers import (
-    Allowance,
     Tier,
     AllowanceSettings,
     RateSettings,
     RequestScope,
     TieredLimiter,
     check_rate,
+    require_question,
     spend_question,
 )
 from app.services.privacy import pii
@@ -90,8 +90,9 @@ class Question:
     language: Literal["tr", "en"]
     masked: pii.Masked
     guard_level: Literal["none", "medium", "high"]
-    allowance: Allowance | None  # None: refused by the cooldown, nothing was spent
-    cooling: bool = False
+    ip: str
+    question_allowance: tuple[int, timedelta]  # spent once the conversation lock is held
+    cooling: bool = False  # refused by the cooldown: nothing is spent or stored
 
 
 @dataclass
@@ -260,29 +261,33 @@ class ChatService:
             conversation_public_id=conversation.public_id if conversation is not None else public_id("cnv"),
             language=lang,
             masked=masked,
+            ip=ip,
+            question_allowance=self._rules.allowance.for_bot(widget.usage_limit or {}),
         )
         # Logged before the cooldown check: attempts made while cooling are on record too.
         input_guard.log_decision(verdict, student_format=student_format)
         if await self._cooldown.cooling(scope, subject, now=now_s):
             # SEC-012: only the polite refusal while cooling; nothing is spent or stored.
-            return Question(**common, guard_level="high", allowance=None, cooling=True)  # type: ignore[arg-type]
+            return Question(**common, guard_level="high", cooling=True)  # type: ignore[arg-type]
         # A high signal is recorded before anything is spent: a Redis failure here costs the
         # asker no question.
         if verdict.high:
             await self._cooldown.record_high(scope, subject, now=now_s)
-        allowance = await spend_question(
+        # Checked here (an ordinary 429), spent only once the conversation is held: a busy
+        # conversation or a lock failure costs no question.
+        await require_question(
             self._limiter,
             self._clock,
             subject=subject,
             ip=ip,
             widget_id=widget.public_id,
             bot_id=str(bot.id),
-            allowance=self._rules.allowance.for_bot(widget.usage_limit or {}),
+            allowance=common["question_allowance"],  # type: ignore[arg-type]
             zone=self._rules.zone,
             ip_factor=self._rules.allowance.ip_factor,
         )
         level: Literal["none", "medium", "high"] = "high" if verdict.high else "medium" if verdict.medium else "none"
-        return Question(**common, guard_level=level, allowance=allowance)  # type: ignore[arg-type]
+        return Question(**common, guard_level=level)  # type: ignore[arg-type]
 
     async def _bot(self, claims: SessionClaims, bot_id: str | None):
         """The widget, the asked bot (on the widget and published) and the institution; 404 for
@@ -398,20 +403,20 @@ class ChatService:
 
     async def _answered(self, q: Question, conversation_id: uuid.UUID, message_public: str) -> AsyncIterator[StreamEvent]:
         assert self.orchestrator is not None
+        allowance = await spend_question(
+            self._limiter,
+            self._clock,
+            subject=q.claims.subject_hex,
+            ip=q.ip,
+            widget_id=q.widget_public_id,
+            bot_id=str(q.bot.bot_id),
+            allowance=q.question_allowance,
+            zone=self._rules.zone,
+            ip_factor=self._rules.allowance.ip_factor,
+        )
         now = self._clock()
         question_id = uuid7()
         await self._store_question(q, conversation_id, question_id, now)
-        async with tenant_session(self._db, q.claims.institution_id) as s:
-            history = await load_history(
-                s, q.claims.institution_id, q.bot.bot_id, conversation_id, now, pending_message_id=question_id
-            )
-        ask = Ask(
-            question_masked=q.masked.text,
-            pii_found=q.masked.pii_found,
-            history=tuple(history),
-            guard=input_guard.allows,
-            guard_level=q.guard_level,
-        )
         scope = QuotaScope(
             institution_id=str(q.claims.institution_id),
             bot_id=str(q.bot.bot_id),
@@ -424,6 +429,18 @@ class ChatService:
         finished = False
         delivered = False  # the asker has the whole answer (or refusal): a later cut changes nothing
         try:
+            # Inside the try: from the stored question on, every ending stores an answer row.
+            async with tenant_session(self._db, q.claims.institution_id) as s:
+                history = await load_history(
+                    s, q.claims.institution_id, q.bot.bot_id, conversation_id, now, pending_message_id=question_id
+                )
+            ask = Ask(
+                question_masked=q.masked.text,
+                pii_found=q.masked.pii_found,
+                history=tuple(history),
+                guard=input_guard.allows,
+                guard_level=q.guard_level,
+            )
             with metered(scope):
                 async for event in self.orchestrator.answer(q.bot, ask, now=now, trace=trace):
                     if isinstance(event, Delta):
@@ -470,13 +487,13 @@ class ChatService:
                 logger.error("chat_answer_store_failed error=%s", type(error).__name__)
                 if finished:
                     raise
-        allowance = q.allowance
         yield StreamEvent(
             "done",
             {
-                "usage": {"remaining": allowance.remaining, "resets_at": allowance.resets_at.isoformat() if allowance.resets_at else None}
-                if allowance is not None
-                else None,
+                "usage": {
+                    "remaining": allowance.remaining,
+                    "resets_at": allowance.resets_at.isoformat() if allowance.resets_at else None,
+                },
                 "refusal": outcome.refused,
                 "cached": outcome.cached,
             },

@@ -547,3 +547,97 @@ async def test_a_cancel_during_the_pumps_cleanup_is_not_swallowed() -> None:
     task.cancel()
     with pytest.raises(asyncio.CancelledError):
         await task
+
+
+# --- review round 4 ------------------------------------------------------------------------------
+
+
+async def test_a_busy_conversation_costs_no_question(panel_app, http, clock, superuser_conn, redis_client) -> None:
+    _, _, _, token, _ = await setup(panel_app, http, clock, superuser_conn, redis_client)
+    first = events(await ask(http, panel_app, token))
+    conversation = first[0][1]["conversation_id"]
+    assert first[-1][1]["usage"]["remaining"] == 9
+    cid = await superuser_conn.fetchval("SELECT id FROM conversations WHERE public_id = $1", conversation)
+    await redis_client.set(f"rag:conv:{cid}", "another-tab", px=60_000)
+    busy = events(await ask(http, panel_app, token, "Peki yurt?", conversation_id=conversation))
+    assert busy[-1] == ("error", {"code": "conversation_busy", "status": 409})
+    await redis_client.delete(f"rag:conv:{cid}")
+    again = events(await ask(http, panel_app, token, "Peki yurt?", conversation_id=conversation))
+    assert again[-1][1]["usage"]["remaining"] == 8
+
+
+async def test_a_failure_reading_the_memory_still_stores_the_answer_row(panel_app, http, clock, superuser_conn, redis_client, monkeypatch) -> None:
+    from app.errors import ProblemError
+    from app.services.chat import service as chat_service
+
+    _, _, _, token, _ = await setup(panel_app, http, clock, superuser_conn, redis_client)
+
+    async def down(*args, **kwargs):
+        raise ProblemError(503, "maintenance")
+
+    monkeypatch.setattr(chat_service, "load_history", down)
+    got = events(await ask(http, panel_app, token))
+    assert got[-1] == ("error", {"code": "maintenance", "status": 503})
+    rows = await stored(superuser_conn, got[0][1]["conversation_id"])
+    assert [r["role"] for r in rows] == ["user", "assistant"] and rows[1]["refusal_reason"] == "interrupted"
+
+
+async def test_the_attack_corpus_is_built_again_after_a_failure() -> None:
+    from app.main import _rebuild_corpus
+    from app.services.guard.attacks import AttackCorpus
+
+    corpus = AttackCorpus("fake-embedding-1@768", ((1.0,),), 0.9, 0.8)
+    attempts = []
+
+    async def build():
+        attempts.append(1)
+        if len(attempts) < 3:
+            raise RuntimeError("provider down")
+        return corpus
+
+    class Orchestrator:
+        installed = None
+
+        def use_attack_corpus(self, value):
+            self.installed = value
+
+    orch = Orchestrator()
+    await asyncio.wait_for(_rebuild_corpus(orch, build, every_s=0), 2)
+    assert orch.installed is corpus and len(attempts) == 3
+
+
+async def test_crossed_guard_thresholds_stop_the_boot(panel_app) -> None:
+    from app.main import create_app
+
+    settings = panel_app.state.settings.model_copy(update={"guard_attack_threshold": 0.8, "guard_attack_near": 0.9})
+    app = create_app(settings)
+    with pytest.raises(ValueError, match="GUARD_ATTACK_NEAR"):
+        async with app.router.lifespan_context(app):
+            pass
+
+
+async def test_a_corpus_that_fails_at_boot_is_built_in_the_background(panel_app, monkeypatch) -> None:
+    import dataclasses
+
+    from app import main
+    from app.providers import fake_providers
+
+    class Flaky(FakeEmbedding):
+        failures: int = 1
+
+        async def embed(self, texts, task):
+            if self.failures:
+                self.failures -= 1
+                raise RuntimeError("provider down")
+            return await super().embed(texts, task)
+
+    monkeypatch.setattr(main, "CORPUS_RETRY_S", 0.01)
+    app = main.create_app(panel_app.state.settings, providers=dataclasses.replace(fake_providers(), embedding=Flaky()))
+    async with app.router.lifespan_context(app):
+        orchestrator = app.state.chat.orchestrator
+        assert orchestrator._attacks is None and orchestrator._attacks_mismatched  # safe pipeline meanwhile
+        for _ in range(100):
+            if orchestrator._attacks is not None:
+                break
+            await asyncio.sleep(0.01)
+        assert orchestrator._attacks is not None and not orchestrator._attacks_mismatched

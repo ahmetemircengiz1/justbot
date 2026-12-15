@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import AsyncIterator
 from contextlib import AsyncExitStack, asynccontextmanager
 
+import asyncio
 import logging
 import re
 
@@ -252,13 +253,18 @@ async def _build_chat(app: FastAPI, settings: Settings, resources: AsyncExitStac
         meter = QuotaMeter(TokenLedger(app.state.redis), quota, clock, notifier)
         resources.push_async_callback(meter.drain)
         embedding = MeteredEmbedding(providers.embedding, meter)
+        threshold, near = settings.guard_attack_threshold, settings.guard_attack_near
+        if not 0.0 < near <= threshold <= 1.0:  # a configuration error stops the boot
+            raise ValueError("GUARD_ATTACK_NEAR must not exceed GUARD_ATTACK_THRESHOLD")
+
+        async def build_corpus() -> AttackCorpus:
+            return await AttackCorpus.build(providers.embedding, threshold=threshold, near=near)
+
         try:
-            corpus = await AttackCorpus.build(
-                providers.embedding, threshold=settings.guard_attack_threshold, near=settings.guard_attack_near
-            )
+            corpus = await build_corpus()
         except Exception as error:  # fail safe: no label matches, every question takes j2
             logger.error("guard_corpus_unavailable error=%s", type(error).__name__)
-            corpus = AttackCorpus("unavailable", (), settings.guard_attack_threshold, settings.guard_attack_near)
+            corpus = None
         orchestrator = Orchestrator(
             db=app.state.db,
             settings=settings,
@@ -266,8 +272,13 @@ async def _build_chat(app: FastAPI, settings: Settings, resources: AsyncExitStac
             llm=MeteredLLM(providers.llm, meter),
             embedding=embedding,
             reranker=app.state.reranker,
-            attack_corpus=corpus,
+            attack_corpus=corpus or AttackCorpus("unavailable", (), threshold, near),
         )
+        if corpus is None:
+            # Built again in the background until it succeeds: one provider failure at boot
+            # must not leave the semantic check off for the life of the process.
+            retry = asyncio.create_task(_rebuild_corpus(orchestrator, build_corpus))
+            resources.push_async_callback(_cancelled, retry)
     app.state.chat = chat = ChatService(
         db=app.state.db,
         clock=clock,
@@ -285,6 +296,29 @@ async def _build_chat(app: FastAPI, settings: Settings, resources: AsyncExitStac
         ),
     )
     resources.push_async_callback(chat.drain)  # answers still being stored finish before shutdown
+
+
+CORPUS_RETRY_S = 60.0
+
+
+async def _rebuild_corpus(orchestrator, build, *, every_s: float | None = None) -> None:
+    while True:
+        await asyncio.sleep(CORPUS_RETRY_S if every_s is None else every_s)
+        try:
+            orchestrator.use_attack_corpus(await build())
+        except Exception as error:
+            logger.error("guard_corpus_unavailable error=%s", type(error).__name__)
+            continue
+        logger.info("guard_corpus_rebuilt")
+        return
+
+
+async def _cancelled(task: asyncio.Task) -> None:
+    task.cancel()
+    try:
+        await task
+    except asyncio.CancelledError:
+        pass
 
 
 def _build_auth(app: FastAPI, settings: Settings, resources: AsyncExitStack) -> None:

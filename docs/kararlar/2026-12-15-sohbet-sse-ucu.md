@@ -73,3 +73,13 @@ M6'nın sohbet kapısının çekirdeği `POST /v1/chat/messages`: widget oturumu
 2. **Teslim edilmiş cevap kendi sonucunu koruyor.** İstemci cevabın ya da retin tamamını aldıktan sonra kesilirse (ör. önbellek yazımı sırasında) satır `interrupted` olmuyor; asıl sonucuyla saklanıyor. İzde `interrupted` bayrağı kalıyor.
 3. **Pompa dış iptali yutmuyor.** Pompa üreticinin kendi iptalini yutuyor. Kendi görevine gelen iptali ise (`cancelling()`) iletiyor.
 4. **Soğumadaki denemeler loglanıyor.** Muhafız kararı soğuma denetiminden önce loglanıyor. Kural gereği birim testler log satırına bakmadığı için bu madde için test yok.
+
+## Ek inceleme 4
+
+Dördüncü tur 3 bulgu verdi, hepsi düzeltildi.
+
+1. **Soru hakkı, konuşma alınınca harcanıyor.** `prepare` kalan hakkı sayaç artırmadan denetliyor (`require_question`); hak yoksa yine `Retry-After`'lı sıradan bir 429 dönüyor. Asıl harcama konuşma kilidi alındıktan sonra yapılıyor; meşgul konuşma (409) ya da kilit hatası soru hakkına mal olmuyor. Bu iki adım arasında aynı özneden gelen eşzamanlı bir soru hakkı bitirirse akış `error usage_limit_reached` olayıyla bitiyor.
+2. **Saldırı külliyatı yeniden kuruluyor.**
+   - Açılıştaki geçici bir sağlayıcı hatasında külliyat arka planda dakikada bir yeniden kuruluyor. Bu sürede sorular güvenli hatta (j2) koşuyor ve izde "denetim atlandı" bayrağı oluyor.
+   - Eşikler tutarsızsa (`GUARD_ATTACK_NEAR > GUARD_ATTACK_THRESHOLD`) uygulama açılmıyor.
+3. **Kayıt güvencesi geçmiş okumasını da kapsıyor.** Kesilen cevabın kaydı, soru saklandıktan hemen sonra başlıyor; geçmiş okunurken gelen bir kesinti ya da iptal de cevap satırını ve izi bırakıyor.
