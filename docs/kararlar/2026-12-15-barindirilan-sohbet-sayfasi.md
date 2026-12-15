@@ -52,7 +52,7 @@ Sayfa dört şeyi yapmak zorunda:
   - Dil TR/EN arasında konuşma kaybolmadan değişiyor.
   - Akış `aria-live="polite"` ile duyuruluyor. Atıf paneli odak tuzağı kuruyor ve Esc ile kapanıyor. `prefers-reduced-motion` destekleniyor.
 - **Konuşmayı silme onayı:** ikinci bir "Silmeyi onayla" düğmesiyle isteniyor; tarayıcı iletişim kutusu kullanılmıyor (API-061). Kural "yıkıcı işlemde adı yazarak onay" diyor, ancak bu kural panel varlıkları için (kurum, bot, kaynak). Konuşmanın adı yok ve kişi yalnız kendi konuşmasını siliyor; iki adımlı onay yeterli.
-- **Dağıtım notu:** sohbet origin'i (`PUBLIC_CHAT_ORIGIN`) vekilde yalnız `/w/` yollarına yönlenmeli. Vekil yapılandırması dağıtım işinde yapılacak.
+- **Dağıtım notu:** sohbet origin'i (`PUBLIC_CHAT_ORIGIN`) vekilde yalnız `/w/` yollarına yönlenmeli ve vekil `Host` başlığını değiştirmeden iletmeli (sayfa yalnız o host'ta cevap veriyor). Vekil yapılandırması dağıtım işinde yapılacak.
 
 ## Alternatifler
 
@@ -150,3 +150,12 @@ Düzeltmeyi geri alan 5 mutantı da testler yakaladı.
 2. **Akış içinde `error` olayıyla reddedilen soru (meşgul, hak bitti) kayboluyordu.** Bunun için yalnız cevap içeriği (`delta`, `replace`, `citations`) "cevaplandı" sayılıyor. İçerik gelmeden biten soru, hata ya da `error` olayıyla bittiyse giriş kutusuna geri konuyor.
 
 Düzeltmeyi geri alan 5 mutantı da testler yakaladı.
+
+## Ek inceleme 8 (code review, medium: 1 bulgu, güvenlik)
+
+**Sayfa backend'in cevap verdiği her host'ta sunuluyordu.** API ve panel origin'leri de buna dahildi; üstelik bu host'larda çerçevelenebiliyordu. Turnstile'ın dış betiği ve bot cevabı, panel oturum çerezlerinin bulunduğu origin'de çalışabilirdi. Bu, SEC-100 ve SEC-102'nin dayandığı origin ayrımını bozuyordu.
+- `/w/` sayfası ve dosyaları artık yalnız `Host` başlığı sohbet origin'inin host'u olan isteğe cevap veriyor; diğer her host genel 404 alıyor.
+- Ara katman `X-Frame-Options`'ı yalnız kendi CSP'sini taşıyan yanıtta, yani sayfanın kendisinde atlıyor. Aynı yoldaki 404 ve hata yanıtları `DENY` almaya devam ediyor.
+- Vekil `Host`'u değiştirmeden iletmeli; dağıtım notuna eklendi.
+
+Düzeltmeyi geri alan 3 mutantı da testler yakaladı. Rota, başlık ve kiracı izolasyonu suite'leri yeşil.

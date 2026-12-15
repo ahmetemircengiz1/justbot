@@ -74,7 +74,8 @@ class RequestContextMiddleware:
         path = scope.get("path", "")
         skip_csp = _under_any(path, self.csp_exempt_prefixes)
         # A framable page sets its own CSP frame-ancestors; X-Frame-Options DENY would override it
-        # in browsers that read both.
+        # in browsers that read both. Only a response carrying that CSP of its own is let off:
+        # anything else on the path (a 404, an error) keeps DENY.
         skip_frame = _under_any(path, self.frame_exempt_prefixes)
         # Authenticated panel responses (and their session cookies) must never be cached.
         no_store = _under_any(path, self.no_store_prefixes)
@@ -90,7 +91,7 @@ class RequestContextMiddleware:
                 for name, value in SECURITY_HEADERS:
                     if skip_csp and name == b"content-security-policy":
                         continue
-                    if skip_frame and name == b"x-frame-options":
+                    if skip_frame and name == b"x-frame-options" and b"content-security-policy" in present:
                         continue
                     if name not in present:
                         headers.append((name, value))

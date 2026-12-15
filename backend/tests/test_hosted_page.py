@@ -16,9 +16,14 @@ from tests.test_panel_sessions import (  # noqa: F401  (fixtures)
     http,
     panel_app,
 )
-from tests.test_widget_sessions import EMBED, widget
+from tests.test_widget_sessions import EMBED, chat_origin, widget
 
 pytestmark = pytest.mark.db
+
+
+def on_chat(panel_app) -> dict[str, str]:
+    """The Host of a request made to the chat origin."""
+    return {"host": chat_origin(panel_app).split("://", 1)[1]}
 
 
 def directives(csp: str) -> dict[str, str]:
@@ -27,7 +32,7 @@ def directives(csp: str) -> dict[str, str]:
 
 async def test_the_page_may_be_framed_only_by_the_widgets_sites(panel_app, http, clock, superuser_conn) -> None:
     _, _, created = await widget(http, panel_app, clock, superuser_conn)
-    response = await http.get(f"/w/{created['widget']['id']}")
+    response = await http.get(f"/w/{created['widget']['id']}", headers=on_chat(panel_app))
     assert response.status_code == 200, response.text
     assert response.headers["content-type"].startswith("text/html")
     csp = directives(response.headers["content-security-policy"])
@@ -48,7 +53,7 @@ async def test_the_page_may_be_framed_only_by_the_widgets_sites(panel_app, http,
 
 async def test_a_widget_with_no_sites_is_framed_nowhere(panel_app, http, clock, superuser_conn) -> None:
     _, _, created = await widget(http, panel_app, clock, superuser_conn, allowed_origins=[], direct_access=True)
-    response = await http.get(f"/w/{created['widget']['id']}")
+    response = await http.get(f"/w/{created['widget']['id']}", headers=on_chat(panel_app))
     assert directives(response.headers["content-security-policy"])["frame-ancestors"] == "'none'"
 
 
@@ -58,7 +63,7 @@ async def test_a_stored_origin_cannot_add_a_directive(panel_app, http, clock, su
         "UPDATE widgets SET allowed_origins = $2 WHERE public_id = $1",
         created["widget"]["id"], [EMBED, "https://x.co; script-src *", "https://ok.edu.tr"],
     )
-    csp = (await http.get(f"/w/{created['widget']['id']}")).headers["content-security-policy"]
+    csp = (await http.get(f"/w/{created['widget']['id']}", headers=on_chat(panel_app))).headers["content-security-policy"]
     assert directives(csp)["frame-ancestors"] == f"{EMBED} https://ok.edu.tr"
     assert csp.count("script-src") == 1
 
@@ -66,10 +71,22 @@ async def test_a_stored_origin_cannot_add_a_directive(panel_app, http, clock, su
 async def test_unknown_or_closed_widgets_are_a_404(panel_app, http, clock, superuser_conn) -> None:
     _, _, created = await widget(http, panel_app, clock, superuser_conn)
     for path in ("/w/wdg_" + "Z" * 22, "/w/nonsense", "/w/" + created["widget"]["id"] + "x"):
-        response = await http.get(path)
+        response = await http.get(path, headers=on_chat(panel_app))
         assert response.status_code == 404, path
     await superuser_conn.execute("UPDATE widgets SET status = 'disabled' WHERE public_id = $1", created["widget"]["id"])
-    assert (await http.get(f"/w/{created['widget']['id']}")).status_code == 404
+    assert (await http.get(f"/w/{created['widget']['id']}", headers=on_chat(panel_app))).status_code == 404
+
+
+async def test_the_page_lives_on_the_chat_origin_alone(panel_app, http, clock, superuser_conn) -> None:
+    # On the API or panel host it would run Turnstile and answers beside the panel's session.
+    _, _, created = await widget(http, panel_app, clock, superuser_conn)
+    files = manifest()
+    for host in ("panel.test", "api.example.edu", chat_origin(panel_app).split("://", 1)[1] + ".evil.example", ""):
+        for path in (f"/w/{created['widget']['id']}", f"/w/assets/{files['js']}"):
+            response = await http.get(path, headers={"host": host})
+            assert response.status_code == 404, (host, path)
+            assert response.headers["x-frame-options"] == "DENY"  # nothing framable off the chat origin
+    assert (await http.get(f"/w/{created['widget']['id']}", headers=on_chat(panel_app))).status_code == 200
 
 
 async def test_other_pages_still_refuse_every_frame(http) -> None:
@@ -78,15 +95,15 @@ async def test_other_pages_still_refuse_every_frame(http) -> None:
     assert "frame-ancestors 'none'" in response.headers["content-security-policy"]
 
 
-async def test_the_built_assets_are_served_for_good_and_nothing_else(http) -> None:
+async def test_the_built_assets_are_served_for_good_and_nothing_else(panel_app, http) -> None:
     files = manifest()
-    js = await http.get(f"/w/assets/{files['js']}")
+    js = await http.get(f"/w/assets/{files['js']}", headers=on_chat(panel_app))
     assert js.status_code == 200 and js.headers["content-type"].startswith("text/javascript")
     assert js.headers["cache-control"] == "public, max-age=31536000, immutable"
-    css = await http.get(f"/w/assets/{files['css']}")
+    css = await http.get(f"/w/assets/{files['css']}", headers=on_chat(panel_app))
     assert css.status_code == 200 and css.headers["content-type"].startswith("text/css")
     for name in ("manifest.json", "app.0000000000000000.js", "..%2Fmain.py", "app.js"):
-        assert (await http.get(f"/w/assets/{name}")).status_code == 404, name
+        assert (await http.get(f"/w/assets/{name}", headers=on_chat(panel_app))).status_code == 404, name
 
 
 def test_the_build_fits_its_budget_and_holds_no_raw_html_sink() -> None:
