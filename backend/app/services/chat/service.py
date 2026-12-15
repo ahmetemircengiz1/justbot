@@ -36,6 +36,7 @@ from app.services.guard.cooldown import GuardCooldown
 from app.services.limits.quota import QuotaScope, metered
 from app.services.limits.tiers import (
     Allowance,
+    Tier,
     AllowanceSettings,
     RateSettings,
     RequestScope,
@@ -68,6 +69,7 @@ CONVERSATION_LIFETIME = timedelta(days=90)  # Spec 01: conversations.expires_at
 # The refusal reasons the messages table accepts; any other is stored as none.
 STORED_REFUSALS = frozenset(REFUSAL_REASONS)
 COOLDOWN_REFUSAL = "input_guard"
+RATE_WINDOW = timedelta(minutes=1)
 DEGRADED = "search_only"
 INTERRUPTED = "interrupted"
 
@@ -171,6 +173,12 @@ class ChatService:
         self._lock = lock
         self.orchestrator = orchestrator
         self._rules = rules
+        self._pending: set[asyncio.Task[None]] = set()
+
+    async def drain(self) -> None:
+        """Wait for answers still being stored after their stream ended (shutdown, tests)."""
+        while self._pending:
+            await asyncio.gather(*list(self._pending), return_exceptions=True)
 
     # --- before the stream ---------------------------------------------------------------------
 
@@ -193,7 +201,24 @@ class ChatService:
         if self.orchestrator is None:
             logger.error("chat_without_providers")
             raise ProblemError(503, "service_degraded")
+        subject = claims.subject_hex
+        # The request tiers come first (SEC-062), before any database work: a request refused
+        # later (an unknown bot or conversation, a malformed question) is counted all the same.
+        # The bot's own tier is counted once the bot is known.
+        await check_rate(
+            self._limiter,
+            RequestScope(
+                ip=ip,
+                institution_id=str(claims.institution_id),
+                widget_id=str(claims.widget_id),
+                session_id=subject,
+            ),
+            self._rules.rates,
+        )
         widget, bot, institution = await self._bot(claims, bot_id)
+        bot_tier = await self._limiter.hit([Tier("bot", str(bot.id), self._rules.rates.bot_per_minute, RATE_WINDOW)])
+        if not bot_tier.allowed:
+            raise ProblemError(429, "rate_limited", bot_tier.headers())
         settings = bot.settings if isinstance(bot.settings, Mapping) else {}
         student_format = _student_format(institution.student_number_format)
         conversation = await self._conversation(claims, widget.id, bot.id, conversation_id)
@@ -221,7 +246,6 @@ class ChatService:
         if verdict.error is not None:
             raise ProblemError(400, "invalid_request")
         masked = pii.mask(message, student_format=student_format)
-        subject = claims.subject_hex
         scope = str(bot.id)
         now_s = self._clock().timestamp()
         common = dict(
@@ -237,20 +261,14 @@ class ChatService:
             language=lang,
             masked=masked,
         )
-        await check_rate(
-            self._limiter,
-            RequestScope(
-                ip=ip,
-                institution_id=str(claims.institution_id),
-                bot_id=str(bot.id),
-                widget_id=widget.public_id,
-                session_id=subject,
-            ),
-            self._rules.rates,
-        )
         if await self._cooldown.cooling(scope, subject, now=now_s):
             # SEC-012: only the polite refusal while cooling; nothing is spent or stored.
             return Question(**common, guard_level="high", allowance=None, cooling=True)  # type: ignore[arg-type]
+        # The guard's decision is logged and a high signal recorded before anything is spent:
+        # a Redis failure here costs the asker no question.
+        input_guard.log_decision(verdict, student_format=student_format)
+        if verdict.high:
+            await self._cooldown.record_high(scope, subject, now=now_s)
         allowance = await spend_question(
             self._limiter,
             self._clock,
@@ -262,9 +280,6 @@ class ChatService:
             zone=self._rules.zone,
             ip_factor=self._rules.allowance.ip_factor,
         )
-        input_guard.log_decision(verdict, student_format=student_format)
-        if verdict.high:
-            await self._cooldown.record_high(scope, subject, now=now_s)
         level: Literal["none", "medium", "high"] = "high" if verdict.high else "medium" if verdict.medium else "none"
         return Question(**common, guard_level=level, allowance=allowance)  # type: ignore[arg-type]
 
@@ -434,15 +449,19 @@ class ChatService:
                 # trace and the conversation's activity are stored all the same.
                 trace.flag("interrupted")
                 outcome = dataclasses.replace(outcome, refusal_reason=INTERRUPTED, refused=True, cached=False)
-            # Shielded: a cancelled stream still finishes its bookkeeping.
+            # Shielded either way: a client that leaves (or the time limit) while the answer is
+            # being stored still gets it stored.
             finishing = asyncio.ensure_future(self._finish(q, conversation_id, message_public, outcome, trace))
-            if finished:
-                await finishing
-            else:
-                try:
-                    await asyncio.shield(finishing)
-                except Exception as error:
-                    logger.error("chat_interrupted_store_failed error=%s", type(error).__name__)
+            # A strong reference: the event loop keeps only weak ones, and a cancelled stream
+            # no longer awaits this task.
+            self._pending.add(finishing)
+            finishing.add_done_callback(self._pending.discard)
+            try:
+                await asyncio.shield(finishing)
+            except Exception as error:
+                logger.error("chat_answer_store_failed error=%s", type(error).__name__)
+                if finished:
+                    raise
         allowance = q.allowance
         yield StreamEvent(
             "done",
@@ -460,9 +479,13 @@ class ChatService:
             "chat_answered bot_id=%s pipeline=%s refusal=%s tokens_in=%d tokens_out=%d ms=%d",
             q.bot.bot_id, trace.pipeline_j, outcome.refusal_reason or "-", trace.tokens_in, trace.tokens_out, trace.total_ms,
         )
-        if counts_against_user(trace):
-            await self._cooldown.record_high(str(q.bot.bot_id), q.claims.subject_hex, now=self._clock().timestamp())
         await self._store_answer(q, conversation_id, message_public, outcome, trace)
+        if counts_against_user(trace):
+            # After the answer is stored: a Redis failure loses the signal, never the answer.
+            try:
+                await self._cooldown.record_high(str(q.bot.bot_id), q.claims.subject_hex, now=self._clock().timestamp())
+            except ProblemError:
+                logger.error("guard_signal_not_recorded")
 
     async def _create_conversation(self, q: Question, conversation_id: uuid.UUID) -> None:
         now = self._clock()

@@ -268,7 +268,7 @@ async def _build_chat(app: FastAPI, settings: Settings, resources: AsyncExitStac
             reranker=app.state.reranker,
             attack_corpus=corpus,
         )
-    app.state.chat = ChatService(
+    app.state.chat = chat = ChatService(
         db=app.state.db,
         clock=clock,
         sessions=app.state.widget_sessions,
@@ -284,6 +284,7 @@ async def _build_chat(app: FastAPI, settings: Settings, resources: AsyncExitStac
             zone=settings.content_timezone,
         ),
     )
+    resources.push_async_callback(chat.drain)  # answers still being stored finish before shutdown
 
 
 def _build_auth(app: FastAPI, settings: Settings, resources: AsyncExitStack) -> None:

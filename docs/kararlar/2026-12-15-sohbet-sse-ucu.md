@@ -55,3 +55,12 @@ M6'nın sohbet kapısının çekirdeği `POST /v1/chat/messages`: widget oturumu
    - Eşdeğer mutant: korumayı kaldırmak testlerde fark etmiyor, çünkü tek iptal zaten kayıt bitene kadar bekleniyor. Koruma, ikinci bir iptale karşı savunma katmanı olarak kaldı.
 2. **`meta` yalnız var olan konuşmayı bildiriyor.** Yeni konuşma `meta`'dan önce oluşturuluyor; kilit ya da Redis hatasında da kimlik geçerli kalıyor. Soğumadaki soru konuşma başlatmıyor ve `conversation_id` null dönüyor.
 3. **Dil botun dillerinden seçiliyor.** Varsayılan dil botun ilk dili. Botun sunmadığı bir dil isteği yok sayılıyor; konuşmanın dili de botun dilleri arasında değilse yine botun ilk dili kullanılıyor.
+
+## Ek inceleme 2
+
+İkinci tur 4 bulgu verdi, hepsi düzeltildi.
+
+1. **Tamamlanan cevabın kaydı da korunuyor.** Kayıt sırasında istemci ayrılırsa ya da süre dolarsa tamamlanmış cevap da kayboluyordu. Kayıt artık her iki yolda da `asyncio.shield` ile korunuyor. Görev güçlü bir referansla tutuluyor ve kapanışta bitmesi bekleniyor (`ChatService.drain`).
+2. **Önce cevap, sonra sinyal.** Cevap ve iz artık saldırı sinyalinden önce yazılıyor. Redis hatasında yalnız sinyal kayboluyor (loglanıyor), cevap kaybolmuyor.
+3. **Hak, muhafız kaydından sonra harcanıyor.** Muhafız kararı loglanıyor ve yüksek sinyal kaydediliyor; soru hakkı ancak bundan sonra harcanıyor. Redis hatası artık soru hakkına mal olmuyor.
+4. **Hız sınırı veritabanından önce.** Kurum, widget, oturum ve IP katmanları her şeyden önce sayılıyor; böylece bilinmeyen bot ya da konuşma denemeleri de sayılıyor. Bot katmanı, bot bilinince ayrıca sayılıyor.
