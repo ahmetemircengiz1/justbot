@@ -35,6 +35,7 @@ from app.services.guard import input_guard
 from app.services.guard.cooldown import GuardCooldown
 from app.services.limits.quota import QuotaScope, metered
 from app.services.limits.tiers import (
+    Allowance,
     Tier,
     AllowanceSettings,
     RateSettings,
@@ -115,6 +116,16 @@ class _Outcome:
     refusal_reason: str | None = None
     cached: bool = False
     refused: bool = False
+
+
+def _error_out(error: ProblemError) -> dict[str, Any]:
+    """An `error` event: the problem's code and status, and its documented extensions
+    (`resets_at` of a used-up allowance)."""
+    out: dict[str, Any] = {"code": error.code, "status": error.status}
+    for key in ("resets_at", "resets_local"):
+        if key in (error.extensions or {}):
+            out[key] = error.extensions[key]
+    return out
 
 
 def refusal_out(refusal: Refusal) -> dict[str, Any]:
@@ -384,7 +395,7 @@ class ChatService:
         except ConversationBusy:
             yield StreamEvent("error", {"code": "conversation_busy", "status": 409})
         except ProblemError as error:
-            yield StreamEvent("error", {"code": error.code, "status": error.status})
+            yield StreamEvent("error", _error_out(error))
 
     @staticmethod
     def _meta(q: Question, message_public: str, conversation: str | None) -> StreamEvent:
@@ -401,21 +412,9 @@ class ChatService:
         assert self.orchestrator is not None
         now = self._clock()
         question_id = uuid7()
-        # Stored first (a new conversation with it, in one transaction), spent second: a failed
-        # or cancelled insert costs no question. A question the allowance then refuses stays as
-        # an unanswered one, which the conversation memory skips; nothing announced its id.
-        await self._store_question(q, conversation_id, question_id, now)
-        allowance = await spend_question(
-            self._limiter,
-            self._clock,
-            subject=q.claims.subject_hex,
-            ip=q.ip,
-            widget_id=q.widget_public_id,
-            bot_id=str(q.bot.bot_id),
-            allowance=q.question_allowance,
-            zone=self._rules.zone,
-            ip_factor=self._rules.allowance.ip_factor,
-        )
+        # Spent inside the transaction that stores the question (and a new conversation): a
+        # refused spend rolls the rows back, a failed insert spends nothing.
+        allowance = await self._store_question(q, conversation_id, question_id, now)
         yield self._meta(q, message_public, q.conversation_public_id)
         if q.masked.pii_found:
             yield StreamEvent("notice", {"code": "pii_masked"})
@@ -483,12 +482,25 @@ class ChatService:
             # no longer awaits this task.
             self._pending.add(finishing)
             finishing.add_done_callback(self._pending.discard)
-            try:
-                await asyncio.shield(finishing)
-            except Exception as error:
-                logger.error("chat_answer_store_failed error=%s", type(error).__name__)
-                if finished:
-                    raise
+            # Awaited to its end even through a cancel, which is passed on afterwards: the
+            # conversation lock is released only once the answer row is in, so the next
+            # question's memory sees this turn whole.
+            cancelled = False
+            while True:
+                try:
+                    await asyncio.shield(finishing)
+                    break
+                except asyncio.CancelledError:
+                    cancelled = True
+                    if finishing.done():
+                        break
+                except Exception as error:
+                    logger.error("chat_answer_store_failed error=%s", type(error).__name__)
+                    if finished and not cancelled:
+                        raise
+                    break
+            if cancelled:
+                raise asyncio.CancelledError
         yield StreamEvent(
             "done",
             {
@@ -514,7 +526,7 @@ class ChatService:
             except ProblemError:
                 logger.error("guard_signal_not_recorded")
 
-    async def _store_question(self, q: Question, conversation_id: uuid.UUID, question_id: uuid.UUID, now: datetime) -> None:
+    async def _store_question(self, q: Question, conversation_id: uuid.UUID, question_id: uuid.UUID, now: datetime) -> Allowance:
         async with tenant_session(self._db, q.claims.institution_id) as s:
             if q.conversation_id is None:
                 await s.execute(
@@ -543,6 +555,19 @@ class ChatService:
                     text_masked=q.masked.text,
                     created_at=now,
                 )
+            )
+            # Last, before the commit: AllowanceExhausted (a parallel question took the last
+            # one) leaves nothing stored and nothing announced.
+            return await spend_question(
+                self._limiter,
+                self._clock,
+                subject=q.claims.subject_hex,
+                ip=q.ip,
+                widget_id=q.widget_public_id,
+                bot_id=str(q.bot.bot_id),
+                allowance=q.question_allowance,
+                zone=self._rules.zone,
+                ip_factor=self._rules.allowance.ip_factor,
             )
 
     async def _store_answer(self, q: Question, conversation_id: uuid.UUID, message_public: str, outcome: _Outcome, trace: Trace) -> None:

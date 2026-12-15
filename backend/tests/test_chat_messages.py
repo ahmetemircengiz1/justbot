@@ -670,12 +670,49 @@ async def test_an_allowance_lost_to_a_parallel_question_announces_nothing(panel_
     from app.services.chat import service as chat_service
     from app.services.limits.tiers import AllowanceExhausted
 
-    _, _, _, token, _ = await setup(panel_app, http, clock, superuser_conn, redis_client)
+    iid, _, _, token, _ = await setup(panel_app, http, clock, superuser_conn, redis_client)
 
     async def exhausted(*args, **kwargs):
         now = datetime.now(UTC)
         raise AllowanceExhausted(now, "Europe/Istanbul", 1000, now)
 
+    counts = "SELECT (SELECT count(*) FROM conversations WHERE institution_id = $1), (SELECT count(*) FROM messages WHERE institution_id = $1)"
+    before = tuple(await superuser_conn.fetchrow(counts, iid))
     monkeypatch.setattr(chat_service, "spend_question", exhausted)
     got = events(await ask(http, panel_app, token))
     assert [name for name, _ in got] == ["error"] and got[0][1]["code"] == "usage_limit_reached"
+    assert got[0][1]["resets_at"]  # the asker still learns when questions come back
+    assert tuple(await superuser_conn.fetchrow(counts, iid)) == before  # rolled back: nothing left behind
+
+
+# --- review round 6 ------------------------------------------------------------------------------
+
+
+async def test_the_conversation_stays_locked_until_a_cut_answer_is_stored(panel_app, http, clock, superuser_conn, redis_client) -> None:
+    from app.routers.chat_public import pumped
+
+    _, _, _, token, _ = await setup(panel_app, http, clock, superuser_conn, redis_client)
+    service = panel_app.state.chat
+    original = service._store_answer
+    storing = asyncio.Event()
+    lock_seen = []
+
+    async def slow_store(q, conversation_id, *args, **kwargs):
+        storing.set()
+        await asyncio.sleep(0.3)
+        lock_seen.append(await redis_client.exists(f"rag:conv:{conversation_id}"))
+        await original(q, conversation_id, *args, **kwargs)
+
+    service._store_answer = slow_store
+    question = await service.prepare(
+        token, request_origin=chat_origin(panel_app), ip="198.51.100.20", message=QUESTION,
+        bot_id=None, conversation_id=None, language=None,
+    )
+    stream = pumped(service.answer(question))
+    async for chunk in stream:
+        if chunk.startswith(b"event: citations"):
+            break
+    await asyncio.wait_for(storing.wait(), 2)
+    await stream.aclose()
+    await service.drain()
+    assert lock_seen == [1]  # still held while the row was written

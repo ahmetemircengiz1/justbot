@@ -91,3 +91,14 @@ Beşinci tur 3 bulgu verdi, hepsi düzeltildi.
 1. **Önce kayıt, sonra harcama.** Yeni konuşma ve soru tek işlemde saklanıyor, soru hakkı ondan sonra harcanıyor; başarısız ya da iptal edilen kayıt soru hakkına mal olmuyor. Kesilen cevabın kaydı, harcanmış sorudan itibaren geçerli.
 2. **`meta`, soru saklanıp hak harcandıktan sonra gidiyor.** Paralel bir soru hakkı bitirirse akış yalnız `error usage_limit_reached` içeriyor; hiçbir konuşma kimliği duyurulmuyor. Saklanan soru cevapsız kalıyor ve konuşma hafızası onu atlıyor. Kilit hatası ya da meşgul konuşma da artık `meta`'sız bir `error` olayı.
 3. **Atıflar da maskeli saklanıyor.** Atıfların başlık, madde ve alıntı metinleri de kaynaklardan geldiği için cevap metniyle aynı biçimde maskelenip saklanıyor. İstemciye giden atıflar değişmedi: kurumun yayımladığı içerik.
+
+## Ek inceleme 6
+
+Altıncı tur 2 bulgu verdi, ikisi de düzeltildi.
+
+1. **Kilit, kesilen cevap saklanana kadar tutuluyor.** Kayıt bir iptalden sonra da sonuna kadar bekleniyor; iptal ancak ondan sonra iletiliyor. Böylece sonraki sorunun hafızası bu turu eksiksiz görüyor.
+2. **Harcama, sorunun kaydıyla aynı işlemde.** Soru hakkı, soruyu (ve yeni konuşmayı) yazan transaction'ın içinde, commit'ten hemen önce harcanıyor:
+   - Hak reddedilirse satırlar geri alınıyor; geride hiçbir şey kalmıyor.
+   - Ekleme başarısız olursa hak harcanmıyor.
+   - Uygulama rolünün DELETE yetkisi olmadığı için sonradan silmek yerine bu yol seçildi. Transaction yalnız bir Redis çağrısı boyunca açık kalıyor.
+   - Akış artık başladığı için yarışta kaybedilen hak hâlâ HTTP 429 değil, `error usage_limit_reached` olayı. Olay artık `resets_at` ve `resets_local` alanlarını taşıyor.
