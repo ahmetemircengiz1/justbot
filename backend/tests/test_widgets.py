@@ -276,7 +276,7 @@ async def test_public_config_shows_only_published_bots_in_order_and_nothing_secr
     assert all(len(b["sample_questions"]) == 3 for b in body["bots"])
     assert body["privacy_url"] == "https://www.ytu.edu.tr/kvkk" and body["languages"] == ["tr"]
     assert body["theme"]["on_primary"] == "#FFFFFF"
-    assert set(body) == {"id", "name", "theme", "privacy_url", "auto_routing", "direct_access", "languages", "bots"}
+    assert set(body) == {"id", "name", "theme", "privacy_url", "auto_routing", "direct_access", "languages", "bots", "human_check"}
     text = response.text
     for secret in (created["key"], created["widget"]["key_prefix"], ORIGIN, str(iid), pid, "question_allowance"):
         assert secret not in text

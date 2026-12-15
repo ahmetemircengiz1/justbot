@@ -10,6 +10,7 @@ import re
 from fastapi import FastAPI
 
 from app.body_limit import BodyLimitMiddleware
+from app.cors import ChatCors
 from app.clock import system_clock
 from app.config import Environment, Settings, get_settings
 from app.db import create_database
@@ -46,6 +47,7 @@ from app.security.keys import (
     TOTP_SECRET_PURPOSE,
     IpHasher,
     derive_key,
+    resolve_secret,
     MissingSecretError,
     resolve_session_secret,
 )
@@ -56,7 +58,8 @@ from app.services.auth.login import LoginService
 from app.services.auth.passwords import PasswordService
 from app.services.auth.sessions import SessionService
 from app.services.limits import AccountLockout, SlidingWindowLimiter
-from app.services.limits.tiers import TieredLimiter
+from app.services.limits.human import HumanGate
+from app.services.limits.tiers import AllowanceSettings, TieredLimiter
 from app.providers import build_mailer, build_object_store
 from app.security.cursor import CursorCodec
 from app.security.platform_auth import parse_networks
@@ -66,7 +69,15 @@ from app.services.identity.members import MemberService
 from app.services.audit.log import AuditLogService
 from app.services.content.bots import BotService
 from app.services.widgets.keys import PublishableKeys
+from app.services.widgets.fields import canonical_origin
 from app.services.widgets.service import WidgetRules, WidgetService
+from app.services.widgets.sessions import (
+    SESSION_PURPOSE,
+    SUBJECT_PURPOSE,
+    SessionCodec,
+    WidgetSessionRules,
+    WidgetSessionService,
+)
 from app.services.content.jobs import JobQueue, JobService
 from app.services.content.documents import DocumentService
 from app.services.content.review import ReviewService
@@ -92,6 +103,13 @@ async def _start_job_queue(settings: Settings, resources: AsyncExitStack) -> Job
     await broker.startup()
     resources.push_async_callback(broker.shutdown)
     return TaskiqJobQueue()
+
+
+def canonical_chat_origin(settings: Settings) -> str:
+    """The chat origin in the form the session gate and CORS compare with. Settings already
+    require https in production; other environments may serve it over http."""
+    outside_prod = settings.justbot_env != Environment.PROD
+    return canonical_origin(settings.public_chat_origin, allow_local_http=outside_prod, allow_any_http=outside_prod)
 
 
 def create_app(settings: Settings | None = None, providers: Providers | None = None) -> FastAPI:
@@ -173,6 +191,11 @@ def create_app(settings: Settings | None = None, providers: Providers | None = N
         hsts=settings.is_production,
         csp_exempt_prefixes=("/docs",) if docs else (),
         no_store_prefixes=("/admin/api", "/platform/api"),
+    )
+    # Outermost: a preflight is answered before anything else runs (SEC-102).
+    app.add_middleware(
+        ChatCors,
+        chat_origin=canonical_chat_origin(settings),
     )
     app.include_router(health.router)
     app.include_router(panel_sessions.router)
@@ -265,11 +288,34 @@ def _build_auth(app: FastAPI, settings: Settings, resources: AsyncExitStack) -> 
     app.state.members = MemberService(app.state.db, list_cursors, clock)
     app.state.audit = AuditLogService(app.state.db, list_cursors, clock)
     app.state.bots = BotService(app.state.db, list_cursors, clock, app.state.object_store)
+    widget_secret = resolve_secret(settings, "widget_token_secret")
+    # One instance: an unset KEY_PEPPER resolves to a random one per call in local/test, and the
+    # panel (hashing new keys) and the session gate (looking them up) must share it.
+    publishable_keys = PublishableKeys.from_settings(settings)
+    checks = {
+        "invisible": app.state.human_check,
+        "always": build_human_check(settings, app.state.providers, always=True),
+    }
+    app.state.widget_sessions = WidgetSessionService(
+        app.state.db,
+        SessionCodec(derive_key(widget_secret, SESSION_PURPOSE)),
+        publishable_keys,
+        derive_key(widget_secret, SUBJECT_PURPOSE),
+        {mode: HumanGate(check, app.state.redis) if check is not None else None for mode, check in checks.items()},
+        app.state.limiter,
+        app.state.tiered_limiter,
+        WidgetSessionRules(
+            chat_origin=canonical_chat_origin(settings),
+            open_ip_limit_per_minute=settings.widget_session_ip_limit_per_minute,
+            allowance=AllowanceSettings.from_settings(settings),
+        ),
+        clock,
+    )
     app.state.widgets = WidgetService(
         app.state.db,
         list_cursors,
         clock,
-        PublishableKeys.from_settings(settings),
+        publishable_keys,
         WidgetRules(
             allow_local_http=settings.justbot_env in (Environment.LOCAL, Environment.TEST),
             max_allowance=settings.question_allowance_max,

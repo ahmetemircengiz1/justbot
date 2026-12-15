@@ -79,12 +79,13 @@ def secret_problem(value: str) -> str | None:
 TURNSTILE_TEST_SECRET_PREFIXES = ("1x0000000000000000000000000000000", "2x0000000000000000000000000000000", "3x0000000000000000000000000000000")
 
 
-def turnstile_secret_problem(settings: Settings) -> str | None:
+def turnstile_secret_problem(settings: Settings, field: str = "turnstile_secret_key") -> str | None:
     """Outside local/test the API needs a real Turnstile secret (SEC-064): not missing, not a
-    placeholder, not one of Cloudflare's test secrets. The worker never gets it."""
+    placeholder, not one of Cloudflare's test secrets. The worker never gets it. `field` names
+    the secret: the invisible widget's, or the interactive "always ask" widget's."""
     if settings.justbot_env in (Environment.LOCAL, Environment.TEST):
         return None
-    value = settings.turnstile_secret_key.get_secret_value()
+    value = getattr(settings, field).get_secret_value()
     if not value:
         return "missing"
     if any(marker in value.lower() for marker in PLACEHOLDER_MARKERS) or value.startswith(TURNSTILE_TEST_SECRET_PREFIXES):
@@ -145,6 +146,9 @@ class Settings(BaseSettings):
     # embedding site reads it, and a campus leaves through a few NAT addresses, so the bound is
     # loose: it stops a flood, not a busy campus. A shared cache in front (M11) carries the rest.
     widget_config_ip_limit_per_minute: int = Field(default=1200, ge=1, le=100_000)
+    # Widget sessions opened per client address (SEC-092). A page opens one on the visitor's
+    # first click and renews it silently, so far fewer than config reads; NAT still shares it.
+    widget_session_ip_limit_per_minute: int = Field(default=300, ge=1, le=100_000)
     # Chat request tiers (SEC-062): requests per sliding minute. A request is checked against
     # every tier it has an id for, widest first; the first full tier answers 429.
     # The whole platform: far above one institution's tier, so a few clients that fill their own
@@ -319,6 +323,11 @@ class Settings(BaseSettings):
     # without it outside local/test, widget sessions cannot open (fail closed).
     turnstile_site_key: str = ""
     turnstile_secret_key: SecretStr = SecretStr("")
+    # A second Turnstile widget, interactive, for widgets a platform admin switched to "always
+    # ask": its own site key and secret, so a token of the invisible widget cannot pass there.
+    # Unset: such widgets open no session (fail closed).
+    turnstile_always_site_key: str = ""
+    turnstile_always_secret_key: SecretStr = SecretStr("")
     # ING-051: each worker's share of the provider limits (token buckets are per process).
     embedding_requests_per_minute: int = Field(default=60, ge=1, le=100_000)
     embedding_tokens_per_minute: int = Field(default=30_000, ge=1, le=100_000_000)
@@ -434,7 +443,7 @@ class Settings(BaseSettings):
     def _hosts_lowercase(cls, value: list[str]) -> list[str]:
         return [h.strip().lower() for h in value if h.strip()]
 
-    @field_validator("turnstile_secret_key")
+    @field_validator("turnstile_secret_key", "turnstile_always_secret_key")
     @classmethod
     def _turnstile_secret_stripped(cls, value: SecretStr) -> SecretStr:
         """A secret read from a file or a store often ends in a newline: stripped once here, so
@@ -442,10 +451,37 @@ class Settings(BaseSettings):
         return SecretStr(value.get_secret_value().strip())
 
     @model_validator(mode="after")
+    def _chat_origin_canonical(self) -> Settings:
+        """The session gate and CORS compare browsers' `Origin` with the chat origin's canonical
+        form: a value that form refuses (a path, an underscore in the host) fails here, named,
+        not later inside the app factory."""
+        from app.errors import ProblemError
+        from app.services.widgets.fields import canonical_origin
+
+        outside_prod = self.justbot_env != Environment.PROD
+        try:
+            canonical_origin(self.public_chat_origin, allow_local_http=outside_prod, allow_any_http=outside_prod)
+        except ProblemError:
+            raise ValueError("PUBLIC_CHAT_ORIGIN must be a plain origin: scheme://host[:port], a DNS name or IP") from None
+        return self
+
+    @model_validator(mode="after")
+    def _turnstile_widgets_distinct(self) -> Settings:
+        """The "always ask" widget is a second Turnstile widget: with the invisible widget's
+        key or secret, an invisible token would pass where an interactive one is required."""
+        secret = self.turnstile_secret_key.get_secret_value()
+        if secret and secret == self.turnstile_always_secret_key.get_secret_value():
+            raise ValueError("TURNSTILE_ALWAYS_SECRET_KEY must differ from TURNSTILE_SECRET_KEY")
+        if self.turnstile_site_key and self.turnstile_site_key == self.turnstile_always_site_key:
+            raise ValueError("TURNSTILE_ALWAYS_SITE_KEY must differ from TURNSTILE_SITE_KEY")
+        return self
+
+    @model_validator(mode="after")
     def _turnstile_host_allowed(self) -> Settings:
         """With a Turnstile secret its verify host is always allowed, even when an older .env
         lists the outbound hosts without it (SEC-064)."""
-        if self.turnstile_secret_key.get_secret_value() and TURNSTILE_HOST not in self.outbound_allowed_hosts:
+        secrets_set = self.turnstile_secret_key.get_secret_value() or self.turnstile_always_secret_key.get_secret_value()
+        if secrets_set and TURNSTILE_HOST not in self.outbound_allowed_hosts:
             self.outbound_allowed_hosts = [*self.outbound_allowed_hosts, TURNSTILE_HOST]
         return self
 

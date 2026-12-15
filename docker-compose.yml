@@ -187,6 +187,8 @@ services:
       # Only the api checks widget tokens (SEC-064): the worker never gets the secret.
       TURNSTILE_SITE_KEY: ${TURNSTILE_SITE_KEY:-}
       TURNSTILE_SECRET_KEY: ${TURNSTILE_SECRET_KEY:-}
+      TURNSTILE_ALWAYS_SITE_KEY: ${TURNSTILE_ALWAYS_SITE_KEY:-}
+      TURNSTILE_ALWAYS_SECRET_KEY: ${TURNSTILE_ALWAYS_SECRET_KEY:-}
     tmpfs: ["/tmp:size=64m"]
     volumes:
       - objects:/var/lib/justbot/objects
