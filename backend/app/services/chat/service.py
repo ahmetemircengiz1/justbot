@@ -261,12 +261,13 @@ class ChatService:
             language=lang,
             masked=masked,
         )
+        # Logged before the cooldown check: attempts made while cooling are on record too.
+        input_guard.log_decision(verdict, student_format=student_format)
         if await self._cooldown.cooling(scope, subject, now=now_s):
             # SEC-012: only the polite refusal while cooling; nothing is spent or stored.
             return Question(**common, guard_level="high", allowance=None, cooling=True)  # type: ignore[arg-type]
-        # The guard's decision is logged and a high signal recorded before anything is spent:
-        # a Redis failure here costs the asker no question.
-        input_guard.log_decision(verdict, student_format=student_format)
+        # A high signal is recorded before anything is spent: a Redis failure here costs the
+        # asker no question.
         if verdict.high:
             await self._cooldown.record_high(scope, subject, now=now_s)
         allowance = await spend_question(
@@ -372,7 +373,8 @@ class ChatService:
         yield StreamEvent(
             "meta",
             {
-                "conversation_id": None if q.cooling else q.conversation_public_id,
+                # Null only when a cooled-down question would have started a conversation.
+                "conversation_id": None if q.cooling and q.conversation_id is None else q.conversation_public_id,
                 "message_id": message_public,
                 "bot": {"id": q.bot_public_id, "name": q.bot.bot_name},
             },
@@ -420,6 +422,7 @@ class ChatService:
         trace = Trace()
         outcome = _Outcome()
         finished = False
+        delivered = False  # the asker has the whole answer (or refusal): a later cut changes nothing
         try:
             with metered(scope):
                 async for event in self.orchestrator.answer(q.bot, ask, now=now, trace=trace):
@@ -428,6 +431,7 @@ class ChatService:
                         yield StreamEvent("delta", {"text": event.text})
                     elif isinstance(event, Replace | Refused):
                         outcome = _Outcome(text=refusal_text(event.refusal), refusal_reason=event.reason, refused=True)
+                        delivered = True
                         if event.reason == DEGRADED:
                             yield StreamEvent("notice", {"code": "degraded_mode"})
                         yield StreamEvent(
@@ -436,19 +440,23 @@ class ChatService:
                         )
                     elif isinstance(event, Cached):
                         outcome = _Outcome(text=event.text, citations=list(event.citations), cached=True)
+                        delivered = True
                         yield StreamEvent("delta", {"text": event.text})
                         yield StreamEvent("citations", citations_out(outcome.citations))
                     elif isinstance(event, Completed):
                         outcome.text = event.text
                         outcome.citations = [dataclasses.asdict(c) for c in event.citations]
+                        delivered = True
                         yield StreamEvent("citations", citations_out(outcome.citations))
             finished = True
         finally:
             if not finished:
                 # The client left, the time limit cut it, or an outage stopped it: the row, its
-                # trace and the conversation's activity are stored all the same.
+                # trace and the conversation's activity are stored all the same. An answer the
+                # asker already had whole keeps its own outcome (a turn the memory may use).
                 trace.flag("interrupted")
-                outcome = dataclasses.replace(outcome, refusal_reason=INTERRUPTED, refused=True, cached=False)
+                if not delivered:
+                    outcome = dataclasses.replace(outcome, refusal_reason=INTERRUPTED, refused=True, cached=False)
             # Shielded either way: a client that leaves (or the time limit) while the answer is
             # being stored still gets it stored.
             finishing = asyncio.ensure_future(self._finish(q, conversation_id, message_public, outcome, trace))

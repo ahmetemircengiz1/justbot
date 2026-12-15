@@ -92,7 +92,12 @@ async def pumped(
         producer.cancel()
         try:
             await producer
-        except (asyncio.CancelledError, Exception):
+        except asyncio.CancelledError:
+            # The producer's own cancel is expected; a cancel of this task goes on.
+            current = asyncio.current_task()
+            if current is not None and current.cancelling():
+                raise
+        except Exception:  # the producer reports its own failures as an `error` event
             pass
 
 

@@ -64,3 +64,12 @@ M6'nın sohbet kapısının çekirdeği `POST /v1/chat/messages`: widget oturumu
 2. **Önce cevap, sonra sinyal.** Cevap ve iz artık saldırı sinyalinden önce yazılıyor. Redis hatasında yalnız sinyal kayboluyor (loglanıyor), cevap kaybolmuyor.
 3. **Hak, muhafız kaydından sonra harcanıyor.** Muhafız kararı loglanıyor ve yüksek sinyal kaydediliyor; soru hakkı ancak bundan sonra harcanıyor. Redis hatası artık soru hakkına mal olmuyor.
 4. **Hız sınırı veritabanından önce.** Kurum, widget, oturum ve IP katmanları her şeyden önce sayılıyor; böylece bilinmeyen bot ya da konuşma denemeleri de sayılıyor. Bot katmanı, bot bilinince ayrıca sayılıyor.
+
+## Ek inceleme 3
+
+Üçüncü tur 4 bulgu verdi, hepsi düzeltildi.
+
+1. **Soğumada konuşma kimliği korunuyor.** Kimlik `meta`'da yalnız soğumadaki soru yeni bir konuşma başlatacak olsaydı null dönüyor; var olan konuşmanın kimliği korunuyor.
+2. **Teslim edilmiş cevap kendi sonucunu koruyor.** İstemci cevabın ya da retin tamamını aldıktan sonra kesilirse (ör. önbellek yazımı sırasında) satır `interrupted` olmuyor; asıl sonucuyla saklanıyor. İzde `interrupted` bayrağı kalıyor.
+3. **Pompa dış iptali yutmuyor.** Pompa üreticinin kendi iptalini yutuyor. Kendi görevine gelen iptali ise (`cancelling()`) iletiyor.
+4. **Soğumadaki denemeler loglanıyor.** Muhafız kararı soğuma denetiminden önce loglanıyor. Kural gereği birim testler log satırına bakmadığı için bu madde için test yok.
