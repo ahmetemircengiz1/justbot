@@ -190,10 +190,12 @@ async def test_every_helper_needs_the_session_and_the_chat_origin(panel_app, htt
         assert (await call(headers(panel_app, token, origin=None))).status_code == 403
 
 
-async def test_helper_calls_are_counted_before_any_lookup(panel_app, http, clock, superuser_conn, redis_client) -> None:
+async def test_helper_calls_are_counted_before_any_lookup_in_their_own_bucket(panel_app, http, clock, superuser_conn, redis_client) -> None:
     _, token, _, _, _ = await answered(panel_app, http, clock, superuser_conn, redis_client)
     helpers = panel_app.state.chat_helpers
-    helpers._rates = replace(helpers._rates, session_per_minute=1)  # the question above counted one
+    helpers._rates = replace(helpers._rates, session_per_minute=1)  # the question above used the questions' one
+    for _ in range(3):  # helper calls have three times the room, apart from the questions
+        assert_problem(await http.get("/v1/chat/sources/S1", headers=headers(panel_app, token)), 404)
     assert_problem(await http.get("/v1/chat/sources/S1", headers=headers(panel_app, token)), 429)
 
 
@@ -265,3 +267,31 @@ async def test_a_question_to_a_conversation_deleted_meanwhile_is_a_404(panel_app
     assert got == [("error", {"code": "not_found", "status": 404})]
     remaining = events(await ask(http, panel_app, token))[-1][1]["usage"]["remaining"]
     assert remaining == 8  # the refused question was given back: only the two asked count
+
+
+# --- review round 3 ------------------------------------------------------------------------------
+
+
+async def test_helpers_leave_the_questions_room_alone(panel_app, http, clock, superuser_conn, redis_client) -> None:
+    from tests.test_chat_messages import QUESTION
+
+    _, token, _, meta, citations = await answered(panel_app, http, clock, superuser_conn, redis_client)
+    for _ in range(12):  # more than the questions' 10 a minute
+        response = await http.get(f"/v1/chat/sources/{citations[0]['citation_id']}", headers=headers(panel_app, token))
+        assert response.status_code == 200
+    got = events(await ask(http, panel_app, token, QUESTION, conversation_id=meta["conversation_id"]))
+    assert got[-1][0] == "done"
+
+
+async def test_feedback_racing_a_deletion_is_a_404(panel_app, http, clock, superuser_conn, redis_client) -> None:
+    _, token, _, meta, _ = await answered(panel_app, http, clock, superuser_conn, redis_client)
+    helpers = panel_app.state.chat_helpers
+    original = helpers._answer
+
+    async def then_deleted(s, claims, message_public):
+        row = await original(s, claims, message_public)
+        await superuser_conn.execute("DELETE FROM conversations WHERE public_id = $1", meta["conversation_id"])
+        return row
+
+    helpers._answer = then_deleted
+    assert_problem(await feedback(http, panel_app, token, message_id=meta["message_id"], rating="up"), 404)

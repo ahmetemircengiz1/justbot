@@ -12,10 +12,11 @@ from __future__ import annotations
 import logging
 import re
 import uuid
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any, Literal
 
 from sqlalchemy import delete, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.dialects.postgresql import insert
 
 from app.clock import Clock
@@ -33,6 +34,7 @@ from app.services.widgets.sessions import SessionClaims, WidgetSessionService
 logger = logging.getLogger(__name__)
 
 MAX_SOURCE_SNIPPET_CHARS = 1000  # Spec 05 section 3
+HELPER_RATE_FACTOR = 3  # helper calls per minute per session: this many times the questions
 CITATION_ID = re.compile(r"^(msg_[0-9A-Za-z]{22})\.([1-9][0-9]?)$")
 
 
@@ -67,15 +69,17 @@ class ChatHelpers:
         if not ip:
             logger.error("chat_without_client_ip")
             raise ProblemError(503, "service_degraded")
+        # Their own session and widget buckets (a few citations opened costs no question), with
+        # room for several calls per answer; the IP, institution and global tiers are shared.
         await check_rate(
             self._limiter,
             RequestScope(
                 ip=ip,
                 institution_id=str(claims.institution_id),
-                widget_id=str(claims.widget_id),
-                session_id=claims.subject_hex,
+                widget_id=f"helpers:{claims.widget_id}",
+                session_id=f"helpers:{claims.subject_hex}",
             ),
-            self._rates,
+            replace(self._rates, session_per_minute=self._rates.session_per_minute * HELPER_RATE_FACTOR),
         )
         return claims
 
@@ -142,18 +146,24 @@ class ChatHelpers:
                 "comment_masked": comment,
                 "updated_at": now,
             }
-            # One rating per answer; asking again changes it.
-            await s.execute(
-                insert(Feedback)
-                .values(
-                    message_id=answer.id,
-                    institution_id=claims.institution_id,
-                    bot_id=answer.bot_id,
-                    created_at=now,
-                    **values,
+            # One rating per answer; asking again changes it. A deletion of the conversation that
+            # commits in between leaves the insert without its message: the same 404.
+            try:
+                await s.execute(
+                    insert(Feedback)
+                    .values(
+                        message_id=answer.id,
+                        institution_id=claims.institution_id,
+                        bot_id=answer.bot_id,
+                        created_at=now,
+                        **values,
+                    )
+                    .on_conflict_do_update(index_elements=[Feedback.message_id], set_=values)
                 )
-                .on_conflict_do_update(index_elements=[Feedback.message_id], set_=values)
-            )
+            except IntegrityError as error:
+                if _sqlstate(error) != FOREIGN_KEY_VIOLATION:
+                    raise
+                raise ProblemError(404, "not_found") from None
         logger.info("chat_feedback rating=%s reason=%s", body.rating, body.reason_code or "-")
 
     # --- the asker's own deletion (Spec 05 section 3) -------------------------------------------
@@ -213,6 +223,14 @@ class ChatHelpers:
             "url": _text(stored.get("url")),
             "snippet": snippet[:MAX_SOURCE_SNIPPET_CHARS] if isinstance(snippet, str) else None,
         }
+
+
+FOREIGN_KEY_VIOLATION = "23503"
+
+
+def _sqlstate(error: IntegrityError) -> str | None:
+    orig = error.orig
+    return getattr(orig, "sqlstate", None) or getattr(orig, "pgcode", None)
 
 
 def _text(value: Any) -> str | None:

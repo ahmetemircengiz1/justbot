@@ -60,3 +60,10 @@ Birinci tur 4 bulgu verdi: 3'ü düzeltildi, 1'i gerekçesiyle kabul edildi.
 1. **Arada silinen konuşmaya giden soru 404 alıyor.** Soru kaydı, konuşma kilidi altında konuşmanın hâlâ var olduğunu yeniden denetliyor; silme de aynı kilidi alıyor. `prepare`'den sonra silinen bir konuşmaya giden soru artık 500 değil, `error not_found 404` olayı alıyor. Soru hakkı harcanmıyor.
 2. **Cevap önbelleği:** Ek inceleme 1'in 3. maddesinde gerekçesiyle kabul edildi; değişiklik yok.
 3. **Kiracı izolasyonu testinin yorumu düzeltildi.** Sohbet tabloları RLS katalog taramasında kalıyor (zorunlu RLS, yabancı satır yok). HTTP anlık görüntüsü bu tabloları okumuyor; uçların sahiplik testleri `test_chat_helpers.py`'de.
+
+## Ek inceleme 3
+
+Üçüncü tur 2 bulgu verdi, ikisi de düzeltildi.
+
+1. **Silmeyle yarışan geri bildirim 404 alıyor.** Mesaj bulunduktan sonra silme commit edilirse geri bildirim eklemesi yabancı anahtar hatası (23503) veriyor; bu artık 500 değil 404. Diğer bütünlük hataları olduğu gibi yükseliyor.
+2. **Yardımcı çağrıların kendi kovası var.** Yardımcı çağrılar oturum ve widget katmanında sorulardan ayrı sayılıyor. Oturum başına dakikada soru sınırının 3 katı kadar çağrıya izin veriliyor. Birkaç atıf açmak ya da puan vermek sonraki soruyu 429'a düşürmüyor. IP, kurum ve global katmanları ortak, çünkü bunlar kaba kötüye kullanım tavanları.
