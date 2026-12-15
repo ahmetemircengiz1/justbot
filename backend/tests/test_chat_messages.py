@@ -322,10 +322,11 @@ async def test_personal_data_a_source_quotes_is_masked_in_the_stored_answer(pane
     install(panel_app, redis_client, FakeLLM([FakeResponse(answer)]), searcher=FakeSearcher([source]))
     got = events(await ask(http, panel_app, token, "Öğrenci işlerinin telefonu nedir?"))
     assert got[-1][0] == "done" and not got[-1][1]["refusal"], got
-    stored = await superuser_conn.fetchval(
-        "SELECT text_masked FROM messages WHERE institution_id = $1 AND role = 'assistant'", iid
+    row = await superuser_conn.fetchrow(
+        "SELECT text_masked, citations::text AS citations FROM messages WHERE institution_id = $1 AND role = 'assistant'", iid
     )
-    assert stored and "123 45 67" not in stored
+    assert row["text_masked"] and "123 45 67" not in row["text_masked"]
+    assert row["citations"] != "[]" and "123 45 67" not in row["citations"]  # the snippets too
 
 
 # --- review round 1 ------------------------------------------------------------------------------
@@ -641,3 +642,40 @@ async def test_a_corpus_that_fails_at_boot_is_built_in_the_background(panel_app,
                 break
             await asyncio.sleep(0.01)
         assert orchestrator._attacks is not None and not orchestrator._attacks_mismatched
+
+
+# --- review round 5 ------------------------------------------------------------------------------
+
+
+async def test_a_question_that_cannot_be_stored_costs_nothing(panel_app, http, clock, superuser_conn, redis_client, monkeypatch) -> None:
+    from app.errors import ProblemError
+
+    _, _, _, token, _ = await setup(panel_app, http, clock, superuser_conn, redis_client)
+    service = panel_app.state.chat
+    original = service._store_question
+
+    async def down(*args, **kwargs):
+        raise ProblemError(503, "maintenance")
+
+    monkeypatch.setattr(service, "_store_question", down)
+    got = events(await ask(http, panel_app, token))
+    assert got == [("error", {"code": "maintenance", "status": 503})]  # no meta: nothing to name
+    monkeypatch.setattr(service, "_store_question", original)
+    assert events(await ask(http, panel_app, token))[-1][1]["usage"]["remaining"] == 9
+
+
+async def test_an_allowance_lost_to_a_parallel_question_announces_nothing(panel_app, http, clock, superuser_conn, redis_client, monkeypatch) -> None:
+    from datetime import UTC, datetime
+
+    from app.services.chat import service as chat_service
+    from app.services.limits.tiers import AllowanceExhausted
+
+    _, _, _, token, _ = await setup(panel_app, http, clock, superuser_conn, redis_client)
+
+    async def exhausted(*args, **kwargs):
+        now = datetime.now(UTC)
+        raise AllowanceExhausted(now, "Europe/Istanbul", 1000, now)
+
+    monkeypatch.setattr(chat_service, "spend_question", exhausted)
+    got = events(await ask(http, panel_app, token))
+    assert [name for name, _ in got] == ["error"] and got[0][1]["code"] == "usage_limit_reached"

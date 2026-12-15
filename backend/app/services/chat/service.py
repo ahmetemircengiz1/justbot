@@ -363,35 +363,20 @@ class ChatService:
     # --- the stream ----------------------------------------------------------------------------
 
     async def answer(self, q: Question) -> AsyncIterator[StreamEvent]:
-        """The events of one question, `meta` first and `done` last. A failure after `meta` is an
-        `error` event, the stream's last. `meta` names only a conversation that exists: a new one
-        is stored first; a question refused by the cooldown starts none (null)."""
+        """The events of one question, `meta` first and `done` last; an `error` event ends the
+        stream wherever it comes. `meta` comes once the question is stored and spent, so it names
+        only a conversation that exists and a question that counts; a question refused by the
+        cooldown starts no conversation (null)."""
         message_public = public_id("msg")
-        conversation_id = q.conversation_id
-        if not q.cooling and conversation_id is None:
-            conversation_id = uuid7()
-            try:
-                await self._create_conversation(q, conversation_id)
-            except ProblemError as error:
-                yield StreamEvent("error", {"code": error.code, "status": error.status})
-                return
-        yield StreamEvent(
-            "meta",
-            {
-                # Null only when a cooled-down question would have started a conversation.
-                "conversation_id": None if q.cooling and q.conversation_id is None else q.conversation_public_id,
-                "message_id": message_public,
-                "bot": {"id": q.bot_public_id, "name": q.bot.bot_name},
-            },
-        )
-        if q.masked.pii_found:
-            yield StreamEvent("notice", {"code": "pii_masked"})
         if q.cooling:
+            yield self._meta(q, message_public, None if q.conversation_id is None else q.conversation_public_id)
+            if q.masked.pii_found:
+                yield StreamEvent("notice", {"code": "pii_masked"})
             refused = _cooldown_refusal(q)
             yield StreamEvent("replace", {"text": refused.message, "reason": COOLDOWN_REFUSAL, "refusal": refusal_out(refused)})
             yield StreamEvent("done", {"usage": None, "refusal": True, "cached": False})
             return
-        assert conversation_id is not None
+        conversation_id = q.conversation_id or uuid7()  # a new one is nobody else's to lock
         try:
             async with self._lock.hold(conversation_id):
                 async for event in self._answered(q, conversation_id, message_public):
@@ -401,8 +386,25 @@ class ChatService:
         except ProblemError as error:
             yield StreamEvent("error", {"code": error.code, "status": error.status})
 
+    @staticmethod
+    def _meta(q: Question, message_public: str, conversation: str | None) -> StreamEvent:
+        return StreamEvent(
+            "meta",
+            {
+                "conversation_id": conversation,
+                "message_id": message_public,
+                "bot": {"id": q.bot_public_id, "name": q.bot.bot_name},
+            },
+        )
+
     async def _answered(self, q: Question, conversation_id: uuid.UUID, message_public: str) -> AsyncIterator[StreamEvent]:
         assert self.orchestrator is not None
+        now = self._clock()
+        question_id = uuid7()
+        # Stored first (a new conversation with it, in one transaction), spent second: a failed
+        # or cancelled insert costs no question. A question the allowance then refuses stays as
+        # an unanswered one, which the conversation memory skips; nothing announced its id.
+        await self._store_question(q, conversation_id, question_id, now)
         allowance = await spend_question(
             self._limiter,
             self._clock,
@@ -414,9 +416,9 @@ class ChatService:
             zone=self._rules.zone,
             ip_factor=self._rules.allowance.ip_factor,
         )
-        now = self._clock()
-        question_id = uuid7()
-        await self._store_question(q, conversation_id, question_id, now)
+        yield self._meta(q, message_public, q.conversation_public_id)
+        if q.masked.pii_found:
+            yield StreamEvent("notice", {"code": "pii_masked"})
         scope = QuotaScope(
             institution_id=str(q.claims.institution_id),
             bot_id=str(q.bot.bot_id),
@@ -429,7 +431,7 @@ class ChatService:
         finished = False
         delivered = False  # the asker has the whole answer (or refusal): a later cut changes nothing
         try:
-            # Inside the try: from the stored question on, every ending stores an answer row.
+            # Inside the try: from the spent question on, every ending stores an answer row.
             async with tenant_session(self._db, q.claims.institution_id) as s:
                 history = await load_history(
                     s, q.claims.institution_id, q.bot.bot_id, conversation_id, now, pending_message_id=question_id
@@ -512,27 +514,24 @@ class ChatService:
             except ProblemError:
                 logger.error("guard_signal_not_recorded")
 
-    async def _create_conversation(self, q: Question, conversation_id: uuid.UUID) -> None:
-        now = self._clock()
-        async with tenant_session(self._db, q.claims.institution_id) as s:
-            await s.execute(
-                insert(Conversation).values(
-                    id=conversation_id,
-                    public_id=q.conversation_public_id,
-                    institution_id=q.claims.institution_id,
-                    bot_id=q.bot.bot_id,
-                    widget_id=q.widget_id,
-                    channel="widget",
-                    anon_subject_hash=q.claims.subject_hex,
-                    language=q.language,
-                    started_at=now,
-                    last_activity_at=now,
-                    expires_at=now + CONVERSATION_LIFETIME,
-                )
-            )
-
     async def _store_question(self, q: Question, conversation_id: uuid.UUID, question_id: uuid.UUID, now: datetime) -> None:
         async with tenant_session(self._db, q.claims.institution_id) as s:
+            if q.conversation_id is None:
+                await s.execute(
+                    insert(Conversation).values(
+                        id=conversation_id,
+                        public_id=q.conversation_public_id,
+                        institution_id=q.claims.institution_id,
+                        bot_id=q.bot.bot_id,
+                        widget_id=q.widget_id,
+                        channel="widget",
+                        anon_subject_hash=q.claims.subject_hex,
+                        language=q.language,
+                        started_at=now,
+                        last_activity_at=now,
+                        expires_at=now + CONVERSATION_LIFETIME,
+                    )
+                )
             await s.execute(
                 insert(Message).values(
                     id=question_id,
@@ -551,6 +550,16 @@ class ChatService:
         output guard did not judge), and its trace; the conversation's activity moves."""
         student_format = _student_format(q.bot.student_number_format)
         text = pii.mask(outcome.text, student_format=student_format).text[:8000]
+        # The citations' text comes from the sources too: masked alike before it is kept.
+        citations = [
+            {
+                key: pii.mask(value, student_format=student_format).text
+                if key in ("title", "snippet", "article_no") and isinstance(value, str)
+                else value
+                for key, value in c.items()
+            }
+            for c in outcome.citations
+        ]
         reason = outcome.refusal_reason if outcome.refusal_reason in STORED_REFUSALS else None
         message_id = uuid7()
         now = self._clock()
@@ -564,7 +573,7 @@ class ChatService:
                     bot_id=q.bot.bot_id,
                     role="assistant",
                     text_masked=text,
-                    citations=outcome.citations,
+                    citations=citations,
                     refusal_reason=reason,
                     created_at=now,
                 )

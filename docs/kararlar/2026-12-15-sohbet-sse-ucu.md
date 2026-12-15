@@ -83,3 +83,11 @@ Dördüncü tur 3 bulgu verdi, hepsi düzeltildi.
    - Açılıştaki geçici bir sağlayıcı hatasında külliyat arka planda dakikada bir yeniden kuruluyor. Bu sürede sorular güvenli hatta (j2) koşuyor ve izde "denetim atlandı" bayrağı oluyor.
    - Eşikler tutarsızsa (`GUARD_ATTACK_NEAR > GUARD_ATTACK_THRESHOLD`) uygulama açılmıyor.
 3. **Kayıt güvencesi geçmiş okumasını da kapsıyor.** Kesilen cevabın kaydı, soru saklandıktan hemen sonra başlıyor; geçmiş okunurken gelen bir kesinti ya da iptal de cevap satırını ve izi bırakıyor.
+
+## Ek inceleme 5
+
+Beşinci tur 3 bulgu verdi, hepsi düzeltildi.
+
+1. **Önce kayıt, sonra harcama.** Yeni konuşma ve soru tek işlemde saklanıyor, soru hakkı ondan sonra harcanıyor; başarısız ya da iptal edilen kayıt soru hakkına mal olmuyor. Kesilen cevabın kaydı, harcanmış sorudan itibaren geçerli.
+2. **`meta`, soru saklanıp hak harcandıktan sonra gidiyor.** Paralel bir soru hakkı bitirirse akış yalnız `error usage_limit_reached` içeriyor; hiçbir konuşma kimliği duyurulmuyor. Saklanan soru cevapsız kalıyor ve konuşma hafızası onu atlıyor. Kilit hatası ya da meşgul konuşma da artık `meta`'sız bir `error` olayı.
+3. **Atıflar da maskeli saklanıyor.** Atıfların başlık, madde ve alıntı metinleri de kaynaklardan geldiği için cevap metniyle aynı biçimde maskelenip saklanıyor. İstemciye giden atıflar değişmedi: kurumun yayımladığı içerik.
