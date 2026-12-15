@@ -52,3 +52,11 @@ Birinci tur 4 bulgu verdi: 3'ü düzeltildi, 1'i gerekçesiyle kabul edildi.
    - Kayıt özneye ya da konuşmaya bağlı değil; botun paylaşılan cevabı olarak 7 günde temizleniyor.
    - Son kullanıcıya önbellek silme yolu açmak, herkesin paylaşılan önbelleği tekrar tekrar boşaltıp LLM maliyetini şişirmesine izin verirdi (kötüye kullanım).
 4. **`feedback` tablosunda PUBLIC'in yetkileri geri alınıyor.** Migration 019'a `REVOKE ALL ON feedback FROM PUBLIC` eklendi; diğer sohbet tablolarıyla aynı.
+
+## Ek inceleme 2
+
+İkinci tur 1 önemli bulgu ve 2 küçük bulgu verdi.
+
+1. **Arada silinen konuşmaya giden soru 404 alıyor.** Soru kaydı, konuşma kilidi altında konuşmanın hâlâ var olduğunu yeniden denetliyor; silme de aynı kilidi alıyor. `prepare`'den sonra silinen bir konuşmaya giden soru artık 500 değil, `error not_found 404` olayı alıyor. Soru hakkı harcanmıyor.
+2. **Cevap önbelleği:** Ek inceleme 1'in 3. maddesinde gerekçesiyle kabul edildi; değişiklik yok.
+3. **Kiracı izolasyonu testinin yorumu düzeltildi.** Sohbet tabloları RLS katalog taramasında kalıyor (zorunlu RLS, yabancı satır yok). HTTP anlık görüntüsü bu tabloları okumuyor; uçların sahiplik testleri `test_chat_helpers.py`'de.

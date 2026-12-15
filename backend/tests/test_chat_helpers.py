@@ -245,3 +245,23 @@ async def test_an_expired_conversation_can_still_be_deleted(panel_app, http, clo
     path = f"/v1/chat/conversations/{meta['conversation_id']}"
     assert (await http.delete(path, headers=headers(panel_app, token))).status_code == 204
     assert await superuser_conn.fetchval("SELECT count(*) FROM conversations WHERE public_id = $1", meta["conversation_id"]) == 0
+
+
+# --- review round 2 ------------------------------------------------------------------------------
+
+
+async def test_a_question_to_a_conversation_deleted_meanwhile_is_a_404(panel_app, http, clock, superuser_conn, redis_client) -> None:
+    from tests.test_chat_messages import QUESTION
+
+    _, token, _, meta, _ = await answered(panel_app, http, clock, superuser_conn, redis_client)
+    service = panel_app.state.chat
+    question = await service.prepare(  # checked while the conversation was there
+        token, request_origin=chat_origin(panel_app), ip="198.51.100.20", message=QUESTION,
+        bot_id=None, conversation_id=meta["conversation_id"], language=None,
+    )
+    path = f"/v1/chat/conversations/{meta['conversation_id']}"
+    assert (await http.delete(path, headers=headers(panel_app, token))).status_code == 204
+    got = [(e.name, e.data) async for e in service.answer(question)]
+    assert got == [("error", {"code": "not_found", "status": 404})]
+    remaining = events(await ask(http, panel_app, token))[-1][1]["usage"]["remaining"]
+    assert remaining == 8  # the refused question was given back: only the two asked count

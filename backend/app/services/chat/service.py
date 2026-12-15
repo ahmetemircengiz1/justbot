@@ -593,6 +593,14 @@ class ChatService:
         self, q: Question, conversation_id: uuid.UUID, question_id: uuid.UUID, now: datetime, member: str, spent: list[Allowance]
     ) -> Allowance:
         async with tenant_session(self._db, q.claims.institution_id) as s:
+            if q.conversation_id is not None:
+                # Under the lock, checked again: the asker may have deleted it since `prepare`
+                # (the deletion takes the same lock), and the question then has nowhere to go.
+                still = (
+                    await s.execute(select(Conversation.id).where(Conversation.id == q.conversation_id))
+                ).scalar_one_or_none()
+                if still is None:
+                    raise ProblemError(404, "not_found")
             if q.conversation_id is None:
                 await s.execute(
                     insert(Conversation).values(
