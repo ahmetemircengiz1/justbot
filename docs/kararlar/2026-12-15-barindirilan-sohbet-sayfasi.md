@@ -143,3 +143,10 @@ Düzeltmeyi geri alan 5 mutantı da testler yakaladı; biri yakalanana kadar tes
 4. **IPv6 adresli gömme sitesi sessizce CSP'nin dışında kalıyordu.** CSP'nin host dilbilgisinde IPv6 literali yok, yani böyle bir site widget'ı hiçbir zaman çerçeveleyemez. Widget'ın izinli siteleri kaydedilirken IPv6 adresi artık 400 ile reddediliyor. Platformun kendi sohbet origin'i bu kuraldan etkilenmiyor.
 
 Düzeltmeyi geri alan 5 mutantı da testler yakaladı.
+
+## Ek inceleme 7 (code review, medium: 2 bulgu)
+
+1. **Hak bitince kilitlenen sayfa, sıfırlanma zamanı geçince de kilitli kalıyordu.** Kilidi açacak bir yenileme gelmeyebiliyordu; zincirin son token'ında hiç gelmiyor. Sayfa artık sıfırlanma anında kilidi kendisi açıyor. Bekleme en az 5 saniye, en çok 24 saat; zaman bilinmiyorsa 1 dakika sonra açılıyor. Sayfanın saati ileri gidiyorsa sunucu bir kez daha reddediyor; hak sunucuda sayılmaya devam ediyor.
+2. **Akış içinde `error` olayıyla reddedilen soru (meşgul, hak bitti) kayboluyordu.** Bunun için yalnız cevap içeriği (`delta`, `replace`, `citations`) "cevaplandı" sayılıyor. İçerik gelmeden biten soru, hata ya da `error` olayıyla bittiyse giriş kutusuna geri konuyor.
+
+Düzeltmeyi geri alan 5 mutantı da testler yakaladı.

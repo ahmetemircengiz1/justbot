@@ -391,3 +391,51 @@ describe("review fixes, round 6", () => {
     expect(remove).toHaveBeenCalledWith("w1");
   });
 });
+
+describe("review fixes, round 7", () => {
+  it("unlocks a used-up page at its reset time", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-12-15T13:50:00Z"));
+    const { app, root } = mount({} as Api);
+    const input = root.querySelector(".jb-input") as HTMLTextAreaElement;
+    app.setUsage({ remaining: 0, resets_at: "2026-12-15T14:00:00Z" });
+    expect(input.disabled).toBe(true);
+    await vi.advanceTimersByTimeAsync(9 * 60_000);
+    expect(input.disabled).toBe(true);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(input.disabled).toBe(false);
+    expect(root.querySelector(".jb-status")?.textContent).toBe("");
+  });
+
+  it("tries again after a minute when the reset time is unknown", async () => {
+    vi.useFakeTimers();
+    const { app, root } = mount({} as Api);
+    app.setUsage({ remaining: 0, resets_at: null });
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect((root.querySelector(".jb-input") as HTMLTextAreaElement).disabled).toBe(false);
+  });
+
+  it("gives back a question refused inside the stream", async () => {
+    const api = {
+      ask: async (_t: string, _b: unknown, onEvent: (e: StreamEvent) => void) => {
+        onEvent({ name: "error", data: { code: "conversation_busy", status: 409 } });
+      },
+    } as unknown as Api;
+    const { app, root } = mount(api);
+    await app.ask("tekrar sorulacak");
+    expect(root.querySelector(".jb-turn-status")?.textContent).toBe(tr.errorBusy);
+    expect((root.querySelector(".jb-input") as HTMLTextAreaElement).value).toBe("tekrar sorulacak");
+  });
+
+  it("keeps an answered question out of the input", async () => {
+    const api = {
+      ask: async (_t: string, _b: unknown, onEvent: (e: StreamEvent) => void) => {
+        onEvent({ name: "delta", data: { text: "Kısmi" } });
+        onEvent({ name: "error", data: { code: "internal", status: 500 } });
+      },
+    } as unknown as Api;
+    const { app, root } = mount(api);
+    await app.ask("cevaplandı");
+    expect((root.querySelector(".jb-input") as HTMLTextAreaElement).value).toBe("");
+  });
+});

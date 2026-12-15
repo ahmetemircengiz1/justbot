@@ -11,6 +11,9 @@ import { HumanCheckError } from "./turnstile";
 const MAX_CHARS = 1000;
 const COUNTER_FROM = 900;
 const LOW_ALLOWANCE = 3;
+const UNLOCK_MIN_MS = 5_000;
+const UNLOCK_MAX_MS = 24 * 60 * 60_000;
+const UNLOCK_UNKNOWN_MS = 60_000;
 const REASONS = ["wrong", "incomplete", "irrelevant", "outdated", "other"] as const;
 
 /** `work`, or a rejection as soon as `signal` aborts (the work itself goes on unobserved). */
@@ -63,6 +66,7 @@ export class ChatApp {
   private piiNoticeShown = false;
   private usage: Usage | null = null;
   private usageText: string | null = null;
+  private unlockTimer: ReturnType<typeof setTimeout> | null = null;
 
   private readonly el: {
     header: HTMLElement;
@@ -319,6 +323,7 @@ export class ChatApp {
   private renderUsage(): void {
     const usage = this.usage;
     const exhausted = usage !== null && usage.remaining <= 0;
+    this.scheduleUnlock(exhausted ? usage.resets_at : undefined);
     this.el.input.disabled = exhausted;
     this.el.send.disabled = exhausted && !this.running;
     let text: string | null = null;
@@ -330,6 +335,23 @@ export class ChatApp {
       this.say(""); // a renewed allowance takes its old notice with it, and nothing else
     }
     this.usageText = text;
+  }
+
+  /** A used-up allowance unlocks the input at its reset time (no refresh may come to say so);
+   * should the page's clock run early, the server simply refuses once more. */
+  private scheduleUnlock(resetsAt: string | null | undefined): void {
+    if (resetsAt === undefined) {
+      if (this.unlockTimer !== null) clearTimeout(this.unlockTimer);
+      this.unlockTimer = null;
+      return;
+    }
+    if (this.unlockTimer !== null) return;
+    const at = resetsAt ? Date.parse(resetsAt) : Number.NaN;
+    const wait = Number.isNaN(at) ? UNLOCK_UNKNOWN_MS : Math.min(Math.max(at - Date.now(), UNLOCK_MIN_MS), UNLOCK_MAX_MS);
+    this.unlockTimer = setTimeout(() => {
+      this.unlockTimer = null;
+      this.setUsage(null);
+    }, wait);
   }
 
   private resetText(resetsAt: string | null | undefined): string {
@@ -370,6 +392,7 @@ export class ChatApp {
     this.el.send.textContent = this.t.stop;
     this.el.send.disabled = false;
     let started = false;
+    let failed = false;
     try {
       const body: Parameters<Api["ask"]>[1] = { message, bot_id: this.bot.id, language: this.lang };
       if (this.conversationId) body.conversation_id = this.conversationId;
@@ -381,7 +404,10 @@ export class ChatApp {
             token,
             body,
             (event) => {
-              started = true;
+              // Only an answer's content counts as an answer: a refusal sent as an `error` event
+              // (busy, used-up allowance) leaves the question to be asked again.
+              if (event.name === "delta" || event.name === "replace" || event.name === "citations") started = true;
+              if (event.name === "error") failed = true;
               if (!controller.signal.aborted) this.onEvent(turn, event);
             },
             controller.signal,
@@ -400,13 +426,14 @@ export class ChatApp {
       } else {
         this.fail(turn, error);
       }
-      // A question that never reached the server is given back, so it need not be typed again
-      // (not one left behind by a bot change: it belongs to the old bot).
-      if (!started && this.running === controller && this.el.input.value === "") {
+      failed = true;
+    } finally {
+      // A question that got no answer is given back, so it need not be typed again (not one left
+      // behind by a bot change: it belongs to the old bot).
+      if (failed && !started && this.running === controller && this.el.input.value === "") {
         this.el.input.value = message;
         this.updateCounter();
       }
-    } finally {
       turn.el.setAttribute("aria-busy", "false"); // the finished answer is announced once
       turn.status.classList.remove("jb-busy");
       if (turn.status.textContent === this.t.searching) turn.status.textContent = "";
