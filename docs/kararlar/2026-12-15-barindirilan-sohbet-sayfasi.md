@@ -125,3 +125,12 @@ Düzeltmeyi geri alan 5 mutantı da testler yakaladı.
 - Ret kartı, 👎 + neden, İngilizceye geçiş, iki adımlı silme ve kalan hak göstergesi çalıştı.
 - Konsolda tek hata favicon 404'ü.
 - Gizlilik notu SEC-132'ye uyacak biçimde "en çok 90 gün" olarak düzeltildi; kurum süreyi kısaltabiliyor.
+
+## Ek inceleme 5 (code review, medium: 2 bulgu)
+
+1. **Geç biten bir yenileme, bu arada açılan yeni oturumu bozabiliyordu.** Başarılı yenileme yeni token'ın üzerine eskisini yazabiliyor, 401'le biten yenileme de yeni oturumu düşürebiliyordu. Yenilemenin sonucu artık yalnız başladığı oturuma uygulanıyor; oturum o arada değiştiyse sonuç yok sayılıyor.
+2. **Akış sürerken bot değiştirilince yeni bota eski istek bitene dek soru sorulamıyordu.** Ayrıca eski soru yeni botun giriş kutusuna düşebiliyordu.
+   - Değiştirme sayfayı hemen serbest bırakıyor.
+   - Eski sorunun sonu, yerine geçen sorunun durumuna (Durdur düğmesi, kalan hak, menü) ve giriş kutusuna dokunmuyor.
+
+Düzeltmeyi geri alan 5 mutantı da testler yakaladı; biri yakalanana kadar test güçlendirildi.

@@ -101,6 +101,27 @@ describe("SessionKeeper", () => {
     expect(await k.token()).toBe("t1"); // still valid: no new human check
     expect(check).toHaveBeenCalledTimes(1);
   });
+
+  for (const outcome of ["resolves", "rejects"] as const) {
+    it(`leaves a session opened meanwhile alone when a late refresh ${outcome}`, async () => {
+      let now = T0;
+      let settle: (s: Session) => void = () => undefined;
+      let fail: (e: unknown) => void = () => undefined;
+      const refresh = vi.fn(() => new Promise<Session>((resolve, reject) => ((settle = resolve), (fail = reject))));
+      const opened = ["t1", "t-new"];
+      const { k, timers } = keeper({ openSession: async () => session(opened.shift() as string, 15), refresh }, () => now);
+      await k.token();
+      now += 14 * 60_000;
+      timers.shift()?.fn(); // the scheduled refresh goes out and hangs
+      await vi.waitFor(() => expect(refresh).toHaveBeenCalledTimes(1));
+      k.drop(); // a call got 401 meanwhile
+      expect(await k.token()).toBe("t-new");
+      if (outcome === "resolves") settle(session("t-old-chain", 15));
+      else fail(new ApiError(401, "unauthorized"));
+      await new Promise((r) => setTimeout(r, 0));
+      expect(await k.token()).toBe("t-new");
+    });
+  }
 });
 
 describe("the page's address", () => {

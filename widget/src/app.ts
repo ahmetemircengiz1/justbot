@@ -206,6 +206,7 @@ export class ChatApp {
       change.type = "button";
       change.addEventListener("click", () => {
         this.running?.abort(); // its late events must not bring the old conversation back
+        this.running = null; // the new bot can be asked at once
         this.bot = null;
         this.conversationId = null;
         this.el.log.replaceChildren();
@@ -394,19 +395,23 @@ export class ChatApp {
       } else {
         this.fail(turn, error);
       }
-      // A question that never reached the server is given back, so it need not be typed again.
-      if (!started && this.el.input.value === "") {
+      // A question that never reached the server is given back, so it need not be typed again
+      // (not one left behind by a bot change: it belongs to the old bot).
+      if (!started && this.running === controller && this.el.input.value === "") {
         this.el.input.value = message;
         this.updateCounter();
       }
     } finally {
-      this.running = null;
       turn.el.setAttribute("aria-busy", "false"); // the finished answer is announced once
       turn.status.classList.remove("jb-busy");
       if (turn.status.textContent === this.t.searching) turn.status.textContent = "";
-      this.el.send.textContent = this.t.send;
-      this.renderUsage();
-      this.renderMenu();
+      // A question superseded by a bot change leaves the page to the one asked since.
+      if (this.running === controller) {
+        this.running = null;
+        this.el.send.textContent = this.t.send;
+        this.renderUsage();
+        this.renderMenu();
+      }
     }
   }
 

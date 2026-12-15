@@ -89,9 +89,17 @@ export class SessionKeeper {
 
   private refresh(): Promise<string> {
     const current = this.held as Held;
+    // The outcome concerns `current` only: a session opened meanwhile (after a drop) is neither
+    // replaced by a late refresh nor dropped by its failure.
     this.refreshing ??= this.deps.api
       .refresh(current.token)
-      .then((session) => this.accept(session))
+      .then(
+        (session) => (this.held === current ? this.accept(session) : this.token()),
+        (error: unknown) => {
+          if (this.held !== current) return this.token();
+          throw error;
+        },
+      )
       .finally(() => {
         this.refreshing = null;
       });

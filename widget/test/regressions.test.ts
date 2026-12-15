@@ -327,3 +327,34 @@ describe("review fixes, round 4", () => {
     expect(root.querySelector(".jb-turn.jb-bot")?.getAttribute("aria-busy")).toBe("false");
   });
 });
+
+describe("review fixes, round 5", () => {
+  it("lets the newly chosen bot be asked at once, and keeps the old question out of its input", async () => {
+    let failOld: (e: unknown) => void = () => undefined;
+    let finishNew: () => void = () => undefined;
+    const bodies: Array<Record<string, unknown>> = [];
+    const api = {
+      ask: (_t: string, body: Record<string, unknown>) => {
+        bodies.push(body);
+        if (bodies.length === 1) return new Promise<void>((_r, reject) => (failOld = reject));
+        return new Promise<void>((resolve) => (finishNew = resolve));
+      },
+    } as unknown as Api;
+    const { app, root } = mount(api);
+    const old = app.ask("eski soru");
+    await vi.waitFor(() => expect(bodies.length).toBe(1));
+    (root.querySelector(".jb-bot-line .jb-link") as HTMLElement).click();
+    (Array.from(root.querySelectorAll(".jb-card")).find((c) => c.textContent?.startsWith("B")) as HTMLElement).click();
+    expect((root.querySelector(".jb-send") as HTMLButtonElement).textContent).toBe(tr.send);
+    const fresh = app.ask("yeni soru");
+    await vi.waitFor(() => expect(bodies.length).toBe(2));
+    expect(bodies[1]).toMatchObject({ message: "yeni soru", bot_id: BOT_B });
+    failOld(new ApiError(503, "service_degraded"));
+    await old;
+    // The old question's end leaves the running one alone: still stoppable.
+    expect((root.querySelector(".jb-send") as HTMLButtonElement).textContent).toBe(tr.stop);
+    finishNew();
+    await fresh.catch(() => undefined);
+    expect((root.querySelector(".jb-input") as HTMLTextAreaElement).value).toBe("");
+  });
+});
