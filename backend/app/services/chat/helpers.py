@@ -69,8 +69,10 @@ class ChatHelpers:
         if not ip:
             logger.error("chat_without_client_ip")
             raise ProblemError(503, "service_degraded")
-        # Their own session and widget buckets (a few citations opened costs no question), with
-        # room for several calls per answer; the IP, institution and global tiers are shared.
+        # Their own session, widget and IP buckets (opening citations costs no question), each
+        # with room for several calls per answer. Only the institution and global ceilings, far
+        # above any one widget, are shared with the questions.
+        rates = self._rates
         await check_rate(
             self._limiter,
             RequestScope(
@@ -78,8 +80,14 @@ class ChatHelpers:
                 institution_id=str(claims.institution_id),
                 widget_id=f"helpers:{claims.widget_id}",
                 session_id=f"helpers:{claims.subject_hex}",
+                ip_bucket="helpers:",
             ),
-            replace(self._rates, session_per_minute=self._rates.session_per_minute * HELPER_RATE_FACTOR),
+            replace(
+                rates,
+                session_per_minute=rates.session_per_minute * HELPER_RATE_FACTOR,
+                widget_per_minute=rates.widget_per_minute * HELPER_RATE_FACTOR,
+                ip_per_minute=rates.ip_per_minute * HELPER_RATE_FACTOR,
+            ),
         )
         return claims
 

@@ -67,3 +67,12 @@ Birinci tur 4 bulgu verdi: 3'ü düzeltildi, 1'i gerekçesiyle kabul edildi.
 
 1. **Silmeyle yarışan geri bildirim 404 alıyor.** Mesaj bulunduktan sonra silme commit edilirse geri bildirim eklemesi yabancı anahtar hatası (23503) veriyor; bu artık 500 değil 404. Diğer bütünlük hataları olduğu gibi yükseliyor.
 2. **Yardımcı çağrıların kendi kovası var.** Yardımcı çağrılar oturum ve widget katmanında sorulardan ayrı sayılıyor. Oturum başına dakikada soru sınırının 3 katı kadar çağrıya izin veriliyor. Birkaç atıf açmak ya da puan vermek sonraki soruyu 429'a düşürmüyor. IP, kurum ve global katmanları ortak, çünkü bunlar kaba kötüye kullanım tavanları.
+
+## Ek inceleme 4
+
+Dördüncü tur 1 bulgu verdi, düzeltildi.
+
+**Yardımcı çağrıların widget ve IP katmanı da ayrı ve ölçekli.**
+- Oturum, widget ve IP kovaları sorularınkinden ayrı; her birinde soru sınırının 3 katı yer var. IP için `RequestScope.ip_bucket` kullanılıyor.
+- Ek inceleme 3'teki "IP ortak" ifadesinin yerini bu karar alıyor. Kurum (dakikada 30.000) ve global (dakikada 300.000) tavanları ortak kalıyor: bunlar tek bir widget'ın yükünün çok üstündeki kaba kötüye kullanım tavanları.
+- Kalan sınır: bir kurumun tüm yükü kurum tavanına dayanırsa yardımcı çağrılar da sorularla birlikte 429 alır. Bu, tavanın amacı olan aşırı yük durumudur.

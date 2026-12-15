@@ -295,3 +295,22 @@ async def test_feedback_racing_a_deletion_is_a_404(panel_app, http, clock, super
 
     helpers._answer = then_deleted
     assert_problem(await feedback(http, panel_app, token, message_id=meta["message_id"], rating="up"), 404)
+
+
+# --- review round 4 ------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("tier", ["widget_per_minute", "ip_per_minute"])
+async def test_helpers_have_their_own_widget_and_ip_room(panel_app, http, clock, superuser_conn, redis_client, tier) -> None:
+    from tests.test_chat_messages import QUESTION
+
+    _, token, _, meta, citations = await answered(panel_app, http, clock, superuser_conn, redis_client)
+    chat, helpers = panel_app.state.chat, panel_app.state.chat_helpers
+    chat._rules = replace(chat._rules, rates=replace(chat._rules.rates, **{tier: 2}))  # questions: 1 used, 1 left
+    helpers._rates = replace(helpers._rates, **{tier: 2})
+    for _ in range(6):  # three times the room, counted apart
+        response = await http.get(f"/v1/chat/sources/{citations[0]['citation_id']}", headers=headers(panel_app, token))
+        assert response.status_code == 200, response.text
+    assert_problem(await http.get(f"/v1/chat/sources/{citations[0]['citation_id']}", headers=headers(panel_app, token)), 429)
+    got = events(await ask(http, panel_app, token, QUESTION, conversation_id=meta["conversation_id"]))
+    assert got[-1][0] == "done"  # the questions' own room is untouched
