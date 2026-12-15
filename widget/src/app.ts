@@ -262,13 +262,18 @@ export class ChatApp {
     const t = this.t;
     const menu = this.el.menu;
     menu.replaceChildren();
-    const language = this.make("button", "jb-menu-item", t.language);
-    language.type = "button";
-    language.addEventListener("click", () => {
-      this.setLanguage(this.lang === "tr" ? "en" : "tr");
-      this.toggleMenu(false);
-    });
-    menu.append(language);
+    const other: Lang = this.lang === "tr" ? "en" : "tr";
+    // Only a language the widget's bots speak is offered (an empty list: both).
+    const offered = this.deps.config.languages;
+    if (offered.length === 0 || offered.includes(other)) {
+      const language = this.make("button", "jb-menu-item", t.language);
+      language.type = "button";
+      language.addEventListener("click", () => {
+        this.setLanguage(other);
+        this.toggleMenu(false);
+      });
+      menu.append(language);
+    }
     const privacy = safeUrl(this.deps.config.privacy_url);
     if (privacy) {
       const a = this.make("a", "jb-menu-item", t.privacyLink);
@@ -594,10 +599,22 @@ export class ChatApp {
 
   private async sendFeedback(body: Parameters<Api["feedback"]>[1]): Promise<void> {
     try {
-      await this.deps.api.feedback(await this.deps.session.token(), body);
+      await this.withToken((token) => this.deps.api.feedback(token, body));
     } catch (error) {
       this.say(this.t.errorGeneric);
       throw error;
+    }
+  }
+
+  /** A call with the session token; a 401 (rotated key, removed site, ended chain) drops the
+   * session and the call is tried once more with a fresh one. */
+  private async withToken<T>(call: (token: string) => Promise<T>): Promise<T> {
+    try {
+      return await call(await this.deps.session.token());
+    } catch (error) {
+      if (!(error instanceof ApiError) || error.status !== 401) throw error;
+      this.deps.session.drop();
+      return call(await this.deps.session.token());
     }
   }
 
@@ -619,7 +636,7 @@ export class ChatApp {
     panel.hidden = false;
     panel.focus();
     try {
-      const source = await this.deps.api.source(await this.deps.session.token(), c.citation_id);
+      const source = await this.withToken((token) => this.deps.api.source(token, c.citation_id));
       const meta = [source.article_no, source.date, source.page !== null ? `s. ${source.page}` : null].filter(
         (p): p is string => typeof p === "string" && p !== "",
       );
@@ -679,7 +696,7 @@ export class ChatApp {
     const id = this.conversationId;
     if (!id) return;
     try {
-      await this.deps.api.deleteConversation(await this.deps.session.token(), id);
+      await this.withToken((token) => this.deps.api.deleteConversation(token, id));
       this.conversationId = null;
       this.el.log.replaceChildren();
       this.toggleMenu(false);

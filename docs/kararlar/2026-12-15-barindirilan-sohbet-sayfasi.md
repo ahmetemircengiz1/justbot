@@ -93,3 +93,15 @@ Her bulguya regresyon testi eklendi; düzeltmeyi geri alan mutantların hepsini 
 2. **Dil değişince karşılama bölümü eski dilde kalıyordu.** İlk soruya kadar karşılama her çizimde yeni dilde yeniden kuruluyor.
 3. **Firefox'ta uzun bir referrer 2048 karakter sınırını aşıp 422'ye yol açabiliyordu.** Referrer gönderilmeden önce sayfada origin'ine indiriliyor. `"null"` origin ve bozuk adres `null` sayılıyor.
 4. **Açılıştan hemen sonra gelen kaçışlı işaret (`*\*Not*`) kapanış sanılıyordu.** Kapanış araması ilk iç karakterden başlıyor, böylece kaçış atlanıyor. Kapanış için en az bir karakter içerik gerekiyor.
+
+## Ek inceleme 3 (code review, medium: 3 bulgu)
+
+1. **Firefox'ta referrer göndermeyen sitede gömen origin bilinmiyor.** Kod değişmedi; gerekçe:
+   - Sayfa yalnız `frame-ancestors`'taki izinli sitelerde çerçevelenebiliyor; bunu tarayıcı zorluyor.
+   - Origin'i bilinmeyen bir çerçevede sayfa `direct_access` açıksa doğrudan erişim oturumu alıyor. Bu, aynı widget'ın bağlantısıyla zaten mümkün olandan fazlasını vermiyor.
+   - `direct_access` kapalıysa sayfa "bu sohbet bu sayfadan açılamıyor" diyor.
+   - Kalıcı çözüm #98'de: yükleyicinin iframe'e verdiği `referrerpolicy` özniteliği sitenin politikasının önüne geçiyor, böylece Firefox da origin'i alıyor. Origin'i `postMessage` ile almak yeni bir mesaj yüzeyi açacağı için seçilmedi.
+2. **Dil düğmesi botların konuşmadığı dili de sunuyordu.** Düğme yalnız widget'ın dil listesinde öbür dil varsa çıkıyor. Varsayılan dil listede yoksa yerine listedeki dil seçiliyor.
+3. **Yardımcı çağrılardaki 401 oturumu düşürmüyordu.** Geri bildirim, atıf ayrıntısı ve silmede 401 gelirse (anahtar döndürüldü, site kaldırıldı) oturum düşürülüp çağrı yeni oturumla bir kez daha deneniyor.
+
+Düzeltmeyi geri alan 3 mutantı da testler yakaladı.

@@ -128,5 +128,6 @@ export function pickLanguage(query: string | null, browser: readonly string[], f
     const code = tag.toLowerCase().split("-")[0];
     if (ok(code)) return code;
   }
-  return fallback;
+  if (ok(fallback)) return fallback;
+  return offered.includes("en") && !offered.includes("tr") ? "en" : "tr";
 }

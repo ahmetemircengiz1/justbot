@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { StreamEvent, WidgetConfig } from "../src/api";
 import { Api, ApiError } from "../src/api";
 import { ChatApp } from "../src/app";
-import { en, tr } from "../src/i18n";
+import { en, pickLanguage, tr } from "../src/i18n";
 import { originOf } from "../src/main";
 import type { SessionKeeper } from "../src/session";
 import { HumanCheckError, turnstile } from "../src/turnstile";
@@ -223,5 +223,52 @@ describe("review fixes, round 2", () => {
     expect(originOf("")).toBeNull();
     expect(originOf("not a url")).toBeNull();
     expect(originOf("data:text/html,x")).toBeNull();
+  });
+});
+
+describe("review fixes, round 3", () => {
+  it("offers no language the bots do not speak", () => {
+    const root = document.createElement("div");
+    document.body.replaceChildren(root);
+    const only = (languages: string[]) => {
+      const app = new ChatApp({ doc: document, root, api: {} as Api, config: { ...CONFIG, languages }, session: {} as SessionKeeper, lang: "tr", botId: BOT_A });
+      app.render();
+      (root.querySelector(".jb-menu-button") as HTMLElement).click();
+      return Array.from(root.querySelectorAll(".jb-menu-item")).map((b) => b.textContent);
+    };
+    expect(only(["tr"])).not.toContain(tr.language);
+    expect(only(["tr", "en"])).toContain(tr.language);
+  });
+
+  it("falls back only to an offered language", () => {
+    expect(pickLanguage(null, ["de-DE"], "tr", ["en"])).toBe("en");
+    expect(pickLanguage("tr", [], "en", ["en"])).toBe("en");
+    expect(pickLanguage(null, [], "en", ["tr"])).toBe("tr");
+    expect(pickLanguage(null, [], "en", [])).toBe("en");
+  });
+
+  it("drops a revoked session on a helper call and tries once more with a new one", async () => {
+    const tokens = ["dead", "fresh"];
+    const drop = vi.fn();
+    const used: string[] = [];
+    const api = {
+      ask: async (_t: string, _b: unknown, onEvent: (e: StreamEvent) => void) => {
+        onEvent({ name: "meta", data: { conversation_id: null, message_id: "msg_" + "M".repeat(22), bot: { id: "b", name: "x" } } });
+        onEvent({ name: "delta", data: { text: "ok" } });
+        onEvent({ name: "done", data: { usage: null, refusal: false, cached: false } });
+      },
+      feedback: async (token: string) => {
+        used.push(token);
+        if (token === "dead") throw new ApiError(401, "unauthorized");
+      },
+    } as unknown as Api;
+    let current = 0;
+    const session = { token: async () => tokens[current] as string, drop: () => { drop(); current = 1; } };
+    const { app, root } = mount(api, session);
+    await app.ask("x");
+    (root.querySelector(".jb-thumb") as HTMLElement).click();
+    await vi.waitFor(() => expect(root.querySelector(".jb-thanks")?.textContent).toBe(tr.feedbackThanks));
+    expect(used).toEqual(["dead", "fresh"]);
+    expect(drop).toHaveBeenCalledTimes(1);
   });
 });
