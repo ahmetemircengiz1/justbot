@@ -1,0 +1,173 @@
+// Regressions from the code review of #97 (decision record 2026-12-15-barindirilan-sohbet-sayfasi).
+import { afterEach, describe, expect, it, vi } from "vitest";
+import type { StreamEvent, WidgetConfig } from "../src/api";
+import { Api, ApiError } from "../src/api";
+import { ChatApp } from "../src/app";
+import { tr } from "../src/i18n";
+import type { SessionKeeper } from "../src/session";
+import { HumanCheckError, turnstile } from "../src/turnstile";
+
+const BOT_A = "bot_" + "A".repeat(22);
+const BOT_B = "bot_" + "B".repeat(22);
+const CONFIG: WidgetConfig = {
+  id: "wdg_" + "A".repeat(22),
+  name: "W",
+  theme: { primary_color: "#0b57d0", on_primary: "#ffffff", position: "right", default_language: "tr" },
+  privacy_url: "",
+  auto_routing: false,
+  direct_access: false,
+  languages: ["tr"],
+  bots: [
+    { id: BOT_A, name: "A", description: "", sample_questions: [], languages: ["tr"] },
+    { id: BOT_B, name: "B", description: "", sample_questions: [], languages: ["tr"] },
+  ],
+  human_check: { mode: "invisible", site_key: "x" },
+};
+const META: StreamEvent = { name: "meta", data: { conversation_id: "cnv_" + "C".repeat(22), message_id: "m", bot: { id: "b", name: "x" } } };
+
+/** An ask that waits for `release()` before sending its events. */
+function gatedApi(events: StreamEvent[]) {
+  let release = () => undefined as void;
+  const bodies: Array<Record<string, unknown>> = [];
+  const signals: AbortSignal[] = [];
+  const ask = vi.fn(async (_t: string, body: Record<string, unknown>, onEvent: (e: StreamEvent) => void, signal: AbortSignal) => {
+    bodies.push(body);
+    signals.push(signal);
+    if (bodies.length === 1) await new Promise<void>((resolve) => (release = resolve));
+    for (const e of events) onEvent(e);
+  });
+  return { api: { ask } as unknown as Api, bodies, signals, release: () => release() };
+}
+
+function mount(api: Api, session: Partial<SessionKeeper> = { token: async () => "tok", drop: () => undefined }) {
+  const root = document.createElement("div");
+  document.body.replaceChildren(root);
+  const app = new ChatApp({ doc: document, root, api, config: CONFIG, session: session as SessionKeeper, lang: "tr", botId: BOT_A });
+  app.render();
+  return { app, root };
+}
+
+function enter(el: HTMLElement): void {
+  el.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+}
+
+afterEach(() => {
+  vi.useRealTimers();
+  delete window.turnstile;
+});
+
+describe("review fixes", () => {
+  it("keeps the streaming answer and the typed text when Enter is pressed", async () => {
+    const { api, signals, release, bodies } = gatedApi([{ name: "done", data: { usage: null, refusal: false, cached: false } }]);
+    const { app, root } = mount(api);
+    const running = app.ask("ilk");
+    await vi.waitFor(() => expect(signals.length).toBe(1));
+    const input = root.querySelector(".jb-input") as HTMLTextAreaElement;
+    input.value = "ikinci";
+    enter(input);
+    expect(signals[0]?.aborted).toBe(false);
+    expect(input.value).toBe("ikinci");
+    expect(bodies.length).toBe(1);
+    release();
+    await running;
+    (root.querySelector(".jb-send") as HTMLButtonElement).click(); // now Enter's twin: a send
+    await vi.waitFor(() => expect(bodies.length).toBe(2));
+  });
+
+  it("stops the answer only with the Stop button", async () => {
+    const { api, signals } = gatedApi([]);
+    const { app, root } = mount(api);
+    void app.ask("ilk");
+    await vi.waitFor(() => expect(signals.length).toBe(1));
+    (root.querySelector(".jb-send") as HTMLButtonElement).click();
+    expect(signals[0]?.aborted).toBe(true);
+  });
+
+  it("does not carry a conversation over to a newly chosen bot", async () => {
+    const { api, bodies, signals, release } = gatedApi([META]);
+    const { app, root } = mount(api);
+    const first = app.ask("ilk");
+    await vi.waitFor(() => expect(signals.length).toBe(1));
+    (root.querySelector(".jb-bot-line .jb-link") as HTMLElement).click();
+    expect(signals[0]?.aborted).toBe(true);
+    release(); // the old stream's meta arrives late
+    await first;
+    (Array.from(root.querySelectorAll(".jb-card")).find((c) => c.textContent?.startsWith("B")) as HTMLElement).click();
+    await app.ask("ikinci");
+    expect(bodies[1]).toMatchObject({ bot_id: BOT_B });
+    expect(bodies[1]).not.toHaveProperty("conversation_id");
+  });
+
+  it("treats a stream cut before done as an error, not an answer", async () => {
+    const stream = "event: meta\ndata: {\"conversation_id\":null,\"message_id\":\"m\",\"bot\":{\"id\":\"b\",\"name\":\"x\"}}\n\nevent: delta\ndata: {\"text\":\"Yar\"}\n\n";
+    const fetcher = (async () => new Response(stream, { status: 200, headers: { "Content-Type": "text/event-stream" } })) as typeof fetch;
+    const api = new Api("https://api.example", fetcher);
+    const seen: string[] = [];
+    await expect(api.ask("tok", { message: "x" }, (e) => seen.push(e.name), new AbortController().signal)).rejects.toMatchObject({
+      code: "stream_incomplete",
+    });
+    expect(seen).toEqual(["meta", "delta"]);
+    const { app, root } = mount(api);
+    await app.ask("x");
+    expect(root.querySelector(".jb-turn-status")?.textContent).toBe(tr.errorIncomplete);
+    expect(root.querySelector(".jb-feedback")).toBeNull();
+  });
+
+  it("explains a refused embedding and a failed human check", async () => {
+    const { api } = gatedApi([]);
+    let error: Error = new ApiError(403, "origin_not_allowed");
+    const { app, root } = mount(api, { token: async () => Promise.reject(error), drop: () => undefined });
+    await app.ask("x");
+    expect(root.querySelector(".jb-turn-status")?.textContent).toBe(tr.errorOrigin);
+    error = new HumanCheckError("turnstile");
+    await app.ask("y");
+    const statuses = Array.from(root.querySelectorAll(".jb-turn-status")).map((s) => s.textContent);
+    expect(statuses[1]).toBe(tr.errorHumanCheck);
+  });
+});
+
+describe("the human check never hangs", () => {
+  function fakeTurnstile() {
+    const options: Array<Record<string, (token?: string) => void>> = [];
+    const remove = vi.fn();
+    window.turnstile = {
+      render: (_el: HTMLElement, o: Record<string, unknown>) => {
+        options.push(o as Record<string, (token?: string) => void>);
+        return `w${options.length}`;
+      },
+      remove,
+    };
+    return { options, remove };
+  }
+
+  for (const name of ["timeout-callback", "expired-callback", "error-callback"]) {
+    it(`fails on ${name}`, async () => {
+      const { options, remove } = fakeTurnstile();
+      const check = turnstile("site", "always", document.createElement("div"));
+      await vi.waitFor(() => expect(options.length).toBe(1));
+      options[0]?.[name]?.();
+      await expect(check).rejects.toBeInstanceOf(HumanCheckError);
+      expect(remove).toHaveBeenCalledWith("w1");
+    });
+  }
+
+  it("fails when left open too long", async () => {
+    vi.useFakeTimers();
+    const { options } = fakeTurnstile();
+    const check = turnstile("site", "always", document.createElement("div"));
+    const caught = check.catch((e: unknown) => e);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(options.length).toBe(1);
+    await vi.advanceTimersByTimeAsync(120_000);
+    expect(await caught).toBeInstanceOf(HumanCheckError);
+  });
+
+  it("passes the token on", async () => {
+    const { options } = fakeTurnstile();
+    const check = turnstile("site", "invisible", document.createElement("div"));
+    await vi.waitFor(() => expect(options.length).toBe(1));
+    expect(options[0]).toMatchObject({ action: "widget_session", appearance: "interaction-only" });
+    options[0]?.callback?.("tok");
+    await expect(check).resolves.toBe("tok");
+  });
+});

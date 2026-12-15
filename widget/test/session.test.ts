@@ -7,16 +7,21 @@ import { SessionKeeper, newSubject, subjectFor } from "../src/session";
 const random = (bytes: Uint8Array<ArrayBuffer>) => bytes.fill(7);
 const T0 = Date.parse("2026-12-15T10:00:00Z");
 
-function session(token: string, minutes: number): Session {
-  return { session_token: token, expires_at: new Date(T0 + minutes * 60_000).toISOString(), usage: { remaining: 10, resets_at: null } };
+function session(token: string, minutes: number, serverOffsetMinutes = 0): Session {
+  return {
+    session_token: token,
+    expires_at: new Date(T0 + (serverOffsetMinutes + minutes) * 60_000).toISOString(),
+    expires_in: minutes * 60,
+    usage: { remaining: 10, resets_at: null },
+  };
 }
 
 function keeper(api: Partial<Api>, now = () => T0) {
-  const timers: Array<() => void> = [];
+  const timers: Array<{ fn: () => void; ms: number }> = [];
   const check = vi.fn(async () => "proof");
   const k = new SessionKeeper({
     api: api as Api, key: "pk_abcdefgh", embedOrigin: "https://ytu.edu.tr", subject: "s".repeat(22),
-    humanCheck: check, now, setTimer: (fn) => timers.push(fn), clearTimer: () => undefined, onUsage: () => undefined,
+    humanCheck: check, now, setTimer: (fn, ms) => timers.push({ fn, ms }), clearTimer: () => undefined, onUsage: () => undefined,
   });
   return { k, check, timers };
 }
@@ -49,16 +54,52 @@ describe("SessionKeeper", () => {
 
   it("refreshes near expiry and opens anew when the chain has ended", async () => {
     let now = T0;
-    const refresh = vi.fn(async () => session("t2", 30));
+    const refresh = vi.fn(async () => session("t2", 15));
     const { k, check } = keeper({ openSession: async () => session("t1", 15), refresh }, () => now);
     await k.token();
     now = T0 + 14.5 * 60_000;
     expect(await k.token()).toBe("t2");
     expect(check).toHaveBeenCalledTimes(1);
-    now = T0 + 29.5 * 60_000;
+    now += 14.5 * 60_000;
     refresh.mockRejectedValueOnce(new ApiError(401, "unauthorized"));
     expect(await k.token()).toBe("t1");
     expect(check).toHaveBeenCalledTimes(2);
+  });
+
+  it("times the refresh from expires_in, whatever the page's clock says", async () => {
+    // The server's expires_at reads as long past on this clock; the timer must not fire at once.
+    const { k, timers } = keeper({ openSession: async () => session("t1", 15, -60) });
+    expect(await k.token()).toBe("t1");
+    expect(await k.token()).toBe("t1");
+    expect(timers.map((t) => t.ms)).toEqual([14 * 60_000]);
+  });
+
+  it("uses the chain's last short token to its end without refreshing in a loop", async () => {
+    let now = T0;
+    const refresh = vi.fn(async () => session("t2", 0.75));
+    const { k, timers } = keeper({ openSession: async () => session("t1", 15), refresh }, () => now);
+    await k.token();
+    now += 14.5 * 60_000;
+    timers.shift()?.fn();
+    await vi.waitFor(() => expect(refresh).toHaveBeenCalledTimes(1));
+    expect(timers).toEqual([]); // nothing more scheduled
+    now += 10_000;
+    expect(await k.token()).toBe("t2");
+    expect(refresh).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps a live session through a passing refresh failure", async () => {
+    let now = T0;
+    const refresh = vi.fn(async (): Promise<Session> => {
+      throw new ApiError(503, "service_degraded");
+    });
+    const { k, check, timers } = keeper({ openSession: async () => session("t1", 15), refresh }, () => now);
+    await k.token();
+    now += 14 * 60_000;
+    timers.shift()?.fn();
+    await vi.waitFor(() => expect(timers.map((t) => t.ms)).toEqual([15_000]));
+    expect(await k.token()).toBe("t1"); // still valid: no new human check
+    expect(check).toHaveBeenCalledTimes(1);
   });
 });
 

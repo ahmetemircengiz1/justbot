@@ -160,6 +160,9 @@ class IssuedSession:
     expires_at: datetime
     remaining: int
     resets_at: datetime | None
+    # Seconds the token lives from issue: the page times its refresh with this, not by comparing
+    # `expires_at` with its own clock, which may be off.
+    expires_in: int = 0
 
 
 @dataclass(frozen=True)
@@ -362,4 +365,5 @@ class WidgetSessionService:
             widget_id=widget_public_id,
             allowance=self._rules.allowance.for_bot(usage_limit),
         )
-        return IssuedSession(self._codec.encode(claims), claims.expires_at, left.remaining, left.resets_at)
+        lifetime = max(0, math.floor((claims.expires_at - claims.issued_at).total_seconds()))
+        return IssuedSession(self._codec.encode(claims), claims.expires_at, left.remaining, left.resets_at, lifetime)

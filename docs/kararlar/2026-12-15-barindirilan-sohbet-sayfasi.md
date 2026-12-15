@@ -66,3 +66,21 @@ Sayfa dört şeyi yapmak zorunda:
 - Widget değişikliği yapan her PR derlemeyi de commit'lemek zorunda; CI unutulanı yakalıyor.
 - jsdom renk hesaplayamadığı için kontrast axe testinde kapalı. Kontrast CSS değişkenleriyle sağlanıyor: kurum rengi API-051 ile 4,5:1'in altında kabul edilmiyor, geri kalanı sabit AA renkleri. Elle klavye turu PR'da raporlanıyor.
 - SEC-026 ve SEC-100 spec'te bu karara göre güncellendi; ilgili kural ve denetim listesi metinleri de.
+
+## Ek inceleme 1 (code review, medium: 7 bulgu)
+
+Her bulguya regresyon testi eklendi; düzeltmeyi geri alan 13 mutantın hepsini testler yakaladı.
+
+1. **Saat kayması yenileme döngüsü kuruyordu.** Sayfa, sunucunun `expires_at` değerini kendi saatiyle kıyaslıyordu; saat ~14 dakikadan fazla ilerideyse ya da 12 saatlik zincirin son kısa token'ında her yenileme hemen bir sonrakini tetikliyordu.
+   - Oturum yanıtına `expires_in` (saniye) eklendi.
+   - Sayfa bitiş anını yanıtın geldiği andan bu süreyle kendi saatinde tutuyor.
+   - Ömrü iki dakikadan kısa token zincirin sonu sayılıyor: yenilenmiyor, sonuna kadar kullanılıyor, sonra yeni oturum açılıyor.
+   - Zamanlayıcı en az 5 saniye bekliyor.
+2. **Yazılırken Enter, akan cevabı durduruyor ve yeni soruyu göndermiyordu.** Akış sürerken Enter artık hiçbir şey yapmıyor; metin kutuda kalıyor. Cevabı yalnız "Durdur" düğmesi kesiyor.
+3. **Akış sürerken bot değiştirilirse eski akışın geç gelen `meta` olayı eski konuşmayı geri getiriyordu.** Değiştirme akışı iptal ediyor; iptal edilmiş akışın olayları yok sayılıyor.
+4. **Yarıda kesilen akış tam cevap gibi görünüyordu.** `done` ya da `error` gelmeden biten akış `stream_incomplete` hatası oluyor ve "cevap eksik kalmış olabilir" uyarısı çıkıyor.
+5. **Turnstile hiç sonuçlanmazsa sorular sonsuza dek bekliyordu.** Zaman aşımı, süresi dolma ve desteklenmeyen tarayıcı geri çağrıları reddediyor. İki dakikalık üst sınır eklendi. Yüklenip `window.turnstile` vermeyen betik artık kalıcı olarak saklanmıyor, sonraki soruda yeniden deneniyor.
+6. **Firefox'ta `Referrer-Policy: no-referrer` kullanan izinli site doğrudan erişim gibi görünüyordu.** Firefox'ta `ancestorOrigins` olmadığı için gömen origin `document.referrer`'dan okunuyor ve bu durumda boş geliyor.
+   - Gömme betiği (#98) iframe'e `referrerpolicy="strict-origin-when-cross-origin"` vermek zorunda. Öğenin özniteliği sayfanın politikasının önüne geçiyor. Bu, #98'in kabul ölçütü.
+   - Sayfa `origin_not_allowed` hatasını artık genel hata yerine "bu sohbet bu sayfadan açılamıyor" diye açıklıyor.
+7. **Geçici bir yenileme hatası (429, 503, ağ) geçerli oturumu düşürüp yeni insan doğrulaması istiyordu.** Oturum artık yalnız 401'de düşüyor. Diğer hatalarda token yaşadıkça 15 saniyede bir yeniden deneniyor; sorular eldeki geçerli token'la sürüyor.

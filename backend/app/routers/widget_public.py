@@ -83,6 +83,7 @@ class UsageOut(BaseModel):
 class SessionOut(BaseModel):
     session_token: str
     expires_at: datetime
+    expires_in: int  # seconds from now; clients time the refresh with it (their clock may be off)
     usage: UsageOut
 
 
@@ -90,6 +91,7 @@ def session_out(issued: IssuedSession) -> JSONResponse:
     body = SessionOut(
         session_token=issued.token,
         expires_at=issued.expires_at,
+        expires_in=issued.expires_in,
         usage=UsageOut(remaining=issued.remaining, resets_at=issued.resets_at),
     )
     # A credential: never stored by a cache on the way.

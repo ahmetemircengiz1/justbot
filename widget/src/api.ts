@@ -31,6 +31,7 @@ export interface Usage {
 export interface Session {
   session_token: string;
   expires_at: string;
+  expires_in: number; // seconds from issue; refresh is timed with it
   usage: Usage;
 }
 
@@ -148,14 +149,19 @@ export class Api {
     if (!response.ok || response.body === null) throw await problem(response);
     const parser = new SseParser();
     const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
+    let finished = false;
     for (;;) {
       const { value, done } = await reader.read();
       if (done) break;
       for (const raw of parser.feed(value)) {
         const event = parseEvent(raw.event, raw.data);
-        if (event) onEvent(event);
+        if (!event) continue;
+        if (event.name === "done" || event.name === "error") finished = true;
+        onEvent(event);
       }
     }
+    // A stream cut on the way (proxy, network) is not an answer, however much of it arrived.
+    if (!finished) throw new ApiError(0, "stream_incomplete");
   }
 }
 

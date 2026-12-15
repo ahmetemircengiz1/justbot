@@ -6,6 +6,7 @@ import { ApiError } from "./api";
 import { format, messages, type Lang, type Messages } from "./i18n";
 import { renderAnswer, safeUrl } from "./lib/safeHtml";
 import type { SessionKeeper } from "./session";
+import { HumanCheckError } from "./turnstile";
 
 const MAX_CHARS = 1000;
 const COUNTER_FROM = 900;
@@ -143,7 +144,8 @@ export class ChatApp {
     input.addEventListener("keydown", (event) => {
       if (event.key === "Enter" && !event.shiftKey && !event.isComposing) {
         event.preventDefault();
-        form.requestSubmit();
+        // While an answer streams, Enter keeps the typed text; only the Stop button stops it.
+        if (!this.running) form.requestSubmit();
       }
     });
     input.addEventListener("input", () => this.updateCounter());
@@ -182,6 +184,7 @@ export class ChatApp {
       const change = this.make("button", "jb-link", this.t.change);
       change.type = "button";
       change.addEventListener("click", () => {
+        this.running?.abort(); // its late events must not bring the old conversation back
         this.bot = null;
         this.conversationId = null;
         this.el.log.replaceChildren();
@@ -338,7 +341,14 @@ export class ChatApp {
       const token = await this.deps.session.token();
       const body: Parameters<Api["ask"]>[1] = { message, bot_id: this.bot.id, language: this.lang };
       if (this.conversationId) body.conversation_id = this.conversationId;
-      await this.deps.api.ask(token, body, (event) => this.onEvent(turn, event), controller.signal);
+      await this.deps.api.ask(
+        token,
+        body,
+        (event) => {
+          if (!controller.signal.aborted) this.onEvent(turn, event);
+        },
+        controller.signal,
+      );
     } catch (error) {
       if (controller.signal.aborted) {
         turn.status.textContent = this.t.interrupted;
@@ -481,13 +491,15 @@ export class ChatApp {
   private fail(turn: Turn, error: unknown): void {
     const t = this.t;
     const e = error instanceof ApiError ? error : null;
-    let text = t.errorGeneric;
+    let text = error instanceof HumanCheckError ? t.errorHumanCheck : t.errorGeneric;
     if (e?.code === "usage_limit_reached") {
       this.setUsage({ remaining: 0, resets_at: e.resetsAt });
       text = this.resetText(e.resetsAt);
     } else if (e?.code === "conversation_busy") text = t.errorBusy;
     else if (e?.code === "rate_limited") text = t.errorRate;
     else if (e?.code === "request_timeout") text = t.errorTimeout;
+    else if (e?.code === "stream_incomplete") text = t.errorIncomplete;
+    else if (e?.code === "origin_not_allowed") text = t.errorOrigin;
     else if (e?.status === 401) {
       this.deps.session.drop();
       text = t.errorGeneric;
