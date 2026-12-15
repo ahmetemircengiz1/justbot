@@ -16,11 +16,13 @@ import logging
 from collections.abc import AsyncIterator
 from typing import Annotated, Literal
 
-from fastapi import APIRouter, Header, Request
+from fastapi import APIRouter, Header, Path, Request, Response
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field
 
 from app.security.panel_auth import client_ip
+from app.models.chat import FEEDBACK_REASONS, MAX_FEEDBACK_COMMENT_CHARS
+from app.services.chat.helpers import ChatHelpers, FeedbackIn
 from app.services.chat.service import MAX_MESSAGE_CHARS, ChatService, Question, StreamEvent
 from app.routers.widget_public import bearer
 
@@ -132,3 +134,80 @@ async def post_message(
         media_type="text/event-stream",
         headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"},
     )
+
+
+# --- helper calls (#96) ---------------------------------------------------------------------------
+
+FeedbackReason = Literal[FEEDBACK_REASONS]  # type: ignore[valid-type]
+
+
+class FeedbackBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    message_id: str = Field(min_length=1, max_length=40)
+    rating: Literal["up", "down"]
+    reason_code: FeedbackReason | None = None  # type: ignore[valid-type]
+    comment: str | None = Field(default=None, max_length=MAX_FEEDBACK_COMMENT_CHARS)
+
+
+class SourceOut(BaseModel):
+    id: str
+    title: str | None
+    article_no: str | None
+    page: int | None
+    date: str | None
+    url: str | None
+    snippet: str | None
+
+
+@router.post("/feedback", status_code=204, responses=ERRORS)
+async def post_feedback(
+    body: FeedbackBody,
+    request: Request,
+    authorization: Annotated[str | None, Header(max_length=512)] = None,
+) -> Response:
+    # PUBLIC ENDPOINT: the widget session token (Bearer) is the credential; only the session's own answers.
+    helpers: ChatHelpers = request.app.state.chat_helpers
+    await helpers.feedback(
+        bearer(authorization),
+        request_origin=request.headers.get("origin"),
+        ip=client_ip(request),
+        body=FeedbackIn(**body.model_dump()),
+    )
+    return Response(status_code=204)
+
+
+@router.delete("/conversations/{conversation_id}", status_code=204, responses=ERRORS)
+async def delete_conversation(
+    request: Request,
+    conversation_id: Annotated[str, Path(max_length=40)],
+    authorization: Annotated[str | None, Header(max_length=512)] = None,
+) -> Response:
+    # PUBLIC ENDPOINT: the widget session token (Bearer) is the credential; only the session's own conversation.
+    helpers: ChatHelpers = request.app.state.chat_helpers
+    await helpers.delete_conversation(
+        bearer(authorization),
+        request_origin=request.headers.get("origin"),
+        ip=client_ip(request),
+        conversation_id=conversation_id,
+    )
+    return Response(status_code=204)
+
+
+@router.get("/sources/{citation_id}", response_model=SourceOut, responses=ERRORS)
+async def get_source(
+    request: Request,
+    response: Response,
+    citation_id: Annotated[str, Path(max_length=48)],
+    authorization: Annotated[str | None, Header(max_length=512)] = None,
+) -> SourceOut:
+    # PUBLIC ENDPOINT: the widget session token (Bearer) is the credential; only citations of the session's own answers.
+    helpers: ChatHelpers = request.app.state.chat_helpers
+    detail = await helpers.source(
+        bearer(authorization),
+        request_origin=request.headers.get("origin"),
+        ip=client_ip(request),
+        citation=citation_id,
+    )
+    response.headers["Cache-Control"] = "no-store"
+    return SourceOut(**detail)

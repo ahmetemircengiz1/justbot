@@ -230,6 +230,7 @@ async def _build_chat(app: FastAPI, settings: Settings, resources: AsyncExitStac
     the chat answers 503. The attack corpus is embedded once at startup with the unmetered
     provider (a platform cost); if that fails, the corpus carries no model label, so every
     question runs on the safe pipeline with the semantic check flagged as skipped."""
+    from app.services.chat.helpers import ChatHelpers
     from app.services.chat.service import ChatRules, ChatService
     from app.services.guard.attacks import AttackCorpus
     from app.services.guard.cooldown import GuardCooldown
@@ -296,6 +297,13 @@ async def _build_chat(app: FastAPI, settings: Settings, resources: AsyncExitStac
         ),
     )
     resources.push_async_callback(chat.drain)  # answers still being stored finish before shutdown
+    app.state.chat_helpers = ChatHelpers(
+        db=app.state.db,
+        clock=clock,
+        sessions=app.state.widget_sessions,
+        limiter=app.state.tiered_limiter,
+        rates=RateSettings.from_settings(settings),
+    )
 
 
 CORPUS_RETRY_S = 60.0

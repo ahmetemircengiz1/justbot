@@ -2,7 +2,7 @@
 
 from app.models.audit import AuditLog
 from app.models.base import Base
-from app.models.chat import AnswerCache, BotVocabulary, Conversation, Message, QueryTrace
+from app.models.chat import AnswerCache, BotVocabulary, Conversation, Feedback, Message, QueryTrace
 from app.models.content import Bot, Chunk, Document, DocumentVersion, Job, Source
 from app.models.identity import (
     Invite,
@@ -26,6 +26,7 @@ __all__ = [
     "Conversation",
     "Document",
     "DocumentVersion",
+    "Feedback",
     "Institution",
     "Invite",
     "Job",
