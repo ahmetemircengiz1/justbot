@@ -178,6 +178,37 @@ describe("the hosted chat page", () => {
   });
 });
 
+describe("framed by widget.js (#98)", () => {
+  it("offers a close button only once the loader links, and Esc closes when nothing else is open", () => {
+    const { app, root } = mount([]);
+    expect(root.querySelector(".jb-frame-close")).toBeNull();
+    const close = vi.fn();
+    app.setEmbedded(close);
+    app.setEmbedded(close);
+    const buttons = root.querySelectorAll<HTMLButtonElement>(".jb-frame-close");
+    expect(buttons).toHaveLength(1);
+    expect(buttons[0]!.getAttribute("aria-label")).toBe(tr.closeChat);
+    buttons[0]!.click();
+    expect(close).toHaveBeenCalledTimes(1);
+    (root.querySelector(".jb-menu-button") as HTMLButtonElement).click();
+    root.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    expect(close).toHaveBeenCalledTimes(1); // the menu closed first
+    root.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    expect(close).toHaveBeenCalledTimes(2);
+  });
+
+  it("asks the host's question, and with no assistant chosen keeps it in the box", async () => {
+    const { app, calls } = mount(ANSWER);
+    app.askFromHost("Harç ne kadar?");
+    await vi.waitFor(() => expect(calls.ask).toHaveLength(1));
+    expect(calls.ask![0]).toMatchObject({ message: "Harç ne kadar?" });
+    const none = mount([], null);
+    none.app.askFromHost("Yurt başvurusu?");
+    expect((none.root.querySelector(".jb-input") as HTMLTextAreaElement).value).toBe("Yurt başvurusu?");
+    expect(none.calls.ask).toHaveLength(0);
+  });
+});
+
 describe("i18n", () => {
   it("has the same keys in Turkish and English", () => {
     expect(Object.keys(en).sort()).toEqual(Object.keys(tr).sort());

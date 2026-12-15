@@ -2,6 +2,7 @@
 // fragment, which no request carries, so it reaches no server log), ?bot= and ?lang= optional.
 
 import { Api, ApiError, type WidgetConfig } from "./api";
+import { startBridge } from "./bridge/page";
 import { ChatApp } from "./app";
 import { messages, pickLanguage } from "./i18n";
 import { SessionKeeper, subjectFor } from "./session";
@@ -93,10 +94,11 @@ async function start(): Promise<void> {
   } catch {
     storage = null;
   }
+  const embedOrigin = embeddingOrigin(window);
   const session = new SessionKeeper({
     api,
     key: where.key,
-    embedOrigin: embeddingOrigin(window),
+    embedOrigin,
     subject: subjectFor(config.id, storage, (bytes) => crypto.getRandomValues(bytes)),
     humanCheck: () => turnstile(config.human_check.site_key, config.human_check.mode, (app as ChatApp).checkHost),
     now: () => Date.now(),
@@ -106,6 +108,11 @@ async function start(): Promise<void> {
   });
   app = new ChatApp({ doc: document, root, api, config, session, lang, botId: where.botId });
   app.render();
+  const chat = app;
+  const bridge = startBridge(window, embedOrigin, {
+    embedded: () => chat.setEmbedded(() => bridge?.close()),
+    ask: (text) => chat.askFromHost(text),
+  });
   // Opened ahead of the first question: the check runs while the asker reads the page.
   session.token().catch(() => undefined);
 }

@@ -4,6 +4,7 @@ Kullanıcıya dönük her değişiklik `## Yayımlanmamış` altına tek satır 
 
 ## Yayımlanmamış
 
+- Gömme betiği `widget.js`: kurum sitesinde yüzen sohbet düğmesi; sohbet ilk tıklamada korumalı iframe'de açılıyor ve `Justbot.open/close/ask` ile sayfadan yönetilebiliyor; düğme yalnız widget'ın izinli sitelerinde görünüyor; gömme kılavuzu eklendi (#98).
 - Barındırılan sohbet sayfası (`/w/{widget_id}`): bot kartları, akan cevap, tıklanabilir atıf rozetleri ve kaynak kartları, ret ve bozulma kartları, 👍/👎, konuşmayı silme, TR/EN; yalnız widget'ın izinli sitelerinde çerçevelenebiliyor (#97).
 - Sohbet yardımcı uçları: cevaba 👍/👎 (👎 ile neden ve maskeli kısa yorum), son kullanıcının kendi konuşmasını silmesi, atıf ayrıntısı (en çok 1.000 karakter alıntı) (#96).
 - Sohbet ucu: widget oturumuyla soru sorulup cevap SSE ile akıyor (doğrulanmış cümleler, atıflar, ret ve arama modu); soru ve cevap maskeli saklanıyor, her LLM ve embedding çağrısı kota defterine yazılıyor.

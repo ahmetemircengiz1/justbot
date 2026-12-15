@@ -88,7 +88,7 @@ jobs:
         run: python -m pytest -q -m "not live"
 
   widget:
-    name: Hosted chat page (vitest, axe, committed build)
+    name: Hosted chat page and widget.js (vitest, axe, committed build, size budgets)
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -102,12 +102,13 @@ jobs:
         run: npm --prefix widget run check
       - name: vitest (renderer contract, properties, axe)
         run: npm --prefix widget run test -- --run
-      # The page the backend serves is the committed build: rebuilt here, it must not differ.
+      # The page and widget.js the backend serves are the committed build: rebuilt here, they must
+      # not differ; build.mjs fails over a size budget (API-030 10 KB, API-040 60 KB gzip).
       - name: Rebuild and compare with the committed bundle
         run: |
           npm --prefix widget run build
-          git diff --exit-code -- backend/app/static/chat
-          test -z "$(git status --porcelain -- backend/app/static/chat)"
+          git diff --exit-code -- backend/app/static/chat backend/app/static/loader
+          test -z "$(git status --porcelain -- backend/app/static/chat backend/app/static/loader)"
 
   parser:
     name: Parser sandbox tests (limits on Linux)

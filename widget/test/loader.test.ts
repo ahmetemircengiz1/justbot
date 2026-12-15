@@ -1,0 +1,405 @@
+// widget.js (#98): the embed snippet's checks, the sandboxed frame, the postMessage bridge with
+// exact origin and window matching (SEC-103), and the single global (API-030).
+import axe from "axe-core";
+import fc from "fast-check";
+import builtLoader from "../../backend/app/static/loader/widget.js?raw";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { startBridge } from "../src/bridge/page";
+import { parseLoaderMessage, parsePageMessage, wire } from "../src/bridge/protocol";
+import {
+  FRAME_REFERRER_POLICY,
+  SANDBOX,
+  boot,
+  chatOriginOf,
+  frameUrl,
+  mount,
+  parseTheme,
+  readScript,
+  type FetchLike,
+  type LoaderOptions,
+  type LoaderTheme,
+} from "../src/loader/loader";
+
+const CHAT = "https://chat.uni.edu.tr";
+const SITE = "https://www.uni.edu.tr";
+const WIDGET = "wdg_" + "A".repeat(22);
+const KEY = "pk_live_" + "k".repeat(28);
+const BOT = "bot_" + "B".repeat(22);
+const THEME: LoaderTheme = { primary_color: "#7A1F1F", on_primary: "#FFFFFF", position: "left", default_language: "en" };
+const OPTIONS: LoaderOptions = { chatOrigin: CHAT, widgetId: WIDGET, key: KEY, botId: null, lang: null };
+
+function script(attrs: Record<string, string>, src = `${CHAT}/widget/v1/widget.js`): HTMLScriptElement {
+  const el = document.createElement("script");
+  el.src = src;
+  for (const [name, value] of Object.entries(attrs)) el.setAttribute(name, value);
+  return el;
+}
+
+const okFetch = (body: unknown = THEME): FetchLike => vi.fn(async () => ({ ok: true, json: async () => body }));
+
+/** A fresh window (its own realm), as a page in a frame. */
+function freshWindow(): Window {
+  const frame = document.createElement("iframe");
+  document.body.append(frame);
+  return frame.contentWindow!;
+}
+
+/** A message as the browser would deliver it: the sender's window and its true origin. */
+function deliver(win: Window, data: unknown, origin: string, source: MessageEventSource | null): void {
+  win.dispatchEvent(new MessageEvent("message", { data, origin, source }));
+}
+
+function shadowOf(launcher: ReturnType<typeof mount>): ShadowRoot {
+  return (launcher as unknown as { shadow: ShadowRoot }).shadow;
+}
+
+afterEach(() => {
+  document.body.replaceChildren();
+});
+
+describe("the embed snippet", () => {
+  it("is read only when every attribute has its exact shape", () => {
+    expect(readScript(script({ "data-widget": WIDGET, "data-key": KEY }))).toEqual(OPTIONS);
+    expect(readScript(script({ "data-widget": WIDGET, "data-key": KEY, "data-bot": BOT, "data-lang": "en" }))).toEqual({
+      ...OPTIONS,
+      botId: BOT,
+      lang: "en",
+    });
+    expect(readScript(script({ "data-widget": WIDGET, "data-key": KEY, "data-lang": "de" }))?.lang).toBeNull();
+    for (const bad of [
+      { "data-widget": WIDGET + "x", "data-key": KEY },
+      { "data-widget": WIDGET, "data-key": "sk_live_" + "k".repeat(28) },
+      { "data-widget": WIDGET, "data-key": KEY + "#x" },
+      { "data-widget": WIDGET, "data-key": KEY, "data-bot": "bot_x" },
+      { "data-key": KEY },
+    ]) {
+      expect(readScript(script(bad))).toBeNull();
+    }
+    expect(readScript(null)).toBeNull();
+    const svg = document.createElementNS("http://www.w3.org/2000/svg", "script") as SVGScriptElement;
+    svg.setAttribute("href", `${CHAT}/widget/v1/widget.js`);
+    svg.setAttribute("data-widget", WIDGET);
+    svg.setAttribute("data-key", KEY);
+    expect(readScript(svg)).toBeNull();
+  });
+
+  it("takes the chat origin from its own address: https, or http on a local machine", () => {
+    expect(chatOriginOf("https://chat.uni.edu.tr/widget/v1/widget.js")).toBe(CHAT);
+    expect(chatOriginOf("https://chat.uni.edu.tr:8443/widget/v1/widget.js")).toBe("https://chat.uni.edu.tr:8443");
+    expect(chatOriginOf("http://localhost:8081/widget/v1/widget.js")).toBe("http://localhost:8081");
+    for (const bad of ["http://chat.uni.edu.tr/widget.js", "https://u:p@chat.uni.edu.tr/w.js", "data:text/javascript,1", "javascript:1", ""]) {
+      expect(chatOriginOf(bad)).toBeNull();
+    }
+  });
+
+  it("puts the key in the fragment, never in the path or query", () => {
+    const url = new URL(frameUrl({ ...OPTIONS, botId: BOT }, "en"));
+    expect(url.origin).toBe(CHAT);
+    expect(url.pathname).toBe(`/w/${WIDGET}`);
+    expect(url.search).toBe(`?lang=en&bot=${BOT}`);
+    expect(url.hash).toBe(`#k=${KEY}`);
+  });
+
+  it("accepts only a theme of the exact shape", () => {
+    expect(parseTheme(THEME)).toEqual(THEME);
+    for (const bad of [
+      null,
+      "x",
+      { ...THEME, primary_color: "red" },
+      { ...THEME, primary_color: "#fff;background:url(x)" },
+      { ...THEME, on_primary: "#FFF" },
+      { ...THEME, position: "top" },
+      { ...THEME, default_language: "de" },
+    ]) {
+      expect(parseTheme(bad)).toBeNull();
+    }
+  });
+});
+
+describe("the launcher", () => {
+  it("draws only a labelled button until the first open, then a sandboxed frame", async () => {
+    const launcher = mount(window, OPTIONS, THEME);
+    const shadow = shadowOf(launcher);
+    const host = document.querySelector("justbot-launcher");
+    expect(host).not.toBeNull();
+    expect(host?.shadowRoot).toBeNull(); // closed
+    const button = shadow.querySelector("button")!;
+    expect(button.getAttribute("aria-label")).toBe("Open chat");
+    expect(button.getAttribute("aria-expanded")).toBe("false");
+    expect(button.className).toContain("jb-left");
+    expect(shadow.querySelector("iframe")).toBeNull(); // API-032
+
+    button.click();
+    const frame = shadow.querySelector("iframe")!;
+    expect(frame.getAttribute("sandbox")).toBe(SANDBOX);
+    expect(SANDBOX).not.toContain("allow-forms");
+    expect(SANDBOX).not.toContain("allow-top-navigation");
+    expect(frame.getAttribute("referrerpolicy")).toBe(FRAME_REFERRER_POLICY);
+    expect(frame.getAttribute("referrerpolicy")).toBe("strict-origin-when-cross-origin");
+    expect(frame.src).toBe(frameUrl(OPTIONS, "en"));
+    expect(frame.title).toBe("Chat assistant");
+    expect(button.getAttribute("aria-expanded")).toBe("true");
+    expect(button.getAttribute("aria-label")).toBe("Close chat");
+    expect(button.getAttribute("aria-controls")).toBe(frame.id);
+
+    button.click();
+    expect(frame.hidden).toBe(true);
+    button.click();
+    expect(shadow.querySelectorAll("iframe")).toHaveLength(1); // the conversation is kept
+    expect(frame.hidden).toBe(false);
+
+    const results = await axe.run(shadow.host as HTMLElement, { rules: { "color-contrast": { enabled: false } } });
+    expect(results.violations.filter((v) => v.impact === "serious" || v.impact === "critical")).toEqual([]);
+  });
+
+  it("speaks the snippet's language, else the widget's, else the page's", () => {
+    document.documentElement.lang = "en";
+    const tr = mount(window, { ...OPTIONS, lang: "tr" }, THEME);
+    expect(shadowOf(tr).querySelector("button")!.getAttribute("aria-label")).toBe("Sohbeti aç");
+    const widgetDefault = mount(window, OPTIONS, { ...THEME, default_language: "tr" });
+    expect(shadowOf(widgetDefault).querySelector("button")!.getAttribute("aria-label")).toBe("Sohbeti aç");
+    document.documentElement.lang = "";
+  });
+
+  it("closes on Escape and returns focus to the button", () => {
+    const launcher = mount(window, OPTIONS, THEME);
+    const button = shadowOf(launcher).querySelector("button")!;
+    launcher.open();
+    button.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    expect(shadowOf(launcher).querySelector("iframe")!.hidden).toBe(true);
+    expect(button.getAttribute("aria-expanded")).toBe("false");
+  });
+});
+
+describe("the bridge, loader side", () => {
+  let launcher: ReturnType<typeof mount>;
+  let frame: HTMLIFrameElement;
+  let sent: unknown[];
+  let child: Window;
+
+  beforeEach(() => {
+    launcher = mount(window, OPTIONS, THEME);
+    launcher.open();
+    frame = shadowOf(launcher).querySelector("iframe")!;
+    sent = [];
+    // jsdom gives a frame inside a shadow root no browsing context: stand in the page's window.
+    child = freshWindow();
+    vi.spyOn(child, "postMessage").mockImplementation(((data: unknown, target: unknown) => {
+      sent.push([data, target]);
+    }) as Window["postMessage"]);
+    Object.defineProperty(frame, "contentWindow", { get: () => child });
+  });
+
+  it("answers ready with init, then passes a queued question, addressed to the chat origin only", () => {
+    expect(launcher.api.ask("  Harç ne kadar?  ")).toBe(true);
+    expect(sent).toEqual([]); // not before the page says it is ready
+    deliver(window, wire({ type: "ready" }), CHAT, child);
+    expect(sent).toEqual([
+      [wire({ type: "init" }), CHAT],
+      [wire({ type: "ask", text: "Harç ne kadar?" }), CHAT],
+    ]);
+    launcher.api.ask("İkinci soru");
+    expect(sent.at(-1)).toEqual([wire({ type: "ask", text: "İkinci soru" }), CHAT]);
+  });
+
+  it("refuses an empty or too long question", () => {
+    expect(launcher.api.ask("   ")).toBe(false);
+    expect(launcher.api.ask("x".repeat(1001))).toBe(false);
+    expect(launcher.api.ask(42 as unknown as string)).toBe(false);
+    expect(launcher.api.ask("x".repeat(1000))).toBe(true);
+  });
+
+  it("drops a message from any other origin or window", () => {
+    const other = document.createElement("iframe");
+    document.body.append(other);
+    for (const [origin, source] of [
+      ["https://evil.example", child],
+      [CHAT + "/", child],
+      ["https://CHAT.uni.edu.tr", child],
+      [SITE, child],
+      [CHAT, other.contentWindow],
+      [CHAT, window],
+      [CHAT, null],
+    ] as const) {
+      deliver(window, wire({ type: "ready" }), origin, source);
+      deliver(window, wire({ type: "close" }), origin, source);
+    }
+    expect(sent).toEqual([]);
+    expect(frame.hidden).toBe(false);
+  });
+
+  it("hides the frame when the page asks to close", () => {
+    deliver(window, wire({ type: "close" }), CHAT, child);
+    expect(frame.hidden).toBe(true);
+  });
+
+  it("drops anything that is not exactly a known message", () => {
+    for (const data of [
+      { type: "ready" },
+      { source: "justbot", v: 2, type: "ready" },
+      { source: "justbot", v: 1, type: "ready", extra: 1 },
+      { source: "justbot", v: 1, type: "ask", text: "x" },
+      "ready",
+      JSON.stringify(wire({ type: "ready" })),
+      null,
+    ]) {
+      deliver(window, data, CHAT, child);
+    }
+    expect(sent).toEqual([]);
+  });
+});
+
+describe("the bridge, page side", () => {
+  function framedPage() {
+    const page = freshWindow();
+    const parent = page.parent; // this window, as the frame sees it
+    const toParent: unknown[] = [];
+    vi.spyOn(parent, "postMessage").mockImplementation(((data: unknown, target: unknown) => {
+      toParent.push([data, target]);
+    }) as Window["postMessage"]);
+    return { parent, page, toParent };
+  }
+
+  it("says ready to the embedding origin, and links only on init from that parent", () => {
+    const { parent, page, toParent } = framedPage();
+    const embedded = vi.fn();
+    const ask = vi.fn();
+    const bridge = startBridge(page, SITE, { embedded, ask })!;
+    expect(toParent).toEqual([[wire({ type: "ready" }), SITE]]);
+
+    bridge.close();
+    deliver(page, wire({ type: "ask", text: "x" }), SITE, parent);
+    expect(toParent).toHaveLength(1); // nothing before init
+    expect(ask).not.toHaveBeenCalled();
+
+    deliver(page, wire({ type: "init" }), "https://evil.example", parent);
+    deliver(page, wire({ type: "init" }), SITE, page);
+    expect(embedded).not.toHaveBeenCalled();
+
+    deliver(page, wire({ type: "init" }), SITE, parent);
+    deliver(page, wire({ type: "init" }), SITE, parent);
+    expect(embedded).toHaveBeenCalledTimes(1);
+    deliver(page, wire({ type: "ask", text: " Harç? " }), SITE, parent);
+    deliver(page, wire({ type: "ask", text: "evil" }), "https://evil.example", parent);
+    expect(ask.mock.calls).toEqual([["Harç?"]]);
+    bridge.close();
+    expect(toParent.at(-1)).toEqual([wire({ type: "close" }), SITE]);
+  });
+
+  it("does nothing when opened directly or with no known embedding origin", () => {
+    const { page } = framedPage();
+    expect(startBridge(window, SITE, { embedded: vi.fn(), ask: vi.fn() })).toBeNull(); // window.parent === window
+    expect(startBridge(page, null, { embedded: vi.fn(), ask: vi.fn() })).toBeNull();
+  });
+});
+
+describe("the message schema (property)", () => {
+  it("never accepts anything but the exact shapes", () => {
+    fc.assert(
+      fc.property(fc.anything(), (data) => {
+        const page = parsePageMessage(data);
+        const loader = parseLoaderMessage(data);
+        if (page) expect(data).toEqual(wire(page));
+        if (loader?.type === "init") expect(data).toEqual(wire(loader));
+        if (loader?.type === "ask") {
+          const text = (data as { text: string }).text;
+          expect(text.trim()).toBe(loader.text);
+          expect(loader.text.length).toBeGreaterThan(0);
+          expect(loader.text.length).toBeLessThanOrEqual(1000);
+        }
+      }),
+    );
+  });
+
+  it("accepts every valid question and its envelope round-trips", () => {
+    fc.assert(
+      fc.property(fc.string({ minLength: 1, maxLength: 1000 }).filter((s) => s.trim().length > 0), (text) => {
+        expect(parseLoaderMessage(wire({ type: "ask", text }))).toEqual({ type: "ask", text: text.trim() });
+        expect(parseLoaderMessage({ ...wire({ type: "ask", text }), extra: true })).toBeNull();
+      }),
+    );
+  });
+
+  it("is not fooled by inherited or non-plain objects", () => {
+    const inherited = Object.create(wire({ type: "ready" })) as object;
+    expect(parsePageMessage(inherited)).toBeNull();
+    class Fake {
+      source = "justbot";
+      v = 1;
+      type = "ready";
+    }
+    expect(parsePageMessage(new Fake())).toBeNull();
+    expect(parsePageMessage([wire({ type: "ready" })])).toBeNull();
+  });
+});
+
+describe("boot", () => {
+  it("defines the single read-only global and replays early calls once the button exists", async () => {
+    const win = freshWindow() as Window & { Justbot?: unknown };
+    const el = win.document.createElement("script");
+    el.src = `${CHAT}/widget/v1/widget.js`;
+    el.dataset.widget = WIDGET;
+    el.dataset.key = KEY;
+    type Answer = Awaited<ReturnType<FetchLike>>;
+    let release!: (value: Answer) => void;
+    const fetchFn: FetchLike = vi.fn(() => new Promise<Answer>((resolve) => (release = resolve)));
+    const started = boot(win, el, fetchFn);
+    const api = win.Justbot as { open(): void; ask(t: string): boolean };
+    expect(Object.isFrozen(api)).toBe(true);
+    expect(Object.getOwnPropertyDescriptor(win, "Justbot")).toMatchObject({ writable: false, configurable: false });
+    expect(api.ask("Erken soru")).toBe(true);
+    release({ ok: true, json: async () => THEME });
+    const launcher = (await started)!;
+    expect(launcher).not.toBeNull();
+    expect(vi.mocked(fetchFn).mock.calls[0]![0]).toBe(`${CHAT}/widget/v1/config/${WIDGET}`);
+    expect(vi.mocked(fetchFn).mock.calls[0]![1]).toMatchObject({ credentials: "omit", mode: "cors" });
+    expect(shadowOf(launcher).querySelector("iframe")?.hidden).toBe(false);
+  });
+
+  it("draws nothing on a site the widget does not allow, or with a bad snippet", async () => {
+    const win = freshWindow();
+    const el = win.document.createElement("script");
+    el.src = `${CHAT}/widget/v1/widget.js`;
+    el.dataset.widget = WIDGET;
+    el.dataset.key = KEY;
+    expect(await boot(win, el, vi.fn(async () => ({ ok: false, json: async () => ({}) })))).toBeNull();
+    expect(win.document.querySelector("justbot-launcher")).toBeNull();
+    const again = freshWindow();
+    expect(await boot(again, el, vi.fn(async () => Promise.reject(new Error("offline"))))).toBeNull();
+    const third = freshWindow();
+    el.dataset.key = "pk_bad";
+    expect(await boot(third, el, okFetch())).toBeNull();
+    expect("Justbot" in third).toBe(false);
+  });
+
+  it("never overwrites an existing Justbot", async () => {
+    const win = freshWindow() as Window & { Justbot?: unknown };
+    const theirs = { mine: true };
+    win.Justbot = theirs;
+    const fetchFn = okFetch();
+    expect(await boot(win, script({ "data-widget": WIDGET, "data-key": KEY }), fetchFn)).toBeNull();
+    expect(win.Justbot).toBe(theirs);
+    expect(fetchFn).not.toHaveBeenCalled();
+  });
+});
+
+describe("the built widget.js", () => {
+  it("adds exactly one global to the page it runs on", async () => {
+    const code = builtLoader;
+    const win = freshWindow() as Window & Record<string, unknown>;
+    win.fetch = (async () => ({ ok: true, json: async () => THEME })) as unknown as typeof fetch;
+    const before = new Set(Object.getOwnPropertyNames(win));
+    const el = win.document.createElement("script");
+    el.src = `${CHAT}/widget/v1/widget.js`;
+    el.dataset.widget = WIDGET;
+    el.dataset.key = KEY;
+    Object.defineProperty(win.document, "currentScript", { value: el, configurable: true });
+    const run = win.document.createElement("script");
+    run.textContent = code;
+    win.document.body.append(run);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    const added = Object.getOwnPropertyNames(win).filter((name) => !before.has(name));
+    expect(added).toEqual(["Justbot"]);
+    expect(win.document.querySelector("justbot-launcher")).not.toBeNull();
+  });
+});

@@ -130,6 +130,7 @@ Platform yönetimi (personel) ayrı önek `/platform/api/*`, ayrı rol, IP allow
 - **API-030 (MUST)** `widget.js`: bağımlılıksız TypeScript, gzip < 10 KB; yalnızca yüzen düğmeyi ve tıklanınca barındırılan sohbet sayfasını iframe'de açar. Sayfanın global kapsamını kirletmez (tek `window.Justbot` nesnesi: `open()`, `close()`, `ask(text)`); Shadow DOM ile stil yalıtımı; düğme konumu ve renk tema ayarından.
 - **API-031 (MUST)** Sohbet arayüzünün tamamı iframe içindeki barındırılan sayfadadır; ana sayfaya kullanıcı metni ya da cevap yazılmaz.
 - **API-032 (SHOULD)** Düğme tembel yüklenir: iframe ve sohbet varlıkları ilk tıklamada indirilir (sitenin performansını etkilememek için).
+- **API-033 (MUST)** Düğmenin teması `GET https://chat.<alan>/widget/v1/config/{widget_id}` ile okunur (`primary_color`, `on_primary`, `position`, `default_language`). Uç yalnız `Origin`'i widget'ın izinli sitelerinden biriyle birebir eşleşen isteğe cevap verir (`Access-Control-Allow-Origin: <o origin>`, `Vary: Origin`); diğerleri genel 404 alır ve düğme çizilmez. İsteğe bağlı snippet öznitelikleri: `data-bot`, `data-lang`. Sürüm politikası ve köprü mesajları: karar kaydı 2026-12-15-widget-yukleyici; kılavuz `docs/runbooks/widget-gomme.md`.
 
 ### 5.2 Barındırılan sohbet sayfası
 

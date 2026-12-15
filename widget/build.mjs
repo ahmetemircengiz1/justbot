@@ -1,4 +1,5 @@
-// Builds the hosted chat page into the backend's static folder (served by app/routers/hosted_page.py).
+// Builds the hosted chat page (served by app/routers/hosted_page.py) and the widget.js loader
+// (served by app/routers/widget_loader.py) into the backend's static folder.
 // The output is committed: the backend image needs no Node, and CI rebuilds it and fails on any
 // difference, so what is served is always what this source builds.
 import { build } from "esbuild";
@@ -37,5 +38,31 @@ const gzipped = gzipSync(Buffer.concat([Buffer.from(js), css])).length;
 console.log(`hosted page: ${files.js} + ${files.css}, ${gzipped} bytes gzip (budget ${BUDGET_GZIP})`);
 if (gzipped > BUDGET_GZIP) {
   console.error("hosted page over its size budget (API-040)");
+  process.exit(1);
+}
+
+// widget.js (API-030): one file at a fixed, versioned path, pinned by the embedder with SRI
+// (SEC-103). Its sha384 goes into the manifest the backend checks the file against.
+const LOADER_OUT = "../backend/app/static/loader";
+const LOADER_BUDGET_GZIP = 10 * 1024;
+const loader = await build({
+  entryPoints: ["src/loader/index.ts"],
+  bundle: true,
+  minify: true,
+  format: "iife",
+  target: ["es2020"],
+  write: false,
+  legalComments: "none",
+  charset: "utf8",
+});
+const loaderJs = loader.outputFiles[0].contents;
+mkdirSync(LOADER_OUT, { recursive: true });
+writeFileSync(`${LOADER_OUT}/widget.js`, loaderJs);
+const integrity = "sha384-" + createHash("sha384").update(loaderJs).digest("base64");
+writeFileSync(`${LOADER_OUT}/manifest.json`, JSON.stringify({ v1: { file: "widget.js", integrity } }, null, 2) + "\n");
+const loaderGzip = gzipSync(loaderJs).length;
+console.log(`loader: widget.js ${integrity}, ${loaderGzip} bytes gzip (budget ${LOADER_BUDGET_GZIP})`);
+if (loaderGzip > LOADER_BUDGET_GZIP) {
+  console.error("widget.js over its size budget (API-030)");
   process.exit(1);
 }

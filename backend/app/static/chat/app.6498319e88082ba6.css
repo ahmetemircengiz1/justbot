@@ -31,6 +31,8 @@ html, body { margin: 0; height: 100%; background: var(--jb-bg); color: var(--jb-
 .jb-title { margin: 0; font-size: 1.1rem; }
 .jb-bot-line { grid-column: 1; margin: 0; font-size: .9rem; }
 .jb-menu-button { grid-row: 1 / span 2; grid-column: 2; font-size: 1.4rem; }
+.jb-framed { grid-template-columns: 1fr auto auto; }
+.jb-frame-close { grid-row: 1 / span 2; grid-column: 3; font-size: 1.6rem; min-width: 44px; min-height: 44px; }
 .jb-header button { background: transparent; color: inherit; border: 0; cursor: pointer; }
 .jb-link { text-decoration: underline; padding: 0; font: inherit; }
 .jb-menu { display: flex; flex-direction: column; border-bottom: 1px solid var(--jb-border); background: var(--jb-surface); }

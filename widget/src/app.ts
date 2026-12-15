@@ -67,6 +67,8 @@ export class ChatApp {
   private usage: Usage | null = null;
   private usageText: string | null = null;
   private unlockTimer: ReturnType<typeof setTimeout> | null = null;
+  /** Set when widget.js frames the page: its close button and what it does. */
+  private frameClose: { button: HTMLButtonElement; close: () => void } | null = null;
 
   private readonly el: {
     header: HTMLElement;
@@ -91,6 +93,30 @@ export class ChatApp {
     const bots = deps.config.bots;
     this.bot = bots.find((b) => b.id === deps.botId) ?? (bots.length === 1 ? (bots[0] ?? null) : null);
     this.el = this.build();
+  }
+
+  /** widget.js frames the page (bridge/page.ts): a close button that hides the frame, and Esc
+   * does the same when no panel or menu is open. */
+  setEmbedded(close: () => void): void {
+    if (this.frameClose) return;
+    const button = this.make("button", "jb-frame-close", "×");
+    button.type = "button";
+    button.setAttribute("aria-label", this.t.closeChat);
+    button.addEventListener("click", () => close());
+    this.el.header.append(button);
+    this.el.header.classList.add("jb-framed");
+    this.frameClose = { button, close };
+  }
+
+  /** A question the host page passed with Justbot.ask(text); ignored while an answer runs. */
+  askFromHost(text: string): void {
+    if (this.running) return;
+    // With no assistant chosen yet the question waits in the box, as a typed one would.
+    if (!this.bot) {
+      this.el.input.value = text;
+      this.updateCounter();
+    }
+    void this.ask(text);
   }
 
   get checkHost(): HTMLElement {
@@ -178,6 +204,7 @@ export class ChatApp {
       if (event.key !== "Escape") return;
       if (!panel.hidden) this.closePanel();
       else if (!menu.hidden) this.toggleMenu(false);
+      else this.frameClose?.close();
     });
     panel.addEventListener("keydown", (event) => this.trapFocus(event, panel));
 
@@ -191,6 +218,7 @@ export class ChatApp {
     this.doc.documentElement.setAttribute("lang", this.lang);
     this.doc.title = this.deps.config.name;
     this.el.menuButton.setAttribute("aria-label", t.menu);
+    this.frameClose?.button.setAttribute("aria-label", t.closeChat);
     this.el.input.placeholder = t.askPlaceholder;
     (this.el.form.querySelector("label") as HTMLLabelElement).textContent = t.askPlaceholder;
     this.el.send.textContent = this.running ? t.stop : t.send;
