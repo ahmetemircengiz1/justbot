@@ -210,3 +210,16 @@ async def test_another_institutions_session_reaches_nothing(panel_app, http, clo
         await http.delete(f"/v1/chat/conversations/{meta['conversation_id']}", headers=headers(panel_app, foreign)), 404
     )
     assert await superuser_conn.fetchval("SELECT count(*) FROM conversations WHERE public_id = $1", meta["conversation_id"]) == 1
+
+
+async def test_each_citation_id_names_its_own_place(panel_app, http, clock, superuser_conn, redis_client) -> None:
+    _, token, _, meta, _ = await answered(panel_app, http, clock, superuser_conn, redis_client)
+    await superuser_conn.execute(
+        "UPDATE messages SET citations = jsonb_build_array("
+        " jsonb_build_object('id', 'S1', 'title', 'Birinci', 'snippet', 'bir'),"
+        " jsonb_build_object('id', 'S2', 'title', 'İkinci', 'snippet', 'iki')) WHERE public_id = $1",
+        meta["message_id"],
+    )
+    for n, title in ((1, "Birinci"), (2, "İkinci")):
+        detail = (await http.get(f"/v1/chat/sources/{meta['message_id']}.{n}", headers=headers(panel_app, token))).json()
+        assert detail["title"] == title
