@@ -543,3 +543,35 @@ describe("review fixes, round 10", () => {
     });
   });
 });
+
+describe("review fixes, round 12", () => {
+  it("works without forms, as the SEC-103 sandbox (no allow-forms) requires", async () => {
+    const asked: Array<Record<string, unknown>> = [];
+    const api = {
+      ask: async (_t: string, body: Record<string, unknown>, onEvent: (e: StreamEvent) => void) => {
+        asked.push(body);
+        onEvent({ name: "meta", data: { conversation_id: null, message_id: "msg_" + "M".repeat(22), bot: { id: "b", name: "x" } } });
+        onEvent({ name: "delta", data: { text: "Cevap" } });
+        onEvent({ name: "done", data: { usage: null, refusal: false, cached: false } });
+      },
+      feedback: vi.fn(async () => undefined),
+    } as unknown as Api;
+    const { root } = mount(api);
+    // A sandbox without allow-forms blocks submission: any submit event is a failure here.
+    const submitted = vi.fn();
+    root.addEventListener("submit", submitted, true);
+    const input = root.querySelector(".jb-input") as HTMLTextAreaElement;
+    input.value = "Enter ile";
+    enter(input);
+    await vi.waitFor(() => expect(asked.length).toBe(1));
+    input.value = "Düğme ile";
+    (root.querySelector(".jb-send") as HTMLButtonElement).click();
+    await vi.waitFor(() => expect(asked.length).toBe(2));
+    (root.querySelectorAll(".jb-thumb")[1] as HTMLElement).click();
+    expect(root.querySelectorAll("form").length).toBe(0); // the reasons, too
+    (root.querySelector(".jb-reasons .jb-send") as HTMLButtonElement).click();
+    await vi.waitFor(() => expect(root.querySelector(".jb-thanks")).not.toBeNull());
+    expect(root.querySelectorAll("form").length).toBe(0);
+    expect(submitted).not.toHaveBeenCalled();
+  });
+});

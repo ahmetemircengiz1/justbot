@@ -184,3 +184,9 @@ Düzeltmeyi geri alan 4 mutantı da testler yakaladı.
 2. **Askıya alınmış kurumun sayfası:** kod değişmedi. `frame_origins`'in kullandığı `widget_lookup_public` (migration 017) kurumun `active` olmasını zaten şart koşuyor; askıya alınmış kurumun sayfası 404 alıyor. Bu davranış bir testle kilitlendi.
 
 Düzeltmeyi geri alan 2 mutantı da testler yakaladı.
+
+## Ek inceleme 12 (code review, medium: 1 bulgu)
+
+**SEC-103'ün iframe `sandbox` değerinde `allow-forms` yok; tarayıcı soru ve 👎 formlarının gönderimini engelleyecekti.** Sayfada artık hiç `<form>` yok: soru Gönder düğmesinin tıklamasıyla ve Enter'la, geri bildirim düğme tıklamasıyla gönderiliyor. Sandbox gevşetilmedi; `allow-forms` eklemek gereksiz bir yetki olurdu.
+
+Düzeltmeyi geri alan 3 mutantı da testler yakaladı; biri yakalanana kadar test güçlendirildi.

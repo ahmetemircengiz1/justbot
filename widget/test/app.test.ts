@@ -154,7 +154,7 @@ describe("the hosted chat page", () => {
     (root.querySelectorAll(".jb-thumb")[1] as HTMLElement).click();
     (root.querySelector('input[value="outdated"]') as HTMLInputElement).checked = true;
     (root.querySelector(".jb-comment") as HTMLTextAreaElement).value = " eski ";
-    (root.querySelector(".jb-reasons") as HTMLFormElement).requestSubmit();
+    (root.querySelector(".jb-reasons .jb-send") as HTMLButtonElement).click();
     await vi.waitFor(() =>
       expect(calls.feedback).toEqual([{ message_id: MESSAGE, rating: "down", reason_code: "outdated", comment: "eski" }]),
     );

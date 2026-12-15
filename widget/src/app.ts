@@ -76,7 +76,7 @@ export class ChatApp {
     menu: HTMLElement;
     log: HTMLElement;
     status: HTMLElement;
-    form: HTMLFormElement;
+    form: HTMLElement;
     input: HTMLTextAreaElement;
     counter: HTMLElement;
     send: HTMLButtonElement;
@@ -133,7 +133,9 @@ export class ChatApp {
     const status = this.make("p", "jb-status");
     status.setAttribute("role", "status");
 
-    const form = this.make("form", "jb-form");
+    // No <form>: the sandbox the loader gives the iframe (SEC-103) has no allow-forms, so a
+    // submission would be blocked before any handler ran. Buttons and keys do the work.
+    const form = this.make("div", "jb-form");
     const input = this.make("textarea", "jb-input");
     input.rows = 2;
     input.maxLength = MAX_CHARS;
@@ -144,7 +146,7 @@ export class ChatApp {
     counter.hidden = true;
     counter.setAttribute("aria-live", "polite");
     const send = this.make("button", "jb-send");
-    send.type = "submit";
+    send.type = "button";
     form.append(label, input, counter, send);
 
     const panel = this.make("aside", "jb-panel");
@@ -157,8 +159,7 @@ export class ChatApp {
     root.append(header, menu, log, status, check, form, panel);
 
     menuButton.addEventListener("click", () => this.toggleMenu());
-    form.addEventListener("submit", (event) => {
-      event.preventDefault();
+    send.addEventListener("click", () => {
       if (this.running) {
         this.running.abort();
         return;
@@ -169,7 +170,7 @@ export class ChatApp {
       if (event.key === "Enter" && !event.shiftKey && !event.isComposing) {
         event.preventDefault();
         // While an answer streams, Enter keeps the typed text; only the Stop button stops it.
-        if (!this.running) form.requestSubmit();
+        if (!this.running) void this.ask(input.value);
       }
     });
     input.addEventListener("input", () => this.updateCounter());
@@ -633,7 +634,7 @@ export class ChatApp {
       void this.sendFeedback({ message_id: messageId, rating: "up" }).then(thanks, () => undefined);
     });
     down.addEventListener("click", () => {
-      const form = this.make("form", "jb-reasons");
+      const form = this.make("div", "jb-reasons"); // no <form>: see build()
       const fieldset = this.make("fieldset");
       fieldset.append(this.make("legend", "", t.feedbackReason));
       const labels: Record<(typeof REASONS)[number], string> = {
@@ -658,10 +659,9 @@ export class ChatApp {
       comment.setAttribute("aria-label", t.feedbackComment);
       comment.placeholder = t.feedbackComment;
       const submit = this.make("button", "jb-send", t.feedbackSend);
-      submit.type = "submit";
+      submit.type = "button";
       form.append(fieldset, comment, submit);
-      form.addEventListener("submit", (event) => {
-        event.preventDefault();
+      submit.addEventListener("click", () => {
         const chosen = form.querySelector<HTMLInputElement>("input:checked")?.value;
         const body: Parameters<Api["feedback"]>[1] = { message_id: messageId, rating: "down" };
         if (chosen) body.reason_code = chosen;
