@@ -135,7 +135,6 @@ async def test_the_app_role_writes_messages_and_traces_once(app_db, seeded) -> N
         "UPDATE bot_vocabulary SET frequency = 2",
         "DELETE FROM messages",
         "DELETE FROM query_traces",
-        "DELETE FROM conversations",
     ):
         with pytest.raises(Exception, match="permission denied"):
             async with tenant_session(app_db, a) as s:

@@ -167,10 +167,12 @@ def refusal_text(refusal: Refusal) -> str:
     return "\n".join(p for p in parts if p)
 
 
-def citations_out(citations: list[dict[str, Any]]) -> list[dict[str, Any]]:
+def citations_out(citations: list[dict[str, Any]], message_public: str) -> list[dict[str, Any]]:
+    """The citations as the stream sends them; `citation_id` names one for its detail call."""
     return [
         {
             "id": c.get("id"),
+            "citation_id": f"{message_public}.{n}",
             "n": n,
             "title": c.get("title"),
             "article_no": c.get("article_no"),
@@ -252,7 +254,7 @@ class ChatService:
         if not bot_tier.allowed:
             raise ProblemError(429, "rate_limited", bot_tier.headers())
         settings = bot.settings if isinstance(bot.settings, Mapping) else {}
-        student_format = _student_format(institution.student_number_format)
+        student_format = parse_student_format(institution.student_number_format)
         conversation = await self._conversation(claims, widget.id, bot.id, conversation_id)
         # The bot's own languages decide: an asked language it does not offer is ignored.
         offered = [code for code in (bot.languages or []) if code in ("tr", "en")] or ["tr"]
@@ -502,12 +504,12 @@ class ChatService:
                         outcome = _Outcome(text=event.text, citations=list(event.citations), cached=True)
                         delivered = True
                         yield StreamEvent("delta", {"text": event.text})
-                        yield StreamEvent("citations", citations_out(outcome.citations))
+                        yield StreamEvent("citations", citations_out(outcome.citations, message_public))
                     elif isinstance(event, Completed):
                         outcome.text = event.text
                         outcome.citations = [dataclasses.asdict(c) for c in event.citations]
                         delivered = True
-                        yield StreamEvent("citations", citations_out(outcome.citations))
+                        yield StreamEvent("citations", citations_out(outcome.citations, message_public))
             finished = True
         finally:
             if not finished:
@@ -591,6 +593,14 @@ class ChatService:
         self, q: Question, conversation_id: uuid.UUID, question_id: uuid.UUID, now: datetime, member: str, spent: list[Allowance]
     ) -> Allowance:
         async with tenant_session(self._db, q.claims.institution_id) as s:
+            if q.conversation_id is not None:
+                # Under the lock, checked again: the asker may have deleted it since `prepare`
+                # (the deletion takes the same lock), and the question then has nowhere to go.
+                still = (
+                    await s.execute(select(Conversation.id).where(Conversation.id == q.conversation_id))
+                ).scalar_one_or_none()
+                if still is None:
+                    raise ProblemError(404, "not_found")
             if q.conversation_id is None:
                 await s.execute(
                     insert(Conversation).values(
@@ -639,7 +649,7 @@ class ChatService:
     async def _store_answer(self, q: Question, conversation_id: uuid.UUID, message_public: str, outcome: _Outcome, trace: Trace) -> None:
         """The answer as shown, masked again for storage (a source may quote personal data the
         output guard did not judge), and its trace; the conversation's activity moves."""
-        student_format = _student_format(q.bot.student_number_format)
+        student_format = parse_student_format(q.bot.student_number_format)
         text = pii.mask(outcome.text, student_format=student_format).text[:8000]
         # The citations' text comes from the sources too: masked alike before it is kept.
         citations = [
@@ -677,7 +687,7 @@ class ChatService:
             )
 
 
-def _student_format(spec: str | None):
+def parse_student_format(spec: str | None):
     if not spec:
         return None
     try:

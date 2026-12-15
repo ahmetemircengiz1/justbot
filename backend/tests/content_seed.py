@@ -88,6 +88,11 @@ async def seed_content(conn, iid: uuid.UUID, tag: str) -> SeededContent:
         uuid.uuid4(), message, iid, bot,
     )
     await conn.execute(
+        "INSERT INTO feedback (message_id, institution_id, bot_id, rating, reason_code, comment_masked)"
+        " VALUES ($1, $2, $3, 'down', 'other', $4)",
+        message, iid, bot, f"{tag} canary feedback",
+    )
+    await conn.execute(
         "INSERT INTO bot_vocabulary (institution_id, bot_id, term_folded, frequency) VALUES ($1, $2, $3, 1)",
         iid, bot, tag.lower()[:64],
     )

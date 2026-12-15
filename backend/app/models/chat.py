@@ -1,4 +1,4 @@
-"""Chat models: conversations, messages, query traces, bot vocabulary (Spec 01 §5.3-5.4).
+"""Chat models: conversations, messages, query traces, feedback, bot vocabulary (Spec 01 §5.3-5.4).
 
 Mirrors migration 013; RLS, grants and the reasons for the composite foreign
 keys live there (and in 008). Text columns hold masked text only (ARC-031).
@@ -48,6 +48,9 @@ REFUSAL_REASONS = (
 PIPELINES = ("j0", "j1", "j2", "j3", "j5")
 QUERY_CLASSES = ("i1", "i2", "i3", "i4", "i5", "i6")
 MAX_MESSAGE_CHARS = 8000
+RATINGS = ("up", "down")
+FEEDBACK_REASONS = ("wrong", "incomplete", "irrelevant", "outdated", "other")  # RAG-140
+MAX_FEEDBACK_COMMENT_CHARS = 500
 MAX_TERM_CHARS = 64
 
 
@@ -187,6 +190,42 @@ class QueryTrace(Base):
     ttft_ms: Mapped[int | None] = mapped_column(Integer)
     total_ms: Mapped[int] = mapped_column(Integer, server_default=sql("0"))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class Feedback(Base):
+    """One rating per answer (RAG-140); the comment is masked before it is stored (migration 019)."""
+
+    __tablename__ = "feedback"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["message_id", "institution_id"], ["messages.id", "messages.institution_id"], ondelete="CASCADE"
+        ),
+        ForeignKeyConstraint(
+            ["message_id", "institution_id", "bot_id"],
+            ["messages.id", "messages.institution_id", "messages.bot_id"],
+            ondelete="CASCADE",
+            name="fk_feedback_message_bot",
+        ),
+        CheckConstraint(_in("rating", RATINGS), name="rating"),
+        CheckConstraint(
+            "reason_code IS NULL OR (rating = 'down' AND " + _in("reason_code", FEEDBACK_REASONS) + ")",
+            name="reason",
+        ),
+        CheckConstraint(
+            f"comment_masked IS NULL OR (rating = 'down' AND char_length(comment_masked) <= {MAX_FEEDBACK_COMMENT_CHARS})",
+            name="comment",
+        ),
+        Index("ix_feedback_bot_id_created_at", "bot_id", "created_at"),
+    )
+
+    message_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True)
+    institution_id: Mapped[uuid.UUID] = _institution_fk()
+    bot_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True))
+    rating: Mapped[str] = mapped_column(String(4))
+    reason_code: Mapped[str | None] = mapped_column(String(16))
+    comment_masked: Mapped[str | None] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 
 class BotVocabulary(Base):

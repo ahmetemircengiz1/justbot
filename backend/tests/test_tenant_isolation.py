@@ -63,7 +63,11 @@ PATH_PARAMS = {
 STATE_CHANGING = ("POST", "PUT", "PATCH", "DELETE")
 # Public by design, not tenant-scoped: a widget's config is meant for anyone holding its id, and
 # sessions need the publishable key (test_widgets.py and test_widget_sessions.py cover them).
-PUBLIC_PREFIXES = ("/v1/widget/",)
+# The chat calls take a widget session token, not a member's: their rows are the session's own
+# subject's (another subject's, widget's or institution's are 404 in test_chat_messages.py and
+# test_chat_helpers.py). Their tables stay in the RLS catalog scan (forced RLS, no foreign rows);
+# the HTTP snapshot below does not read them.
+PUBLIC_PREFIXES = ("/v1/widget/", "/v1/chat/")
 
 
 @dataclass

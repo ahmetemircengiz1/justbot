@@ -239,6 +239,7 @@ class RequestScope:
     widget_id: str | None = None
     api_key_id: str | None = None
     session_id: str | None = None
+    ip_bucket: str = ""  # a family of calls counted apart from the others by the same address
 
 
 _MINUTE = timedelta(minutes=1)
@@ -290,7 +291,7 @@ def request_tiers(scope: RequestScope, rates: RateSettings) -> list[Tier]:
         ("api_key", scope.api_key_id, rates.api_key_per_minute),
         ("session", scope.session_id, rates.session_per_minute),
         # No address (a misconfigured proxy): every such request shares one bucket, never none.
-        ("ip", address_key(scope.ip), rates.ip_per_minute),
+        ("ip", scope.ip_bucket + address_key(scope.ip), rates.ip_per_minute),
     ]
     return [Tier(name, key, limit, _MINUTE) for name, key, limit in candidates if key]
 
