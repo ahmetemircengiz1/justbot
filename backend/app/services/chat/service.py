@@ -13,9 +13,9 @@ No raw question text is stored, logged or sent to a provider: the input guard re
 
 from __future__ import annotations
 
+import asyncio
 import dataclasses
 import logging
-import time
 import uuid
 from collections.abc import AsyncIterator, Mapping
 from dataclasses import dataclass, field
@@ -29,7 +29,7 @@ from app.db import Database, tenant_session
 from app.errors import ProblemError
 from app.ids import is_public_id, public_id, uuid7
 from app.models import Bot, Institution, Widget, WidgetBot
-from app.models.chat import Conversation, Message
+from app.models.chat import REFUSAL_REASONS, Conversation, Message
 from app.services.content.bots import BotSettings
 from app.services.guard import input_guard
 from app.services.guard.cooldown import GuardCooldown
@@ -65,12 +65,11 @@ logger = logging.getLogger(__name__)
 
 MAX_MESSAGE_CHARS = 1000  # API-011
 CONVERSATION_LIFETIME = timedelta(days=90)  # Spec 01: conversations.expires_at
-# The refusal reasons the messages table accepts (013_rag_data); any other is stored as none.
-STORED_REFUSALS = frozenset(
-    {"low_relevance", "model_no_answer", "grounding_failed", "out_of_scope", "input_guard", "output_guard", "search_only"}
-)
+# The refusal reasons the messages table accepts; any other is stored as none.
+STORED_REFUSALS = frozenset(REFUSAL_REASONS)
 COOLDOWN_REFUSAL = "input_guard"
 DEGRADED = "search_only"
+INTERRUPTED = "interrupted"
 
 
 @dataclass(frozen=True)
@@ -198,7 +197,14 @@ class ChatService:
         settings = bot.settings if isinstance(bot.settings, Mapping) else {}
         student_format = _student_format(institution.student_number_format)
         conversation = await self._conversation(claims, widget.id, bot.id, conversation_id)
-        lang: Literal["tr", "en"] = language or (conversation.language if conversation is not None else "tr")  # type: ignore[assignment]
+        # The bot's own languages decide: an asked language it does not offer is ignored.
+        offered = [code for code in (bot.languages or []) if code in ("tr", "en")] or ["tr"]
+        if language in offered:
+            lang: Literal["tr", "en"] = language  # type: ignore[assignment]
+        elif conversation is not None and conversation.language in offered:
+            lang = conversation.language
+        else:
+            lang = offered[0]  # type: ignore[assignment]
         profile = BotProfile(
             institution_id=claims.institution_id,
             bot_id=bot.id,
@@ -284,7 +290,7 @@ class ChatService:
                 )
             ).one_or_none()
             query = (
-                select(Bot.id, Bot.public_id, Bot.name, Bot.settings, Bot.content_version)
+                select(Bot.id, Bot.public_id, Bot.name, Bot.settings, Bot.content_version, Bot.languages)
                 .join(WidgetBot, (WidgetBot.bot_id == Bot.id) & (WidgetBot.institution_id == Bot.institution_id))
                 .where(
                     WidgetBot.widget_id == claims.widget_id,
@@ -337,12 +343,21 @@ class ChatService:
 
     async def answer(self, q: Question) -> AsyncIterator[StreamEvent]:
         """The events of one question, `meta` first and `done` last. A failure after `meta` is an
-        `error` event, the stream's last."""
+        `error` event, the stream's last. `meta` names only a conversation that exists: a new one
+        is stored first; a question refused by the cooldown starts none (null)."""
         message_public = public_id("msg")
+        conversation_id = q.conversation_id
+        if not q.cooling and conversation_id is None:
+            conversation_id = uuid7()
+            try:
+                await self._create_conversation(q, conversation_id)
+            except ProblemError as error:
+                yield StreamEvent("error", {"code": error.code, "status": error.status})
+                return
         yield StreamEvent(
             "meta",
             {
-                "conversation_id": q.conversation_public_id,
+                "conversation_id": None if q.cooling else q.conversation_public_id,
                 "message_id": message_public,
                 "bot": {"id": q.bot_public_id, "name": q.bot.bot_name},
             },
@@ -354,7 +369,7 @@ class ChatService:
             yield StreamEvent("replace", {"text": refused.message, "reason": COOLDOWN_REFUSAL, "refusal": refusal_out(refused)})
             yield StreamEvent("done", {"usage": None, "refusal": True, "cached": False})
             return
-        conversation_id = q.conversation_id or uuid7()
+        assert conversation_id is not None
         try:
             async with self._lock.hold(conversation_id):
                 async for event in self._answered(q, conversation_id, message_public):
@@ -386,40 +401,48 @@ class ChatService:
             institution_monthly=q.institution_monthly,
             bot_settings=q.bot_settings,
         )
+        # Ours, so it outlives an answer that ends early: the tokens billed reach the trace row.
         trace = Trace()
         outcome = _Outcome()
-        started = time.perf_counter()
-        with metered(scope):
-            async for event in self.orchestrator.answer(q.bot, ask, now=now, trace=trace):
-                if isinstance(event, Delta):
-                    outcome.text += event.text
-                    yield StreamEvent("delta", {"text": event.text})
-                elif isinstance(event, Replace | Refused):
-                    outcome = _Outcome(
-                        text=refusal_text(event.refusal), refusal_reason=event.reason, refused=True
-                    )
-                    if event.reason == DEGRADED:
-                        yield StreamEvent("notice", {"code": "degraded_mode"})
-                    yield StreamEvent(
-                        "replace", {"text": event.refusal.message, "reason": event.reason, "refusal": refusal_out(event.refusal)}
-                    )
-                elif isinstance(event, Cached):
-                    outcome = _Outcome(text=event.text, citations=list(event.citations), cached=True)
-                    yield StreamEvent("delta", {"text": event.text})
-                    yield StreamEvent("citations", citations_out(outcome.citations))
-                elif isinstance(event, Completed):
-                    outcome.text = event.text
-                    outcome.citations = [dataclasses.asdict(c) for c in event.citations]
-                    yield StreamEvent("citations", citations_out(outcome.citations))
-                elif isinstance(event, Done):
-                    trace = event.trace
-        logger.info(
-            "chat_answered bot_id=%s pipeline=%s refusal=%s tokens_in=%d tokens_out=%d ms=%d",
-            q.bot.bot_id, trace.pipeline_j, outcome.refusal_reason or "-", trace.tokens_in, trace.tokens_out, int((time.perf_counter() - started) * 1000),
-        )
-        if counts_against_user(trace):
-            await self._cooldown.record_high(str(q.bot.bot_id), q.claims.subject_hex, now=self._clock().timestamp())
-        await self._store_answer(q, conversation_id, message_public, outcome, trace)
+        finished = False
+        try:
+            with metered(scope):
+                async for event in self.orchestrator.answer(q.bot, ask, now=now, trace=trace):
+                    if isinstance(event, Delta):
+                        outcome.text += event.text
+                        yield StreamEvent("delta", {"text": event.text})
+                    elif isinstance(event, Replace | Refused):
+                        outcome = _Outcome(text=refusal_text(event.refusal), refusal_reason=event.reason, refused=True)
+                        if event.reason == DEGRADED:
+                            yield StreamEvent("notice", {"code": "degraded_mode"})
+                        yield StreamEvent(
+                            "replace",
+                            {"text": event.refusal.message, "reason": event.reason, "refusal": refusal_out(event.refusal)},
+                        )
+                    elif isinstance(event, Cached):
+                        outcome = _Outcome(text=event.text, citations=list(event.citations), cached=True)
+                        yield StreamEvent("delta", {"text": event.text})
+                        yield StreamEvent("citations", citations_out(outcome.citations))
+                    elif isinstance(event, Completed):
+                        outcome.text = event.text
+                        outcome.citations = [dataclasses.asdict(c) for c in event.citations]
+                        yield StreamEvent("citations", citations_out(outcome.citations))
+            finished = True
+        finally:
+            if not finished:
+                # The client left, the time limit cut it, or an outage stopped it: the row, its
+                # trace and the conversation's activity are stored all the same.
+                trace.flag("interrupted")
+                outcome = dataclasses.replace(outcome, refusal_reason=INTERRUPTED, refused=True, cached=False)
+            # Shielded: a cancelled stream still finishes its bookkeeping.
+            finishing = asyncio.ensure_future(self._finish(q, conversation_id, message_public, outcome, trace))
+            if finished:
+                await finishing
+            else:
+                try:
+                    await asyncio.shield(finishing)
+                except Exception as error:
+                    logger.error("chat_interrupted_store_failed error=%s", type(error).__name__)
         allowance = q.allowance
         yield StreamEvent(
             "done",
@@ -432,24 +455,36 @@ class ChatService:
             },
         )
 
+    async def _finish(self, q: Question, conversation_id: uuid.UUID, message_public: str, outcome: _Outcome, trace: Trace) -> None:
+        logger.info(
+            "chat_answered bot_id=%s pipeline=%s refusal=%s tokens_in=%d tokens_out=%d ms=%d",
+            q.bot.bot_id, trace.pipeline_j, outcome.refusal_reason or "-", trace.tokens_in, trace.tokens_out, trace.total_ms,
+        )
+        if counts_against_user(trace):
+            await self._cooldown.record_high(str(q.bot.bot_id), q.claims.subject_hex, now=self._clock().timestamp())
+        await self._store_answer(q, conversation_id, message_public, outcome, trace)
+
+    async def _create_conversation(self, q: Question, conversation_id: uuid.UUID) -> None:
+        now = self._clock()
+        async with tenant_session(self._db, q.claims.institution_id) as s:
+            await s.execute(
+                insert(Conversation).values(
+                    id=conversation_id,
+                    public_id=q.conversation_public_id,
+                    institution_id=q.claims.institution_id,
+                    bot_id=q.bot.bot_id,
+                    widget_id=q.widget_id,
+                    channel="widget",
+                    anon_subject_hash=q.claims.subject_hex,
+                    language=q.language,
+                    started_at=now,
+                    last_activity_at=now,
+                    expires_at=now + CONVERSATION_LIFETIME,
+                )
+            )
+
     async def _store_question(self, q: Question, conversation_id: uuid.UUID, question_id: uuid.UUID, now: datetime) -> None:
         async with tenant_session(self._db, q.claims.institution_id) as s:
-            if q.conversation_id is None:
-                await s.execute(
-                    insert(Conversation).values(
-                        id=conversation_id,
-                        public_id=q.conversation_public_id,
-                        institution_id=q.claims.institution_id,
-                        bot_id=q.bot.bot_id,
-                        widget_id=q.widget_id,
-                        channel="widget",
-                        anon_subject_hash=q.claims.subject_hex,
-                        language=q.language,
-                        started_at=now,
-                        last_activity_at=now,
-                        expires_at=now + CONVERSATION_LIFETIME,
-                    )
-                )
             await s.execute(
                 insert(Message).values(
                     id=question_id,

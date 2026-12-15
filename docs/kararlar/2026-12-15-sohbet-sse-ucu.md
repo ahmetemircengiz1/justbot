@@ -43,3 +43,15 @@ M6'nın sohbet kapısının çekirdeği `POST /v1/chat/messages`: widget oturumu
 - `app.state.chat` uygulamaya bağlandı: orkestratör, aramacı, ölçülü sağlayıcılar, soğuma ve kilit.
 - Yeni ortam değişkeni yok; mevcut hız sınırı, soru hakkı, kota ve muhafız ayarları kullanılıyor.
 - `#96` (geri bildirim, konuşma silme, atıf ayrıntısı) aynı oturum doğrulamasını kullanacak.
+
+## Ek inceleme 1
+
+İlk tur 3 bulgu verdi, hepsi düzeltildi.
+
+1. **Yarıda kalan cevap da saklanıyor.** İstemci ayrılınca, 60 sn sınırı kesince ya da bir kesinti (ör. arama 503) olunca cevap satırı, iz, konuşmanın etkinliği ve anlamsal saldırı sinyali kayboluyordu.
+   - Bu kayıtlar artık `finally` içinde, iptale karşı korunarak (`asyncio.shield`) yazılıyor.
+   - Satır yeni `interrupted` ret sebebini taşıyor; migration 018 kısıtı genişletiyor. Downgrade, eski kısıtı `NOT VALID` olarak geri ekliyor: RLS yüzünden migration rolü mevcut satırları yeniden yazamıyor.
+   - Konuşma hafızası `interrupted` satırları, muhafız retleri gibi atlıyor.
+   - Eşdeğer mutant: korumayı kaldırmak testlerde fark etmiyor, çünkü tek iptal zaten kayıt bitene kadar bekleniyor. Koruma, ikinci bir iptale karşı savunma katmanı olarak kaldı.
+2. **`meta` yalnız var olan konuşmayı bildiriyor.** Yeni konuşma `meta`'dan önce oluşturuluyor; kilit ya da Redis hatasında da kimlik geçerli kalıyor. Soğumadaki soru konuşma başlatmıyor ve `conversation_id` null dönüyor.
+3. **Dil botun dillerinden seçiliyor.** Varsayılan dil botun ilk dili. Botun sunmadığı bir dil isteği yok sayılıyor; konuşmanın dili de botun dilleri arasında değilse yine botun ilk dili kullanılıyor.

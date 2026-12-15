@@ -7,6 +7,7 @@ from __future__ import annotations
 import asyncio
 import json
 import uuid
+from datetime import timedelta
 
 import pytest
 
@@ -254,6 +255,7 @@ async def test_an_attack_is_refused_without_the_llm_and_three_start_a_cooldown(p
     assert not llm.calls
     cooled = events(await ask(http, panel_app, token))  # an ordinary question while cooling
     assert dict(cooled)["replace"]["reason"] == "input_guard" and cooled[-1][1]["usage"] is None
+    assert cooled[0][1]["conversation_id"] is None  # nothing was stored: no id to come back with
     assert not llm.calls
 
 
@@ -324,3 +326,70 @@ async def test_personal_data_a_source_quotes_is_masked_in_the_stored_answer(pane
         "SELECT text_masked FROM messages WHERE institution_id = $1 AND role = 'assistant'", iid
     )
     assert stored and "123 45 67" not in stored
+
+
+# --- review round 1 ------------------------------------------------------------------------------
+
+
+async def stored(superuser_conn, conversation: str):
+    return await superuser_conn.fetch(
+        "SELECT m.role, m.refusal_reason, t.flags, t.tokens_out, c.last_activity_at > c.started_at AS active"
+        " FROM messages m JOIN conversations c ON c.id = m.conversation_id"
+        " LEFT JOIN query_traces t ON t.message_id = m.id WHERE c.public_id = $1 ORDER BY m.created_at, m.role DESC",
+        conversation,
+    )
+
+
+async def test_an_outage_mid_answer_is_stored_as_interrupted(panel_app, http, clock, superuser_conn, redis_client) -> None:
+    from app.errors import ProblemError
+
+    _, _, _, token, _ = await setup(panel_app, http, clock, superuser_conn, redis_client)
+    install(panel_app, redis_client, FakeLLM([FakeResponse(GOOD)]), searcher=FakeSearcher(fail=ProblemError(503, "search_unavailable")))
+    got = events(await ask(http, panel_app, token))
+    assert got[-1] == ("error", {"code": "search_unavailable", "status": 503})
+    rows = await stored(superuser_conn, got[0][1]["conversation_id"])
+    assert [r["role"] for r in rows] == ["user", "assistant"]
+    assert rows[1]["refusal_reason"] == "interrupted" and "interrupted" in rows[1]["flags"]
+
+
+async def test_a_client_that_leaves_still_leaves_its_answer_and_tokens(panel_app, http, clock, superuser_conn, redis_client) -> None:
+    from app.routers.chat_public import pumped
+
+    slow = FakeLLM([FakeResponse(GOOD + " Yurt başvurusu Eylül'de yapılır [S2].", chunk_chars=8, chunk_delay_s=0.05)])
+    _, _, _, token, _ = await setup(panel_app, http, clock, superuser_conn, redis_client, slow)
+    service = panel_app.state.chat
+    question = await service.prepare(
+        token, request_origin=chat_origin(panel_app), ip="198.51.100.20", message=QUESTION,
+        bot_id=None, conversation_id=None, language=None,
+    )
+    stream = pumped(service.answer(question))
+    conversation = None
+    async for chunk in stream:
+        if chunk.startswith(b"event: meta"):
+            conversation = json.loads(chunk.split(b"data: ", 1)[1])["conversation_id"]
+        if chunk.startswith(b"event: delta"):
+            break
+    clock.advance(timedelta(minutes=1))  # the answer ends a minute after the conversation began
+    await stream.aclose()
+    rows = await stored(superuser_conn, conversation)
+    assert [r["role"] for r in rows] == ["user", "assistant"]
+    assert rows[1]["refusal_reason"] == "interrupted" and rows[1]["tokens_out"] >= 0 and rows[1]["active"]
+
+
+async def test_an_interrupted_answer_is_no_turn_of_the_memory(panel_app, http, clock, superuser_conn, redis_client) -> None:
+    from app.services.rag.condense import EXCLUDED_REFUSALS
+
+    assert "interrupted" in EXCLUDED_REFUSALS
+
+
+async def test_the_conversation_speaks_the_bots_language(panel_app, http, clock, superuser_conn, redis_client) -> None:
+    _, bot, _, token, _ = await setup(panel_app, http, clock, superuser_conn, redis_client)
+    await superuser_conn.execute("UPDATE bots SET languages = '{en}' WHERE id = $1", bot)
+    first = events(await ask(http, panel_app, token, "What is the tuition fee?"))
+    conversation = first[0][1]["conversation_id"]
+    assert await superuser_conn.fetchval("SELECT language FROM conversations WHERE public_id = $1", conversation) == "en"
+    asked_tr = events(await ask(http, panel_app, token, "What about housing?", language="tr"))
+    language = await superuser_conn.fetchval(
+        "SELECT language FROM conversations WHERE public_id = $1", asked_tr[0][1]["conversation_id"]
+    )
+    assert language == "en"  # Turkish is not offered by this bot

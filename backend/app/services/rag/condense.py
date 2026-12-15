@@ -45,7 +45,7 @@ MAX_HISTORY_CHARS = 600  # each question and answer in the condense prompt
 HISTORY_ROWS = 40  # newest messages read to find three answered pairs past unanswered questions
 CONDENSE_FAILED = "condense_failed"
 # Turns whose answer was a guard refusal stay out of the memory: their question was judged unsafe.
-EXCLUDED_REFUSALS = frozenset({"input_guard", "output_guard"})
+EXCLUDED_REFUSALS = frozenset({"input_guard", "output_guard", "interrupted"})
 
 # RAG-021: a question that starts with a conjunction or holds a pointing word leans on the
 # conversation. Starters are compared folded; pointers in Turkish lower case with their
