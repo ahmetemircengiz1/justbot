@@ -1,0 +1,108 @@
+"""The admin panel's page (Spec 05 section 6, #106): `/admin` and its built assets.
+
+The page is the committed build of `panel/` (app/static/panel, rebuilt and compared in CI). It is
+a static shell with no data: everything it shows comes from /admin/api behind the panel's
+session. It is served on the panel origin's Host alone, with a Content-Security-Policy that lets
+it load nothing but its own files and talk to nothing but its own origin, and it may never be
+framed (SEC-100, SEC-101). Any path under /admin that is not an API call gets the same shell, so a
+reload on /admin/account/sessions works; the panel's router decides what it shows.
+"""
+
+from __future__ import annotations
+
+import re
+from functools import lru_cache
+from pathlib import Path as FilePath
+from typing import Annotated
+
+from fastapi import APIRouter, Path, Request
+from fastapi.responses import FileResponse, HTMLResponse
+
+from app.errors import ProblemError
+from app.routers.hosted_page import host_matches
+
+router = APIRouter(prefix="/admin", tags=["panel-page"])
+
+STATIC = FilePath(__file__).resolve().parent.parent / "static" / "panel"
+_ASSET = re.compile(r"^[A-Za-z0-9_-]{1,64}\.(js|css)$")
+_REFERENCED = re.compile(r'(?:src|href)="/admin/assets/([^"]+)"')
+_SCRIPT = re.compile(r"<script\b([^>]*)>", re.IGNORECASE)
+PROBLEM = {"description": "Problem details (RFC 9457)"}
+
+CONTENT_SECURITY_POLICY = "; ".join(
+    [
+        "default-src 'none'",
+        "script-src 'self'",
+        "style-src 'self'",
+        "img-src 'self' data:",
+        "connect-src 'self'",
+        "font-src 'self'",
+        "base-uri 'none'",
+        "form-action 'self'",
+        "frame-ancestors 'none'",
+    ]
+)
+
+
+@lru_cache(maxsize=1)
+def assets() -> frozenset[str]:
+    """The built files that may be served: well-formed names only, read once."""
+    folder = STATIC / "assets"
+    return frozenset(p.name for p in folder.iterdir() if p.is_file() and _ASSET.fullmatch(p.name))
+
+
+@lru_cache(maxsize=1)
+def shell() -> str:
+    """The built index.html. Refused when it names a file that is not there or carries an inline
+    script: the CSP would block it and the panel would be blank."""
+    text = (STATIC / "index.html").read_text(encoding="utf-8")
+    names = _REFERENCED.findall(text)
+    if not names or any(name not in assets() for name in names):
+        raise RuntimeError("panel build is incomplete: index.html names missing assets")
+    if any("src=" not in attrs for attrs in _SCRIPT.findall(text)):
+        raise RuntimeError("panel build carries an inline script")
+    return text
+
+
+def require_panel_origin(request: Request) -> None:
+    """The panel lives on its own origin. On the API or chat host it would sit beside other
+    origins' cookies and pages: any other host gets the generic 404."""
+    if not host_matches(request.headers.get("host") or "", request.app.state.settings.public_panel_origin):
+        raise ProblemError(404, "not_found")
+
+
+def is_shell_path(page: str) -> bool:
+    """Whether /admin/{page} is a panel screen. An unknown API or asset path stays a 404, never
+    the page (the API routers come first; a page there would hide a missing route)."""
+    return page.split("/", 1)[0] not in ("api", "assets")
+
+
+def _page() -> HTMLResponse:
+    return HTMLResponse(shell(), headers={"Content-Security-Policy": CONTENT_SECURITY_POLICY, "Cache-Control": "no-cache"})
+
+
+@router.get("/assets/{name}", responses={404: PROBLEM})
+async def panel_asset(request: Request, name: Annotated[str, Path(max_length=80)]) -> FileResponse:
+    # PUBLIC ENDPOINT: the panel's own built script and style, the same for everyone; no data.
+    require_panel_origin(request)
+    if name not in assets():
+        raise ProblemError(404, "not_found")
+    media = "text/javascript; charset=utf-8" if name.endswith(".js") else "text/css; charset=utf-8"
+    # Content-hashed names: a new build is a new name, so the old one may be cached for good.
+    return FileResponse(STATIC / "assets" / name, media_type=media, headers={"Cache-Control": "public, max-age=31536000, immutable"})
+
+
+@router.get("", response_class=HTMLResponse, responses={404: PROBLEM})
+async def panel_home(request: Request) -> HTMLResponse:
+    # PUBLIC ENDPOINT: the panel's static shell (sign-in screen included); it holds no data.
+    require_panel_origin(request)
+    return _page()
+
+
+@router.get("/{page:path}", response_class=HTMLResponse, responses={404: PROBLEM})
+async def panel_page(request: Request, page: Annotated[str, Path(max_length=200)]) -> HTMLResponse:
+    # PUBLIC ENDPOINT: the same static shell for any panel screen's address, so reloads work; no data.
+    require_panel_origin(request)
+    if not is_shell_path(page):
+        raise ProblemError(404, "not_found")
+    return _page()

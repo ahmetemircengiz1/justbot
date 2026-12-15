@@ -1,0 +1,54 @@
+// A small path router under /admin (no dependency): the History API and one parse function.
+import { useCallback, useEffect, useState } from "react";
+
+export const BASE = "/admin";
+const PUBLIC_ID = /^[a-z]{3,4}_[0-9A-Za-z]{22}$/;
+
+export type Route =
+  | { name: "home" }
+  | { name: "institution"; institutionId: string }
+  | { name: "sessions" }
+  | { name: "notFound" };
+
+/** The route for a path. Only well-formed ids reach a screen: anything else is "not found". */
+export function parseRoute(pathname: string): Route {
+  if (pathname !== BASE && !pathname.startsWith(BASE + "/")) return { name: "notFound" };
+  const parts = pathname.slice(BASE.length).split("/").filter(Boolean);
+  if (parts.length === 0) return { name: "home" };
+  if (parts.length === 2 && parts[0] === "account" && parts[1] === "sessions") return { name: "sessions" };
+  if (parts.length === 2 && parts[0] === "i" && PUBLIC_ID.test(parts[1] ?? "") && parts[1]?.startsWith("inst_")) {
+    return { name: "institution", institutionId: parts[1] };
+  }
+  return { name: "notFound" };
+}
+
+export function href(route: Route): string {
+  switch (route.name) {
+    case "home":
+    case "notFound":
+      return BASE + "/";
+    case "sessions":
+      return BASE + "/account/sessions";
+    case "institution":
+      return `${BASE}/i/${route.institutionId}`;
+  }
+}
+
+export function useRoute(win: Window = window): [Route, (route: Route, replace?: boolean) => void] {
+  const [route, setRoute] = useState<Route>(() => parseRoute(win.location.pathname));
+  useEffect(() => {
+    const onPop = () => setRoute(parseRoute(win.location.pathname));
+    win.addEventListener("popstate", onPop);
+    return () => win.removeEventListener("popstate", onPop);
+  }, [win]);
+  const navigate = useCallback(
+    (next: Route, replace = false) => {
+      const url = href(next);
+      if (replace) win.history.replaceState(null, "", url);
+      else win.history.pushState(null, "", url);
+      setRoute(parseRoute(url));
+    },
+    [win],
+  );
+  return [route, navigate];
+}

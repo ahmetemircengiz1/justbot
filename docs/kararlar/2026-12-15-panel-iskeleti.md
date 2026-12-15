@@ -1,0 +1,45 @@
+# Yönetim paneli iskeleti (`/admin`)
+
+- **Tarih:** 2026-12-15
+- **Durum:** kabul edildi
+- **İlgili:** Spec 05 §6, API-060, API-061, SEC-043…048, SEC-100, SEC-101; issue #106
+
+## Bağlam
+
+M7'deki tüm ekranlar aynı temel üzerine kurulacak: giriş ve zorunlu iki adımlı doğrulama, oturum yenileme, kurum seçimi, rol bazlı menü ve panelin nasıl sunulacağı. Spec 05 §6 React + TS + Vite, react-query ve zod istiyor; panel ile API aynı origin'de.
+
+## Karar
+
+- **Paket:** `panel/`; React 19, TypeScript (strict, `noUncheckedIndexedAccess`), Vite, `@tanstack/react-query`, zod. Bağımlılıklar tam sürümle sabit, lisansların hepsi MIT/ISC/Apache/BSD (GPL yok), `npm audit` temiz.
+  - ESLint (typescript-eslint strict, react-hooks) `--max-warnings 0`. typescript-eslint TS 7'yi desteklemediği için panel TS 6.0.3 kullanıyor (widget TS 7'de kalıyor).
+  - Yönlendirici kütüphanesi yok: `/admin` altında History API ile çalışan küçük bir `parseRoute/href` çifti (`src/router.ts`). Kimlikler biçim denetiminden geçmeden ekrana ulaşmıyor.
+- **Sunum:** Vite çıktısı `backend/app/static/panel`'e yazılıp commit'leniyor; CI kilitli bağımlılıklarla yeniden derleyip farkı reddediyor (barındırılan sayfayla aynı model). Backend imajı Node gerektirmiyor.
+  - `routers/panel_page.py`: `/admin`, `/admin/{sayfa}` aynı statik kabuğu, `/admin/assets/{ad}` derlenmiş dosyaları veriyor. Kabuk veri taşımıyor; her veri `/admin/api` üzerinden oturumla geliyor.
+  - Yalnız panel origin'inin `Host`'unda sunuluyor; API ya da sohbet host'unda 404.
+  - CSP: `default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'`. `X-Frame-Options: DENY` kalıyor. Satır içi betik taşıyan ya da olmayan bir dosyayı adlandıran derleme açılışta reddediliyor.
+  - `/admin/api/...` ve `/admin/assets/...` altında bilinmeyen yollar kabuğa düşmüyor, 404 kalıyor (property testi).
+  - JS bütçesi 200 KB gzip (bugün 109 KB; çoğu React ve zod).
+- **Oturum:** panel çerezleri görmüyor (HttpOnly). İstemci (`src/api/client.ts`):
+  - durum değiştiren her çağrıya `X-Justbot-CSRF: 1` ekliyor (SEC-047); Origin'i tarayıcı koyuyor;
+  - 401'de bir kez `/auth/refresh` deniyor; eşzamanlı 401'ler tek yenilemeyi paylaşıyor (yenileme anahtarı her kullanımda döndüğü için ikinci yenileme tekrar oynatma sayılırdı, SEC-046); olmazsa oturum kapanıp girişe dönülüyor;
+  - her yanıtı zod şemasıyla denetliyor; beklenmeyen biçim hata sayılıyor.
+  - Hata metni sunucunun yerelleştirilmiş `title`'ı; ağ hatası gibi istemci durumları panelin kendi metni. Ham hata hiç gösterilmiyor.
+- **Giriş akışı:** giriş → (TOTP kayıtlıysa) doğrulama ya da kurtarma kodu, (değilse) zorunlu kurulum (SEC-044): gizli anahtar dörtlü gruplarla ve `otpauth://` bağlantısıyla gösteriliyor, kod doğrulanınca anahtar sayfadan kalkıyor, kurtarma kodları bir kez gösteriliyor ve "kaydettim" işaretlenmeden devam edilemiyor.
+  - Sayfa yenilendiğinde ikinci adımı yarım kalmış bir oturum bulunursa hangi adım olduğu bilinmediği için oturum kapatılıp giriş baştan başlıyor.
+  - Parola her denemeden sonra kutudan siliniyor.
+- **Yeniden doğrulama (SEC-045):** `useStepUp()` hassas bir işlemi çalıştırıyor; sunucu `step_up_required` derse güncel TOTP kodunu bir iletişim kutusunda (`<dialog>`, tarayıcı `confirm()` değil) isteyip işlemi bir kez daha deniyor. Sonraki ekranlar (anahtar döndürme vb.) bunu kullanacak.
+- **Kurum ve rol (API-060):** kurumlar `GET /admin/api/institutions`'tan; menü role göre süzülecek, ama yetki her zaman sunucuda. Üyesi olunmayan bir kurumun adresi "sayfa bulunamadı" ile aynı cevabı alıyor.
+- **Erişilebilirlik:** etiketli alanlar, `aria-invalid` + `aria-describedby` ile bağlı hatalar, `role=alert` / `role=status`, içeriğe geç bağlantısı, gezinmede odağın ana içeriğe taşınması, görünür odak halkası; her ekran vitest içinde axe-core'dan geçiyor.
+- **Dil:** TR + EN; kayıtlı seçim, yoksa tarayıcı dili, yoksa Türkçe. `Accept-Language` sunucu mesajlarını da aynı dile çeviriyor.
+
+## Alternatifler
+
+- **Ayrı bir statik sunucu ya da Caddy'den sunmak:** prod'da yine mümkün (M11), ama yerelde ve CI'da backend'in aynı CSP ve host kuralını uygulaması tek bir denetlenen yol sağlıyor.
+- **react-router / TanStack Router:** birkaç ekran için gereksiz bağımlılık; ihtiyaç büyürse eklenebilir.
+- **`zod/mini`:** paketi küçültür; bugün bütçenin çok altındayız, okunabilirlik için tam zod.
+- **Oturum durumunu yerel depoda tutmak:** çerezler HttpOnly; panel durumu her açılışta sunucudan öğreniyor, tarayıcıda oturum bilgisi saklanmıyor.
+
+## Sonuçlar
+
+- Yerelde panel `PUBLIC_PANEL_ORIGIN`'in host'unda açılıyor (varsayılan `http://localhost:8082`); tek backend portuyla denemek için `PUBLIC_PANEL_ORIGIN=http://localhost:8000` verilebilir (`docs/runbooks/panel-yerel.md`).
+- Sonraki M7 ekranları `src/pages/` altına ekleniyor; her biri yönlendiriciye bir rota, menüye rol koşullu bir öğe ve vitest + axe testi getiriyor.

@@ -71,6 +71,9 @@ STATE_CHANGING = ("POST", "PUT", "PATCH", "DELETE")
 # the widget's frame policy (test_hosted_page.py). widget.js and its button theme (/widget/) are
 # the same file for all and a widget's color for its own allowed sites (test_widget_loader.py).
 PUBLIC_PREFIXES = ("/v1/widget/", "/v1/chat/", "/w/", "/widget/")
+# The panel's static shell and its built files (/admin, /admin/{page}, /admin/assets/): the same
+# page for everyone, no data; everything it shows comes from /admin/api (test_panel_page.py).
+PUBLIC_PAGES = frozenset({"/admin", "/admin/{page}", "/admin/assets/{name}"})
 
 
 @dataclass
@@ -202,7 +205,7 @@ async def scan(http, doc: dict, access: str, own: Tenant, foreign: Tenant, *, fo
         result.own_markers_seen |= {m for m in own.markers if m in blob}
 
     for method, template, op in operations(doc):
-        if method in ("HEAD", "OPTIONS") or template.startswith(PUBLIC_PREFIXES):
+        if method in ("HEAD", "OPTIONS") or template.startswith(PUBLIC_PREFIXES) or template in PUBLIC_PAGES:
             continue
         has_ids = "{" in template
         if method == "GET":

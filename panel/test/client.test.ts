@@ -1,0 +1,98 @@
+/* eslint-disable @typescript-eslint/no-non-null-assertion -- a test reads what it just made; a missing element fails it either way */
+import { describe, expect, it, vi } from "vitest";
+import { z } from "zod";
+import { Api, ApiError, CSRF_HEADER } from "../src/api/client";
+import { empty, fakeServer, json, problem } from "./fakeServer";
+
+const ok = z.object({ ok: z.boolean() });
+
+function api(routes: Parameters<typeof fakeServer>[0]) {
+  const server = fakeServer(routes);
+  const onSignedOut = vi.fn();
+  const client = new Api({ fetch: server.fetch, lang: "tr", onSignedOut });
+  return { server, client, onSignedOut };
+}
+
+describe("the API client", () => {
+  it("sends the CSRF header on state changes only, and the language always", async () => {
+    const { server, client } = api({ "GET /x": () => json(200, { ok: true }), "POST /y": () => empty() });
+    await client.get("/x", ok);
+    await client.send("/y", { a: 1 });
+    expect(server.calls[0]!.headers[CSRF_HEADER]).toBeUndefined();
+    expect(server.calls[1]!.headers[CSRF_HEADER]).toBe("1");
+    expect(server.calls[1]!.headers["Content-Type"]).toBe("application/json");
+    expect(server.calls[1]!.body).toEqual({ a: 1 });
+    expect(server.calls.every((c) => c.headers["Accept-Language"] === "tr")).toBe(true);
+    client.setLang("en");
+    await client.get("/x", ok);
+    expect(server.calls[2]!.headers["Accept-Language"]).toBe("en");
+    const init = server.fetch.mock.calls[0]![1];
+    expect(init).toMatchObject({ credentials: "same-origin", cache: "no-store", redirect: "error" });
+    expect(server.fetch.mock.calls[0]![0]).toBe("/admin/api/x");
+  });
+
+  it("renews an expired session once and retries, sharing one refresh between parallel calls", async () => {
+    let fresh = false;
+    const { server, client, onSignedOut } = api({
+      "GET /x": () => (fresh ? json(200, { ok: true }) : problem(401, "unauthorized")),
+      "POST /auth/refresh": () => {
+        fresh = true;
+        return empty();
+      },
+    });
+    const results = await Promise.all([client.get("/x", ok), client.get("/x", ok), client.get("/x", ok)]);
+    expect(results).toEqual([{ ok: true }, { ok: true }, { ok: true }]);
+    // The refresh token rotates on use: a second refresh would look like a replay.
+    expect(server.calls.filter((c) => c.path === "/auth/refresh")).toHaveLength(1);
+    expect(onSignedOut).not.toHaveBeenCalled();
+  });
+
+  it("signs out when the refresh is refused, and never refreshes for the session's own calls", async () => {
+    const { server, client, onSignedOut } = api({
+      "GET /x": () => problem(401, "unauthorized"),
+      "POST /auth/refresh": () => problem(401, "unauthorized"),
+      "POST /auth/login": () => problem(401, "invalid_credentials", "E-posta veya parola hatalı."),
+    });
+    await expect(client.get("/x", ok)).rejects.toMatchObject({ status: 401, code: "unauthorized" });
+    expect(onSignedOut).toHaveBeenCalledTimes(1);
+    const before = server.calls.length;
+    await expect(client.post("/auth/login", ok, {})).rejects.toMatchObject({ code: "invalid_credentials", title: "E-posta veya parola hatalı." });
+    expect(server.calls.slice(before).map((c) => c.path)).toEqual(["/auth/login"]);
+    expect(onSignedOut).toHaveBeenCalledTimes(1);
+  });
+
+  it("refuses answers of an unexpected shape, and names network failures", async () => {
+    const { client } = api({
+      "GET /bad": () => json(200, { ok: "yes" }),
+      "GET /text": () => new Response("<html>", { status: 200 }),
+    });
+    await expect(client.get("/bad", ok)).rejects.toMatchObject({ code: "bad_response" });
+    await expect(client.get("/text", ok)).rejects.toMatchObject({ code: "bad_response" });
+    const offline = new Api({ fetch: () => Promise.reject(new TypeError("Failed to fetch")), lang: "tr", onSignedOut: () => undefined });
+    await expect(offline.get("/x", ok)).rejects.toMatchObject({ status: 0, code: "network_error" });
+  });
+
+  it("keeps Retry-After and copes with a body that is not a problem", async () => {
+    const { client } = api({
+      "GET /limited": () => problem(429, "rate_limited", "Çok fazla istek", { "Retry-After": "30" }),
+      "GET /plain": () => new Response("oops", { status: 502 }),
+    });
+    const limited = await client.get("/limited", ok).catch((e: unknown) => e);
+    expect(limited).toBeInstanceOf(ApiError);
+    expect(limited).toMatchObject({ status: 429, retryAfter: 30 });
+    await expect(client.get("/plain", ok)).rejects.toMatchObject({ status: 502, code: "http_502", title: null });
+  });
+
+  it("lets an aborted call stay an abort", async () => {
+    const controller = new AbortController();
+    const aborting = new Api({
+      fetch: () => {
+        controller.abort();
+        return Promise.reject(new DOMException("aborted", "AbortError"));
+      },
+      lang: "tr",
+      onSignedOut: () => undefined,
+    });
+    await expect(aborting.get("/x", ok, controller.signal)).rejects.toMatchObject({ name: "AbortError" });
+  });
+});
