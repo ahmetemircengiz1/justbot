@@ -1,0 +1,513 @@
+"""The chat gate's question path (Spec 05 section 3.1, API-010, API-011, SEC-060..063, SEC-030).
+
+`prepare` runs every check that can refuse a question before anything streams, so a refusal is
+an ordinary problem+json response: the session, the request origin, the bot (on the widget and
+published), the conversation (the session's own, open), the cooldown, the request tiers, the
+question allowance and the input guard. Then `answer` streams the events: the conversation lock,
+the masked question stored, the orchestrator under the bot's quota scope (every LLM and
+embedding call is booked on the ledger), the answer and the trace stored masked.
+
+No raw question text is stored, logged or sent to a provider: the input guard reads it once
+(and logs only its masked form, SEC-013), and everything after works on `pii.mask`'s output.
+"""
+
+from __future__ import annotations
+
+import dataclasses
+import logging
+import time
+import uuid
+from collections.abc import AsyncIterator, Mapping
+from dataclasses import dataclass, field
+from datetime import datetime, timedelta
+from typing import Any, Literal
+
+from sqlalchemy import insert, select, update
+
+from app.clock import Clock
+from app.db import Database, tenant_session
+from app.errors import ProblemError
+from app.ids import is_public_id, public_id, uuid7
+from app.models import Bot, Institution, Widget, WidgetBot
+from app.models.chat import Conversation, Message
+from app.services.content.bots import BotSettings
+from app.services.guard import input_guard
+from app.services.guard.cooldown import GuardCooldown
+from app.services.limits.quota import QuotaScope, metered
+from app.services.limits.tiers import (
+    Allowance,
+    AllowanceSettings,
+    RateSettings,
+    RequestScope,
+    TieredLimiter,
+    check_rate,
+    spend_question,
+)
+from app.services.privacy import pii
+from app.services.rag.answerability import Refusal
+from app.services.rag.condense import conversation_is_open, load_history
+from app.services.rag.grounding import Completed, Delta, Replace
+from app.services.rag.orchestrator import (
+    Ask,
+    BotProfile,
+    Cached,
+    Done,
+    Orchestrator,
+    Refused,
+    Trace,
+    counts_against_user,
+    write_trace,
+)
+from app.services.rag.resilience import ConversationBusy, ConversationLock
+from app.services.widgets.sessions import SessionClaims, WidgetSessionService
+
+logger = logging.getLogger(__name__)
+
+MAX_MESSAGE_CHARS = 1000  # API-011
+CONVERSATION_LIFETIME = timedelta(days=90)  # Spec 01: conversations.expires_at
+# The refusal reasons the messages table accepts (013_rag_data); any other is stored as none.
+STORED_REFUSALS = frozenset(
+    {"low_relevance", "model_no_answer", "grounding_failed", "out_of_scope", "input_guard", "output_guard", "search_only"}
+)
+COOLDOWN_REFUSAL = "input_guard"
+DEGRADED = "search_only"
+
+
+@dataclass(frozen=True)
+class Question:
+    """What a question needs after the checks: the raw text never leaves `prepare`."""
+
+    claims: SessionClaims
+    widget_public_id: str
+    widget_id: uuid.UUID
+    bot: BotProfile
+    bot_public_id: str
+    bot_settings: Mapping[str, Any]
+    institution_monthly: int
+    conversation_id: uuid.UUID | None  # None: a new conversation
+    conversation_public_id: str
+    language: Literal["tr", "en"]
+    masked: pii.Masked
+    guard_level: Literal["none", "medium", "high"]
+    allowance: Allowance | None  # None: refused by the cooldown, nothing was spent
+    cooling: bool = False
+
+
+@dataclass
+class StreamEvent:
+    name: str
+    data: dict[str, Any] | list[dict[str, Any]]
+
+
+@dataclass(frozen=True)
+class ChatRules:
+    rates: RateSettings
+    allowance: AllowanceSettings
+    zone: str
+
+
+@dataclass
+class _Outcome:
+    text: str = ""
+    citations: list[dict[str, Any]] = field(default_factory=list)
+    refusal_reason: str | None = None
+    cached: bool = False
+    refused: bool = False
+
+
+def refusal_out(refusal: Refusal) -> dict[str, Any]:
+    """A refusal as the client renders it: plain text parts, never markup."""
+    return {
+        "message": refusal.message,
+        "contact_heading": refusal.contact_heading,
+        "contact_info": refusal.contact_info,
+        "suggestions_heading": refusal.suggestions_heading,
+        "suggestions": [
+            {"title": s.title, "document_id": s.document_public_id, "url": s.url, "excerpt": s.excerpt}
+            for s in refusal.suggestions
+        ],
+    }
+
+
+def refusal_text(refusal: Refusal) -> str:
+    """The stored form of a refusal (the conversation memory skips refusals of the guards)."""
+    parts = [refusal.message, refusal.contact_info or "", *(s.title for s in refusal.suggestions)]
+    return "\n".join(p for p in parts if p)
+
+
+def citations_out(citations: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    return [
+        {
+            "id": c.get("id"),
+            "n": n,
+            "title": c.get("title"),
+            "article_no": c.get("article_no"),
+            "page": c.get("page"),
+            "date": c.get("date"),
+            "url": c.get("url"),
+            "snippet": c.get("snippet"),
+        }
+        for n, c in enumerate(citations, 1)
+    ]
+
+
+class ChatService:
+    def __init__(
+        self,
+        *,
+        db: Database,
+        clock: Clock,
+        sessions: WidgetSessionService,
+        limiter: TieredLimiter,
+        cooldown: GuardCooldown,
+        lock: ConversationLock,
+        orchestrator: Orchestrator | None,
+        rules: ChatRules,
+    ) -> None:
+        self._db = db
+        self._clock = clock
+        self._sessions = sessions
+        self._limiter = limiter
+        self._cooldown = cooldown
+        self._lock = lock
+        self.orchestrator = orchestrator
+        self._rules = rules
+
+    # --- before the stream ---------------------------------------------------------------------
+
+    async def prepare(
+        self,
+        token: str | None,
+        *,
+        request_origin: str | None,
+        ip: str | None,
+        message: str,
+        bot_id: str | None,
+        conversation_id: str | None,
+        language: Literal["tr", "en"] | None,
+    ) -> Question:
+        self._sessions.require_chat_origin(request_origin)
+        claims = await self._sessions.authenticate(token)
+        if not ip:
+            logger.error("chat_without_client_ip")
+            raise ProblemError(503, "service_degraded")
+        if self.orchestrator is None:
+            logger.error("chat_without_providers")
+            raise ProblemError(503, "service_degraded")
+        widget, bot, institution = await self._bot(claims, bot_id)
+        settings = bot.settings if isinstance(bot.settings, Mapping) else {}
+        student_format = _student_format(institution.student_number_format)
+        conversation = await self._conversation(claims, widget.id, bot.id, conversation_id)
+        lang: Literal["tr", "en"] = language or (conversation.language if conversation is not None else "tr")  # type: ignore[assignment]
+        profile = BotProfile(
+            institution_id=claims.institution_id,
+            bot_id=bot.id,
+            institution_name=institution.name,
+            bot_name=bot.name,
+            contact_info=BotSettings.from_json(dict(settings)).contact_info,
+            content_version=bot.content_version,
+            settings=settings,
+            default_language=lang,
+            student_number_format=institution.student_number_format,
+        )
+        # The guard reads the raw words once; everything after works on the masked text.
+        verdict = input_guard.check(message)
+        if verdict.error is not None:
+            raise ProblemError(400, "invalid_request")
+        masked = pii.mask(message, student_format=student_format)
+        subject = claims.subject_hex
+        scope = str(bot.id)
+        now_s = self._clock().timestamp()
+        common = dict(
+            claims=claims,
+            widget_public_id=widget.public_id,
+            widget_id=widget.id,
+            bot=profile,
+            bot_public_id=bot.public_id,
+            bot_settings=settings,
+            institution_monthly=institution.monthly_token_budget,
+            conversation_id=conversation.id if conversation is not None else None,
+            conversation_public_id=conversation.public_id if conversation is not None else public_id("cnv"),
+            language=lang,
+            masked=masked,
+        )
+        await check_rate(
+            self._limiter,
+            RequestScope(
+                ip=ip,
+                institution_id=str(claims.institution_id),
+                bot_id=str(bot.id),
+                widget_id=widget.public_id,
+                session_id=subject,
+            ),
+            self._rules.rates,
+        )
+        if await self._cooldown.cooling(scope, subject, now=now_s):
+            # SEC-012: only the polite refusal while cooling; nothing is spent or stored.
+            return Question(**common, guard_level="high", allowance=None, cooling=True)  # type: ignore[arg-type]
+        allowance = await spend_question(
+            self._limiter,
+            self._clock,
+            subject=subject,
+            ip=ip,
+            widget_id=widget.public_id,
+            bot_id=str(bot.id),
+            allowance=self._rules.allowance.for_bot(widget.usage_limit or {}),
+            zone=self._rules.zone,
+            ip_factor=self._rules.allowance.ip_factor,
+        )
+        input_guard.log_decision(verdict, student_format=student_format)
+        if verdict.high:
+            await self._cooldown.record_high(scope, subject, now=now_s)
+        level: Literal["none", "medium", "high"] = "high" if verdict.high else "medium" if verdict.medium else "none"
+        return Question(**common, guard_level=level, allowance=allowance)  # type: ignore[arg-type]
+
+    async def _bot(self, claims: SessionClaims, bot_id: str | None):
+        """The widget, the asked bot (on the widget and published) and the institution; 404 for
+        a bot the widget does not offer. Without `bot_id` the widget's only bot; a widget with
+        several needs the choice (automatic routing is M9)."""
+        if bot_id is not None and not is_public_id(bot_id, "bot"):
+            raise ProblemError(404, "not_found")
+        async with tenant_session(self._db, claims.institution_id) as s:
+            widget = (
+                await s.execute(
+                    select(Widget.id, Widget.public_id, Widget.usage_limit).where(
+                        Widget.id == claims.widget_id, Widget.institution_id == claims.institution_id
+                    )
+                )
+            ).one_or_none()
+            institution = (
+                await s.execute(
+                    select(
+                        Institution.name, Institution.student_number_format, Institution.monthly_token_budget
+                    ).where(Institution.id == claims.institution_id)
+                )
+            ).one_or_none()
+            query = (
+                select(Bot.id, Bot.public_id, Bot.name, Bot.settings, Bot.content_version)
+                .join(WidgetBot, (WidgetBot.bot_id == Bot.id) & (WidgetBot.institution_id == Bot.institution_id))
+                .where(
+                    WidgetBot.widget_id == claims.widget_id,
+                    Bot.institution_id == claims.institution_id,
+                    Bot.status == "published",
+                )
+                .order_by(WidgetBot.position)
+            )
+            if bot_id is not None:
+                query = query.where(Bot.public_id == bot_id)
+            bots = (await s.execute(query.limit(2))).all()
+        if widget is None or institution is None:
+            raise ProblemError(401, "unauthorized")
+        if not bots:
+            raise ProblemError(404, "not_found")
+        if bot_id is None and len(bots) > 1:
+            raise ProblemError(400, "invalid_request")
+        return widget, bots[0], institution
+
+    async def _conversation(self, claims: SessionClaims, widget_id: uuid.UUID, bot_id: uuid.UUID, public: str | None):
+        """The session's own open conversation with this bot; 404 for anything else (another
+        subject's, another widget's or bot's, closed, unknown)."""
+        if public is None:
+            return None
+        if not is_public_id(public, "cnv"):
+            raise ProblemError(404, "not_found")
+        async with tenant_session(self._db, claims.institution_id) as s:
+            row = (
+                await s.execute(
+                    select(
+                        Conversation.id,
+                        Conversation.public_id,
+                        Conversation.language,
+                        Conversation.last_activity_at,
+                        Conversation.expires_at,
+                    ).where(
+                        Conversation.public_id == public,
+                        Conversation.institution_id == claims.institution_id,
+                        Conversation.widget_id == widget_id,
+                        Conversation.bot_id == bot_id,
+                        Conversation.anon_subject_hash == claims.subject_hex,
+                    )
+                )
+            ).one_or_none()
+        if row is None or not conversation_is_open(row.last_activity_at, row.expires_at, self._clock()):
+            raise ProblemError(404, "not_found")
+        return row
+
+    # --- the stream ----------------------------------------------------------------------------
+
+    async def answer(self, q: Question) -> AsyncIterator[StreamEvent]:
+        """The events of one question, `meta` first and `done` last. A failure after `meta` is an
+        `error` event, the stream's last."""
+        message_public = public_id("msg")
+        yield StreamEvent(
+            "meta",
+            {
+                "conversation_id": q.conversation_public_id,
+                "message_id": message_public,
+                "bot": {"id": q.bot_public_id, "name": q.bot.bot_name},
+            },
+        )
+        if q.masked.pii_found:
+            yield StreamEvent("notice", {"code": "pii_masked"})
+        if q.cooling:
+            refused = _cooldown_refusal(q)
+            yield StreamEvent("replace", {"text": refused.message, "reason": COOLDOWN_REFUSAL, "refusal": refusal_out(refused)})
+            yield StreamEvent("done", {"usage": None, "refusal": True, "cached": False})
+            return
+        conversation_id = q.conversation_id or uuid7()
+        try:
+            async with self._lock.hold(conversation_id):
+                async for event in self._answered(q, conversation_id, message_public):
+                    yield event
+        except ConversationBusy:
+            yield StreamEvent("error", {"code": "conversation_busy", "status": 409})
+        except ProblemError as error:
+            yield StreamEvent("error", {"code": error.code, "status": error.status})
+
+    async def _answered(self, q: Question, conversation_id: uuid.UUID, message_public: str) -> AsyncIterator[StreamEvent]:
+        assert self.orchestrator is not None
+        now = self._clock()
+        question_id = uuid7()
+        await self._store_question(q, conversation_id, question_id, now)
+        async with tenant_session(self._db, q.claims.institution_id) as s:
+            history = await load_history(
+                s, q.claims.institution_id, q.bot.bot_id, conversation_id, now, pending_message_id=question_id
+            )
+        ask = Ask(
+            question_masked=q.masked.text,
+            pii_found=q.masked.pii_found,
+            history=tuple(history),
+            guard=input_guard.allows,
+            guard_level=q.guard_level,
+        )
+        scope = QuotaScope(
+            institution_id=str(q.claims.institution_id),
+            bot_id=str(q.bot.bot_id),
+            institution_monthly=q.institution_monthly,
+            bot_settings=q.bot_settings,
+        )
+        trace = Trace()
+        outcome = _Outcome()
+        started = time.perf_counter()
+        with metered(scope):
+            async for event in self.orchestrator.answer(q.bot, ask, now=now, trace=trace):
+                if isinstance(event, Delta):
+                    outcome.text += event.text
+                    yield StreamEvent("delta", {"text": event.text})
+                elif isinstance(event, Replace | Refused):
+                    outcome = _Outcome(
+                        text=refusal_text(event.refusal), refusal_reason=event.reason, refused=True
+                    )
+                    if event.reason == DEGRADED:
+                        yield StreamEvent("notice", {"code": "degraded_mode"})
+                    yield StreamEvent(
+                        "replace", {"text": event.refusal.message, "reason": event.reason, "refusal": refusal_out(event.refusal)}
+                    )
+                elif isinstance(event, Cached):
+                    outcome = _Outcome(text=event.text, citations=list(event.citations), cached=True)
+                    yield StreamEvent("delta", {"text": event.text})
+                    yield StreamEvent("citations", citations_out(outcome.citations))
+                elif isinstance(event, Completed):
+                    outcome.text = event.text
+                    outcome.citations = [dataclasses.asdict(c) for c in event.citations]
+                    yield StreamEvent("citations", citations_out(outcome.citations))
+                elif isinstance(event, Done):
+                    trace = event.trace
+        logger.info(
+            "chat_answered bot_id=%s pipeline=%s refusal=%s tokens_in=%d tokens_out=%d ms=%d",
+            q.bot.bot_id, trace.pipeline_j, outcome.refusal_reason or "-", trace.tokens_in, trace.tokens_out, int((time.perf_counter() - started) * 1000),
+        )
+        if counts_against_user(trace):
+            await self._cooldown.record_high(str(q.bot.bot_id), q.claims.subject_hex, now=self._clock().timestamp())
+        await self._store_answer(q, conversation_id, message_public, outcome, trace)
+        allowance = q.allowance
+        yield StreamEvent(
+            "done",
+            {
+                "usage": {"remaining": allowance.remaining, "resets_at": allowance.resets_at.isoformat() if allowance.resets_at else None}
+                if allowance is not None
+                else None,
+                "refusal": outcome.refused,
+                "cached": outcome.cached,
+            },
+        )
+
+    async def _store_question(self, q: Question, conversation_id: uuid.UUID, question_id: uuid.UUID, now: datetime) -> None:
+        async with tenant_session(self._db, q.claims.institution_id) as s:
+            if q.conversation_id is None:
+                await s.execute(
+                    insert(Conversation).values(
+                        id=conversation_id,
+                        public_id=q.conversation_public_id,
+                        institution_id=q.claims.institution_id,
+                        bot_id=q.bot.bot_id,
+                        widget_id=q.widget_id,
+                        channel="widget",
+                        anon_subject_hash=q.claims.subject_hex,
+                        language=q.language,
+                        started_at=now,
+                        last_activity_at=now,
+                        expires_at=now + CONVERSATION_LIFETIME,
+                    )
+                )
+            await s.execute(
+                insert(Message).values(
+                    id=question_id,
+                    public_id=public_id("msg"),
+                    conversation_id=conversation_id,
+                    institution_id=q.claims.institution_id,
+                    bot_id=q.bot.bot_id,
+                    role="user",
+                    text_masked=q.masked.text,
+                    created_at=now,
+                )
+            )
+
+    async def _store_answer(self, q: Question, conversation_id: uuid.UUID, message_public: str, outcome: _Outcome, trace: Trace) -> None:
+        """The answer as shown, masked again for storage (a source may quote personal data the
+        output guard did not judge), and its trace; the conversation's activity moves."""
+        student_format = _student_format(q.bot.student_number_format)
+        text = pii.mask(outcome.text, student_format=student_format).text[:8000]
+        reason = outcome.refusal_reason if outcome.refusal_reason in STORED_REFUSALS else None
+        message_id = uuid7()
+        now = self._clock()
+        async with tenant_session(self._db, q.claims.institution_id) as s:
+            await s.execute(
+                insert(Message).values(
+                    id=message_id,
+                    public_id=message_public,
+                    conversation_id=conversation_id,
+                    institution_id=q.claims.institution_id,
+                    bot_id=q.bot.bot_id,
+                    role="assistant",
+                    text_masked=text,
+                    citations=outcome.citations,
+                    refusal_reason=reason,
+                    created_at=now,
+                )
+            )
+            await write_trace(s, trace, message_id=message_id, institution_id=q.claims.institution_id, bot_id=q.bot.bot_id)
+            await s.execute(
+                update(Conversation)
+                .where(Conversation.id == conversation_id, Conversation.institution_id == q.claims.institution_id)
+                .values(last_activity_at=now)
+            )
+
+
+def _student_format(spec: str | None):
+    if not spec:
+        return None
+    try:
+        return pii.compile_student_format(spec)
+    except ValueError:
+        logger.warning("student_number_format_invalid")
+        return None
+
+
+def _cooldown_refusal(q: Question) -> Refusal:
+    from app.services.rag.answerability import refusal
+
+    return refusal([], q.bot.contact_info, q.language, COOLDOWN_REFUSAL)
+
+
+__all__ = ["ChatRules", "ChatService", "Question", "StreamEvent", "MAX_MESSAGE_CHARS"]

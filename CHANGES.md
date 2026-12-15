@@ -4,6 +4,7 @@ Kullanıcıya dönük her değişiklik `## Yayımlanmamış` altına tek satır 
 
 ## Yayımlanmamış
 
+- Sohbet ucu: widget oturumuyla soru sorulup cevap SSE ile akıyor (doğrulanmış cümleler, atıflar, ret ve arama modu); soru ve cevap maskeli saklanıyor, her LLM ve embedding çağrısı kota defterine yazılıyor.
 - Widget oturumu: `pk_`, sohbet origin'i, gömen site ve Turnstile ile 15 dakikalık oturum, sessiz yenileme (en çok 12 saat), oturumda kalan soru hakkı; platform yöneticisi widget'ı "her zaman sor" moduna alabiliyor (#94).
 - Widget'lar: panelden oluşturma, düzenleme, `pk_` anahtarı (bir kez gösterilir, HMAC'li saklanır, döndürülebilir), izinli origin'ler, tema (kontrast denetimli), soru hakkı ve botlar; herkese açık widget config ucu (#93).
 - İnsan doğrulaması hazır: widget oturumu açılırken Cloudflare Turnstile token'ı sunucuda doğrulanıyor; token tek kullanımlık, başka sayfada çözülen ya da doğrulanamayan token reddediliyor (SEC-064; widget oturum ucuna M6'da bağlanacak).

@@ -294,6 +294,10 @@ class WidgetSessionService:
 
     # --- helpers ----------------------------------------------------------------------------
 
+    def require_chat_origin(self, request_origin: str | None) -> None:
+        """For the chat routes (#95): the same check as on the session routes."""
+        self._require_chat_origin(request_origin)
+
     def _require_chat_origin(self, request_origin: str | None) -> None:
         """SEC-092: the chat UI only runs on the hosted page, so every session request carries
         the chat origin (browsers set `Origin` on a cross-origin POST; a script cannot)."""

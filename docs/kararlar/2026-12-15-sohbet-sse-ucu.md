@@ -1,0 +1,45 @@
+# Sohbet SSE ucu (#95)
+
+## Bağlam
+
+M6'nın sohbet kapısının çekirdeği `POST /v1/chat/messages`: widget oturumuyla gelen bir soruyu RAG orkestratöründen geçirip **SSE** olarak akıtıyor (Spec 05 §3.1, API-010, API-011). Bu uca kadar orkestratör, kota defteri, giriş muhafızı, soğuma, katmanlı hız sınırı ve konuşma kilidi ayrı ayrı yazılmış ve test edilmişti; hiçbiri uygulamaya bağlı değildi.
+
+## Karar
+
+1. **Akıştan önce bütün denetimler.** Soruyu reddedebilecek her denetim akış başlamadan çalışıyor; ret sıradan bir problem+json cevabı (401, 403, 404, 429, 503). Sıra:
+   1. sohbet origin'i;
+   2. oturum token'ı (widget, origin, anahtar ve mod yeniden denetleniyor, #94);
+   3. sağlayıcılar (yoksa 503);
+   4. bot: widget'ta olmalı ve yayında olmalı, yoksa 404;
+   5. konuşma: oturumun kendi öznesinin, aynı widget ve botun, açık konuşması olmalı; değilse 404;
+   6. giriş muhafızı biçim denetimi;
+   7. katmanlı hız sınırı (`check_rate`);
+   8. soğuma;
+   9. soru hakkı (`spend_question`).
+2. **Ham metin tek yerde.** Giriş muhafızı ham soruyu bir kez okuyor; logu maskeli (SEC-013). Sonrası, sağlayıcıya giden her şey dahil, yalnız `pii.mask` çıktısıyla çalışıyor. Cevap da saklanmadan önce yeniden maskeleniyor: bir kaynak, çıktı muhafızının yakalamadığı kişisel veri alıntılamış olabilir.
+3. **Kota.** Orkestratör yalnız ölçülü sağlayıcıları görüyor (`MeteredLLM`, `MeteredEmbedding`); her soru `metered(QuotaScope(kurum, bot))` içinde koşuyor. Bütçe yetmezse çağrı yapılmıyor ve cevap arama modunda dönüyor. İstemci ayrılırsa sağlayıcı akışı iptal ediliyor; faturalanan miktar yine deftere yazılıyor.
+4. **Akış.** Cevap kendi görevinde üretiliyor, yanıt olayları bir kuyruktan okuyor:
+   - beklerken 15 sn'de bir yorum satırı;
+   - 60 sn'de `error` (`request_timeout`) ile kesiliyor;
+   - istemci ayrılınca görev iptal ediliyor;
+   - beklenmeyen hata `error` (`internal`) olayıyla bitiyor, ayrıntısı dışarı sızmıyor.
+5. **Olaylar.** Sıra `meta` → (`notice`) → `delta`… → `citations` → `done`.
+   - Ret ve geri çekme tek biçimde: `replace {text, reason, refusal}`. `refusal`, istemcinin metin olarak çizdiği yapılandırılmış parçaları taşıyor.
+   - Arama modunda önce `notice degraded_mode` geliyor; maskeleme olduysa `notice pii_masked`.
+   - `done`, oturum cevabındaki biçimde kalan hakkı taşıyor.
+6. **Birden çok botlu widget.** `bot_id` gönderilmezse tek botlu widget'ta o bot seçiliyor; birden çok botlu widget'ta 400 dönüyor. Otomatik yönlendirme (`routed`, `choose_bot`) M9'da.
+7. **Soğuma (SEC-012).** Aynı özne 10 dakikada 3 yüksek saldırı sinyali üretirse 30 dakika boyunca yalnız kibar ret alıyor. Soğumadaki soru hak harcamıyor ve saklanmıyor; `done.usage` null.
+8. **Konuşma kilidi.** Akış içinde alınıyor. Meşgul konuşma `error conversation_busy` olayı alıyor; bu durumda soru hakkı zaten harcanmış oluyor. Tek istemcide nadir görüldüğü için kabul edildi.
+9. **Saldırı külliyatı.** Açılışta ölçüsüz sağlayıcıyla bir kez vektörleniyor (platform maliyeti). Başarısız olursa etiketsiz bir külliyat kullanılıyor; her soru güvenli hatta (j2) koşuyor ve izde "anlamsal denetim atlandı" bayrağı oluyor (kapalı başarısızlık).
+
+## Alternatifler
+
+- **Denetimleri akış içinde `error` olayıyla vermek:** reddedildi. İstemci her ret için akışı ayrıştırmak zorunda kalırdı; 429'un `Retry-After` başlığı da kaybolurdu.
+- **Kilidi akıştan önce almak:** reddedildi. Yanıt hiç okunmazsa kilit ve yenileyici görev sahipsiz kalırdı.
+- **Birden çok botta ilk botu seçmek:** reddedildi. Kullanıcı yanlış bota sorduğunu bilmeden cevap alırdı.
+
+## Sonuçlar
+
+- `app.state.chat` uygulamaya bağlandı: orkestratör, aramacı, ölçülü sağlayıcılar, soğuma ve kilit.
+- Yeni ortam değişkeni yok; mevcut hız sınırı, soru hakkı, kota ve muhafız ayarları kullanılıyor.
+- `#96` (geri bildirim, konuşma silme, atıf ayrıntısı) aynı oturum doğrulamasını kullanacak.

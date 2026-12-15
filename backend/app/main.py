@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import AsyncIterator
 from contextlib import AsyncExitStack, asynccontextmanager
 
+import logging
 import re
 
 from fastapi import FastAPI
@@ -37,6 +38,7 @@ from app.routers import (
     platform_institutions,
     platform_support,
     widget_public,
+    chat_public,
 )
 from app.services import http
 from app.security.keys import (
@@ -105,6 +107,8 @@ async def _start_job_queue(settings: Settings, resources: AsyncExitStack) -> Job
     return TaskiqJobQueue()
 
 
+logger = logging.getLogger(__name__)
+
 def canonical_chat_origin(settings: Settings) -> str:
     """The chat origin in the form the session gate and CORS compare with. Settings already
     require https in production; other environments may serve it over http."""
@@ -161,6 +165,7 @@ def create_app(settings: Settings | None = None, providers: Providers | None = N
             app.state.redis = redis
             app.state.job_queue = await _start_job_queue(settings, resources)
             _build_auth(app, settings, resources)
+            await _build_chat(app, settings, resources)
 
             async def redis_ready() -> bool:
                 return await redis_ping(redis)
@@ -207,6 +212,7 @@ def create_app(settings: Settings | None = None, providers: Providers | None = N
     app.include_router(panel_bots.router)
     app.include_router(panel_widgets.router)
     app.include_router(widget_public.router)
+    app.include_router(chat_public.router)
     app.include_router(panel_jobs.router)
     app.include_router(panel_sources.router)
     app.include_router(panel_review.router)
@@ -215,6 +221,69 @@ def create_app(settings: Settings | None = None, providers: Providers | None = N
     app.include_router(platform_support.router)
     _enforce_route_auth(app, settings)
     return app
+
+
+async def _build_chat(app: FastAPI, settings: Settings, resources: AsyncExitStack) -> None:
+    """The chat gate (#95). Every LLM and embedding call of a question is booked on the quota
+    ledger (SEC-063): the orchestrator only ever sees the metered providers. Without providers
+    the chat answers 503. The attack corpus is embedded once at startup with the unmetered
+    provider (a platform cost); if that fails, the corpus carries no model label, so every
+    question runs on the safe pipeline with the semantic check flagged as skipped."""
+    from app.services.chat.service import ChatRules, ChatService
+    from app.services.guard.attacks import AttackCorpus
+    from app.services.guard.cooldown import GuardCooldown
+    from app.services.limits.quota import MeteredEmbedding, MeteredLLM, QuotaMeter, QuotaSettings, TokenLedger
+    from app.services.limits.quota_notice import OwnerBudgetNotifier
+    from app.services.limits.tiers import RateSettings
+    from app.services.rag.orchestrator import Orchestrator
+    from app.services.rag.resilience import ConversationLock
+    from app.services.rag.retrieval import HybridSearcher, search_settings
+    from app.security.keys import GUARD_COOLDOWN_PURPOSE
+
+    def clock():
+        return app.state.clock()
+
+    providers = app.state.providers
+    orchestrator = None
+    if providers is not None:
+        quota = QuotaSettings.from_settings(settings)
+        mailer = build_mailer(settings, providers)
+        notifier = OwnerBudgetNotifier(app.state.db, mailer, quota.warn_percent) if mailer is not None else None
+        meter = QuotaMeter(TokenLedger(app.state.redis), quota, clock, notifier)
+        resources.push_async_callback(meter.drain)
+        embedding = MeteredEmbedding(providers.embedding, meter)
+        try:
+            corpus = await AttackCorpus.build(
+                providers.embedding, threshold=settings.guard_attack_threshold, near=settings.guard_attack_near
+            )
+        except Exception as error:  # fail safe: no label matches, every question takes j2
+            logger.error("guard_corpus_unavailable error=%s", type(error).__name__)
+            corpus = AttackCorpus("unavailable", (), settings.guard_attack_threshold, settings.guard_attack_near)
+        orchestrator = Orchestrator(
+            db=app.state.db,
+            settings=settings,
+            searcher=HybridSearcher(app.state.db, embedding, search_settings(settings)),
+            llm=MeteredLLM(providers.llm, meter),
+            embedding=embedding,
+            reranker=app.state.reranker,
+            attack_corpus=corpus,
+        )
+    app.state.chat = ChatService(
+        db=app.state.db,
+        clock=clock,
+        sessions=app.state.widget_sessions,
+        limiter=app.state.tiered_limiter,
+        cooldown=GuardCooldown(
+            app.state.redis, key=derive_key(resolve_secret(settings, "widget_token_secret"), GUARD_COOLDOWN_PURPOSE)
+        ),
+        lock=ConversationLock(app.state.redis),
+        orchestrator=orchestrator,
+        rules=ChatRules(
+            rates=RateSettings.from_settings(settings),
+            allowance=AllowanceSettings.from_settings(settings),
+            zone=settings.content_timezone,
+        ),
+    )
 
 
 def _build_auth(app: FastAPI, settings: Settings, resources: AsyncExitStack) -> None:
