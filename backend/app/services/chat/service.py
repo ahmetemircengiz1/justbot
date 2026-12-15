@@ -118,6 +118,23 @@ class _Outcome:
     refused: bool = False
 
 
+async def _through_cancel(work: Any) -> tuple[Any, bool]:
+    """Run `work` to its end even when the caller is cancelled meanwhile: its result (or its own
+    exception) and whether a cancel arrived, for the caller to pass on once its bookkeeping is
+    done."""
+    task = work if isinstance(work, asyncio.Future) else asyncio.ensure_future(work)
+    cancelled = False
+    while True:
+        try:
+            return await asyncio.shield(task), cancelled
+        except asyncio.CancelledError:
+            cancelled = True
+            if task.done():
+                if task.cancelled() or task.exception() is not None:
+                    raise  # the cancel wins over the work's own failure
+                return task.result(), True
+
+
 def _error_out(error: ProblemError) -> dict[str, Any]:
     """An `error` event: the problem's code and status, and its documented extensions
     (`resets_at` of a used-up allowance)."""
@@ -414,10 +431,8 @@ class ChatService:
         question_id = uuid7()
         # Spent inside the transaction that stores the question (and a new conversation): a
         # refused spend rolls the rows back, a failed insert spends nothing.
-        allowance = await self._store_question(q, conversation_id, question_id, now)
-        yield self._meta(q, message_public, q.conversation_public_id)
-        if q.masked.pii_found:
-            yield StreamEvent("notice", {"code": "pii_masked"})
+        # Carried through a cancel: once spent and stored, the question gets its answer row below.
+        allowance, cut = await _through_cancel(self._store_question(q, conversation_id, question_id, now))
         scope = QuotaScope(
             institution_id=str(q.claims.institution_id),
             bot_id=str(q.bot.bot_id),
@@ -431,6 +446,11 @@ class ChatService:
         delivered = False  # the asker has the whole answer (or refusal): a later cut changes nothing
         try:
             # Inside the try: from the spent question on, every ending stores an answer row.
+            if cut:
+                raise asyncio.CancelledError
+            yield self._meta(q, message_public, q.conversation_public_id)
+            if q.masked.pii_found:
+                yield StreamEvent("notice", {"code": "pii_masked"})
             async with tenant_session(self._db, q.claims.institution_id) as s:
                 history = await load_history(
                     s, q.claims.institution_id, q.bot.bot_id, conversation_id, now, pending_message_id=question_id
@@ -485,20 +505,13 @@ class ChatService:
             # Awaited to its end even through a cancel, which is passed on afterwards: the
             # conversation lock is released only once the answer row is in, so the next
             # question's memory sees this turn whole.
-            cancelled = False
-            while True:
-                try:
-                    await asyncio.shield(finishing)
-                    break
-                except asyncio.CancelledError:
-                    cancelled = True
-                    if finishing.done():
-                        break
-                except Exception as error:
-                    logger.error("chat_answer_store_failed error=%s", type(error).__name__)
-                    if finished and not cancelled:
-                        raise
-                    break
+            try:
+                _, cancelled = await _through_cancel(finishing)
+            except Exception as error:
+                logger.error("chat_answer_store_failed error=%s", type(error).__name__)
+                if finished:
+                    raise
+                cancelled = False  # the stream's own failure goes on unchanged
             if cancelled:
                 raise asyncio.CancelledError
         yield StreamEvent(

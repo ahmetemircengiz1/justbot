@@ -102,3 +102,12 @@ Altıncı tur 2 bulgu verdi, ikisi de düzeltildi.
    - Ekleme başarısız olursa hak harcanmıyor.
    - Uygulama rolünün DELETE yetkisi olmadığı için sonradan silmek yerine bu yol seçildi. Transaction yalnız bir Redis çağrısı boyunca açık kalıyor.
    - Akış artık başladığı için yarışta kaybedilen hak hâlâ HTTP 429 değil, `error usage_limit_reached` olayı. Olay artık `resets_at` ve `resets_local` alanlarını taşıyor.
+
+## Ek inceleme 7
+
+Yedinci tur 2 bulgu verdi, ikisi de düzeltildi.
+
+1. **Sorunun kaydı iptale rağmen tamamlanıyor.** Soru kaydı (ve harcama) bir iptale rağmen sonuna kadar götürülüyor (`_through_cancel`). Ardından cevap satırı `interrupted` olarak yazılıyor ve iptal ondan sonra iletiliyor.
+   - Kabul edilen kalan risk: hak harcandıktan sonra commit'in kendisi başarısız olursa o soru hakkı geri verilmiyor.
+   - Gerekçe: sınırlayıcının iade işlemi yok ve pencere tek bir commit kadar dar.
+2. **Süre dolduğunda önce kuyruk boşaltılıyor.** Süre dolduğunda üreticinin kuyruğa koyduklarını pompa önce gönderiyor. Sınırın hemen içinde biten cevap artık zaman aşımı diye bildirilmiyor.

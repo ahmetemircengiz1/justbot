@@ -716,3 +716,53 @@ async def test_the_conversation_stays_locked_until_a_cut_answer_is_stored(panel_
     await stream.aclose()
     await service.drain()
     assert lock_seen == [1]  # still held while the row was written
+
+
+# --- review round 7 ------------------------------------------------------------------------------
+
+
+async def test_a_cut_while_the_question_is_stored_still_stores_an_answer_row(panel_app, http, clock, superuser_conn, redis_client) -> None:
+    from app.routers.chat_public import pumped
+
+    iid, _, _, token, _ = await setup(panel_app, http, clock, superuser_conn, redis_client)
+    service = panel_app.state.chat
+    original = service._store_question
+    storing = asyncio.Event()
+
+    async def slow_store(*args, **kwargs):
+        storing.set()
+        await asyncio.sleep(0.3)
+        return await original(*args, **kwargs)
+
+    service._store_question = slow_store
+    seen = {r["id"] for r in await superuser_conn.fetch("SELECT id FROM messages WHERE institution_id = $1", iid)}
+    question = await service.prepare(
+        token, request_origin=chat_origin(panel_app), ip="198.51.100.20", message=QUESTION,
+        bot_id=None, conversation_id=None, language=None,
+    )
+    stream = pumped(service.answer(question), keepalive_s=0.05)
+    assert (await stream.__anext__()).startswith(b": keep-alive")
+    await asyncio.wait_for(storing.wait(), 2)
+    await stream.aclose()  # the client leaves while the question is being stored
+    await service.drain()
+    rows = await superuser_conn.fetch(
+        "SELECT id, role, refusal_reason FROM messages WHERE institution_id = $1 ORDER BY created_at, role DESC", iid
+    )
+    rows = [(r["role"], r["refusal_reason"]) for r in rows if r["id"] not in seen]
+    assert rows == [("user", None), ("assistant", "interrupted")]
+
+
+async def test_events_queued_before_the_deadline_still_go_out() -> None:
+    from app.routers.chat_public import pumped
+    from app.services.chat.service import StreamEvent
+
+    async def quick():
+        yield StreamEvent("meta", {})
+        yield StreamEvent("done", {})
+
+    stream = pumped(quick(), keepalive_s=5, total_s=0.05)
+    frames = [await stream.__anext__()]  # the producer has queued everything by now
+    await asyncio.sleep(0.1)  # the deadline passes with `done` still in the queue
+    async for item in stream:
+        frames.append(item)
+    assert [f.split(b"\n", 1)[0] for f in frames] == [b"event: meta", b"event: done"]

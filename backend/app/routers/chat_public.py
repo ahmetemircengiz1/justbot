@@ -76,6 +76,13 @@ async def pumped(
         while True:
             left = deadline - loop.time()
             if left <= 0:
+                # What the producer already queued goes out first: an answer that ended just
+                # inside the limit is not reported as a timeout.
+                while not queue.empty():
+                    item = queue.get_nowait()
+                    if item is _END:
+                        return
+                    yield frame(item)  # type: ignore[arg-type]
                 logger.warning("chat_stream_timeout")
                 yield frame(StreamEvent("error", {"code": "request_timeout", "status": 504}))
                 return
