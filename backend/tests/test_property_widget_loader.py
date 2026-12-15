@@ -8,7 +8,7 @@ from __future__ import annotations
 from hypothesis import example, given
 from hypothesis import strategies as st
 
-from app.routers.widget_loader import admits, busy_headers, loader_files
+from app.routers.widget_loader import admits, readable_headers, loader_files
 
 SITES = ["https://www.uni.edu.tr", "https://kutuphane.uni.edu.tr:8443", "http://localhost:8080"]
 origins = st.one_of(st.none(), st.text(max_size=80), st.sampled_from(SITES), st.sampled_from(SITES).map(lambda s: s + "/"))
@@ -31,7 +31,7 @@ def test_only_a_published_version_is_found(version) -> None:
 @example(origin="null")
 @example(origin="*")
 def test_the_busy_header_echoes_only_a_bare_origin(origin) -> None:
-    headers = busy_headers(origin)
+    headers = readable_headers(origin)
     if headers:
         value = headers["Access-Control-Allow-Origin"]
         assert value == origin and headers["Vary"] == "Origin"

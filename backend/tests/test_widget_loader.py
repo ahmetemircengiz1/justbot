@@ -15,7 +15,7 @@ from pathlib import Path
 import pytest
 
 from app.routers import widget_loader
-from app.routers.widget_loader import STATIC, loader_files
+from app.routers.widget_loader import STATIC, loader_files, readable_headers
 from tests.test_hosted_page import on_chat
 from tests.test_platform_invites import gate_open  # noqa: F401  (fixture)
 from tests.test_panel_sessions import (  # noqa: F401  (fixtures)
@@ -158,7 +158,10 @@ async def test_other_sites_and_no_origin_get_the_generic_404(panel_app, http, cl
     for origin in (None, "null", "https://evil.example", EMBED + "/", EMBED.upper(), EMBED + ":443", chat_origin(panel_app)):
         response = await http.get(path, headers=from_site(panel_app, origin))
         assert response.status_code == 404, origin
-        assert "access-control-allow-origin" not in response.headers, origin
+        # Review round 13: the refusal is readable by a well-formed origin, so widget.js tells
+        # "not here" from a failure the browser hides; it names no widget and holds no data.
+        assert response.headers.get("access-control-allow-origin") == readable_headers(origin).get("Access-Control-Allow-Origin"), origin
+    assert readable_headers("https://evil.example") == {"Access-Control-Allow-Origin": "https://evil.example", "Vary": "Origin"}
 
 
 @pytest.mark.db
@@ -166,7 +169,9 @@ async def test_unknown_closed_or_foreign_hosted_widgets_are_a_404(panel_app, htt
     iid, _, created = await widget(http, panel_app, clock, superuser_conn)
     wid = created["widget"]["id"]
     for path in (theme_path("wdg_" + "Z" * 22), theme_path("nonsense"), theme_path(wid + "x")):
-        assert (await http.get(path, headers=from_site(panel_app))).status_code == 404, path
+        response = await http.get(path, headers=from_site(panel_app))
+        assert response.status_code == 404, path
+        assert response.headers["access-control-allow-origin"] == EMBED  # readable: "no button here"
     assert (await http.get(theme_path(wid), headers={"host": "api.example.edu", "origin": EMBED})).status_code == 404
     await superuser_conn.execute("UPDATE institutions SET status = 'suspended' WHERE id = $1", iid)
     assert (await http.get(theme_path(wid), headers=from_site(panel_app))).status_code == 404

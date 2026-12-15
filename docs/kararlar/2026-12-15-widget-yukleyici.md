@@ -43,7 +43,7 @@ Kurum, sohbeti kendi sitesine tek bir `<script>` etiketiyle ekliyor. Betik kurum
 
 `GET /widget/v1/config/{widget_id}` düğmenin rengini, yanını ve varsayılan dilini döndürüyor.
 - Yalnız `Origin` başlığı widget'ın izinli sitelerinden biriyle birebir eşleşen isteğe cevap veriyor.
-- Başka site, `Origin`'siz istek, kapalı widget ya da askıdaki kurum genel 404 alıyor; o sitede düğme hiç çizilmiyor.
+- Başka site, `Origin`'siz istek, kapalı widget ya da askıdaki kurum genel 404 alıyor; o sitede düğme hiç çizilmiyor. Bu 404 (ve 429/503) biçimi düzgün bir `Origin`'e CORS başlığıyla dönüyor, yani betik tarafından okunabiliyor; hiçbir widget'ı adlandırmıyor, veri taşımıyor.
 - Yanıt `Access-Control-Allow-Origin: <o site>`, `Vary: Origin`, `Cache-Control: private, max-age=300` taşıyor.
 - IP başına kendi sınırı var (`widget_theme_ip_limit_per_minute`, varsayılan 6.000/dk): uç her sayfa görüntülemesinde çağrılıyor. Sınır aşılınca 429 (ve 503) CORS başlığıyla dönüyor; betik "meşgul"ü "izinsiz"den ayırıp düğmeyi varsayılan görünümle çiziyor. İzinsiz sitede iframe yine `frame-ancestors` ile reddediliyor.
 - Döndürdüğü bilgi barındırılan sayfanın zaten gösterdiği renkten ibaret.
@@ -143,3 +143,7 @@ Neden ayrı uç: API'nin CORS'u yalnız sohbet origin'ine açık (SEC-102), yani
 ## Ek inceleme 11 (code review, 12. tur)
 
 - **`released` bayrağı yalnız derlenen sürüm için yeniden hesaplanıyordu.** `v1` sabitlenip aynı değişiklikte `current` `v2` yapılırsa `v1`'in kaydı `released: false` kalıyor, üretim açılmıyordu. Manifest mantığı saf bir modüle taşındı (`widget/release.mjs`) ve her derlemede her kaydın bayrağını `loader-release.json`'dan yeniden hesaplıyor. Derleme ayrıca şunlarda duruyor: sabitlenmiş bir sürüm değişirse, artık sunulmuyorsa ya da diskteki dosyası manifestle uyuşmuyorsa. Test: `widget/test/release.test.ts`. Üç kural tek tek geri alınınca testler kırılıyor.
+
+## Ek inceleme 12 (code review, 13. tur)
+
+- **Tema isteği 500/502 ya da ağ hatası alırsa düğme hiç çıkmıyordu.** CORS başlığı olmayan her yanıt tarayıcıda ağ hatası gibi görünüyor; betik bunu "izinsiz site" sayıp düğmeyi çizmiyordu. Artık tema ucunun her reddi (404, 429, 503) okunabilir; betik yalnız okunabilir 4xx'te düğmeyi çizmiyor, 5xx'te ve okunamayan her hatada varsayılan görünümle çiziyor. İzinsiz bir sitede bu durumda düğme çıksa bile iframe `frame-ancestors` ile reddediliyor. Testler: `loader.test.ts` "draws the default button when the chat origin is busy…", `test_widget_loader.py` 404 testleri. Dört değişiklik tek tek geri alınınca testler kırılıyor.

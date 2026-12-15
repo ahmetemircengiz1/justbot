@@ -449,8 +449,6 @@ describe("boot", () => {
     el.dataset.key = KEY;
     expect(await boot(win, el, vi.fn(async () => ({ ok: false, status: 404, json: async () => ({}) })))).toBeNull();
     expect(win.document.querySelector("justbot-launcher")).toBeNull();
-    const again = freshWindow();
-    expect(await boot(again, el, vi.fn(async () => Promise.reject(new Error("offline"))))).toBeNull();
     const third = freshWindow();
     el.dataset.key = "pk_bad";
     expect(await boot(third, el, okFetch())).toBeNull();
@@ -460,16 +458,20 @@ describe("boot", () => {
   it("draws the default button when the chat origin is busy, not when it refuses", async () => {
     // Review round 5: a busy campus NAT got 429 on the theme and lost the button.
     const busy = (status: number): FetchLike => vi.fn(async () => ({ ok: false, status, json: async () => ({}) }));
-    for (const status of [429, 503]) {
+    for (const status of [429, 500, 502, 503, 504]) {
       const launcher = (await boot(freshWindow(), script({ "data-widget": WIDGET, "data-key": KEY }), busy(status)))!;
       expect(launcher).not.toBeNull();
       const button = shadowOf(launcher).querySelector("button")!;
       expect(button.style.getPropertyValue("--jb-primary")).toBe(DEFAULT_THEME.primary_color);
       expect(button.className).toContain("jb-right");
     }
-    for (const status of [404, 400, 500]) {
+    for (const status of [404, 400, 403]) {
       expect(await boot(freshWindow(), script({ "data-widget": WIDGET, "data-key": KEY }), busy(status))).toBeNull();
     }
+    // Review round 13: a failure the browser hides (network error, a proxy's 5xx without CORS
+    // headers) is busy too; only the endpoint's own readable 404 means "not here".
+    const hidden = (await boot(freshWindow(), script({ "data-widget": WIDGET, "data-key": KEY }), vi.fn(async () => Promise.reject(new TypeError("Failed to fetch")))))!;
+    expect(shadowOf(hidden).querySelector("button")!.style.getPropertyValue("--jb-primary")).toBe(DEFAULT_THEME.primary_color);
   });
 
   it("is not kept away by an element named Justbot", async () => {
@@ -500,8 +502,8 @@ describe("boot", () => {
     expect(host.isConnected).toBe(true);
     expect(win.document.querySelectorAll("justbot-launcher")).toHaveLength(1);
 
-    const offline = freshWindow();
-    expect(await boot(offline, el, vi.fn(async () => Promise.reject(new Error("offline"))))).toBeNull();
+    const offline = freshWindow(); // no theme the first time (a 404), then the site is allowed
+    expect(await boot(offline, el, vi.fn(async () => ({ ok: false, status: 404, json: async () => ({}) })))).toBeNull();
     const again = (await boot(offline, el, okFetch()))!;
     expect(again).not.toBeNull();
     expect(offline.document.querySelectorAll("justbot-launcher")).toHaveLength(1);

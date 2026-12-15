@@ -84,9 +84,12 @@ def loader_files() -> dict[str, tuple[bytes, str]]:
     return files
 
 
-def busy_headers(origin: str | None) -> dict[str, str]:
-    """The CORS header for a 429/503 theme answer: only for a well-formed origin, echoed as is
-    (no value from the request can add a header or a directive of its own)."""
+def readable_headers(origin: str | None) -> dict[str, str]:
+    """The CORS header for a theme refusal (404, 429, 503): only for a well-formed origin, echoed
+    as is (no value from the request can add a header or a directive of its own). Readable, a
+    refusal tells widget.js "no button here" (404) or "busy, draw the default one" (429/503)
+    apart from a failure the browser hides (a 5xx from elsewhere, a network error), on which the
+    loader also draws the default button. A refusal names no widget and holds no data."""
     if origin is None or not _SITE.fullmatch(origin):
         return {}
     return {"Access-Control-Allow-Origin": origin, "Vary": "Origin"}
@@ -99,11 +102,10 @@ def admits(origin: str | None, allowed_origins: list[str]) -> bool:
 
 
 async def _throttle(request: Request) -> None:
-    """IP-limited. A 429 or 503 here is readable cross-origin (it names no widget and holds no
-    data), so widget.js can tell "busy" from "not this site" and draw the default button."""
+    """IP-limited; the refusal is readable cross-origin (readable_headers)."""
     state = request.app.state
     origin = request.headers.get("origin")
-    readable = busy_headers(origin)
+    readable = readable_headers(origin)
     ip_key = state.sessions.ip_key(client_ip(request))
     if ip_key is None:
         raise ProblemError(503, "service_degraded", readable)
@@ -140,10 +142,14 @@ async def widget_theme(request: Request, widget_id: Annotated[str, Path(max_leng
     require_chat_origin(request)
     await _throttle(request)
     origin = request.headers.get("origin")
-    view = await request.app.state.widgets.embed_view(widget_id)
+    readable = readable_headers(origin)
+    try:
+        view = await request.app.state.widgets.embed_view(widget_id)
+    except ProblemError as error:
+        raise ProblemError(error.status, error.code, {**error.headers, **readable}) from None
     # Exact match with the stored canonical origins: browsers send Origin in that same form.
     if not admits(origin, view.allowed_origins):
-        raise ProblemError(404, "not_found")
+        raise ProblemError(404, "not_found", readable)
     theme = view.theme
     return JSONResponse(
         {

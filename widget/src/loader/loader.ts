@@ -262,9 +262,8 @@ export const DEFAULT_THEME: LoaderTheme = {
 };
 
 /** The widget's button theme from the chat origin. The answer comes only for a site the widget
- * may be embedded in: elsewhere it is a 404 and no button is drawn. When the chat origin is busy
- * (429, 503) the button is drawn with the default look; the frame itself is still refused by
- * the page's frame-ancestors on a site that is not allowed. */
+ * may be embedded in: elsewhere it is a readable 404 and no button is drawn. When the chat
+ * origin is busy or failing (429, 5xx, no answer) the button is drawn with the default look. */
 export async function fetchTheme(fetchFn: FetchLike, options: LoaderOptions): Promise<LoaderTheme | null> {
   try {
     const response = await fetchFn(`${options.chatOrigin}/widget/v1/config/${options.widgetId}`, {
@@ -275,11 +274,13 @@ export async function fetchTheme(fetchFn: FetchLike, options: LoaderOptions): Pr
       referrerPolicy: "strict-origin-when-cross-origin",
     });
     if (response.ok) return parseTheme(await response.json());
-    // Busy, not refused: the button keeps the default look rather than disappear. A site the
-    // widget does not allow gets a 404 the browser hides from us (no CORS header): no button.
-    return response.status === 429 || response.status === 503 ? DEFAULT_THEME : null;
+    // A readable 404 (or other 4xx): the widget is not for this site, or gone. No button.
+    return response.status >= 500 || response.status === 429 ? DEFAULT_THEME : null;
   } catch {
-    return null;
+    // The browser hides the answer: a network error or a 5xx from a proxy, without CORS headers
+    // (every refusal of the theme endpoint carries them). Busy, not refused: the default button.
+    // On a site the widget does not allow, the frame is still refused by frame-ancestors.
+    return DEFAULT_THEME;
   }
 }
 
