@@ -31,7 +31,8 @@ export function readLocation(loc: Pick<Location, "pathname" | "search" | "hash">
 export function embeddingOrigin(win: Window): string | null {
   if (win.top === win) return null;
   const ancestors = win.location.ancestorOrigins;
-  if (ancestors && ancestors.length > 0) return ancestors[0] ?? null;
+  // A masked parent shows as "null": no origin, the same as an empty referrer.
+  if (ancestors && ancestors.length > 0) return originOf(ancestors[0] ?? "");
   return originOf(win.document.referrer);
 }
 

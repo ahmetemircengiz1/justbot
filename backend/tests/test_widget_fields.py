@@ -102,6 +102,16 @@ def test_local_http_needs_the_environment() -> None:
         canonical_origin("http://localhost:5173", allow_local_http=False)
 
 
+def test_an_ipv6_site_is_refused_as_it_could_never_frame_the_page() -> None:
+    for site in ("https://[2001:db8::1]", "https://[::1]:8443", "http://[::1]"):
+        with pytest.raises(ProblemError):
+            canonical_origins(["https://a.edu.tr", site], allow_local_http=True)
+    assert canonical_origins(["https://10.0.0.1", "http://localhost:3000"], allow_local_http=True) == [
+        "https://10.0.0.1",
+        "http://localhost:3000",
+    ]
+
+
 def test_duplicates_after_canonicalization_and_too_many_are_refused() -> None:
     with pytest.raises(ProblemError):
         canonical_origins(["https://a.edu.tr", "https://A.edu.tr:443"], allow_local_http=False)

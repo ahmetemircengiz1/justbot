@@ -99,6 +99,10 @@ def canonical_origins(values: list[str], *, allow_local_http: bool) -> list[str]
     if len(values) > MAX_ALLOWED_ORIGINS:
         raise _invalid()
     out = [canonical_origin(v, allow_local_http=allow_local_http) for v in values]
+    # An embedding site is named in the page's CSP frame-ancestors (SEC-100), whose host grammar
+    # has no IPv6 literal: such a site could never frame the widget, so it is refused here.
+    if any("[" in origin for origin in out):
+        raise _invalid()
     if len(set(out)) != len(out):
         raise _invalid()
     return out

@@ -4,7 +4,7 @@ import type { StreamEvent, WidgetConfig } from "../src/api";
 import { Api, ApiError } from "../src/api";
 import { ChatApp } from "../src/app";
 import { en, pickLanguage, tr } from "../src/i18n";
-import { originOf } from "../src/main";
+import { embeddingOrigin, originOf } from "../src/main";
 import type { SessionKeeper } from "../src/session";
 import { HumanCheckError, turnstile } from "../src/turnstile";
 
@@ -356,5 +356,38 @@ describe("review fixes, round 5", () => {
     finishNew();
     await fresh.catch(() => undefined);
     expect((root.querySelector(".jb-input") as HTMLTextAreaElement).value).toBe("");
+  });
+});
+
+describe("review fixes, round 6", () => {
+  it("clears the used-up notice when the allowance renews, and leaves other notices alone", () => {
+    const { app, root } = mount({} as Api);
+    const status = () => root.querySelector(".jb-status")?.textContent;
+    app.setUsage({ remaining: 0, resets_at: null });
+    expect(status()).toBe(tr.exhaustedSoon);
+    app.setUsage({ remaining: 10, resets_at: null });
+    expect(status()).toBe("");
+    expect((root.querySelector(".jb-input") as HTMLTextAreaElement).disabled).toBe(false);
+    (root.querySelector(".jb-status") as HTMLElement).textContent = tr.deleted;
+    app.setUsage({ remaining: 9, resets_at: null });
+    expect(status()).toBe(tr.deleted);
+  });
+
+  it("takes a masked parent ('null') for no origin", () => {
+    const framed = { top: {}, location: { ancestorOrigins: ["null"] }, document: { referrer: "" } } as unknown as Window;
+    expect(embeddingOrigin(framed)).toBeNull();
+  });
+
+  it("removes a check whose callback ran inside render", async () => {
+    const remove = vi.fn();
+    window.turnstile = {
+      render: (_el: HTMLElement, o: Record<string, unknown>) => {
+        (o["unsupported-callback"] as () => void)();
+        return "w1";
+      },
+      remove,
+    };
+    await expect(turnstile("site", "always", document.createElement("div"))).rejects.toBeInstanceOf(HumanCheckError);
+    expect(remove).toHaveBeenCalledWith("w1");
   });
 });

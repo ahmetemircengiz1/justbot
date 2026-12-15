@@ -62,5 +62,8 @@ export const turnstile: HumanCheck = async (siteKey, mode, host) => {
       "expired-callback": () => finish(null),
       "unsupported-callback": () => finish(null),
     });
+    // A callback run inside render() found no id to remove: the widget goes now, or the next
+    // check would find the host already taken.
+    if (settled) api.remove(id);
   });
 };

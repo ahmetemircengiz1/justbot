@@ -62,6 +62,7 @@ export class ChatApp {
   private running: AbortController | null = null;
   private piiNoticeShown = false;
   private usage: Usage | null = null;
+  private usageText: string | null = null;
 
   private readonly el: {
     header: HTMLElement;
@@ -320,11 +321,15 @@ export class ChatApp {
     const exhausted = usage !== null && usage.remaining <= 0;
     this.el.input.disabled = exhausted;
     this.el.send.disabled = exhausted && !this.running;
-    if (exhausted) {
-      this.say(this.resetText(usage.resets_at));
-    } else if (usage !== null && usage.remaining <= LOW_ALLOWANCE) {
-      this.say(format(this.t.remaining, { n: usage.remaining }));
+    let text: string | null = null;
+    if (exhausted) text = this.resetText(usage.resets_at);
+    else if (usage !== null && usage.remaining <= LOW_ALLOWANCE) text = format(this.t.remaining, { n: usage.remaining });
+    if (text !== null) {
+      this.say(text);
+    } else if (this.usageText !== null && this.el.status.textContent === this.usageText) {
+      this.say(""); // a renewed allowance takes its old notice with it, and nothing else
     }
+    this.usageText = text;
   }
 
   private resetText(resetsAt: string | null | undefined): string {

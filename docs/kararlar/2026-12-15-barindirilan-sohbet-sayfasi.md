@@ -134,3 +134,12 @@ Düzeltmeyi geri alan 5 mutantı da testler yakaladı.
    - Eski sorunun sonu, yerine geçen sorunun durumuna (Durdur düğmesi, kalan hak, menü) ve giriş kutusuna dokunmuyor.
 
 Düzeltmeyi geri alan 5 mutantı da testler yakaladı; biri yakalanana kadar test güçlendirildi.
+
+## Ek inceleme 6 (code review, medium: 4 bulgu)
+
+1. **Hak yenilendiğinde "hakkınız doldu" uyarısı ekranda kalıyordu.** Hak uyarısı yalnız kendisi yazıldıysa ve artık geçerli değilse siliniyor; silme onayı gibi başka bildirimlere dokunulmuyor.
+2. **`render()` sırasında çalışan bir Turnstile geri çağrısı (ör. desteklenmeyen tarayıcı) bileşeni geride bırakıyordu.** Bileşen render döndükten sonra kaldırılıyor.
+3. **Maskelenmiş üst sayfa (`ancestorOrigins` = `"null"`) origin sanılıyordu.** Artık boş referrer gibi "origin yok" sayılıyor.
+4. **IPv6 adresli gömme sitesi sessizce CSP'nin dışında kalıyordu.** CSP'nin host dilbilgisinde IPv6 literali yok, yani böyle bir site widget'ı hiçbir zaman çerçeveleyemez. Widget'ın izinli siteleri kaydedilirken IPv6 adresi artık 400 ile reddediliyor. Platformun kendi sohbet origin'i bu kuraldan etkilenmiyor.
+
+Düzeltmeyi geri alan 5 mutantı da testler yakaladı.
