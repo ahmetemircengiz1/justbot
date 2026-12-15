@@ -22,10 +22,10 @@ Kurum, sohbeti kendi sitesine tek bir `<script>` etiketiyle ekliyor. Betik kurum
 - **Sürümlü yol ve SRI:** dosya `https://<sohbet origin'i>/widget/v1/widget.js` adresinde.
   - Derleme sha384 özetini `manifest.json`'a yazıyor. Sunucu dosyayı ilk kullanımda bu özetle karşılaştırıyor; uyuşmazsa dosyayı hiç sunmuyor.
   - Snippet `integrity` ve `crossorigin="anonymous"` taşıyor. Bu yüzden yanıt `Access-Control-Allow-Origin: *` ve `Cross-Origin-Resource-Policy: cross-origin` ile dönüyor. Kimlik bilgisi yok, dosya herkese aynı.
-- **Sürüm politikası:**
-  - İlk kurum canlıya alındıktan sonra `v1` dosyası değişmez.
-  - Değişen her yükleyici yeni bir yoldan (`v2`) çıkar; eski dosya yerinde kalır. Aksi halde kurumların sabitlediği `integrity` tutmaz ve tarayıcı betiği hiç çalıştırmaz. Bu bozulma güvenli tarafta kalır ama düğme kaybolur.
-  - Canlıya alınmadan önceki değişiklikler `v1`'i günceller.
+- **Sürüm politikası (Ek inceleme 5 ile zorlanıyor):**
+  - Her sürüm kendi klasöründe: `static/loader/<sürüm>/widget.js`; manifest her sürümün özetini tutuyor ve sunucu hepsini `/widget/<sürüm>/widget.js`'ten veriyor.
+  - `widget/loader-release.json` derlenen sürümü (`current`) ve yayımlanmış her sürümün özetini (`released`) tutuyor. Yayımlanmış bir sürümün dosyası değişmez: değiştirecek bir derleme `build.mjs`'te hata veriyor, backend testi de manifest ve dosyanın sabitlenen özetle aynı kaldığını denetliyor. Değişiklik yeni bir sürüm (`v2`) olarak çıkıyor; eski sürümün klasörü ve manifest kaydı yerinde kalıyor.
+  - İlk kurum canlıya alınırken `v1`'in özeti `released`'a yazılıyor. O güne kadar `v1` güncellenebiliyor.
 
 ### Sayfadaki iz
 
@@ -43,7 +43,8 @@ Kurum, sohbeti kendi sitesine tek bir `<script>` etiketiyle ekliyor. Betik kurum
 `GET /widget/v1/config/{widget_id}` düğmenin rengini, yanını ve varsayılan dilini döndürüyor.
 - Yalnız `Origin` başlığı widget'ın izinli sitelerinden biriyle birebir eşleşen isteğe cevap veriyor.
 - Başka site, `Origin`'siz istek, kapalı widget ya da askıdaki kurum genel 404 alıyor; o sitede düğme hiç çizilmiyor.
-- Yanıt `Access-Control-Allow-Origin: <o site>`, `Vary: Origin`, `Cache-Control: private, max-age=300` taşıyor; IP başına sınırlı.
+- Yanıt `Access-Control-Allow-Origin: <o site>`, `Vary: Origin`, `Cache-Control: private, max-age=300` taşıyor.
+- IP başına kendi sınırı var (`widget_theme_ip_limit_per_minute`, varsayılan 6.000/dk): uç her sayfa görüntülemesinde çağrılıyor. Sınır aşılınca 429 (ve 503) CORS başlığıyla dönüyor; betik "meşgul"ü "izinsiz"den ayırıp düğmeyi varsayılan görünümle çiziyor. İzinsiz sitede iframe yine `frame-ancestors` ile reddediliyor.
 - Döndürdüğü bilgi barındırılan sayfanın zaten gösterdiği renkten ibaret.
 
 Neden ayrı uç: API'nin CORS'u yalnız sohbet origin'ine açık (SEC-102), yani kurum sayfasındaki betik `/v1/widget/config`'i okuyamıyor. Rengi snippet'e gömmek ise paneldeki her tema değişikliğinde kurumun kodu değiştirmesini gerektirirdi.
@@ -76,8 +77,8 @@ Neden ayrı uç: API'nin CORS'u yalnız sohbet origin'ine açık (SEC-102), yani
 ## Sonuçlar
 
 - Kurumun sitesi CSP kullanıyorsa `script-src`, `connect-src` ve `frame-src`'ye sohbet origin'ini eklemesi gerekiyor. Kılavuz: `docs/runbooks/widget-gomme.md`.
-- Panel (M7) gömme kodunu `manifest.json`'daki `integrity` değeriyle üretecek.
-- İlk canlıdan sonra yükleyicide yapılan her değişiklik `v2` demek.
+- Panel (M7) gömme kodunu `manifest.json`'daki ilgili sürümün `integrity` değeriyle üretecek.
+- İlk canlıdan sonra yükleyicide (ve ortak `bridge/protocol.ts`'te) yapılan her değişiklik yeni sürüm demek; derleme buna zorluyor.
 
 ## Ek inceleme 1 (code review, 1. tur; tarayıcı turu)
 
@@ -106,3 +107,8 @@ Neden ayrı uç: API'nin CORS'u yalnız sohbet origin'ine açık (SEC-102), yani
 ## Ek inceleme 4 (code review, 4. tur)
 
 - **3. turdaki düzeltme ziyaretçinin taslağını siliyordu.** Soruyu kutuya yazmak, ziyaretçinin o anda yazdığı metnin üstüne yazıyordu ve soru cevap bitince de gönderilmiyordu. Kurumun sorusu artık kutuya hiç yazılmıyor; bekletiliyor ve cevap bitince ya da asistan seçilince kendiliğinden soruluyor. Test: `app.test.ts` "asks the host's question, and keeps it waiting…"; bekletmeyi kaldırınca ve kutuya yazmaya dönünce test kırılıyor.
+
+## Ek inceleme 5 (code review, 5. tur)
+
+- **Sürüm dondurma yalnız yazılıydı.** Yükleyicideki ya da ortak protokoldeki bir değişiklik `v1`'i sessizce yeniden üretip CI'dan geçebilirdi; canlıda her kurumun `integrity`'si tutmaz, düğme her sitede kaybolurdu. Artık sürümler ayrı klasörlerde, yayımlanmış sürümün özeti `widget/loader-release.json`'da sabit; farklı bir derleme hata veriyor (yanlış özetle denendi: derleme 1 ile çıktı; doğru özetle 0). Backend testi "a released version never changes or disappears".
+- **Tema ucu yoğun kampüste düğmeyi kaybettiriyordu.** Her sayfa görüntülemesi ortak 1.200/dk sınırına sayılıyordu ve 429'da düğme hiç çizilmiyordu. Ucun kendi, daha geniş sınırı var; 429/503 CORS başlığıyla okunabiliyor ve betik varsayılan görünümle düğmeyi çiziyor. Testler: `loader.test.ts` "draws the default button when the chat origin is busy…", `test_widget_loader.py` "…ip_limited_and_says_so_readably". Geri dönüş, okunabilir başlık, ayrı sınır ve başlığın yalnız biçimi düzgün origin'e verilmesi tek tek geri alınınca testler kırılıyor.

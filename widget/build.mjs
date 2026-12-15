@@ -41,10 +41,19 @@ if (gzipped > BUDGET_GZIP) {
   process.exit(1);
 }
 
-// widget.js (API-030): one file at a fixed, versioned path, pinned by the embedder with SRI
-// (SEC-103). Its sha384 goes into the manifest the backend checks the file against.
+// widget.js (API-030): one file per version at /widget/<version>/widget.js, pinned by the embedder
+// with SRI (SEC-103). Its sha384 goes into the manifest the backend checks every file against.
+// loader-release.json names the version being built and pins each released one: a released
+// version's file may never change (every snippet's `integrity` would stop matching), so a build
+// that would change it fails here and the change has to ship as a new version. Older versions'
+// files and manifest entries are kept as they are.
 const LOADER_OUT = "../backend/app/static/loader";
 const LOADER_BUDGET_GZIP = 10 * 1024;
+const release = JSON.parse(readFileSync("loader-release.json", "utf8"));
+if (!/^v[1-9][0-9]{0,2}$/.test(release.current)) {
+  console.error("loader-release.json: current must look like v1");
+  process.exit(1);
+}
 const loader = await build({
   entryPoints: ["src/loader/index.ts"],
   bundle: true,
@@ -56,12 +65,25 @@ const loader = await build({
   charset: "utf8",
 });
 const loaderJs = loader.outputFiles[0].contents;
-mkdirSync(LOADER_OUT, { recursive: true });
-writeFileSync(`${LOADER_OUT}/widget.js`, loaderJs);
 const integrity = "sha384-" + createHash("sha384").update(loaderJs).digest("base64");
-writeFileSync(`${LOADER_OUT}/manifest.json`, JSON.stringify({ v1: { file: "widget.js", integrity } }, null, 2) + "\n");
+const pinned = release.released?.[release.current];
+if (pinned && pinned !== integrity) {
+  console.error(`widget.js ${release.current} is released (${pinned}) and this build differs: ship it as a new version`);
+  process.exit(1);
+}
+let loaderManifest = {};
+try {
+  loaderManifest = JSON.parse(readFileSync(`${LOADER_OUT}/manifest.json`, "utf8"));
+} catch {
+  loaderManifest = {};
+}
+mkdirSync(`${LOADER_OUT}/${release.current}`, { recursive: true });
+writeFileSync(`${LOADER_OUT}/${release.current}/widget.js`, loaderJs);
+loaderManifest[release.current] = { file: `${release.current}/widget.js`, integrity };
+const ordered = Object.fromEntries(Object.entries(loaderManifest).sort(([a], [b]) => Number(a.slice(1)) - Number(b.slice(1))));
+writeFileSync(`${LOADER_OUT}/manifest.json`, JSON.stringify(ordered, null, 2) + "\n");
 const loaderGzip = gzipSync(loaderJs).length;
-console.log(`loader: widget.js ${integrity}, ${loaderGzip} bytes gzip (budget ${LOADER_BUDGET_GZIP})`);
+console.log(`loader: ${release.current}/widget.js ${integrity}, ${loaderGzip} bytes gzip (budget ${LOADER_BUDGET_GZIP})`);
 if (loaderGzip > LOADER_BUDGET_GZIP) {
   console.error("widget.js over its size budget (API-030)");
   process.exit(1);

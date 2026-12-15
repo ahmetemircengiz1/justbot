@@ -240,10 +240,20 @@ export function mount(win: Window, options: LoaderOptions, theme: LoaderTheme): 
   return launcher;
 }
 
-export type FetchLike = (url: string, init: RequestInit) => Promise<Pick<Response, "ok" | "json">>;
+export type FetchLike = (url: string, init: RequestInit) => Promise<Pick<Response, "ok" | "status" | "json">>;
+
+/** The platform's default look (services/widgets/fields.py DEFAULT_THEME), for a busy theme answer. */
+export const DEFAULT_THEME: LoaderTheme = {
+  primary_color: "#1F4E79",
+  on_primary: "#FFFFFF",
+  position: "right",
+  default_language: "tr",
+};
 
 /** The widget's button theme from the chat origin. The answer comes only for a site the widget
- * may be embedded in: elsewhere it is a 404 and no button is drawn. */
+ * may be embedded in: elsewhere it is a 404 and no button is drawn. When the chat origin is busy
+ * (429, 503) the button is drawn with the default look; the frame itself is still refused by
+ * the page's frame-ancestors on a site that is not allowed. */
 export async function fetchTheme(fetchFn: FetchLike, options: LoaderOptions): Promise<LoaderTheme | null> {
   try {
     const response = await fetchFn(`${options.chatOrigin}/widget/v1/config/${options.widgetId}`, {
@@ -253,7 +263,10 @@ export async function fetchTheme(fetchFn: FetchLike, options: LoaderOptions): Pr
       cache: "default",
       referrerPolicy: "strict-origin-when-cross-origin",
     });
-    return response.ok ? parseTheme(await response.json()) : null;
+    if (response.ok) return parseTheme(await response.json());
+    // Busy, not refused: the button keeps the default look rather than disappear. A site the
+    // widget does not allow gets a 404 the browser hides from us (no CORS header): no button.
+    return response.status === 429 || response.status === 503 ? DEFAULT_THEME : null;
   } catch {
     return null;
   }

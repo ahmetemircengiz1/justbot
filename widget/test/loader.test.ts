@@ -2,12 +2,13 @@
 // exact origin and window matching (SEC-103), and the single global (API-030).
 import axe from "axe-core";
 import fc from "fast-check";
-import builtLoader from "../../backend/app/static/loader/widget.js?raw";
+import builtLoader from "../../backend/app/static/loader/v1/widget.js?raw";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { startBridge } from "../src/bridge/page";
 import { LOADER_CSS } from "../src/loader/styles";
 import { parseLoaderMessage, parsePageMessage, wire } from "../src/bridge/protocol";
 import {
+  DEFAULT_THEME,
   FRAME_REFERRER_POLICY,
   SANDBOX,
   boot,
@@ -36,7 +37,7 @@ function script(attrs: Record<string, string>, src = `${CHAT}/widget/v1/widget.j
   return el;
 }
 
-const okFetch = (body: unknown = THEME): FetchLike => vi.fn(async () => ({ ok: true, json: async () => body }));
+const okFetch = (body: unknown = THEME): FetchLike => vi.fn(async () => ({ ok: true, status: 200, json: async () => body }));
 
 /** A fresh window (its own realm), as a page in a frame. */
 function freshWindow(): Window {
@@ -392,7 +393,7 @@ describe("boot", () => {
     expect(Object.isFrozen(api)).toBe(true);
     expect(Object.getOwnPropertyDescriptor(win, "Justbot")).toMatchObject({ writable: false, configurable: false });
     expect(api.ask("Erken soru")).toBe(true);
-    release({ ok: true, json: async () => THEME });
+    release({ ok: true, status: 200, json: async () => THEME });
     const launcher = (await started)!;
     expect(launcher).not.toBeNull();
     expect(vi.mocked(fetchFn).mock.calls[0]![0]).toBe(`${CHAT}/widget/v1/config/${WIDGET}`);
@@ -406,7 +407,7 @@ describe("boot", () => {
     el.src = `${CHAT}/widget/v1/widget.js`;
     el.dataset.widget = WIDGET;
     el.dataset.key = KEY;
-    expect(await boot(win, el, vi.fn(async () => ({ ok: false, json: async () => ({}) })))).toBeNull();
+    expect(await boot(win, el, vi.fn(async () => ({ ok: false, status: 404, json: async () => ({}) })))).toBeNull();
     expect(win.document.querySelector("justbot-launcher")).toBeNull();
     const again = freshWindow();
     expect(await boot(again, el, vi.fn(async () => Promise.reject(new Error("offline"))))).toBeNull();
@@ -414,6 +415,21 @@ describe("boot", () => {
     el.dataset.key = "pk_bad";
     expect(await boot(third, el, okFetch())).toBeNull();
     expect("Justbot" in third).toBe(false);
+  });
+
+  it("draws the default button when the chat origin is busy, not when it refuses", async () => {
+    // Review round 5: a busy campus NAT got 429 on the theme and lost the button.
+    const busy = (status: number): FetchLike => vi.fn(async () => ({ ok: false, status, json: async () => ({}) }));
+    for (const status of [429, 503]) {
+      const launcher = (await boot(freshWindow(), script({ "data-widget": WIDGET, "data-key": KEY }), busy(status)))!;
+      expect(launcher).not.toBeNull();
+      const button = shadowOf(launcher).querySelector("button")!;
+      expect(button.style.getPropertyValue("--jb-primary")).toBe(DEFAULT_THEME.primary_color);
+      expect(button.className).toContain("jb-right");
+    }
+    for (const status of [404, 400, 500]) {
+      expect(await boot(freshWindow(), script({ "data-widget": WIDGET, "data-key": KEY }), busy(status))).toBeNull();
+    }
   });
 
   it("never overwrites an existing Justbot", async () => {
@@ -432,7 +448,7 @@ describe("the built widget.js", () => {
     // The committed file the backend serves (CI rebuilds it and fails on any difference).
     const code = builtLoader;
     const win = freshWindow() as Window & Record<string, unknown>;
-    win.fetch = (async () => ({ ok: true, json: async () => THEME })) as unknown as typeof fetch;
+    win.fetch = (async () => ({ ok: true, status: 200, json: async () => THEME })) as unknown as typeof fetch;
     const before = new Set(Object.getOwnPropertyNames(win));
     const el = win.document.createElement("script");
     el.src = `${CHAT}/widget/v1/widget.js`;

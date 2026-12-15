@@ -10,11 +10,12 @@ import gzip
 import hashlib
 import json
 import re
+from pathlib import Path
 
 import pytest
 
 from app.routers import widget_loader
-from app.routers.widget_loader import STATIC, loader_file
+from app.routers.widget_loader import STATIC, loader_files
 from tests.test_hosted_page import on_chat
 from tests.test_platform_invites import gate_open  # noqa: F401  (fixture)
 from tests.test_panel_sessions import (  # noqa: F401  (fixtures)
@@ -25,6 +26,7 @@ from tests.test_panel_sessions import (  # noqa: F401  (fixtures)
 from tests.test_widget_sessions import EMBED, chat_origin, widget
 
 LOADER = "/widget/v1/widget.js"
+RELEASE = Path(__file__).resolve().parents[2] / "widget" / "loader-release.json"
 
 
 def theme_path(widget_id: str) -> str:
@@ -42,36 +44,51 @@ def from_site(panel_app, origin: str | None = EMBED) -> dict[str, str]:
 
 
 def test_the_committed_loader_matches_its_manifest_and_budget() -> None:
-    body, integrity = loader_file()
+    files = loader_files()
     manifest = json.loads((STATIC / "manifest.json").read_text(encoding="utf-8"))
-    assert manifest == {"v1": {"file": "widget.js", "integrity": integrity}}
-    assert integrity == "sha384-" + base64.b64encode(hashlib.sha384(body).digest()).decode()
-    assert len(gzip.compress(body)) < 10 * 1024  # API-030
-    assert not re.search(rb"\.(innerHTML|outerHTML)\s*=[^=]|insertAdjacentHTML|document\.write\(|eval\(", body)
+    assert set(manifest) == set(files) and "v1" in files
+    for version, (body, integrity) in files.items():
+        assert manifest[version] == {"file": f"{version}/widget.js", "integrity": integrity}
+        assert integrity == "sha384-" + base64.b64encode(hashlib.sha384(body).digest()).decode()
+        assert len(gzip.compress(body)) < 10 * 1024  # API-030
+        assert not re.search(rb"\.(innerHTML|outerHTML)\s*=[^=]|insertAdjacentHTML|document\.write\(|eval\(", body)
+
+
+def test_a_released_version_never_changes_or_disappears() -> None:
+    # Review round 5: every snippet pins its version's integrity, so a released file is frozen.
+    release = json.loads(RELEASE.read_text(encoding="utf-8"))
+    assert release["current"] in loader_files()
+    for version, pinned in release["released"].items():
+        assert loader_files()[version][1] == pinned, version
 
 
 def test_a_loader_that_differs_from_its_manifest_is_never_served(tmp_path, monkeypatch) -> None:
-    good = (STATIC / "widget.js").read_bytes()
-    (tmp_path / "widget.js").write_bytes(good + b"\n")
+    good = (STATIC / "v1" / "widget.js").read_bytes()
+    (tmp_path / "v1").mkdir()
+    (tmp_path / "v1" / "widget.js").write_bytes(good + b"\n")
     (tmp_path / "manifest.json").write_bytes((STATIC / "manifest.json").read_bytes())
     monkeypatch.setattr(widget_loader, "STATIC", tmp_path)
-    loader_file.cache_clear()
+    loader_files.cache_clear()
     try:
         with pytest.raises(RuntimeError):
-            loader_file()
-        (tmp_path / "widget.js").write_bytes(good)
-        (tmp_path / "manifest.json").write_text('{"v1": {"file": "../x.js", "integrity": "sha384-x"}}')
-        with pytest.raises(RuntimeError):
-            loader_file()
+            loader_files()
+        (tmp_path / "v1" / "widget.js").write_bytes(good)
+        loader_files.cache_clear()
+        assert loader_files()["v1"][0] == good
+        for bad in ('{"v1": {"file": "../x.js", "integrity": "sha384-x"}}', '{"../v1": {"file": "v1/widget.js"}}', "{}", "[]"):
+            (tmp_path / "manifest.json").write_text(bad)
+            loader_files.cache_clear()
+            with pytest.raises(RuntimeError):
+                loader_files()
     finally:
-        loader_file.cache_clear()
+        loader_files.cache_clear()
 
 
 @pytest.mark.db
 async def test_the_loader_is_served_for_sri_from_any_site(panel_app, http) -> None:
     response = await http.get(LOADER, headers=from_site(panel_app, "https://anything.example"))
     assert response.status_code == 200
-    body, integrity = loader_file()
+    body, _ = loader_files()["v1"]
     assert response.content == body
     assert response.headers["content-type"].startswith("text/javascript")
     # crossorigin="anonymous" + integrity: the file must be readable cross-origin, credential-free.
@@ -86,7 +103,8 @@ async def test_the_loader_is_served_for_sri_from_any_site(panel_app, http) -> No
 async def test_the_loader_lives_on_the_chat_origin_alone(panel_app, http) -> None:
     for host in ("panel.test", "api.example.edu", chat_origin(panel_app).split("://", 1)[1] + ".evil.example", ""):
         assert (await http.get(LOADER, headers={"host": host})).status_code == 404, host
-    for path in ("/widget/v1/manifest.json", "/widget/v2/widget.js", "/widget/v1/widget.min.js", "/widget/widget.js"):
+    for path in ("/widget/v1/manifest.json", "/widget/v99/widget.js", "/widget/v1/widget.min.js", "/widget/widget.js",
+                 "/widget/..%2Fv1/widget.js", "/widget/manifest.json/widget.js", "/widget/V1/widget.js"):
         assert (await http.get(path, headers=on_chat(panel_app))).status_code == 404, path
 
 
@@ -132,9 +150,20 @@ async def test_unknown_closed_or_foreign_hosted_widgets_are_a_404(panel_app, htt
 
 
 @pytest.mark.db
-async def test_the_theme_is_ip_limited(panel_app, http, clock, superuser_conn) -> None:
+async def test_the_theme_is_ip_limited_and_says_so_readably(panel_app, http, clock, superuser_conn) -> None:
     _, _, created = await widget(http, panel_app, clock, superuser_conn)
-    panel_app.state.settings = panel_app.state.settings.model_copy(update={"widget_config_ip_limit_per_minute": 2})
+    settings = panel_app.state.settings
+    assert settings.widget_theme_ip_limit_per_minute > settings.widget_config_ip_limit_per_minute  # every page view
+    panel_app.state.settings = settings.model_copy(update={"widget_theme_ip_limit_per_minute": 2})
     path = theme_path(created["widget"]["id"])
-    codes = [(await http.get(path, headers=from_site(panel_app))).status_code for _ in range(3)]
-    assert codes == [200, 200, 429]
+    codes = [(await http.get(path, headers=from_site(panel_app))).status_code for _ in range(2)]
+    assert codes == [200, 200]
+    # Review round 5: widget.js must see "busy" (and draw the default button), so the 429 carries
+    # the CORS header; it names no widget and holds no data.
+    busy = await http.get(path, headers=from_site(panel_app, "https://other.example"))
+    assert busy.status_code == 429
+    assert busy.headers["access-control-allow-origin"] == "https://other.example"
+    assert busy.headers["vary"] == "Origin"
+    for origin in (None, "null", "https://x.co; evil"):
+        response = await http.get(path, headers=from_site(panel_app, origin))
+        assert response.status_code == 429 and "access-control-allow-origin" not in response.headers, origin

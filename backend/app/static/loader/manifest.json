@@ -1,6 +1,6 @@
 {
   "v1": {
-    "file": "widget.js",
-    "integrity": "sha384-+qCfuHGDpyL6ZByUbLh7eid0R9HBOXbqR4/FF3bTaFadWPbGKaxZUW/oZHFkqC/u"
+    "file": "v1/widget.js",
+    "integrity": "sha384-MzqT6xEJmzr3muJuq1X9wyqMsvXlW1YD6/wcBdVacR9COeLVteS/lWJjUpbaMUya"
   }
 }

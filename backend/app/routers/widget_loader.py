@@ -1,7 +1,8 @@
 """widget.js, the embed loader (Spec 05 section 5.1, API-030, SEC-103, #98), and its button theme.
 
 Both live on the chat origin. widget.js is the committed build of `widget/src/loader`
-(app/static/loader, rebuilt and compared in CI) at a versioned path; the institution's snippet pins
+(app/static/loader/<version>/, rebuilt and compared in CI) at a versioned path; a released
+version is pinned in widget/loader-release.json and can never change; the institution's snippet pins
 it with SRI, so the file is fetched in CORS mode and is answered with `Access-Control-Allow-Origin: *`
 (a public, credential-free file). The manifest's sha384 is checked against the file on first use:
 a server never hands out a file other than the one the published `integrity` names.
@@ -34,6 +35,8 @@ router = APIRouter(prefix="/widget", tags=["widget-loader"])
 
 STATIC = FilePath(__file__).resolve().parent.parent / "static" / "loader"
 _INTEGRITY = re.compile(r"^sha384-[A-Za-z0-9+/]{64}$")
+_VERSION = re.compile(r"^v[1-9][0-9]{0,2}$")
+_SITE = re.compile(r"^https?://[A-Za-z0-9.-]{1,253}(:\d{1,5})?$")
 THEME_WINDOW = timedelta(minutes=1)
 LOADER_MAX_AGE = 3600
 THEME_MAX_AGE = 300
@@ -41,40 +44,59 @@ PROBLEM = {"description": "Problem details (RFC 9457)"}
 
 
 @lru_cache(maxsize=1)
-def loader_file() -> tuple[bytes, str]:
-    """widget.js v1 and its SRI value; a file that does not match its manifest is never served."""
+def loader_files() -> dict[str, tuple[bytes, str]]:
+    """Every published widget.js version and its SRI value (`v1` -> `v1/widget.js`). A file that
+    does not match its manifest entry is never served: the server refuses to start using any."""
     data = json.loads((STATIC / "manifest.json").read_text(encoding="utf-8"))
-    entry = data.get("v1") if isinstance(data, dict) else None
-    if not (isinstance(entry, dict) and entry.get("file") == "widget.js" and _INTEGRITY.fullmatch(entry.get("integrity", ""))):
+    if not isinstance(data, dict) or not data:
         raise RuntimeError("widget loader manifest is malformed")
-    body = (STATIC / "widget.js").read_bytes()
-    actual = "sha384-" + base64.b64encode(hashlib.sha384(body).digest()).decode("ascii")
-    if actual != entry["integrity"]:
-        raise RuntimeError("widget loader does not match its manifest")
-    return body, actual
+    files: dict[str, tuple[bytes, str]] = {}
+    for version, entry in data.items():
+        if not (
+            isinstance(version, str)
+            and _VERSION.fullmatch(version)
+            and isinstance(entry, dict)
+            and entry.get("file") == f"{version}/widget.js"
+            and _INTEGRITY.fullmatch(entry.get("integrity", ""))
+        ):
+            raise RuntimeError("widget loader manifest is malformed")
+        body = (STATIC / version / "widget.js").read_bytes()
+        actual = "sha384-" + base64.b64encode(hashlib.sha384(body).digest()).decode("ascii")
+        if actual != entry["integrity"]:
+            raise RuntimeError("widget loader does not match its manifest")
+        files[version] = (body, actual)
+    return files
 
 
 async def _throttle(request: Request) -> None:
+    """IP-limited. A 429 or 503 here is readable cross-origin (it names no widget and holds no
+    data), so widget.js can tell "busy" from "not this site" and draw the default button."""
     state = request.app.state
+    origin = request.headers.get("origin")
+    readable = {"Access-Control-Allow-Origin": origin, "Vary": "Origin"} if origin and _SITE.fullmatch(origin) else {}
     ip_key = state.sessions.ip_key(client_ip(request))
     if ip_key is None:
-        raise ProblemError(503, "service_degraded")
+        raise ProblemError(503, "service_degraded", readable)
     decision = await state.limiter.hit(
-        f"widget_theme:ip:{ip_key}", limit=state.settings.widget_config_ip_limit_per_minute, window=THEME_WINDOW
+        f"widget_theme:ip:{ip_key}", limit=state.settings.widget_theme_ip_limit_per_minute, window=THEME_WINDOW
     )
     if not decision.allowed:
-        raise ProblemError(429, "rate_limited", decision.headers())
+        raise ProblemError(429, "rate_limited", {**decision.headers(), **readable})
 
 
-@router.get("/v1/widget.js", responses={404: PROBLEM})
-async def widget_loader(request: Request) -> Response:
+@router.get("/{version}/widget.js", responses={404: PROBLEM})
+async def widget_loader(request: Request, version: Annotated[str, Path(max_length=40)]) -> Response:
     # PUBLIC ENDPOINT: the embed script, the same static file for every site; pinned by SRI in the snippet.
     require_chat_origin(request)
-    body, _ = loader_file()
+    found = loader_files().get(version)
+    if found is None:
+        raise ProblemError(404, "not_found")
+    body, _ = found
     return Response(
         body,
         media_type="text/javascript; charset=utf-8",
         headers={
+            # A version's file never changes once released (widget/loader-release.json).
             "Cache-Control": f"public, max-age={LOADER_MAX_AGE}",
             "Access-Control-Allow-Origin": "*",
             "Cross-Origin-Resource-Policy": "cross-origin",
