@@ -169,3 +169,9 @@ Düzeltmeyi geri alan 3 mutantı da testler yakaladı. Rota, başlık ve kiracı
    - Hiç bot yoksa giriş kapalı.
 
 Düzeltmeyi geri alan 8 mutantın 7'sini testler yakaladı. Kalan mutantın gösterdiği koşul (boş host) gereksizdi, çünkü beklenen host hiçbir zaman boş değil; kaldırıldı.
+
+## Ek inceleme 10 (code review, medium: 1 bulgu)
+
+**Akış sürerken açılan kaynak paneli kapanınca odak kayboluyordu.** Paneli açan rozet, akışın yeniden çizdiği cevapla birlikte sayfadan kalkıyordu. Rozet ve kaynak kartları artık atıf kimliğini taşıyor. Panel kapanırken açan öğe yerinde değilse odak aynı türden, aynı atfın yeni öğesine gidiyor; o da yoksa giriş kutusuna.
+
+Düzeltmeyi geri alan 4 mutantı da testler yakaladı.

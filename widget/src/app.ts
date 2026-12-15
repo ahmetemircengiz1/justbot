@@ -530,6 +530,7 @@ export class ChatApp {
 
   private badge(c: Citation): HTMLElement {
     const b = this.make("button", "jb-badge", String(c.n));
+    b.dataset["citation"] = c.citation_id;
     b.type = "button";
     b.setAttribute("aria-label", format(this.t.sourceBadge, { n: c.n, title: c.title ?? "" }));
     b.addEventListener("click", () => void this.openSource(c));
@@ -543,6 +544,7 @@ export class ChatApp {
     for (const c of citations) {
       const item = this.make("li");
       const card = this.make("button", "jb-source");
+      card.dataset["citation"] = c.citation_id;
       card.type = "button";
       const parts = [c.title, c.article_no, c.date].filter((p): p is string => typeof p === "string" && p !== "");
       card.append(this.make("span", "jb-source-n", `[${c.n}]`), this.make("span", "", parts.join(" · ")));
@@ -733,8 +735,22 @@ export class ChatApp {
   private closePanel(): void {
     this.el.panel.hidden = true;
     this.el.panel.replaceChildren();
-    this.opener?.focus();
+    this.restoreFocus(this.opener);
     this.opener = null;
+  }
+
+  /** Back to the element that opened the panel; when a streaming redraw replaced it, to its
+   * successor (same kind, same citation), else to the input (API-050). */
+  private restoreFocus(opener: HTMLElement | null): void {
+    if (opener?.isConnected) {
+      opener.focus();
+      return;
+    }
+    const citation = opener?.dataset["citation"];
+    const successor = Array.from(this.el.log.querySelectorAll<HTMLElement>("[data-citation]")).find(
+      (el) => el.dataset["citation"] === citation && el.className === opener?.className,
+    );
+    (successor ?? this.el.input).focus();
   }
 
   private trapFocus(event: KeyboardEvent, container: HTMLElement): void {

@@ -482,3 +482,64 @@ describe("review fixes, round 9", () => {
     expect((root.querySelector(".jb-send") as HTMLButtonElement).disabled).toBe(true);
   });
 });
+
+describe("review fixes, round 10", () => {
+  const CITE = { id: "S1", citation_id: "msg_x.1", n: 1, title: "Yönerge", article_no: null, page: null, date: null, url: null, snippet: "alıntı" };
+
+  async function openDuringStream(after: (emit: (e: StreamEvent) => void, root: HTMLElement) => Promise<void>) {
+    let emit: (e: StreamEvent) => void = () => undefined;
+    let finish = () => undefined as void;
+    const api = {
+      ask: (_t: string, _b: unknown, onEvent: (e: StreamEvent) => void) => {
+        emit = onEvent;
+        onEvent({ name: "delta", data: { text: "Ücret [S1]" } });
+        onEvent({ name: "citations", data: [CITE] });
+        return new Promise<void>((resolve) => (finish = resolve));
+      },
+      source: async () => ({ ...CITE, id: CITE.citation_id }),
+    } as unknown as Api;
+    const { app, root } = mount(api);
+    const asking = app.ask("x");
+    await vi.waitFor(() => expect(root.querySelector(".jb-badge")).not.toBeNull());
+    await after(emit, root);
+    finish();
+    await asking;
+  }
+
+  it("returns focus to the redrawn badge after a streaming redraw", async () => {
+    await openDuringStream(async (emit, root) => {
+      const badge = root.querySelector(".jb-badge") as HTMLButtonElement;
+      badge.focus();
+      badge.click();
+      await vi.waitFor(() => expect((root.querySelector(".jb-panel") as HTMLElement).hidden).toBe(false));
+      emit({ name: "delta", data: { text: " ve dahası" } }); // the badge is rebuilt
+      expect(badge.isConnected).toBe(false);
+      (root.querySelector(".jb-close") as HTMLButtonElement).click();
+      expect(document.activeElement).toBe(root.querySelector(".jb-answer .jb-badge"));
+    });
+  });
+
+  it("returns focus to the redrawn source card the same way", async () => {
+    await openDuringStream(async (emit, root) => {
+      const card = root.querySelector(".jb-source") as HTMLButtonElement;
+      card.focus();
+      card.click();
+      await vi.waitFor(() => expect((root.querySelector(".jb-panel") as HTMLElement).hidden).toBe(false));
+      emit({ name: "delta", data: { text: "." } });
+      (root.querySelector(".jb-close") as HTMLButtonElement).click();
+      expect(document.activeElement).toBe(root.querySelector(".jb-source"));
+    });
+  });
+
+  it("falls back to the input when the opener is gone for good", async () => {
+    await openDuringStream(async (emit, root) => {
+      (root.querySelector(".jb-badge") as HTMLButtonElement).focus();
+      (root.querySelector(".jb-badge") as HTMLButtonElement).click();
+      await vi.waitFor(() => expect((root.querySelector(".jb-panel") as HTMLElement).hidden).toBe(false));
+      emit({ name: "replace", data: { text: "Kaynaksız düzeltme", reason: "grounding", refusal: null } });
+      emit({ name: "citations", data: [] });
+      (root.querySelector(".jb-close") as HTMLButtonElement).click();
+      expect(document.activeElement).toBe(root.querySelector(".jb-input"));
+    });
+  });
+});
