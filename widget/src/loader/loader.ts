@@ -136,6 +136,12 @@ export class Launcher {
     ask: (text: string) => this.ask(text),
   });
 
+  /** Puts the launcher's element on the page (again, if the site removed it). */
+  attach(): void {
+    const host = this.shadow.host;
+    if (!host.isConnected) this.doc.documentElement.append(host);
+  }
+
   open(): void {
     const frame = this.frame ?? this.makeFrame();
     frame.hidden = false;
@@ -224,7 +230,8 @@ export class Launcher {
   }
 }
 
-/** Mounts the launcher in a closed shadow root on its own element, after the theme arrives. */
+/** Mounts the launcher in a closed shadow root on its own element, after the theme arrives. The
+ * element goes on <html>, not <body>: sites that swap <body> on navigation (Turbo, pjax) keep it. */
 export function mount(win: Window, options: LoaderOptions, theme: LoaderTheme): Launcher {
   const doc = win.document;
   const host = doc.createElement("justbot-launcher");
@@ -240,7 +247,7 @@ export function mount(win: Window, options: LoaderOptions, theme: LoaderTheme): 
     shadow.append(style);
   }
   const launcher = new Launcher(win, options, theme, shadow);
-  doc.body.append(host);
+  launcher.attach();
   return launcher;
 }
 
@@ -276,21 +283,52 @@ export async function fetchTheme(fetchFn: FetchLike, options: LoaderOptions): Pr
   }
 }
 
-/** The whole start: one global, `window.Justbot`, defined once and never overwritten. */
+const RETRY = Symbol.for("justbot.loader.retry");
+type OwnApi = JustbotApi & { readonly [RETRY]?: (fetchFn: FetchLike) => Promise<Launcher | null> };
+
+/** The whole start: one global, `window.Justbot`, defined once and never overwritten. When the
+ * script runs again on the same page (a site that re-runs scripts on navigation), the first run
+ * puts its button back, or tries the theme again if it had none. */
 export async function boot(win: Window, script: HTMLOrSVGScriptElement | null, fetchFn: FetchLike): Promise<Launcher | null> {
   // An own global only: an element with id="Justbot" also shows as window.Justbot (named
   // access, on the prototype chain) and must not keep the button away; our property shadows it.
-  if (Object.getOwnPropertyDescriptor(win, "Justbot") !== undefined) return null;
+  const own = Object.getOwnPropertyDescriptor(win, "Justbot");
+  if (own !== undefined) {
+    const retry = typeof own.value === "object" && own.value !== null ? (own.value as OwnApi)[RETRY] : undefined;
+    return typeof retry === "function" ? retry(fetchFn) : null; // someone else's Justbot: left alone
+  }
   const options = readScript(script);
   if (!options) return null;
   const queued: ((ready: Launcher) => void)[] = [];
   let launcher: Launcher | null = null;
+  let attempt: Promise<Launcher | null> | null = null;
   // Calls made before the theme arrives are kept (a few) and replayed in order once the button exists.
   const later = (call: (ready: Launcher) => void) => {
     if (launcher) call(launcher);
     else if (queued.length < MAX_QUEUED) queued.push(call);
   };
-  const api: JustbotApi = Object.freeze({
+  const start = async (fetchNow: FetchLike): Promise<Launcher | null> => {
+    const theme = await fetchTheme(fetchNow, options);
+    if (!theme) return null;
+    if (win.document.readyState === "loading") {
+      await new Promise<void>((resolve) => win.document.addEventListener("DOMContentLoaded", () => resolve(), { once: true }));
+    }
+    const mounted = mount(win, options, theme);
+    launcher = mounted;
+    for (const call of queued.splice(0)) call(mounted);
+    return mounted;
+  };
+  const retry = (fetchNow: FetchLike): Promise<Launcher | null> => {
+    if (launcher) {
+      launcher.attach();
+      return Promise.resolve(launcher);
+    }
+    attempt ??= start(fetchNow).finally(() => {
+      attempt = null;
+    });
+    return attempt;
+  };
+  const api: OwnApi = Object.freeze({
     open: () => later((ready) => ready.open()),
     close: () => later((ready) => ready.close()),
     ask: (text: string) => {
@@ -298,15 +336,8 @@ export async function boot(win: Window, script: HTMLOrSVGScriptElement | null, f
       later((ready) => void ready.ask(text));
       return true;
     },
+    [RETRY]: retry,
   });
   Object.defineProperty(win, "Justbot", { value: api, writable: false, enumerable: false, configurable: false });
-  const theme = await fetchTheme(fetchFn, options);
-  if (!theme) return null;
-  if (win.document.readyState === "loading") {
-    await new Promise<void>((resolve) => win.document.addEventListener("DOMContentLoaded", () => resolve(), { once: true }));
-  }
-  const mounted = mount(win, options, theme);
-  launcher = mounted;
-  for (const call of queued.splice(0)) call(mounted);
-  return mounted;
+  return retry(fetchFn);
 }

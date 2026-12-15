@@ -124,8 +124,8 @@ export class ChatApp {
     if (this.hostQuestion === null || this.running || !this.bot) return;
     const { text, taken } = this.hostQuestion;
     this.hostQuestion = null;
-    taken();
-    void this.ask(text, false);
+    taken(); // from here a failure gives it back into the box, not to the loader
+    void this.ask(text, false, true);
   }
 
   get checkHost(): HTMLElement {
@@ -414,9 +414,11 @@ export class ChatApp {
   // --- a question -----------------------------------------------------------------------------
 
   /** `fromInput`: the question is the box's own text (the send button, Enter), so the box is
-   * cleared and a failed question given back. A sample chip or the host page's question passes
-   * false and leaves whatever the visitor is typing alone. */
-  async ask(raw: string, fromInput = true): Promise<void> {
+   * cleared. A sample chip or the host page's question passes false and leaves whatever the
+   * visitor is typing alone. `giveBack`: a question that got no answer goes into the box when it
+   * is empty, so it need not be typed again (typed and host questions; a chip can be clicked
+   * again). */
+  async ask(raw: string, fromInput = true, giveBack = fromInput): Promise<void> {
     const message = raw.trim();
     if (!message || this.running) return;
     if (!this.bot) {
@@ -481,7 +483,7 @@ export class ChatApp {
     } finally {
       // A question that got no answer is given back, so it need not be typed again (not one left
       // behind by a bot change: it belongs to the old bot).
-      if (fromInput && failed && !started && this.running === controller && this.el.input.value === "") {
+      if (giveBack && failed && !started && this.running === controller && this.el.input.value === "") {
         this.el.input.value = message;
         this.updateCounter();
       }

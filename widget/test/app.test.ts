@@ -238,7 +238,9 @@ describe("framed by widget.js (#98)", () => {
     same.app.askFromHost("Başka soru");
     await vi.waitFor(() => expect(same.calls.ask).toHaveLength(2));
     await vi.waitFor(() => expect(same.root.querySelector(".jb-send")?.textContent).toBe(tr.send));
-    expect(draftBox.value).toBe(""); // not given back as if typed
+    // Review round 11: a host question that got no answer goes into the empty box (the loader
+    // already let go of it), so it is not lost; a draft is never replaced (above).
+    expect(draftBox.value).toBe("Başka soru");
 
     // No assistant chosen: the hint shows, the draft stays, and choosing one asks the question.
     const none = mount([], null);

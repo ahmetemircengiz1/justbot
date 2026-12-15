@@ -485,6 +485,28 @@ describe("boot", () => {
     expect(win.Justbot).not.toBe(holder);
   });
 
+  it("lives on <html>, and a second run puts a removed button back or retries the theme", async () => {
+    // Review round 11: sites that swap <body> (Turbo, pjax) lost the button for good, and a failed
+    // theme fetch could never be retried without a reload.
+    const win = freshWindow();
+    const el = script({ "data-widget": WIDGET, "data-key": KEY });
+    const first = (await boot(win, el, okFetch()))!;
+    const host = win.document.querySelector("justbot-launcher")!;
+    expect(host.parentElement).toBe(win.document.documentElement);
+    win.document.body.replaceWith(win.document.createElement("body"));
+    expect(host.isConnected).toBe(true);
+    host.remove();
+    expect(await boot(win, el, okFetch())).toBe(first);
+    expect(host.isConnected).toBe(true);
+    expect(win.document.querySelectorAll("justbot-launcher")).toHaveLength(1);
+
+    const offline = freshWindow();
+    expect(await boot(offline, el, vi.fn(async () => Promise.reject(new Error("offline"))))).toBeNull();
+    const again = (await boot(offline, el, okFetch()))!;
+    expect(again).not.toBeNull();
+    expect(offline.document.querySelectorAll("justbot-launcher")).toHaveLength(1);
+  });
+
   it("never overwrites an existing Justbot", async () => {
     const win = freshWindow() as Window & { Justbot?: unknown };
     const theirs = { mine: true };

@@ -35,7 +35,7 @@ Kurum, sohbeti kendi sitesine tek bir `<script>` etiketiyle ekliyor. Betik kurum
   - Sayfada zaten gerçek (own) bir `Justbot` globali varsa betik hiçbir şey yapmıyor. `id="Justbot"` taşıyan bir öğe (adla erişim) betiği durdurmuyor; tanımlanan özellik onu gölgeliyor.
   - Tema gelmeden yapılan çağrılar (en çok 10) sırayla sonra uygulanıyor.
   - Derlenmiş dosyanın sayfaya yalnız bu adı eklediği testte denetleniyor.
-- **Düğme:** kapalı (closed) Shadow DOM içinde, kendi `<justbot-launcher>` öğesinde.
+- **Düğme:** kapalı (closed) Shadow DOM içinde, kendi `<justbot-launcher>` öğesinde. Öğe `<body>`'ye değil `<html>`'e ekleniyor: gezinmede `<body>`'yi değiştiren siteler (Turbo, pjax) düğmeyi silmiyor. Betik aynı sayfada yeniden çalışırsa ilk çalıştırmaya devrediyor: silinmiş düğmeyi geri koyuyor ya da tema alınamamışsa yeniden deniyor.
   - Stil, oluşturulabilir stil sayfasıyla (`adoptedStyleSheets`) veriliyor. Satır içi `<style>` yalnız bunu desteklemeyen eski tarayıcılarda devreye giriyor.
   - Renk ve konum CSSOM ile atanıyor.
 
@@ -133,3 +133,9 @@ Neden ayrı uç: API'nin CORS'u yalnız sohbet origin'ine açık (SEC-102), yani
 
 - **`v1` sabitlenmemişti.** Canlıya alınmış kurum olmadığı için bu bilinçli bir karardı (yukarıdaki sürüm politikası), ama yalnız yazıyla korunuyordu. Artık derleme her sürüm için manifeste `released` yazıyor ve üretim ortamı sabitlenmemiş bir sürümle başlamıyor; ilk canlı kurulum sabitlemeyi zorunlu kılıyor. Testler: `test_app_factory.py` "…refuses an unreleased widget loader in prod" (yalnız üretimde denetlendiği de), `test_widget_loader.py` "production refuses an unreleased loader". `main.py`'deki çağrı kaldırılınca test kırılıyor.
 - **Sayfa beklemeye aldığı soru için de `taken` diyordu.** Asistan seçilmemişken ya da cevap sürerken bekletilen soru onaylanmış sayılıyor, sayfa o arada yeniden yüklenirse kayboluyordu. `taken` artık soru gerçekten sorulduğunda gidiyor. Testler: `loader.test.ts` sayfa tarafı, `app.test.ts` bekletme. Üç değişiklik tek tek geri alınınca testler kırılıyor.
+
+## Ek inceleme 10 (code review, 11. tur)
+
+- **Gönderilemeyen kurum sorusu kayboluyordu.** Sayfa soruyu sormaya başlarken `taken` diyor ve yükleyici soruyu bırakıyor; istek oturum, insan doğrulaması ya da ağ yüzünden başlayamazsa soru hiçbir yerde kalmıyordu. Artık böyle bir soru, kutu boşsa kutuya geri konuyor (ziyaretçinin taslağı hiçbir zaman değiştirilmiyor). Test: `app.test.ts` "asks the host's question…"; 7. turdaki "boş kutuya geri konmaz" beklentisi bu kararla bilerek değişti.
+- **Gövdeyi değiştiren sitelerde düğme kayboluyordu.** Düğme `<body>`'deydi; Turbo/pjax gezinmesinde gidiyordu ve yeniden çalışan betik mevcut `Justbot`'u görüp duruyordu. Tema bir kez alınamadığında da sayfa yenilenmeden düğme gelmiyordu. Düğme artık `<html>`'de; yeniden çalışan betik ilk çalıştırmanın yeniden deneme kancasını (`Symbol.for("justbot.loader.retry")`) çağırıyor. Başkasının `Justbot`'u yine olduğu gibi bırakılıyor. Test: `loader.test.ts` "lives on <html>…".
+- Dört değişiklik tek tek geri alınınca testler kırılıyor.
