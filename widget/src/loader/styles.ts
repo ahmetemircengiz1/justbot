@@ -59,12 +59,18 @@ export const LOADER_CSS = `
 .jb-frame[hidden] {
   display: none;
 }
+/* Phones: the frame takes the screen above the button and never covers it, so the button's own
+   close stays reachable even when the page could not link up and show its close button. */
 @media (max-width: 480px) {
   .jb-frame {
-    inset: 0;
+    top: 0;
+    right: 0;
+    left: 0;
+    bottom: calc(max(20px, env(safe-area-inset-bottom)) + 68px);
     width: 100%;
     max-width: none;
-    height: 100%;
+    /* An iframe is a replaced element: top + bottom alone leave it at its 150px default height. */
+    height: calc(100% - max(20px, env(safe-area-inset-bottom)) - 68px);
     max-height: none;
     border-radius: 0;
   }

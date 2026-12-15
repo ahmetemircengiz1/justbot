@@ -78,3 +78,16 @@ Neden ayrı uç: API'nin CORS'u yalnız sohbet origin'ine açık (SEC-102), yani
 - Kurumun sitesi CSP kullanıyorsa `script-src`, `connect-src` ve `frame-src`'ye sohbet origin'ini eklemesi gerekiyor. Kılavuz: `docs/runbooks/widget-gomme.md`.
 - Panel (M7) gömme kodunu `manifest.json`'daki `integrity` değeriyle üretecek.
 - İlk canlıdan sonra yükleyicide yapılan her değişiklik `v2` demek.
+
+## Ek inceleme 1 (code review, 1. tur; tarayıcı turu)
+
+- **Çerçeve düğmenin köşesinde açılmıyordu.** `.jb-frame` yalnız `bottom` taşıyordu; tema `right` iken çerçeve sayfanın sol kenarında açılıyordu (tarayıcı turunda da görüldü). Çerçeve artık düğmeyle aynı köşe sınıfını (`jb-right`/`jb-left`) alıyor. Test: `loader.test.ts` "draws only a labelled button…".
+- **Telefonda çerçeve düğmeyi örtüyordu.** ≤480 px'de çerçeve tüm ekranı kaplıyordu; sayfa köprüyü kuramazsa (hata sayfası, gömen origin bilinmiyor) kapat düğmesi de çıkmıyordu ve sohbetten çıkış kalmıyordu. Telefonda çerçeve artık düğmenin üstünde bitiyor; yükleyicinin kendi kapat düğmesi her durumda görünür. Test: "keeps the button uncovered on a phone…".
+- **Telefonda çerçeve 150 px kalıyordu** (tarayıcı turunda görüldü). iframe yerine konan (replaced) bir öğe; `top` + `bottom` ve `height: auto` onu esnetmiyor, varsayılan 150 px'de bırakıyor. Yükseklik artık açıkça hesaplanıyor (`calc(100% - … - 68px)`).
+- Düzeltmeler geri alındığında ilgili test kırılıyor (mutasyon kontrolü).
+- **Tarayıcı turu** (başsız Chrome, CDP): sahte kurum sayfası sıkı CSP (`style-src 'none'`, satır içi izin yok) ve `Referrer-Policy: no-referrer` ile; snippet gerçek `integrity` değeriyle.
+  - Betik yüklendi; sayfaya yalnız `Justbot` eklendi; düğmenin kökü kapalı; konsolda CSP ya da SRI hatası yok.
+  - İlk tıklamada iframe açıldı: sandbox, `referrerpolicy`, anahtar yalnız parçada.
+  - Köprü bağlandı, sayfada kapat düğmesi çıktı. `Justbot.ask` bot seçilmeden soruyu kutuya yazdı; bot seçilince soruyu gönderdi ve cevap geldi.
+  - Sayfanın kapat düğmesi ve sohbet içindeki Esc çerçeveyi gizledi, odak düğmeye döndü; Enter ile yeniden açıldı.
+  - Masaüstünde çerçeve düğmenin köşesinde; 390 px genişlikte ekranı düğmenin üstüne kadar dolduruyor.

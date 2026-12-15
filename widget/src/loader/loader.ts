@@ -160,7 +160,7 @@ export class Launcher {
 
   private makeFrame(): HTMLIFrameElement {
     const frame = this.doc.createElement("iframe");
-    frame.className = "jb-frame";
+    frame.className = `jb-frame jb-${this.theme.position}`; // the same corner as the button
     frame.id = "jb-frame";
     frame.title = this.t.frameTitle;
     frame.setAttribute("sandbox", SANDBOX);

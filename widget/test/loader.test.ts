@@ -5,6 +5,7 @@ import fc from "fast-check";
 import builtLoader from "../../backend/app/static/loader/widget.js?raw";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { startBridge } from "../src/bridge/page";
+import { LOADER_CSS } from "../src/loader/styles";
 import { parseLoaderMessage, parsePageMessage, wire } from "../src/bridge/protocol";
 import {
   FRAME_REFERRER_POLICY,
@@ -116,7 +117,36 @@ describe("the embed snippet", () => {
   });
 });
 
+/** The declarations of `selector` inside the `@media` rule whose condition contains `media`. */
+function mediaRule(media: string, selector: string): CSSStyleDeclaration | null {
+  const style = document.createElement("style");
+  style.textContent = LOADER_CSS;
+  document.head.append(style);
+  const sheet = style.sheet!;
+  style.remove();
+  for (const rule of Array.from(sheet.cssRules)) {
+    if (rule instanceof CSSMediaRule && rule.conditionText.includes(media)) {
+      for (const inner of Array.from(rule.cssRules)) {
+        if (inner instanceof CSSStyleRule && inner.selectorText === selector) return inner.style;
+      }
+    }
+  }
+  return null;
+}
+
 describe("the launcher", () => {
+  it("keeps the button uncovered on a phone, where the frame fills the screen above it", () => {
+    // Review round 1: a full-screen frame hid the button, and an unlinked page has no close.
+    const frame = mediaRule("max-width: 480px", ".jb-frame")!;
+    expect(frame).not.toBeNull();
+    expect(frame.getPropertyValue("inset")).toBe("");
+    expect(frame.getPropertyValue("bottom")).toContain("68px");
+    expect(frame.getPropertyValue("top")).toBe("0px");
+    // A replaced element does not stretch between top and bottom: the height is spelled out.
+    const height = frame.getPropertyValue("height");
+    expect(height.startsWith("calc(100% -") && height.includes("68px")).toBe(true);
+  });
+
   it("draws only a labelled button until the first open, then a sandboxed frame", async () => {
     const launcher = mount(window, OPTIONS, THEME);
     const shadow = shadowOf(launcher);
@@ -137,6 +167,7 @@ describe("the launcher", () => {
     expect(frame.getAttribute("referrerpolicy")).toBe(FRAME_REFERRER_POLICY);
     expect(frame.getAttribute("referrerpolicy")).toBe("strict-origin-when-cross-origin");
     expect(frame.src).toBe(frameUrl(OPTIONS, "en"));
+    expect(frame.classList.contains("jb-left")).toBe(true); // the button's corner (THEME is left)
     expect(frame.title).toBe("Chat assistant");
     expect(button.getAttribute("aria-expanded")).toBe("true");
     expect(button.getAttribute("aria-label")).toBe("Close chat");
@@ -385,6 +416,7 @@ describe("boot", () => {
 
 describe("the built widget.js", () => {
   it("adds exactly one global to the page it runs on", async () => {
+    // The committed file the backend serves (CI rebuilds it and fails on any difference).
     const code = builtLoader;
     const win = freshWindow() as Window & Record<string, unknown>;
     win.fetch = (async () => ({ ok: true, json: async () => THEME })) as unknown as typeof fetch;
