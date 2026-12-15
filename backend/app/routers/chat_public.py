@@ -177,7 +177,7 @@ async def post_feedback(
     return Response(status_code=204)
 
 
-@router.delete("/conversations/{conversation_id}", status_code=204, responses=ERRORS)
+@router.delete("/conversations/{conversation_id}", status_code=204, responses={**ERRORS, 409: PROBLEM})
 async def delete_conversation(
     request: Request,
     conversation_id: Annotated[str, Path(max_length=40)],

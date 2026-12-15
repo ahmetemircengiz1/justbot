@@ -27,6 +27,7 @@ from app.models.chat import FEEDBACK_REASONS, MAX_FEEDBACK_COMMENT_CHARS, Conver
 from app.services.chat.service import parse_student_format
 from app.services.limits.tiers import RateSettings, RequestScope, TieredLimiter, check_rate
 from app.services.privacy import pii
+from app.services.rag.resilience import ConversationLock
 from app.services.widgets.sessions import SessionClaims, WidgetSessionService
 
 logger = logging.getLogger(__name__)
@@ -51,7 +52,9 @@ class ChatHelpers:
         sessions: WidgetSessionService,
         limiter: TieredLimiter,
         rates: RateSettings,
+        lock: ConversationLock,
     ) -> None:
+        self._lock = lock
         self._db = db
         self._clock = clock
         self._sessions = sessions
@@ -76,14 +79,18 @@ class ChatHelpers:
         )
         return claims
 
-    def _own(self, claims: SessionClaims):
-        """The session's own conversations that have not expired."""
+    @staticmethod
+    def _mine(claims: SessionClaims):
+        """The session's own conversations."""
         return (
             Conversation.institution_id == claims.institution_id,
             Conversation.widget_id == claims.widget_id,
             Conversation.anon_subject_hash == claims.subject_hex,
-            Conversation.expires_at > self._clock(),
         )
+
+    def _own(self, claims: SessionClaims):
+        """The session's own conversations that have not expired (what may still be read)."""
+        return (*self._mine(claims), Conversation.expires_at > self._clock())
 
     async def _answer(self, s, claims: SessionClaims, message_public: str):
         if not is_public_id(message_public, "msg"):
@@ -157,15 +164,25 @@ class ChatHelpers:
         claims = await self._gate(token, request_origin, ip)
         if not is_public_id(conversation_id, "cnv"):
             raise ProblemError(404, "not_found")
+        # Expired ones too: their rows stay until the purge, and the asker's deletion still holds.
         async with tenant_session(self._db, claims.institution_id) as s:
-            # Its messages, their traces and feedback go by cascade (migration 019).
-            gone = (
+            found = (
                 await s.execute(
-                    delete(Conversation)
-                    .where(Conversation.public_id == conversation_id, *self._own(claims))
-                    .returning(Conversation.id)
+                    select(Conversation.id).where(Conversation.public_id == conversation_id, *self._mine(claims))
                 )
             ).scalar_one_or_none()
+        if found is None:
+            raise ProblemError(404, "not_found")
+        # Under the conversation's lock: while an answer still streams, 409 (ConversationBusy),
+        # so the answer is stored whole before its conversation can go.
+        async with self._lock.hold(found):
+            async with tenant_session(self._db, claims.institution_id) as s:
+                # Its messages, their traces and feedback go by cascade (migration 019).
+                gone = (
+                    await s.execute(
+                        delete(Conversation).where(Conversation.id == found, *self._mine(claims)).returning(Conversation.id)
+                    )
+                ).scalar_one_or_none()
         if gone is None:
             raise ProblemError(404, "not_found")
         logger.info("chat_conversation_deleted")

@@ -141,9 +141,6 @@ async def test_an_expired_conversation_is_out_of_reach(panel_app, http, clock, s
     )
     assert_problem(await feedback(http, panel_app, token, message_id=meta["message_id"], rating="up"), 404)
     assert_problem(await http.get(f"/v1/chat/sources/{citations[0]['citation_id']}", headers=headers(panel_app, token)), 404)
-    assert_problem(
-        await http.delete(f"/v1/chat/conversations/{meta['conversation_id']}", headers=headers(panel_app, token)), 404
-    )
 
 
 # --- citation detail -----------------------------------------------------------------------------
@@ -223,3 +220,28 @@ async def test_each_citation_id_names_its_own_place(panel_app, http, clock, supe
     for n, title in ((1, "Birinci"), (2, "İkinci")):
         detail = (await http.get(f"/v1/chat/sources/{meta['message_id']}.{n}", headers=headers(panel_app, token))).json()
         assert detail["title"] == title
+
+
+# --- review round 1 ------------------------------------------------------------------------------
+
+
+async def test_a_conversation_still_answering_is_not_deleted(panel_app, http, clock, superuser_conn, redis_client) -> None:
+    _, token, _, meta, _ = await answered(panel_app, http, clock, superuser_conn, redis_client)
+    cid = await superuser_conn.fetchval("SELECT id FROM conversations WHERE public_id = $1", meta["conversation_id"])
+    await redis_client.set(f"rag:conv:{cid}", "streaming", px=60_000)  # an answer is being written
+    path = f"/v1/chat/conversations/{meta['conversation_id']}"
+    assert_problem(await http.delete(path, headers=headers(panel_app, token)), 409)
+    assert await superuser_conn.fetchval("SELECT count(*) FROM conversations WHERE id = $1", cid) == 1
+    await redis_client.delete(f"rag:conv:{cid}")
+    assert (await http.delete(path, headers=headers(panel_app, token))).status_code == 204
+
+
+async def test_an_expired_conversation_can_still_be_deleted(panel_app, http, clock, superuser_conn, redis_client) -> None:
+    _, token, _, meta, _ = await answered(panel_app, http, clock, superuser_conn, redis_client)
+    await superuser_conn.execute(
+        "UPDATE conversations SET started_at = $2::timestamptz - interval '90 days', expires_at = $2::timestamptz WHERE public_id = $1",
+        meta["conversation_id"], clock(),
+    )
+    path = f"/v1/chat/conversations/{meta['conversation_id']}"
+    assert (await http.delete(path, headers=headers(panel_app, token))).status_code == 204
+    assert await superuser_conn.fetchval("SELECT count(*) FROM conversations WHERE public_id = $1", meta["conversation_id"]) == 0

@@ -303,6 +303,7 @@ async def _build_chat(app: FastAPI, settings: Settings, resources: AsyncExitStac
         sessions=app.state.widget_sessions,
         limiter=app.state.tiered_limiter,
         rates=RateSettings.from_settings(settings),
+        lock=ConversationLock(app.state.redis),
     )
 
 

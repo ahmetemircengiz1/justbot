@@ -50,6 +50,7 @@ CREATE POLICY feedback_tenant ON feedback FOR ALL TO justbot_app
 DROP POLICY IF EXISTS feedback_maint ON feedback;
 CREATE POLICY feedback_maint ON feedback FOR ALL TO justbot_maint USING (true) WITH CHECK (true);
 
+REVOKE ALL ON feedback FROM PUBLIC;
 GRANT SELECT, INSERT ON feedback TO justbot_app;
 GRANT UPDATE (rating, reason_code, comment_masked, updated_at) ON feedback TO justbot_app;
 GRANT SELECT, INSERT, UPDATE, DELETE ON feedback TO justbot_maint;

@@ -40,3 +40,15 @@ Bu çağrıların her biri yalnız oturumun kendi satırlarına ulaşmalı.
 
 - Panelde geri bildirim ekranı (M7) ve ret + 👎'den bilgi boşluğu kümeleri (RAG-141) bu tabloyu okuyacak.
 - Uygulama rolünün konuşma silme yetkisi yalnız RLS ve uçtaki sahiplik filtresiyle sınırlı. `test_rag_data` artık bu yetkiyi kilitlemiyor; sahiplik testleri `test_chat_helpers.py`'de.
+
+## Ek inceleme 1
+
+Birinci tur 4 bulgu verdi: 3'ü düzeltildi, 1'i gerekçesiyle kabul edildi.
+
+1. **Silme konuşma kilidini alıyor.** Cevap hâlâ akarken silme isteği 409 `conversation_busy` alıyor. Böylece akan cevabın satırı yabancı anahtarsız kalmıyor; cevap önce eksiksiz saklanıyor.
+2. **Süresi dolmuş konuşma da silinebiliyor.** Satırlar temizlik işine kadar durduğu için son kullanıcının silme hakkı süre filtresine takılmıyor. Okuma uçları (geri bildirim, atıf) süresi dolmuşa yine 404 veriyor.
+3. **Cevap önbelleği silinmiyor (kabul edildi).** Önbellek kaydı bilerek silinmiyor:
+   - Önbelleğe yalnız PII bulunmayan ve geçmişe dayanmayan, bağımsız sorular giriyor (`cache.py`, `pii_found`/`depends_on_history`).
+   - Kayıt özneye ya da konuşmaya bağlı değil; botun paylaşılan cevabı olarak 7 günde temizleniyor.
+   - Son kullanıcıya önbellek silme yolu açmak, herkesin paylaşılan önbelleği tekrar tekrar boşaltıp LLM maliyetini şişirmesine izin verirdi (kötüye kullanım).
+4. **`feedback` tablosunda PUBLIC'in yetkileri geri alınıyor.** Migration 019'a `REVOKE ALL ON feedback FROM PUBLIC` eklendi; diğer sohbet tablolarıyla aynı.
