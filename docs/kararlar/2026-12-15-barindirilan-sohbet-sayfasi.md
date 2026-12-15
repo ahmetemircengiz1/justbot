@@ -84,3 +84,12 @@ Her bulguya regresyon testi eklendi; düzeltmeyi geri alan 13 mutantın hepsini 
    - Gömme betiği (#98) iframe'e `referrerpolicy="strict-origin-when-cross-origin"` vermek zorunda. Öğenin özniteliği sayfanın politikasının önüne geçiyor. Bu, #98'in kabul ölçütü.
    - Sayfa `origin_not_allowed` hatasını artık genel hata yerine "bu sohbet bu sayfadan açılamıyor" diye açıklıyor.
 7. **Geçici bir yenileme hatası (429, 503, ağ) geçerli oturumu düşürüp yeni insan doğrulaması istiyordu.** Oturum artık yalnız 401'de düşüyor. Diğer hatalarda token yaşadıkça 15 saniyede bir yeniden deneniyor; sorular eldeki geçerli token'la sürüyor.
+
+## Ek inceleme 2 (code review, medium: 4 bulgu)
+
+Her bulguya regresyon testi eklendi; düzeltmeyi geri alan mutantların hepsini testler yakaladı. Yakalanmayan bir mutant boş vurguyu (`****`) açığa çıkardı; onun için de test eklendi.
+
+1. **İnsan doğrulaması sürerken "Durdur" ve bot değiştirme etkisizdi.** Soru, token'ı iptal sinyaline bakmadan bekliyordu. Bekleme artık sinyalle yarışıyor: iptalde soru hemen bitiyor ve sayfa serbest kalıyor. Arkadaki doğrulama gözlenmeden sürüyor; sonucu bir sonraki soruda kullanılıyor.
+2. **Dil değişince karşılama bölümü eski dilde kalıyordu.** İlk soruya kadar karşılama her çizimde yeni dilde yeniden kuruluyor.
+3. **Firefox'ta uzun bir referrer 2048 karakter sınırını aşıp 422'ye yol açabiliyordu.** Referrer gönderilmeden önce sayfada origin'ine indiriliyor. `"null"` origin ve bozuk adres `null` sayılıyor.
+4. **Açılıştan hemen sonra gelen kaçışlı işaret (`*\*Not*`) kapanış sanılıyordu.** Kapanış araması ilk iç karakterden başlıyor, böylece kaçış atlanıyor. Kapanış için en az bir karakter içerik gerekiyor.

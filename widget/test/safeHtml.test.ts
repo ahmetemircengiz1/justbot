@@ -57,6 +57,13 @@ describe("the renderer's contract (SEC-024, SEC-026)", () => {
     expect(html("5 * 3 = 15")).toBe("<p>5 * 3 = 15</p>");
   });
 
+  it("reads an escaped marker right after an opener as text inside the emphasis", () => {
+    expect(html("*\\*Not* önemli")).toBe("<p><em>*Not</em> önemli</p>");
+    expect(html("**\\*\\*x**")).toBe("<p><strong>**x</strong></p>");
+    expect(html("** a**")).toBe("<p>** a**</p>");
+    expect(html("****")).toBe("<p>****</p>"); // no empty emphasis
+  });
+
   it("turns backslash escapes back into their characters", () => {
     expect(html("a \\[b\\] \\(c\\) \\# \\! \\& d")).toBe("<p>a [b] (c) # ! &amp; d</p>");
   });

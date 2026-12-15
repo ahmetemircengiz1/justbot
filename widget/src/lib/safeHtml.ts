@@ -158,12 +158,13 @@ function emphasisEnd(text: string, start: number, ch: string, run: number): numb
   const after = text[start + run];
   if (after === undefined || SPACE.test(after)) return -1;
   if (ch === "_" && start > 0 && WORD.test(text[start - 1] as string)) return -1; // inside a word
-  for (let j = start + run + 1; j < text.length; j++) {
+  // From the first inner character, so an escape right after the opener is seen as one.
+  for (let j = start + run; j < text.length; j++) {
     if (text[j] === "\\") {
       j++;
       continue;
     }
-    if (text[j] !== ch) continue;
+    if (text[j] !== ch || j === start + run) continue; // a closer needs some content first
     const runHere = text[j + 1] === ch ? 2 : 1;
     if (runHere !== run) {
       if (runHere === 2) j++;

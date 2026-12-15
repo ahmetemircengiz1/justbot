@@ -3,7 +3,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { StreamEvent, WidgetConfig } from "../src/api";
 import { Api, ApiError } from "../src/api";
 import { ChatApp } from "../src/app";
-import { tr } from "../src/i18n";
+import { en, tr } from "../src/i18n";
+import { originOf } from "../src/main";
 import type { SessionKeeper } from "../src/session";
 import { HumanCheckError, turnstile } from "../src/turnstile";
 
@@ -169,5 +170,58 @@ describe("the human check never hangs", () => {
     expect(options[0]).toMatchObject({ action: "widget_session", appearance: "interaction-only" });
     options[0]?.callback?.("tok");
     await expect(check).resolves.toBe("tok");
+  });
+});
+
+describe("review fixes, round 2", () => {
+  it("stops at once while the session is still being opened", async () => {
+    const asked = vi.fn();
+    const api = { ask: asked } as unknown as Api;
+    const pending = new Promise<string>(() => undefined); // a human check that never ends
+    const { app, root } = mount(api, { token: () => pending, drop: () => undefined });
+    const first = app.ask("ilk");
+    (root.querySelector(".jb-send") as HTMLButtonElement).click();
+    await first;
+    expect(root.querySelector(".jb-turn-status")?.textContent).toBe(tr.interrupted);
+    expect((root.querySelector(".jb-send") as HTMLButtonElement).textContent).toBe(tr.send);
+    expect(asked).not.toHaveBeenCalled();
+  });
+
+  it("frees the page when the bot changes during the human check", async () => {
+    const pending = new Promise<string>(() => undefined);
+    let token: () => Promise<string> = () => pending;
+    const { api, bodies } = gatedApi([]);
+    const { app, root } = mount(api, { token: () => token(), drop: () => undefined });
+    const first = app.ask("ilk");
+    (root.querySelector(".jb-bot-line .jb-link") as HTMLElement).click();
+    await first;
+    token = async () => "tok";
+    (Array.from(root.querySelectorAll(".jb-card")).find((c) => c.textContent?.startsWith("B")) as HTMLElement).click();
+    const second = app.ask("ikinci");
+    await vi.waitFor(() => expect(bodies).toEqual([expect.objectContaining({ message: "ikinci", bot_id: BOT_B })]));
+    void second;
+  });
+
+  it("redraws the welcome in the chosen language", () => {
+    const root = document.createElement("div");
+    document.body.replaceChildren(root);
+    const app = new ChatApp({
+      doc: document, root, api: {} as Api, config: { ...CONFIG, privacy_url: "https://ytu.edu.tr/kvkk" },
+      session: {} as SessionKeeper, lang: "tr", botId: null,
+    });
+    app.render();
+    expect(root.textContent).toContain(tr.chooseBot);
+    app.setLanguage("en");
+    expect(root.textContent).toContain(en.chooseBot);
+    expect(root.textContent).not.toContain(tr.chooseBot);
+    expect(root.textContent).not.toContain(tr.privacyNote);
+    expect(root.querySelectorAll(".jb-welcome").length).toBe(1);
+  });
+
+  it("sends only the origin of a referrer", () => {
+    expect(originOf("https://ytu.edu.tr/arama?q=" + "x".repeat(5000))).toBe("https://ytu.edu.tr");
+    expect(originOf("")).toBeNull();
+    expect(originOf("not a url")).toBeNull();
+    expect(originOf("data:text/html,x")).toBeNull();
   });
 });

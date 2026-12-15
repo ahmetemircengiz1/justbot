@@ -13,6 +13,25 @@ const COUNTER_FROM = 900;
 const LOW_ALLOWANCE = 3;
 const REASONS = ["wrong", "incomplete", "irrelevant", "outdated", "other"] as const;
 
+/** `work`, or a rejection as soon as `signal` aborts (the work itself goes on unobserved). */
+function untilAborted<T>(work: Promise<T>, signal: AbortSignal): Promise<T> {
+  if (signal.aborted) return Promise.reject(new DOMException("aborted", "AbortError"));
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => reject(new DOMException("aborted", "AbortError"));
+    signal.addEventListener("abort", onAbort, { once: true });
+    work.then(
+      (value) => {
+        signal.removeEventListener("abort", onAbort);
+        resolve(value);
+      },
+      (error: unknown) => {
+        signal.removeEventListener("abort", onAbort);
+        reject(error);
+      },
+    );
+  });
+}
+
 export interface AppDeps {
   doc: Document;
   root: HTMLElement;
@@ -172,7 +191,9 @@ export class ChatApp {
     this.renderBotLine();
     this.renderMenu();
     this.renderUsage();
-    if (this.el.log.childElementCount === 0) this.renderWelcome();
+    // The welcome is redrawn in the new language until the first question replaces it.
+    this.el.log.querySelector(".jb-welcome")?.remove();
+    if (this.el.log.querySelector(".jb-turn") === null) this.renderWelcome();
   }
 
   private renderBotLine(): void {
@@ -338,7 +359,8 @@ export class ChatApp {
     this.el.send.textContent = this.t.stop;
     this.el.send.disabled = false;
     try {
-      const token = await this.deps.session.token();
+      // Stop (or a bot change) must not wait for the human check behind the token.
+      const token = await untilAborted(this.deps.session.token(), controller.signal);
       const body: Parameters<Api["ask"]>[1] = { message, bot_id: this.bot.id, language: this.lang };
       if (this.conversationId) body.conversation_id = this.conversationId;
       await this.deps.api.ask(

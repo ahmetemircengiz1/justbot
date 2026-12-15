@@ -116,4 +116,13 @@ describe("the page's address", () => {
   it("is opened directly when it is the top window", () => {
     expect(embeddingOrigin(window)).toBeNull();
   });
+
+  it("reports a framing page by origin, from ancestorOrigins or else the referrer", () => {
+    const framed = (ancestors: string[] | undefined, referrer: string) =>
+      ({ top: {}, location: { ancestorOrigins: ancestors }, document: { referrer } }) as unknown as Window;
+    expect(embeddingOrigin(framed(["https://ytu.edu.tr"], "https://other.example/x"))).toBe("https://ytu.edu.tr");
+    // Firefox has no ancestorOrigins: a long referrer is cut to its origin before it is sent.
+    expect(embeddingOrigin(framed(undefined, "https://ytu.edu.tr/a?q=" + "x".repeat(5000)))).toBe("https://ytu.edu.tr");
+    expect(embeddingOrigin(framed(undefined, ""))).toBeNull();
+  });
 });

@@ -32,7 +32,18 @@ export function embeddingOrigin(win: Window): string | null {
   if (win.top === win) return null;
   const ancestors = win.location.ancestorOrigins;
   if (ancestors && ancestors.length > 0) return ancestors[0] ?? null;
-  return win.document.referrer || null; // the server reduces a URL to its origin
+  return originOf(win.document.referrer);
+}
+
+/** A referrer URL reduced to its origin here, so a long page address is never sent. */
+export function originOf(referrer: string): string | null {
+  if (!referrer) return null;
+  try {
+    const origin = new URL(referrer).origin;
+    return origin === "null" ? null : origin;
+  } catch {
+    return null;
+  }
 }
 
 function fatal(root: HTMLElement, text: string): void {
