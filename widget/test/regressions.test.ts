@@ -272,3 +272,58 @@ describe("review fixes, round 3", () => {
     expect(drop).toHaveBeenCalledTimes(1);
   });
 });
+
+describe("review fixes, round 4", () => {
+  const ANSWER: StreamEvent[] = [
+    { name: "meta", data: { conversation_id: null, message_id: "msg_" + "M".repeat(22), bot: { id: "b", name: "x" } } },
+    { name: "delta", data: { text: "Ücret 1500 TL [S1]." } },
+    { name: "citations", data: [{ id: "S1", citation_id: "c.1", n: 1, title: "Yönerge", article_no: null, page: null, date: null, url: null, snippet: null }] },
+    { name: "done", data: { usage: null, refusal: false, cached: false } },
+  ];
+
+  it("asks once more with a new session when the old one is refused", async () => {
+    const used: string[] = [];
+    const api = {
+      ask: async (token: string, _b: unknown, onEvent: (e: StreamEvent) => void) => {
+        used.push(token);
+        if (token === "dead") throw new ApiError(401, "unauthorized");
+        for (const e of ANSWER) onEvent(e);
+      },
+    } as unknown as Api;
+    let current = "dead";
+    const drop = vi.fn(() => (current = "fresh"));
+    const { app, root } = mount(api, { token: async () => current, drop });
+    await app.ask("soru");
+    expect(used).toEqual(["dead", "fresh"]);
+    expect(drop).toHaveBeenCalledTimes(1);
+    expect(root.querySelector(".jb-answer")?.textContent).toContain("1500 TL");
+  });
+
+  it("gives an unsent question back to the input", async () => {
+    const api = { ask: async () => Promise.reject(new ApiError(503, "service_degraded")) } as unknown as Api;
+    const { app, root } = mount(api);
+    await app.ask("geri gelsin");
+    expect((root.querySelector(".jb-input") as HTMLTextAreaElement).value).toBe("geri gelsin");
+  });
+
+  it("is busy while it streams and keeps the keyboard on a badge through a redraw", async () => {
+    let busyDuring: string | null = null;
+    let focusAfter = "";
+    const api = {
+      ask: async (_t: string, _b: unknown, onEvent: (e: StreamEvent) => void, signal: AbortSignal) => {
+        for (const e of ANSWER.slice(0, 3)) onEvent(e);
+        busyDuring = document.querySelector(".jb-turn.jb-bot")?.getAttribute("aria-busy") ?? null;
+        (document.querySelector(".jb-badge") as HTMLElement).focus();
+        onEvent(ANSWER[2] as StreamEvent); // a redraw with the badge focused
+        focusAfter = (document.activeElement as HTMLElement).className;
+        onEvent(ANSWER[3] as StreamEvent);
+        void signal;
+      },
+    } as unknown as Api;
+    const { app, root } = mount(api);
+    await app.ask("x");
+    expect(busyDuring).toBe("true");
+    expect(focusAfter).toBe("jb-badge");
+    expect(root.querySelector(".jb-turn.jb-bot")?.getAttribute("aria-busy")).toBe("false");
+  });
+});

@@ -124,7 +124,7 @@ export class ChatApp {
 
     const log = this.make("main", "jb-log");
     log.setAttribute("aria-live", "polite");
-    log.setAttribute("aria-relevant", "additions text");
+    log.setAttribute("aria-relevant", "additions");
     const status = this.make("p", "jb-status");
     status.setAttribute("role", "status");
 
@@ -363,27 +363,45 @@ export class ChatApp {
     this.running = controller;
     this.el.send.textContent = this.t.stop;
     this.el.send.disabled = false;
+    let started = false;
     try {
-      // Stop (or a bot change) must not wait for the human check behind the token.
-      const token = await untilAborted(this.deps.session.token(), controller.signal);
       const body: Parameters<Api["ask"]>[1] = { message, bot_id: this.bot.id, language: this.lang };
       if (this.conversationId) body.conversation_id = this.conversationId;
-      await this.deps.api.ask(
-        token,
-        body,
-        (event) => {
-          if (!controller.signal.aborted) this.onEvent(turn, event);
-        },
-        controller.signal,
-      );
+      for (let attempt = 0; ; attempt++) {
+        // Stop (or a bot change) must not wait for the human check behind the token.
+        const token = await untilAborted(this.deps.session.token(), controller.signal);
+        try {
+          await this.deps.api.ask(
+            token,
+            body,
+            (event) => {
+              started = true;
+              if (!controller.signal.aborted) this.onEvent(turn, event);
+            },
+            controller.signal,
+          );
+          break;
+        } catch (error) {
+          // A session ended on the server (rotated key, raised human check) is refused before
+          // the stream: the question goes once more with a new session.
+          if (attempt > 0 || started || !(error instanceof ApiError) || error.status !== 401) throw error;
+          this.deps.session.drop();
+        }
+      }
     } catch (error) {
       if (controller.signal.aborted) {
         turn.status.textContent = this.t.interrupted;
       } else {
         this.fail(turn, error);
       }
+      // A question that never reached the server is given back, so it need not be typed again.
+      if (!started && this.el.input.value === "") {
+        this.el.input.value = message;
+        this.updateCounter();
+      }
     } finally {
       this.running = null;
+      turn.el.setAttribute("aria-busy", "false"); // the finished answer is announced once
       turn.status.classList.remove("jb-busy");
       if (turn.status.textContent === this.t.searching) turn.status.textContent = "";
       this.el.send.textContent = this.t.send;
@@ -394,6 +412,9 @@ export class ChatApp {
 
   private newTurn(): Turn {
     const el = this.make("article", "jb-turn jb-bot");
+    // Busy while it streams: screen readers wait for the whole answer instead of re-reading
+    // every piece of it (API-050).
+    el.setAttribute("aria-busy", "true");
     el.append(this.make("span", "jb-visually-hidden", this.t.bot + ": "));
     const status = this.make("p", "jb-turn-status jb-busy", this.t.searching);
     const body = this.make("div", "jb-bubble jb-answer");
@@ -450,8 +471,13 @@ export class ChatApp {
       const c = byId.get(id);
       return c ? this.badge(c) : null;
     });
+    // A redraw keeps the keyboard where it was: on the same badge or source card.
+    const active = this.doc.activeElement;
+    const focusables = () => Array.from(turn.body.querySelectorAll<HTMLElement>("button, a[href]"));
+    const kept = active instanceof HTMLElement && turn.body.contains(active) ? focusables().indexOf(active) : -1;
     turn.body.replaceChildren(fragment);
     if (turn.citations.length > 0) turn.body.append(this.sourceCards(turn.citations));
+    if (kept !== -1) focusables()[kept]?.focus();
   }
 
   private badge(c: Citation): HTMLElement {

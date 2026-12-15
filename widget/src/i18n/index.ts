@@ -3,7 +3,7 @@
 export const tr = {
   title: "Sohbet",
   loading: "Yükleniyor…",
-  privacyNote: "Sorularınız kişisel veriler maskelenerek işlenir ve 90 gün saklanır.",
+  privacyNote: "Sorularınız kişisel veriler maskelenerek işlenir ve en çok 90 gün saklanır.",
   privacyLink: "Aydınlatma metni",
   chooseBot: "Hangi asistanla konuşmak istersiniz?",
   askPlaceholder: "Ne sormak istiyorsun?",
@@ -59,7 +59,7 @@ export type Messages = typeof tr;
 export const en: Messages = {
   title: "Chat",
   loading: "Loading…",
-  privacyNote: "Your questions are processed with personal data masked and kept for 90 days.",
+  privacyNote: "Your questions are processed with personal data masked and kept for at most 90 days.",
   privacyLink: "Privacy notice",
   chooseBot: "Which assistant would you like to talk to?",
   askPlaceholder: "What would you like to ask?",

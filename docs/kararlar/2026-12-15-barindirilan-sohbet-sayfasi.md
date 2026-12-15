@@ -105,3 +105,23 @@ Her bulguya regresyon testi eklendi; düzeltmeyi geri alan mutantların hepsini 
 3. **Yardımcı çağrılardaki 401 oturumu düşürmüyordu.** Geri bildirim, atıf ayrıntısı ve silmede 401 gelirse (anahtar döndürüldü, site kaldırıldı) oturum düşürülüp çağrı yeni oturumla bir kez daha deneniyor.
 
 Düzeltmeyi geri alan 3 mutantı da testler yakaladı.
+
+## Ek inceleme 4 (code review, medium: 2 bulgu) ve tarayıcı turu
+
+1. **Sunucuda biten oturumla gönderilen soru genel hata veriyor ve yazılan metin kayboluyordu.** Akış başlamadan gelen 401'de oturum düşürülüp soru yeni oturumla bir kez daha gönderiliyor. Sunucuya hiç ulaşmayan soru giriş kutusuna geri konuyor.
+2. **Akan cevap her parçada baştan kuruluyordu.** Bu, ekran okuyucunun cevabı tekrar tekrar okumasına ve rozetteki klavye odağının kaybolmasına yol açıyordu.
+   - Cevap akarken `aria-busy="true"`; bitince bir kez duyuruluyor.
+   - Canlı bölge yalnız eklemeleri izliyor.
+   - Yeniden çizimde odak aynı rozet ya da kaynak kartında kalıyor.
+
+Düzeltmeyi geri alan 5 mutantı da testler yakaladı.
+
+**Tarayıcı turu:** gerçek derlenmiş paket, sunucunun ürettiği CSP ve sahte bir API ile başsız Chrome'da (CDP) sürüldü.
+- Turnstile, Cloudflare'in test anahtarıyla CSP altında yüklendi.
+- Klavye turu sırası: menü → aydınlatma bağlantısı → bot kartları → giriş → gönder.
+- Kart Enter ile seçildi, soru Enter ile gönderildi.
+- Cevapta kalın, numaralı liste, rozetler ve bağlantı doğru çıktı; `<img onerror>` metin olarak kaldı ve sayfada hiç `img` öğesi yok.
+- Rozet Enter ile kaynak panelini açtı; panel Esc ile kapandı ve odak rozete döndü.
+- Ret kartı, 👎 + neden, İngilizceye geçiş, iki adımlı silme ve kalan hak göstergesi çalıştı.
+- Konsolda tek hata favicon 404'ü.
+- Gizlilik notu SEC-132'ye uyacak biçimde "en çok 90 gün" olarak düzeltildi; kurum süreyi kısaltabiliyor.
