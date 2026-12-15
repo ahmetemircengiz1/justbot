@@ -33,6 +33,7 @@ export function startBridge(win: Window, embedOrigin: string | null, handlers: B
       }
     } else if (linked) {
       handlers.ask(message.text);
+      post({ type: "taken" });
     }
   });
   post({ type: "ready" });

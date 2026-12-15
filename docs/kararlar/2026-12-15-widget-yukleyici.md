@@ -61,7 +61,7 @@ Neden ayrı uç: API'nin CORS'u yalnız sohbet origin'ine açık (SEC-102), yani
 ### Köprü (SEC-103)
 
 - Mesaj biçimi `{source: "justbot", v: 1, type, text?}`. Şema anahtar kümesine kadar birebir denetleniyor; düz nesne dışındaki her şey düşüyor.
-- **Sayfa → yükleyici:** `ready`, `close`. Yükleyici yalnız kendi iframe'inin penceresinden (`event.source`) ve tam sohbet origin'inden geleni kabul ediyor. Gönderirken hedef origin sohbet origin'i.
+- **Sayfa → yükleyici:** `ready`, `close`, `taken` (bir `ask` sayfaya ulaştı; yükleyici soruyu o gelene kadar tutuyor ve her `ready`'de yeniden gönderiyor). Yükleyici yalnız kendi iframe'inin penceresinden (`event.source`) ve tam sohbet origin'inden geleni kabul ediyor. Gönderirken hedef origin sohbet origin'i.
 - **Yükleyici → sayfa:** `init`, `ask`. Sayfa yalnız doğrudan ebeveyninden ve kendi hesapladığı gömen origin'den geleni kabul ediyor. Gönderirken hedef origin o. Gömen origin bilinmiyorsa (doğrudan açılış) köprü hiç kurulmuyor.
 - Sayfa `init` gelene kadar kapat düğmesi göstermiyor ve `ask` kabul etmiyor.
 - `ask` metni 1–1.000 karakter. Giriş kutusuna hiç dokunmuyor (ziyaretçinin taslağı kalıyor). Cevap sürerken ya da bot seçilmemişken gelen soru bekletiliyor ve sayfa boşalır boşalmaz (cevap bitince, bot seçilince) soruluyor; yalnız en son soru bekliyor.
@@ -112,3 +112,7 @@ Neden ayrı uç: API'nin CORS'u yalnız sohbet origin'ine açık (SEC-102), yani
 
 - **Sürüm dondurma yalnız yazılıydı.** Yükleyicideki ya da ortak protokoldeki bir değişiklik `v1`'i sessizce yeniden üretip CI'dan geçebilirdi; canlıda her kurumun `integrity`'si tutmaz, düğme her sitede kaybolurdu. Artık sürümler ayrı klasörlerde, yayımlanmış sürümün özeti `widget/loader-release.json`'da sabit; farklı bir derleme hata veriyor (yanlış özetle denendi: derleme 1 ile çıktı; doğru özetle 0). Backend testi "a released version never changes or disappears".
 - **Tema ucu yoğun kampüste düğmeyi kaybettiriyordu.** Her sayfa görüntülemesi ortak 1.200/dk sınırına sayılıyordu ve 429'da düğme hiç çizilmiyordu. Ucun kendi, daha geniş sınırı var; 429/503 CORS başlığıyla okunabiliyor ve betik varsayılan görünümle düğmeyi çiziyor. Testler: `loader.test.ts` "draws the default button when the chat origin is busy…", `test_widget_loader.py` "…ip_limited_and_says_so_readably". Geri dönüş, okunabilir başlık, ayrı sınır ve başlığın yalnız biçimi düzgün origin'e verilmesi tek tek geri alınınca testler kırılıyor.
+
+## Ek inceleme 6 (code review, 6. tur)
+
+- **iframe yeniden yüklenince `Justbot.ask` kayboluyordu.** Yükleyici sayfayı ilk `ready`'den sonra hep hazır sayıyordu; yeniden yüklenen sayfa dinleyicisini kurmadan gönderilen soru düşüyordu. Sayfa artık aldığı her soruya `taken` diyor; yükleyici soruyu o gelene kadar tutuyor ve yeni `ready`'de yeniden gönderiyor. Test: `loader.test.ts` "keeps a question until the page takes it…"; onayı kaldırmak, soruyu gönderir göndermez silmek, sayfanın onayı ve şemadaki `taken` tek tek geri alınınca testler kırılıyor.

@@ -228,11 +228,14 @@ describe("the bridge, loader side", () => {
     frame = shadowOf(launcher).querySelector("iframe")!;
     sent = [];
     // jsdom gives a frame inside a shadow root no browsing context: stand in the page's window.
-    child = freshWindow();
-    vi.spyOn(child, "postMessage").mockImplementation(((data: unknown, target: unknown) => {
-      sent.push([data, target]);
+    // Each launcher gets its own window: earlier tests' launchers stay subscribed to this window.
+    const mine = freshWindow();
+    const log: unknown[] = (sent = []);
+    vi.spyOn(mine, "postMessage").mockImplementation(((data: unknown, target: unknown) => {
+      log.push([data, target]);
     }) as Window["postMessage"]);
-    Object.defineProperty(frame, "contentWindow", { get: () => child });
+    Object.defineProperty(frame, "contentWindow", { get: () => mine });
+    child = mine;
   });
 
   it("answers ready with init, then passes a queued question, addressed to the chat origin only", () => {
@@ -245,6 +248,29 @@ describe("the bridge, loader side", () => {
     ]);
     launcher.api.ask("İkinci soru");
     expect(sent.at(-1)).toEqual([wire({ type: "ask", text: "İkinci soru" }), CHAT]);
+  });
+
+  it("keeps a question until the page takes it, and sends it again after a reload", () => {
+    // Review round 6: after a frame reload `ready` stayed true and an ask was posted to a page
+    // with no listener yet; it was lost.
+    deliver(window, wire({ type: "ready" }), CHAT, child);
+    launcher.api.ask("Kayıt tarihleri?");
+    expect(sent.at(-1)).toEqual([wire({ type: "ask", text: "Kayıt tarihleri?" }), CHAT]);
+    // The frame reloads: the new page says ready, and the question goes again.
+    deliver(window, wire({ type: "ready" }), CHAT, child);
+    expect(sent.slice(-2)).toEqual([
+      [wire({ type: "init" }), CHAT],
+      [wire({ type: "ask", text: "Kayıt tarihleri?" }), CHAT],
+    ]);
+    deliver(window, wire({ type: "taken" }), CHAT, child);
+    const count = sent.length;
+    deliver(window, wire({ type: "ready" }), CHAT, child);
+    expect(sent.slice(count)).toEqual([[wire({ type: "init" }), CHAT]]); // taken: not sent again
+    // A "taken" from anywhere else changes nothing.
+    launcher.api.ask("Yurt?");
+    deliver(window, wire({ type: "taken" }), "https://evil.example", child);
+    deliver(window, wire({ type: "ready" }), CHAT, child);
+    expect(sent.at(-1)).toEqual([wire({ type: "ask", text: "Yurt?" }), CHAT]);
   });
 
   it("refuses an empty or too long question", () => {
@@ -327,6 +353,8 @@ describe("the bridge, page side", () => {
     deliver(page, wire({ type: "ask", text: " Harç? " }), SITE, parent);
     deliver(page, wire({ type: "ask", text: "evil" }), "https://evil.example", parent);
     expect(ask.mock.calls).toEqual([["Harç?"]]);
+    expect(toParent.at(-1)).toEqual([wire({ type: "taken" }), SITE]); // only the valid ask is acknowledged
+    expect(toParent.filter((entry) => (entry as [{ type: string }])[0].type === "taken")).toHaveLength(1);
     bridge.close();
     expect(toParent.at(-1)).toEqual([wire({ type: "close" }), SITE]);
   });

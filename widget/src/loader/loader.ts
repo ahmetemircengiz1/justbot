@@ -184,19 +184,22 @@ export class Launcher {
     const message = parsePageMessage(event.data);
     if (!message) return;
     if (message.type === "ready") {
+      // Also after a reload of the frame: link again and send a question not yet taken.
       this.ready = true;
       this.post({ type: "init" });
       this.flush();
+    } else if (message.type === "taken") {
+      this.pending = null;
     } else {
       this.close();
     }
   }
 
+  /** Sends the waiting question. It stays waiting until the page answers `taken`: a page that
+   * was reloading had no listener yet, and its next `ready` sends it again. */
   private flush(): void {
     if (!this.ready || this.pending === null) return;
-    const text = this.pending;
-    this.pending = null;
-    this.post({ type: "ask", text });
+    this.post({ type: "ask", text: this.pending });
   }
 
   private post(message: LoaderMessage): void {
