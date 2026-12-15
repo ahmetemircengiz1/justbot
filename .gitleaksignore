@@ -3,4 +3,5 @@
 ff3e95c1f324f8dd0238cd2baa919c815c9c92a4:reranker/convert/convert.py:generic-api-key:25
 # backend/tests/test_chat_messages.py: a made-up public id ("bot_"/"cnv_" + "A" * 22) for a 404 test, not a key.
 fce67238ed6ac27b1d5eb757411cb927cb229541:backend/tests/test_chat_messages.py:generic-api-key:202
+# widget/test/session.test.ts: a made-up publishable key ("pk_abcdefgh123") for the address parser test, not a key.
 6dd7277b24953b58bda9f6b7692ac8cbde0ed7da:widget/test/session.test.ts:generic-api-key:69
