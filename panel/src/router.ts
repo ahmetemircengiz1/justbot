@@ -9,6 +9,8 @@ export type Route =
   | { name: "institution"; institutionId: string }
   | { name: "bots"; institutionId: string }
   | { name: "bot"; institutionId: string; botId: string }
+  | { name: "sources"; institutionId: string; botId: string }
+  | { name: "document"; institutionId: string; botId: string; documentId: string }
   | { name: "sessions" }
   | { name: "notFound" };
 
@@ -23,7 +25,13 @@ export function parseRoute(pathname: string): Route {
   if (parts.length === 2) return { name: "institution", institutionId };
   if (section !== "bots") return { name: "notFound" };
   if (parts.length === 3) return { name: "bots", institutionId };
-  if (parts.length === 4 && botId && isId(botId, "bot")) return { name: "bot", institutionId, botId };
+  if (!botId || !isId(botId, "bot")) return { name: "notFound" };
+  if (parts.length === 4) return { name: "bot", institutionId, botId };
+  if (parts.length === 5 && parts[4] === "sources") return { name: "sources", institutionId, botId };
+  const documentId = parts[5];
+  if (parts.length === 6 && parts[4] === "documents" && documentId && isId(documentId, "doc")) {
+    return { name: "document", institutionId, botId, documentId };
+  }
   return { name: "notFound" };
 }
 
@@ -44,6 +52,10 @@ export function href(route: Route): string {
       return `${BASE}/i/${route.institutionId}/bots`;
     case "bot":
       return `${BASE}/i/${route.institutionId}/bots/${route.botId}`;
+    case "sources":
+      return `${BASE}/i/${route.institutionId}/bots/${route.botId}/sources`;
+    case "document":
+      return `${BASE}/i/${route.institutionId}/bots/${route.botId}/documents/${route.documentId}`;
   }
 }
 

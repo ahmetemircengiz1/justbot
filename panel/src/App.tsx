@@ -11,7 +11,9 @@ import { Ctx, usePanel } from "./context";
 import { initialLang, messages, saveLang, type Lang } from "./i18n";
 import { BotDetail } from "./pages/BotDetail";
 import { Bots } from "./pages/Bots";
+import { DocumentDetail } from "./pages/DocumentDetail";
 import { Overview } from "./pages/Overview";
+import { Sources } from "./pages/Sources";
 import { Sessions } from "./pages/Sessions";
 import { href, useRoute, type Route } from "./router";
 
@@ -289,7 +291,7 @@ function Shell({
             <li>
               <a
                 href={href({ name: "bots", institutionId: lastInstitution.id })}
-                aria-current={route.name === "bots" ? "page" : route.name === "bot" ? "true" : undefined}
+                aria-current={route.name === "bots" ? "page" : ["bot", "sources", "document"].includes(route.name) ? "true" : undefined}
                 onClick={go({ name: "bots", institutionId: lastInstitution.id })}
               >
                 {t.bots}
@@ -349,6 +351,20 @@ function Screen({
   if (route.name === "bots" && current) return <Bots key={current.id} institution={current} navigate={navigate} />;
   if (route.name === "bot" && current) {
     return <BotDetail key={`${current.id}/${route.botId}`} institution={current} botId={route.botId} navigate={navigate} />;
+  }
+  if (route.name === "sources" && current) {
+    return <Sources key={`${current.id}/${route.botId}`} institution={current} botId={route.botId} navigate={navigate} />;
+  }
+  if (route.name === "document" && current) {
+    return (
+      <DocumentDetail
+        key={`${current.id}/${route.documentId}`}
+        institution={current}
+        botId={route.botId}
+        documentId={route.documentId}
+        navigate={navigate}
+      />
+    );
   }
   // An unknown path, or an institution the caller is not a member of: the same answer (SEC-002).
   return (

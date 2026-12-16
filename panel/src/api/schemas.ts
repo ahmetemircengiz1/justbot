@@ -69,6 +69,104 @@ export const statusChangeSchema = z.object({
 export type StatusChange = z.infer<typeof statusChangeSchema>;
 export const statusChangesSchema = z.object({ items: z.array(statusChangeSchema).max(20) });
 
+// --- sources, documents, jobs, review (#108); shapes only, the server bounds lengths ---------
+export const contentTypeSchema = z.enum(["pdf", "docx", "txt", "md", "html", "note"]);
+export const warningSchema = z.object({ code: z.literal("personal_data"), kinds: z.array(z.enum(["iban", "tckn"])), message: z.string() });
+
+export const sourceCreatedSchema = z.object({
+  id: z.string(),
+  kind: z.enum(["file", "note"]),
+  title: z.string(),
+  document: z.object({ id: z.string(), title: z.string(), filename: z.string().nullable(), content_type: contentTypeSchema, byte_size: z.number().int() }),
+  job: z.object({ id: z.string(), state: z.literal("queued") }),
+  warnings: z.array(warningSchema),
+});
+export type SourceCreated = z.infer<typeof sourceCreatedSchema>;
+
+export const versionCreatedSchema = z.object({
+  document_id: z.string(),
+  version_no: z.number().int(),
+  job: z.object({ id: z.string(), state: z.literal("queued") }),
+  warnings: z.array(warningSchema),
+});
+
+const qualitySchema = z.object({
+  pages: z.number().int().nullable(),
+  ocr_pages: z.number().int().nullable(),
+  ocr_low_confidence_pages: z.number().int().nullable(),
+  tables: z.number().int().nullable(),
+  articles: z.number().int().nullable(),
+  ocr_ratio: z.number().nullable(),
+  warnings: z.array(z.object({ code: z.string(), message: z.string() })),
+  suggest_restructure: z.boolean(),
+  personal_data: warningSchema.nullable(),
+});
+
+export const versionSchema = z.object({
+  version_no: z.number().int(),
+  status: z.enum(["pending", "ready", "failed"]),
+  current: z.boolean(),
+  error: z.object({ code: z.string(), message: z.string() }).nullable(),
+  byte_size: z.number().int(),
+  page_count: z.number().int().nullable(),
+  quality: qualitySchema,
+  created_at: z.string(),
+  parsed_at: z.string().nullable(),
+});
+export type Version = z.infer<typeof versionSchema>;
+
+export const documentSchema = z.object({
+  id: z.string(),
+  title: z.string(),
+  filename: z.string().nullable(),
+  content_type: contentTypeSchema,
+  pinned: z.boolean(),
+  expires_at: z.string().nullable(),
+  source_kind: z.enum(["file", "note", "crawl_section", "push"]),
+  source_status: z.enum(["pending", "active", "disabled"]),
+  current_version: versionSchema.nullable(),
+  latest_version: versionSchema.nullable(),
+  searchable_chunks: z.number().int(),
+  pending_review: z.number().int(),
+  created_at: z.string(),
+});
+export type Document = z.infer<typeof documentSchema>;
+export const documentsSchema = z.object({ items: z.array(documentSchema), next_cursor: z.string().nullable() });
+export const documentDetailSchema = documentSchema.extend({ versions: z.array(versionSchema) });
+export type DocumentDetail = z.infer<typeof documentDetailSchema>;
+
+export const jobStateSchema = z.enum(["queued", "sniffing", "parsing", "chunking", "scanning", "embedding", "indexing", "done", "failed"]);
+export type JobState = z.infer<typeof jobStateSchema>;
+export const jobSchema = z.object({
+  id: z.string(),
+  kind: z.enum(["ingest", "reembed", "delete"]),
+  state: jobStateSchema,
+  error: z.object({ code: z.string(), message: z.string(), warning: z.boolean() }).nullable(),
+  document_id: z.string().nullable(),
+  created_at: z.string(),
+  updated_at: z.string(),
+});
+export type Job = z.infer<typeof jobSchema>;
+export const jobsSchema = z.object({ items: z.array(jobSchema), next_cursor: z.string().nullable() });
+
+export const reviewStatusSchema = z.enum(["pending", "approved", "rejected"]);
+export type ReviewStatus = z.infer<typeof reviewStatusSchema>;
+export const reviewItemSchema = z.object({
+  document_id: z.string(),
+  document_title: z.string(),
+  version_no: z.number().int(),
+  ordinal: z.number().int(),
+  flags: z.array(z.string()),
+  status: reviewStatusSchema,
+  context_header: z.string(),
+  text: z.string(),
+  page_from: z.number().int().nullable(),
+  page_to: z.number().int().nullable(),
+  searchable: z.boolean(),
+});
+export type ReviewItem = z.infer<typeof reviewItemSchema>;
+export const reviewQueueSchema = z.object({ items: z.array(reviewItemSchema), next_cursor: z.string().nullable() });
+
 /** Form inputs, checked before anything is sent. */
 export const loginFormSchema = z.object({
   email: z.string().trim().min(1, "emailRequired").max(254, "tooLong"),
@@ -133,3 +231,13 @@ export function questionLines(text: string): string[] {
     .map((line) => line.trim())
     .filter((line) => line.length > 0);
 }
+
+// Notes (services/content/sources.py: MAX_TITLE, NOTE_MAX_CHARS).
+export const noteFormSchema = z.object({
+  title: z.string().trim().min(1, "titleRequired").pipe(text(300)),
+  body_markdown: z
+    .string()
+    .refine((v) => v.trim().length > 0, { message: "noteRequired" })
+    .pipe(text(20_000, "noteTooLong")),
+  pinned: z.boolean(),
+});

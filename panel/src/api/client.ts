@@ -24,6 +24,15 @@ export class ApiError extends Error {
   }
 }
 
+/** A file sent as the raw request body (the upload endpoints stream it); the name travels
+ * percent-encoded in `X-Filename`, as the backend's contract asks. */
+export class Upload {
+  constructor(
+    readonly file: Blob,
+    readonly filename: string,
+  ) {}
+}
+
 const problemSchema = z.object({
   code: z.string().max(64),
   title: z.string().max(300).optional(),
@@ -119,7 +128,11 @@ export class Api {
     const headers: Record<string, string> = { Accept: "application/json", "Accept-Language": this.lang };
     if (method !== "GET") headers[CSRF_HEADER] = "1";
     const init: RequestInit = { method, headers, credentials: "same-origin", cache: "no-store", redirect: "error" };
-    if (body !== undefined) {
+    if (body instanceof Upload) {
+      headers["Content-Type"] = "application/octet-stream";
+      headers["X-Filename"] = encodeURIComponent(body.filename);
+      init.body = body.file;
+    } else if (body !== undefined) {
       headers["Content-Type"] = "application/json";
       init.body = JSON.stringify(body);
     }

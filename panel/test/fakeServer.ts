@@ -32,7 +32,7 @@ export function fakeServer(routes: Record<string, Handler>) {
       method: init.method ?? "GET",
       path: input.replace(/^\/admin\/api/, ""),
       headers,
-      body: typeof init.body === "string" ? JSON.parse(init.body) : undefined,
+      body: typeof init.body === "string" ? JSON.parse(init.body) : init.body instanceof Blob ? init.body : undefined,
     };
     calls.push(call);
     const key = `${call.method} ${call.path.split("?")[0]}`;
