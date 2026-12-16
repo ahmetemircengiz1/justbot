@@ -236,6 +236,45 @@ describe("publishing by hand (decision record 2026-12-17)", () => {
   });
 });
 
+describe("review round 1", () => {
+  it("keeps unsaved settings edits across a publish, and drops the stale saved notice", async () => {
+    const user = userEvent.setup();
+    const s = server("owner");
+    at(`/i/${INSTITUTION.id}/bots/${BOT_ID}`, s);
+    const description = await screen.findByLabelText("Açıklama");
+    await user.click(screen.getByRole("button", { name: "Kaydet" }));
+    expect(await screen.findByText("Kaydedildi.")).toBeTruthy();
+    await user.clear(screen.getByLabelText("Açıklama"));
+    await user.type(screen.getByLabelText("Açıklama"), "Henüz kaydedilmedi");
+    await user.type(screen.getByLabelText("Gerekçe"), "Kaynaklar elle kontrol edildi.");
+    await user.click(screen.getByRole("button", { name: "Yayınla" }));
+    expect(await screen.findByText("Bot yayına alındı.")).toBeTruthy();
+    expect((screen.getByLabelText("Açıklama") as HTMLTextAreaElement).value).toBe("Henüz kaydedilmedi");
+    expect(screen.queryByText("Kaydedildi.")).toBeNull();
+    expect(description.isConnected).toBe(true); // the same form, not a new one
+  });
+
+  it("counts lengths as the server does: an emoji is one character", async () => {
+    const user = userEvent.setup();
+    const wide = "🎓".repeat(70); // 70 code points, 140 UTF-16 units
+    const s = server("owner", {
+      [`GET ${BASE}`]: () => json(200, { items: [bot({ name: wide })], next_cursor: null }),
+      [`GET ${BASE}/${BOT_ID}`]: () => json(200, bot({ name: wide })),
+    });
+    at(`/i/${INSTITUTION.id}/bots`, s);
+    await user.click(await screen.findByRole("link", { name: wide }));
+    const name = await screen.findByLabelText("Ad");
+    await user.clear(name);
+    await user.type(name, "🎓".repeat(121));
+    await user.click(screen.getByRole("button", { name: "Kaydet" }));
+    expect(screen.getByText("Bu alan çok uzun.")).toBeTruthy();
+    await user.type(name, "{backspace}{backspace}"); // one emoji is two UTF-16 units
+    await user.click(screen.getByRole("button", { name: "Kaydet" }));
+    await waitFor(() => expect(calls(s, "PATCH", `${BASE}/${BOT_ID}`)).toHaveLength(1));
+    expect([...(calls(s, "PATCH", `${BASE}/${BOT_ID}`)[0]!.body as { name: string }).name]).toHaveLength(120);
+  });
+});
+
 describe("deleting (API-061)", () => {
   it("is possible only once the name is typed in full, then returns to the list", async () => {
     const user = userEvent.setup();

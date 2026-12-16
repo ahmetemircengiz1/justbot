@@ -23,3 +23,9 @@ Sohbet yalnız `status = 'published'` botlara cevap veriyor (`services/chat/serv
 ## Sonuçlar
 - M8 kapısı geldiğinde "Yayınla" kapı geçtiyse gerekçesiz, geçmediyse bu uçla gerekçeli aşma olarak kalacak; `bot_status_changes` kapı sonuçlarının yanında geçmişi tutar.
 - İzolasyon testi `bot_status_changes`'a kanarya satırı ekliyor; yeni uçlar kiracı taramasına kendiliğinden giriyor.
+
+## Ek inceleme 1 (code review, 1. tur)
+
+- **Yayınlama, kaydedilmemiş ayar düzenlemelerini siliyordu.** Ayarlar formu `updated_at`'e bağlıydı; yayınlama da `updated_at`'i değiştirdiği için form yeniden kuruluyordu. Form artık yalnız gösterdiği alanların (ad, kısa ad, açıklama, konu profili, örnek sorular, diller, ayarlar) değişince yeniden kuruluyor; yayın/duraklatma taslağa dokunmuyor ve eski "Kaydedildi" bildirimini kaldırıyor. Başka bir üyenin kaydı formu sunucudaki hâline döndürür (bilinçli: sunucu doğrusu).
+- **Uzunluklar farklı sayılıyordu.** zod `.max()` ve tarayıcının `maxLength`'i UTF-16 birimi sayıyor, sunucu kod noktası; 61+ emojili bir ad bot listesini kırıyordu. Cevap şemaları artık uzunluk denetlemiyor (sınır sunucunun), form şemaları kod noktası sayıyor (`codePoints`), `maxLength` öznitelikleri kaldırıldı.
+- Testler: `bots.test.tsx` "review round 1". Üç değişiklik tek tek geri alınınca kırılıyor.

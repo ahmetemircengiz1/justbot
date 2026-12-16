@@ -93,7 +93,7 @@ export function Bots({ institution, navigate }: { institution: Institution; navi
         <form className="jb-panel-form" onSubmit={submit} noValidate aria-labelledby="jb-newbot-title">
           <h2 id="jb-newbot-title">{t.newBot}</h2>
           <ErrorText error={create.error} />
-          <Field label={t.newBotName} name="name" value={name} onChange={(e) => setName(e.target.value)} error={errors.name} maxLength={120} required />
+          <Field label={t.newBotName} name="name" value={name} onChange={(e) => setName(e.target.value)} error={errors.name} required />
           <button type="submit" className="jb-primary" disabled={create.isPending}>
             {t.create}
           </button>

@@ -96,17 +96,24 @@ export function BotDetail({
       <p>
         {t.botStatusLabel}: <span className={`jb-status jb-status-${bot.data.status}`}>{t.botStatus[bot.data.status]}</span>
       </p>
-      {/* Remounted when the bot changes, so the form starts from what the server holds. */}
+      {/* Remounted when the saved settings change (a save here or a member's elsewhere), so the
+          form starts from what the server holds; a publish or pause leaves a draft alone. */}
       <p role="status" className="jb-notice">
         {saved ? t.saved : null}
       </p>
-      <SettingsForm key={bot.data.updated_at} institution={institution} bot={bot.data} onEdit={() => setSaved(false)} onSaved={() => setSaved(true)} />
-      <StatusSection institution={institution} bot={bot.data} />
+      <SettingsForm key={settingsKey(bot.data)} institution={institution} bot={bot.data} onEdit={() => setSaved(false)} onSaved={() => setSaved(true)} />
+      <StatusSection institution={institution} bot={bot.data} onChanged={() => setSaved(false)} />
       {institution.role === "owner" ? (
         <DeleteSection institution={institution} bot={bot.data} onDeleted={() => navigate(back)} />
       ) : null}
     </section>
   );
+}
+
+/** What the settings form shows; status and versions are not part of it. */
+export function settingsKey(bot: Bot): string {
+  const { name, slug, description, topic_profile, sample_questions, languages, settings } = bot;
+  return JSON.stringify([name, slug, description, topic_profile, sample_questions, languages, settings]);
 }
 
 function SettingsForm({
@@ -177,9 +184,9 @@ function SettingsForm({
       {canEdit ? null : <p>{t.readOnlySettings}</p>}
       <ErrorText error={general} />
       <fieldset disabled={!canEdit} className="jb-fieldset">
-        <Field label={t.name} name="name" value={name} onChange={(e) => setName(e.target.value)} error={errors.name} maxLength={120} required />
-        <Field label={t.slug} name="slug" hint={t.slugHint} value={slug} onChange={(e) => setSlug(e.target.value)} error={errors.slug} maxLength={63} required />
-        <TextAreaField label={t.description} name="description" rows={3} value={description} onChange={(e) => setDescription(e.target.value)} error={errors.description} maxLength={2000} />
+        <Field label={t.name} name="name" value={name} onChange={(e) => setName(e.target.value)} error={errors.name} required />
+        <Field label={t.slug} name="slug" hint={t.slugHint} value={slug} onChange={(e) => setSlug(e.target.value)} error={errors.slug} required />
+        <TextAreaField label={t.description} name="description" rows={3} value={description} onChange={(e) => setDescription(e.target.value)} error={errors.description} />
         <TextAreaField
           label={t.topicProfile}
           name="topic_profile"
@@ -188,7 +195,7 @@ function SettingsForm({
           value={topicProfile}
           onChange={(e) => setTopicProfile(e.target.value)}
           error={errors.topic_profile}
-          maxLength={4000}
+         
         />
         <TextAreaField
           label={t.sampleQuestions}
@@ -221,7 +228,7 @@ function SettingsForm({
           value={contact}
           onChange={(e) => setContact(e.target.value)}
           error={errors.contact_info}
-          maxLength={500}
+         
         />
         <Field
           label={t.ttlDays}
@@ -271,7 +278,7 @@ function SettingsForm({
   );
 }
 
-function StatusSection({ institution, bot }: { institution: Institution; bot: Bot }) {
+function StatusSection({ institution, bot, onChanged }: { institution: Institution; bot: Bot; onChanged: () => void }) {
   const { api, t, lang } = usePanel();
   const client = useQueryClient();
   const [run, dialog] = useStepUp();
@@ -291,6 +298,7 @@ function StatusSection({ institution, bot }: { institution: Institution; bot: Bo
       void client.invalidateQueries({ queryKey: ["bots", institution.id] });
       void client.invalidateQueries({ queryKey: ["botStatus", institution.id, bot.id] });
       setReason("");
+      onChanged();
       setNotice(saved.status === "published" ? t.publishedNotice : t.pausedNotice);
     },
   });
@@ -321,7 +329,7 @@ function StatusSection({ institution, bot }: { institution: Institution; bot: Bo
       {isOwner ? (
         <form onSubmit={submit} noValidate>
           <ErrorText error={cancelled ? null : change.error} />
-          <TextAreaField label={t.reason} name="reason" hint={t.reasonHint} rows={2} value={reason} onChange={(e) => setReason(e.target.value)} error={error} maxLength={500} />
+          <TextAreaField label={t.reason} name="reason" hint={t.reasonHint} rows={2} value={reason} onChange={(e) => setReason(e.target.value)} error={error} />
           <button type="submit" className={action === "publish" ? "jb-primary" : "jb-danger"} disabled={change.isPending}>
             {action === "publish" ? t.publish : t.pause}
           </button>
