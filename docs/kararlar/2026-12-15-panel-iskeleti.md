@@ -25,7 +25,7 @@ M7'deki tüm ekranlar aynı temel üzerine kurulacak: giriş ve zorunlu iki adı
   - her yanıtı zod şemasıyla denetliyor; beklenmeyen biçim hata sayılıyor.
   - Hata metni sunucunun yerelleştirilmiş `title`'ı; ağ hatası gibi istemci durumları panelin kendi metni. Ham hata hiç gösterilmiyor.
 - **Giriş akışı:** giriş → (TOTP kayıtlıysa) doğrulama ya da kurtarma kodu, (değilse) zorunlu kurulum (SEC-044): gizli anahtar dörtlü gruplarla ve `otpauth://` bağlantısıyla gösteriliyor, kod doğrulanınca anahtar sayfadan kalkıyor, kurtarma kodları bir kez gösteriliyor ve "kaydettim" işaretlenmeden devam edilemiyor.
-  - Sayfa yenilendiğinde ikinci adımı yarım kalmış bir oturum bulunursa hangi adım olduğu bilinmediği için oturum kapatılıp giriş baştan başlıyor.
+  - İkinci adımı yarım kalmış bir oturum bulunursa (oturum tüm sekmelerde ortak; başka sekme onu bitiriyor olabilir) hiçbir şey kapatılmıyor: "yarım giriş" ekranı yeniden denemeyi ya da istenirse girişe baştan başlamayı sunuyor.
   - Parola her denemeden sonra kutudan siliniyor.
 - **Yeniden doğrulama (SEC-045):** `useStepUp()` hassas bir işlemi çalıştırıyor; sunucu `step_up_required` derse güncel TOTP kodunu bir iletişim kutusunda (`<dialog>`, tarayıcı `confirm()` değil) isteyip işlemi bir kez daha deniyor. Sonraki ekranlar (anahtar döndürme vb.) bunu kullanacak.
 - **Kurum ve rol (API-060):** kurumlar `GET /admin/api/institutions`'tan; menü role göre süzülecek, ama yetki her zaman sunucuda. Üyesi olunmayan bir kurumun adresi "sayfa bulunamadı" ile aynı cevabı alıyor.
@@ -85,3 +85,9 @@ M7'deki tüm ekranlar aynı temel üzerine kurulacak: giriş ve zorunlu iki adı
 - **Kira, tutucunun ihtiyacından kısaydı.** Kilit içinde iki sınırlı çağrı (2 × 15 sn) olabiliyor, kira ve bekleme süresi 20 sn'ydi; süresi dolan bekleyen işi kilitsiz çalıştırıp aynı yenileme anahtarını ikinci kez kullanabiliyordu. Kira 45 sn oldu ve kirayı hiç alamayan bekleyen artık kilitsiz çalışmıyor, ağ hatasıyla bitiyor (depolama tümden kullanılamıyorsa iş yine çalışıyor: o durumda hiçbir sekme kilitleyemez).
 - **Aynı sekmenin iki isteği aynı sahipti.** Sahip kimliği sekme başına bir kezdi; aynı anda boş gören iki istek ikisi de tutucu sayılabiliyordu. Her istek artık kendi sahibi.
 - Testler: `storageLock.test.ts` (üç yeni). Üç değişiklik tek tek geri alınınca kırılıyor.
+
+## Ek inceleme 8 (code review, 8. tur)
+
+- **İkinci sekme yarım girişi bozuyordu.** Kurum sorgusu 403 görünce çıkış yapıyordu; çerezler tüm sekmelerde ortak olduğundan başka sekmede süren TOTP kurulumu ya da doğrulaması iptal oluyordu. Artık hiçbir şey kapatılmıyor; "yarım giriş" ekranı "yeniden dene" ve (yalnız istenirse) "baştan başla" sunuyor.
+- **Başarısız çıkış, çıkılmış gibi görünüyordu (güvenlik).** Çıkış isteği ağ ya da sunucu hatasıyla düşse de giriş ekranı açılıyordu; ortak bilgisayarda sonraki kişi sayfayı yenileyip hesaba girebilirdi. Artık çıkış yalnız sunucu 204 (oturum bitti) ya da 401 (oturum yok) dediğinde tamamlanıyor; diğer hatalarda panel açık kalıyor ve hata gösteriliyor.
+- Testler: `app.test.tsx` (yarım giriş iki yerde, başarısız ve 401'li çıkış). Üç değişiklik tek tek geri alınınca kırılıyor.

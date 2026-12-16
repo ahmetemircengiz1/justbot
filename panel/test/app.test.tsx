@@ -147,12 +147,17 @@ describe("signing in (SEC-043, SEC-044)", () => {
     expect(screen.queryByText("aaaa-bbbb")).toBeNull();
   });
 
-  it("ends a half-open session from an earlier visit and starts sign-in again", async () => {
+  it("leaves a half-open session alone: another tab may be finishing it (review round 8)", async () => {
+    const user = userEvent.setup();
     const server = fakeServer({
       "GET /institutions": () => problem(403, "forbidden"),
       "POST /auth/logout": () => empty(),
     });
     start(server);
+    expect(await screen.findByText(/yarım kalmış bir giriş var/)).toBeTruthy();
+    expect(server.calls.some((c) => c.path === "/auth/logout")).toBe(false);
+    await noViolations();
+    await user.click(screen.getByRole("button", { name: "Baştan başla" })); // only when asked
     expect(await screen.findByLabelText("E-posta")).toBeTruthy();
     expect(server.calls.some((c) => c.path === "/auth/logout" && c.headers["X-Justbot-CSRF"] === "1")).toBe(true);
   });
@@ -234,7 +239,7 @@ describe("the signed-in panel", () => {
     expect(await screen.findByLabelText("E-posta")).toBeTruthy();
   });
 
-  it("ends a session found half-open on a later refetch and returns to sign-in (review round 3)", async () => {
+  it("shows the half-open state found on a later refetch without ending it (review rounds 3, 8)", async () => {
     let pending = false;
     const server = fakeServer({
       "GET /institutions": () => (pending ? problem(403, "forbidden") : json(200, { items: [INSTITUTION], next_cursor: null })),
@@ -243,11 +248,10 @@ describe("the signed-in panel", () => {
     start(server);
     await screen.findByRole("heading", { name: INSTITUTION.name });
     pending = true; // e.g. another tab's sign-in left this browser's session half-open
-    // Coming back online refetches the shell's institutions list.
     window.dispatchEvent(new Event("offline"));
     window.dispatchEvent(new Event("online"));
-    expect(await screen.findByLabelText("E-posta")).toBeTruthy();
-    expect(server.calls.some((c) => c.path === "/auth/logout")).toBe(true);
+    expect(await screen.findByText(/yarım kalmış bir giriş var/)).toBeTruthy();
+    expect(server.calls.some((c) => c.path === "/auth/logout")).toBe(false);
   });
 
   it("keeps the panel when a later refetch fails, showing the error inside it (review round 5)", async () => {
@@ -287,6 +291,32 @@ describe("the signed-in panel", () => {
     start(server);
     expect(await screen.findByRole("heading", { name: "Kurum 100" })).toBeTruthy();
     expect(screen.getAllByRole("option")).toHaveLength(101 + 2); // institutions + the two languages
+  });
+
+  it("stays signed in and says so when signing out fails (review round 8)", async () => {
+    const user = userEvent.setup();
+    let down = true;
+    const server = signedInServer({
+      "POST /auth/logout": () => (down ? problem(503, "service_degraded", "Hizmet geçici olarak kullanılamıyor.") : empty()),
+    });
+    start(server);
+    await screen.findByRole("heading", { name: INSTITUTION.name });
+    await user.click(screen.getByRole("button", { name: "Çıkış yap" }));
+    expect((await screen.findByRole("alert")).textContent).toBe("Hizmet geçici olarak kullanılamıyor.");
+    expect(screen.queryByLabelText("E-posta")).toBeNull();
+    expect(screen.getByRole("heading", { name: INSTITUTION.name })).toBeTruthy();
+    down = false;
+    await user.click(screen.getByRole("button", { name: "Çıkış yap" }));
+    expect(await screen.findByLabelText("E-posta")).toBeTruthy();
+  });
+
+  it("counts a sign-out with no session left (401) as done", async () => {
+    const user = userEvent.setup();
+    const server = signedInServer({ "POST /auth/logout": () => problem(401, "unauthorized") });
+    start(server);
+    await screen.findByRole("heading", { name: INSTITUTION.name });
+    await user.click(screen.getByRole("button", { name: "Çıkış yap" }));
+    expect(await screen.findByLabelText("E-posta")).toBeTruthy();
   });
 
   it("tells a member of no institution what to do", async () => {

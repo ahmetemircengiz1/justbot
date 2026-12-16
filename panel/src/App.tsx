@@ -76,15 +76,9 @@ function institutionsQuery(api: Api, enabled: boolean) {
     queryKey: ["institutions"],
     enabled,
     queryFn: async ({ signal }: { signal: AbortSignal }) => {
-      try {
-        return await allInstitutions(api, signal);
-      } catch (error) {
-        if (error instanceof ApiError && error.status === 403 && error.code === "forbidden") {
-          await api.send("/auth/logout").catch(() => undefined);
-          throw new ApiError(401, "unauthorized");
-        }
-        throw error;
-      }
+      // A 403 "forbidden" here means the browser's session has its second step still open: it
+      // is shared by every tab, and another tab may be finishing it. Nothing is ended from here.
+      return allInstitutions(api, signal);
     },
   };
 }
@@ -94,8 +88,24 @@ function Door({ gate, setGate, signedOut, win }: { gate: Gate; setGate: (g: Gate
   const client = useQueryClient();
   const probe = useProbe(gate.kind === "probe");
 
+  // Signing out counts only once the server ended the session (204) or had none (401). On any
+  // other failure the visitor stays signed in and is told: a sign-in screen over a live session
+  // would let the next person at a shared computer reload straight into the account.
+  const [signOutError, setSignOutError] = useState<unknown>(null);
+  const [signingOut, setSigningOut] = useState(false);
   const startOver = useCallback(() => {
-    void api.send("/auth/logout").catch(() => undefined).finally(signedOut);
+    setSignOutError(null);
+    setSigningOut(true);
+    api
+      .send("/auth/logout")
+      .then(
+        () => signedOut(),
+        (error: unknown) => {
+          if (error instanceof ApiError && error.status === 401) signedOut();
+          else setSignOutError(error);
+        },
+      )
+      .finally(() => setSigningOut(false));
   }, [api, signedOut]);
   // A sign-in with a recovery code reports how many are left: the panel says so once it opens.
   const [recoveryLeft, setRecoveryLeft] = useState<number | null>(null);
@@ -116,9 +126,31 @@ function Door({ gate, setGate, signedOut, win }: { gate: Gate; setGate: (g: Gate
       </Frame>
     );
   }
+  const pendingElsewhere =
+    gate.kind === "probe" && probe.error instanceof ApiError && probe.error.status === 403 && probe.error.code === "forbidden";
+  if (pendingElsewhere) {
+    return (
+      <Frame>
+        <section className="jb-card" aria-labelledby="jb-pending-title">
+          <h1 id="jb-pending-title">{t.verifyTitle}</h1>
+          <p>{t.pendingElsewhere}</p>
+          <ErrorText error={signOutError} />
+          <div className="jb-row">
+            <button type="button" className="jb-primary" onClick={() => void probe.refetch()}>
+              {t.retry}
+            </button>
+            <button type="button" className="jb-link" disabled={signingOut} onClick={startOver}>
+              {t.startOver}
+            </button>
+          </div>
+        </section>
+      </Frame>
+    );
+  }
   if (gate.kind === "mfa") {
     return (
       <Frame>
+        <ErrorText error={signOutError} />
         {gate.step === "verify" ? (
           <MfaVerify onVerified={verified} onStartOver={startOver} />
         ) : (
@@ -128,7 +160,7 @@ function Door({ gate, setGate, signedOut, win }: { gate: Gate; setGate: (g: Gate
     );
   }
   // Once the list has loaded the panel stays: a failed refetch is shown inside it, not instead of it.
-  if (probe.data) return <Shell signOut={startOver} win={win} recoveryLeft={recoveryLeft} />;
+  if (probe.data) return <Shell signOut={startOver} signOutError={signOutError} signingOut={signingOut} win={win} recoveryLeft={recoveryLeft} />;
   return (
     <Frame>
       {probe.error ? (
@@ -171,7 +203,19 @@ function LangSwitch() {
   );
 }
 
-function Shell({ signOut, win, recoveryLeft }: { signOut: () => void; win: Window; recoveryLeft: number | null }) {
+function Shell({
+  signOut,
+  signOutError,
+  signingOut,
+  win,
+  recoveryLeft,
+}: {
+  signOut: () => void;
+  signOutError: unknown;
+  signingOut: boolean;
+  win: Window;
+  recoveryLeft: number | null;
+}) {
   const { t } = usePanel();
   const [route, navigate] = useRoute(win);
   // The same query as the entrance's probe (one key, one function): a half-open session found
@@ -222,7 +266,7 @@ function Shell({ signOut, win, recoveryLeft }: { signOut: () => void; win: Windo
           </label>
         ) : null}
         <LangSwitch />
-        <button type="button" className="jb-secondary" onClick={signOut}>
+        <button type="button" className="jb-secondary" onClick={signOut} disabled={signingOut} aria-busy={signingOut}>
           {t.signOut}
         </button>
       </header>
@@ -252,7 +296,7 @@ function Shell({ signOut, win, recoveryLeft }: { signOut: () => void; win: Windo
             {t.recoveryLeft(recoveryLeft)}
           </p>
         ) : null}
-        <ErrorText error={institutions.error} />
+        <ErrorText error={signOutError ?? institutions.error} />
         <Screen route={route} current={current} institutions={items} loaded={institutions.data !== undefined} signOut={signOut} />
       </main>
     </div>
