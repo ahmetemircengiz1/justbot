@@ -129,6 +129,12 @@ async def make_tenant(panel_app, http, clock, superuser_conn, label: str, grant_
         " SELECT gen_random_uuid(), $2, institution_id, source_id, bot_id, title || ' 2', content_type FROM documents WHERE id = $1",
         content.document, public("doc"),
     )
+    # A manual status change whose reason carries the tag (#107).
+    await superuser_conn.execute(
+        "INSERT INTO bot_status_changes (id, institution_id, bot_id, status, reason, content_version, actor_id)"
+        " SELECT gen_random_uuid(), institution_id, id, 'paused', $2, 0, 'usr_canary' FROM bots WHERE public_id = $1",
+        content.bot_public, f"reason {tag}",
+    )
     # Two widgets (the list pages), each offering the bot; names and origins carry the tag.
     widget_ids = []
     for n in range(2):

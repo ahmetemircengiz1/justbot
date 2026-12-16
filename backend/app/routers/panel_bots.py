@@ -12,9 +12,11 @@ from fastapi import APIRouter, Depends, Path, Query, Request, Response
 from pydantic import BaseModel, ConfigDict, Field
 
 from app.security.panel_auth import client_ip, require_csrf
-from app.security.tenant_auth import AnyMember, Editor, OwnerRecentMfa
-from app.schemas.bots import BotsOut, BotOut, bot_out
-from app.services.content.bots import DEFAULT_ANNOUNCEMENT_TTL_DAYS, MAX_SAMPLE_QUESTIONS, BotChanges
+from app.security.tenant_auth import AnyMember, Editor, Owner, OwnerRecentMfa
+from app.schemas.bots import BotsOut, BotOut, StatusChangesOut, bot_out, status_changes_out
+from app.models.content import MAX_STATUS_REASON, MIN_STATUS_REASON
+from app.services.content.bots import DEFAULT_ANNOUNCEMENT_TTL_DAYS, KEEP, MAX_SAMPLE_QUESTIONS, BotChanges
+from app.services.rag.rerank import MAX_TOP_K, MIN_TOP_K
 
 router = APIRouter(prefix="/admin/api/institutions", tags=["panel-bots"], dependencies=[Depends(require_csrf)])
 
@@ -32,6 +34,8 @@ Questions = Annotated[list[Annotated[str, Field(max_length=200)]], Field(max_len
 Languages = Annotated[list[Language], Field(min_length=1, max_length=2)]
 TtlDays = Annotated[int, Field(ge=1, le=3650)]
 Contact = Annotated[str, Field(max_length=500)]
+TopK = Annotated[int, Field(ge=MIN_TOP_K, le=MAX_TOP_K)]
+Reason = Annotated[str, Field(min_length=MIN_STATUS_REASON, max_length=MAX_STATUS_REASON)]
 
 
 class BotSettingsIn(BaseModel):
@@ -39,6 +43,8 @@ class BotSettingsIn(BaseModel):
 
     announcement_ttl_days: TtlDays | None = None
     contact_info: Contact | None = None
+    # Absent: unchanged; null: back to the platform default (ARC-042).
+    top_k: TopK | None = None
 
 
 class BotIn(BaseModel):
@@ -63,6 +69,13 @@ class BotPatch(BaseModel):
     sample_questions: Questions | None = None
     languages: Languages | None = None
     settings: BotSettingsIn | None = None
+
+
+class StatusIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    # Until the publish gate (M8) an owner says why a bot goes live or stops.
+    reason: Reason
 
 
 class DeleteIn(BaseModel):
@@ -94,6 +107,7 @@ async def create_bot(request: Request, body: BotIn, ctx: Editor) -> BotOut:
         languages=list(body.languages),
         announcement_ttl_days=body.settings.announcement_ttl_days or DEFAULT_ANNOUNCEMENT_TTL_DAYS,
         contact_info=body.settings.contact_info or "",
+        top_k=body.settings.top_k,
         ip_hash=_ip_hash(request),
     )
     return bot_out(view)
@@ -116,8 +130,27 @@ async def update_bot(request: Request, bot_id: BotId, body: BotPatch, ctx: Edito
         languages=list(body.languages) if body.languages is not None else None,
         announcement_ttl_days=settings.announcement_ttl_days,
         contact_info=settings.contact_info,
+        top_k=settings.top_k if "top_k" in settings.model_fields_set else KEEP,
     )
     return bot_out(await request.app.state.bots.update(ctx, bot_id, changes, ip_hash=_ip_hash(request)))
+
+
+@router.post("/{institution_id}/bots/{bot_id}/publish", responses=ERRORS)
+async def publish_bot(request: Request, bot_id: BotId, body: StatusIn, ctx: OwnerRecentMfa) -> BotOut:
+    view = await request.app.state.bots.set_status(ctx, bot_id, "published", body.reason, ip_hash=_ip_hash(request))
+    return bot_out(view)
+
+
+@router.post("/{institution_id}/bots/{bot_id}/pause", responses=ERRORS)
+async def pause_bot(request: Request, bot_id: BotId, body: StatusIn, ctx: Owner) -> BotOut:
+    # No fresh TOTP: pausing only takes a bot off the air, and it must be quick in an incident.
+    view = await request.app.state.bots.set_status(ctx, bot_id, "paused", body.reason, ip_hash=_ip_hash(request))
+    return bot_out(view)
+
+
+@router.get("/{institution_id}/bots/{bot_id}/status-changes", responses=ERRORS)
+async def bot_status_changes(request: Request, bot_id: BotId, ctx: AnyMember) -> StatusChangesOut:
+    return status_changes_out(await request.app.state.bots.status_changes(ctx, bot_id))
 
 
 @router.post("/{institution_id}/bots/{bot_id}/delete", status_code=204, responses=ERRORS)
