@@ -97,10 +97,16 @@ function Door({ gate, setGate, signedOut, win }: { gate: Gate; setGate: (g: Gate
   const startOver = useCallback(() => {
     void api.send("/auth/logout").catch(() => undefined).finally(signedOut);
   }, [api, signedOut]);
-  const verified = useCallback(() => {
-    client.removeQueries({ queryKey: ["institutions"] });
-    setGate({ kind: "probe" });
-  }, [client, setGate]);
+  // A sign-in with a recovery code reports how many are left: the panel says so once it opens.
+  const [recoveryLeft, setRecoveryLeft] = useState<number | null>(null);
+  const verified = useCallback(
+    (left: number | null = null) => {
+      setRecoveryLeft(left);
+      client.removeQueries({ queryKey: ["institutions"] });
+      setGate({ kind: "probe" });
+    },
+    [client, setGate],
+  );
 
   const probedOut = gate.kind === "probe" && probe.error instanceof ApiError && probe.error.status === 401;
   if (gate.kind === "signedOut" || probedOut) {
@@ -116,12 +122,13 @@ function Door({ gate, setGate, signedOut, win }: { gate: Gate; setGate: (g: Gate
         {gate.step === "verify" ? (
           <MfaVerify onVerified={verified} onStartOver={startOver} />
         ) : (
-          <MfaEnroll onDone={verified} onStartOver={startOver} />
+          <MfaEnroll onDone={() => verified(null)} onStartOver={startOver} />
         )}
       </Frame>
     );
   }
-  if (probe.isSuccess) return <Shell signOut={startOver} win={win} />;
+  // Once the list has loaded the panel stays: a failed refetch is shown inside it, not instead of it.
+  if (probe.data) return <Shell signOut={startOver} win={win} recoveryLeft={recoveryLeft} />;
   return (
     <Frame>
       {probe.error ? (
@@ -164,7 +171,7 @@ function LangSwitch() {
   );
 }
 
-function Shell({ signOut, win }: { signOut: () => void; win: Window }) {
+function Shell({ signOut, win, recoveryLeft }: { signOut: () => void; win: Window; recoveryLeft: number | null }) {
   const { t } = usePanel();
   const [route, navigate] = useRoute(win);
   // The same query as the entrance's probe (one key, one function): a half-open session found
@@ -240,8 +247,13 @@ function Shell({ signOut, win }: { signOut: () => void; win: Window }) {
         </ul>
       </nav>
       <main id="jb-main" ref={mainRef} tabIndex={-1}>
+        {recoveryLeft !== null ? (
+          <p role="status" className="jb-warning">
+            {t.recoveryLeft(recoveryLeft)}
+          </p>
+        ) : null}
         <ErrorText error={institutions.error} />
-        <Screen route={route} current={current} institutions={items} loaded={institutions.isSuccess} signOut={signOut} />
+        <Screen route={route} current={current} institutions={items} loaded={institutions.data !== undefined} signOut={signOut} />
       </main>
     </div>
   );

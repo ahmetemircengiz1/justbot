@@ -66,3 +66,10 @@ M7'deki tüm ekranlar aynı temel üzerine kurulacak: giriş ve zorunlu iki adı
 ## Ek inceleme 4 (code review, 4. tur)
 
 - **Uzun yol 422 alıyordu (nit).** Yol parametrelerindeki uzunluk sınırı host denetiminden önce çalışıyor ve her host'ta 422 dönüyordu; bu da rotanın varlığını belli ediyordu. Sınırlar kaldırıldı: sayfa adı hiçbir yerde kullanılmıyor, dosya adı yalnız bilinen dosyalarla karşılaştırılıyor. Test: `test_a_long_path_is_no_different`; sınır geri konunca kırılıyor.
+
+## Ek inceleme 5 (code review, 5. tur)
+
+- **Kalan kurtarma kodu sayısı gösterilmiyordu.** Kurtarma koduyla girişte sunucunun verdiği sayı atılıyordu; kullanıcı kodlarının bittiğini fark etmeden kilitlenebilirdi. Panel açılınca sayı bir uyarı olarak gösteriliyor. Test: `app.test.tsx` "uses a recovery code…".
+- **Sonraki bir yenileme hatası paneli kapatıyordu.** Kabuk yalnız sorgu `success` iken çiziliyordu; react-query v5'te başarısız bir yeniden çekme durumu `error` yapıyor. Artık liste bir kez geldiyse panel kalıyor, hata içinde gösteriliyor. Test: "keeps the panel when a later refetch fails".
+- **Bozuk panel derlemesi ilk istekte fark ediliyordu.** `create_app` artık kabuğu açılışta okuyor (her ortamda); eksik dosyalı ya da satır içi betikli derleme uygulamayı başlatmıyor. Test: `test_create_app_refuses_a_broken_panel_build`.
+- Üç düzeltme tek tek geri alınınca testler kırılıyor.

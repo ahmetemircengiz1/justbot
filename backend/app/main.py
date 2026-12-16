@@ -233,6 +233,7 @@ def create_app(settings: Settings | None = None, providers: Providers | None = N
     _enforce_route_auth(app, settings)
     if settings.justbot_env == Environment.PROD:
         widget_loader.require_released_loader()  # a live snippet pins its file for good
+    panel_page.shell()  # a broken or stale panel build stops the boot, not the first visit
     return app
 
 

@@ -111,6 +111,8 @@ describe("signing in (SEC-043, SEC-044)", () => {
     await user.click(screen.getByRole("button", { name: "Doğrula" }));
     expect(await screen.findByRole("heading", { name: INSTITUTION.name })).toBeTruthy();
     expect(server.calls.find((c) => c.path === "/auth/mfa/recovery")!.body).toEqual({ code: "abcd-efgh" });
+    // Review round 5: the count left is said once the panel opens.
+    expect(screen.getByText(/Kalan kurtarma kodu: 7/)).toBeTruthy();
   });
 
   it("enrols TOTP first when there is none, and shows the recovery codes once", async () => {
@@ -247,6 +249,21 @@ describe("the signed-in panel", () => {
     expect(await screen.findByLabelText("E-posta")).toBeTruthy();
     expect(server.calls.some((c) => c.path === "/auth/logout")).toBe(true);
   });
+
+  it("keeps the panel when a later refetch fails, showing the error inside it (review round 5)", async () => {
+    let failing = false;
+    const server = fakeServer({
+      "GET /institutions": () => (failing ? problem(503, "service_degraded", "Hizmet geçici olarak kullanılamıyor.") : json(200, { items: [INSTITUTION], next_cursor: null })),
+    });
+    start(server);
+    await screen.findByRole("heading", { name: INSTITUTION.name });
+    failing = true;
+    window.dispatchEvent(new Event("offline"));
+    window.dispatchEvent(new Event("online"));
+    expect((await screen.findByRole("alert", {}, { timeout: 8000 })).textContent).toBe("Hizmet geçici olarak kullanılamıyor.");
+    expect(screen.getByRole("heading", { name: INSTITUTION.name })).toBeTruthy();
+    expect(screen.getByRole("navigation")).toBeTruthy();
+  }, 15000);
 
   it("signs out", async () => {
     const user = userEvent.setup();
