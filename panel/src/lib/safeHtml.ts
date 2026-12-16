@@ -14,8 +14,16 @@ const FENCE = /^\s{0,3}(```|~~~)/;
 const RULE = /^\s{0,3}([-*_])(\s*\1){2,}\s*$/;
 const ESCAPABLE = new Set("\\`*_{}[]()#+-.!>~|");
 
+// Quotes nest at most this deep; deeper markers stay as text (each level re-reads its lines, so an
+// unbounded depth would mean unbounded recursion on a line of ">").
+export const MAX_QUOTE_DEPTH = 8;
+
 /** The note as nodes, appended to a fresh fragment. */
 export function renderNote(doc: Document, markdown: string): DocumentFragment {
+  return blocks(doc, markdown, 0);
+}
+
+function blocks(doc: Document, markdown: string, depth: number): DocumentFragment {
   const out = doc.createDocumentFragment();
   const lines = markdown.replace(/\r\n?/g, "\n").split("\n");
   let i = 0;
@@ -54,14 +62,14 @@ export function renderNote(doc: Document, markdown: string): DocumentFragment {
       i += 1;
       continue;
     }
-    if (QUOTE.test(line)) {
+    if (depth < MAX_QUOTE_DEPTH && QUOTE.test(line)) {
       const quoted: string[] = [];
       while (i < lines.length && QUOTE.test(lines[i] ?? "")) {
         quoted.push(QUOTE.exec(lines[i] ?? "")?.[1] ?? "");
         i += 1;
       }
       const block = doc.createElement("blockquote");
-      block.appendChild(renderNote(doc, quoted.join("\n")));
+      block.appendChild(blocks(doc, quoted.join("\n"), depth + 1));
       out.appendChild(block);
       continue;
     }
@@ -80,7 +88,8 @@ export function renderNote(doc: Document, markdown: string): DocumentFragment {
     const paragraph: string[] = [];
     while (i < lines.length) {
       const next = lines[i] ?? "";
-      if (next.trim() === "" || HEADING.test(next) || FENCE.test(next) || QUOTE.test(next) || BULLET.test(next) || ORDERED.test(next) || RULE.test(next)) break;
+      // The first line always joins (a block it starts was ruled out above), so the loop moves on.
+      if (paragraph.length > 0 && (next.trim() === "" || HEADING.test(next) || FENCE.test(next) || (depth < MAX_QUOTE_DEPTH && QUOTE.test(next)) || BULLET.test(next) || ORDERED.test(next) || RULE.test(next))) break;
       paragraph.push(next.trim());
       i += 1;
     }
@@ -142,7 +151,7 @@ function inline(doc: Document, text: string): DocumentFragment {
     }
     if (ch === "[") {
       const close = text.indexOf("](", i + 1);
-      const end = close > i ? text.indexOf(")", close + 2) : -1;
+      const end = close > i ? closingParen(text, close + 2) : -1;
       if (close > i && end > close) {
         const label = text.slice(i + 1, close);
         const target = text.slice(close + 2, end).trim();
@@ -171,6 +180,21 @@ function inline(doc: Document, text: string): DocumentFragment {
 // The server's note rules, checked before sending (the server checks again).
 const RAW_HTML = /<[A-Za-z!?/]/;
 const IMAGE = /!\[/;
+/** The ")" that closes a link target, allowing balanced parentheses inside it (CommonMark). */
+function closingParen(text: string, from: number): number {
+  let depth = 0;
+  for (let j = from; j < text.length; j += 1) {
+    const c = text[j];
+    if (c === "\\") j += 1;
+    else if (c === "(") depth += 1;
+    else if (c === ")") {
+      if (depth === 0) return j;
+      depth -= 1;
+    }
+  }
+  return -1;
+}
+
 const INLINE_LINK = /\]\(\s*<?([^)\s>]*)/g;
 const REFERENCE_LINK = /\]:[ \t]*(?:\r?\n[ \t]*)?<?([^\s>]*)/g;
 

@@ -1,6 +1,6 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
-import { API_BASE, ApiError, Upload } from "../api/client";
+import { ApiError, Upload } from "../api/client";
 import { documentDetailSchema, versionCreatedSchema, type Institution, type Version } from "../api/schemas";
 import { ErrorText } from "../components/ErrorText";
 import { ACCEPTED, FileUpload } from "../components/FileUpload";
@@ -86,12 +86,7 @@ export function DocumentDetail({
         <dt>{t.inReview}</dt>
         <dd>{data.pending_review}</dd>
       </dl>
-      {/* An attachment the browser saves (SEC-072: never rendered as a page). */}
-      <p>
-        <a href={`${API_BASE}${path}/original`} download>
-          {t.download}
-        </a>
-      </p>
+      <Download path={`${path}/original`} filename={data.filename ?? `${data.title}.md`} />
       <p role="status" className="jb-notice">
         {notice}
       </p>
@@ -146,6 +141,42 @@ export function DocumentDetail({
         </ul>
       </section>
     </section>
+  );
+}
+
+/** The original, fetched through the client (session renewal, errors shown) and handed to the
+ * browser as a download; never rendered as a page (SEC-072). */
+function Download({ path, filename }: { path: string; filename: string }) {
+  const { api, t } = usePanel();
+  const [busy, setBusy] = useState(false);
+  const [failure, setFailure] = useState<unknown>(null);
+  const save = async () => {
+    if (busy) return;
+    setBusy(true);
+    setFailure(null);
+    try {
+      const blob = await api.blob(path);
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = filename;
+      link.click();
+      setTimeout(() => URL.revokeObjectURL(url), 60_000);
+    } catch (error) {
+      setFailure(error);
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <div>
+      <ErrorText error={failure} />
+      <p>
+        <button type="button" className="jb-secondary" disabled={busy} aria-busy={busy} onClick={() => void save()}>
+          {t.download}
+        </button>
+      </p>
+    </div>
   );
 }
 

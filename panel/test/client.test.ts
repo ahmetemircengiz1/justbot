@@ -1,7 +1,7 @@
 /* eslint-disable @typescript-eslint/no-non-null-assertion -- a test reads what it just made; a missing element fails it either way */
 import { describe, expect, it, vi } from "vitest";
 import { z } from "zod";
-import { Api, ApiError, CSRF_HEADER } from "../src/api/client";
+import { Api, ApiError, CSRF_HEADER, Upload } from "../src/api/client";
 import { empty, fakeServer, json, problem } from "./fakeServer";
 
 const ok = z.object({ ok: z.boolean() });
@@ -220,5 +220,37 @@ describe("the API client", () => {
       onSignedOut: () => undefined,
     });
     await expect(aborting.get("/x", ok, controller.signal)).rejects.toMatchObject({ name: "AbortError" });
+  });
+  it("sends an upload once more only after the session is renewed, without a time bound (#108 review round 1)", async () => {
+    let fresh = false;
+    const { server, client, onSignedOut } = api({
+      "POST /up": () => (fresh ? json(201, { ok: true }) : problem(401, "unauthorized")),
+      "POST /auth/refresh": () => {
+        fresh = true;
+        return empty();
+      },
+    });
+    const file = new Blob([new Uint8Array(64)]);
+    expect(await client.post("/up", ok, new Upload(file, "ğ ş.pdf"))).toEqual({ ok: true });
+    expect(server.calls.map((c) => c.path)).toEqual(["/up", "/auth/refresh", "/up"]);
+    const resend = server.fetch.mock.calls[2]![1];
+    expect(resend.signal).toBeUndefined(); // the 15 s lock bound would cut a large file short
+    expect(resend.body).toBe(file);
+    expect(onSignedOut).not.toHaveBeenCalled();
+  });
+
+  it("fetches a file as a blob, renewing the session on the way (#108 review round 1)", async () => {
+    let fresh = false;
+    const { server, client } = api({
+      "GET /f": () => (fresh ? new Response("%PDF", { status: 200 }) : problem(401, "unauthorized")),
+      "POST /auth/refresh": () => {
+        fresh = true;
+        return empty();
+      },
+    });
+    expect(await (await client.blob("/f")).text()).toBe("%PDF");
+    expect(server.calls.map((c) => c.path)).toEqual(["/f", "/f", "/auth/refresh", "/f"]);
+    const refused = api({ "GET /f": () => problem(404, "not_found") });
+    await expect(refused.client.blob("/f")).rejects.toMatchObject({ status: 404, code: "not_found" });
   });
 });

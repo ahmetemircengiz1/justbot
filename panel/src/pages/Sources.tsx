@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 import { ApiError, Upload } from "../api/client";
 import {
   botSchema,
@@ -72,6 +72,17 @@ export function Sources({ institution, botId, navigate }: { institution: Institu
     refetchInterval: running ? POLL_MS : false,
   });
   const client = useQueryClient();
+  // When the last job settles, read once more what it changed: the documents poll stops with
+  // `running`, possibly a beat before the final state, and new flags reach the review queue.
+  const wasRunning = useRef(false);
+  useEffect(() => {
+    if (wasRunning.current && !running) {
+      void client.invalidateQueries({ queryKey: ["documents", institution.id, botId] });
+      void client.invalidateQueries({ queryKey: ["document", institution.id, botId] });
+      void client.invalidateQueries({ queryKey: ["review", institution.id, botId] });
+    }
+    wasRunning.current = running;
+  }, [running, client, institution.id, botId]);
   const created = (result: SourceCreated, message: string) => {
     setNotice(message);
     setWarnings(result.warnings.map((w) => w.message));
@@ -219,6 +230,7 @@ function DocumentsTable({
   const remove = useMutation({
     mutationFn: (doc: Document) => api.send(`${botBase(institution.id, botId)}/documents/${doc.id}/delete`),
     onSuccess: (_, doc) => {
+      // The Remove buttons are locked while this runs, so no other confirmation can be open.
       setTarget(null);
       setTyped("");
       onDeleted(doc.title);
@@ -267,6 +279,7 @@ function DocumentsTable({
                         type="button"
                         className="jb-secondary"
                         aria-label={`${t.remove}: ${doc.title}`}
+                        disabled={remove.isPending}
                         onClick={() => {
                           setTarget(doc);
                           setTyped("");
@@ -326,6 +339,7 @@ function ReviewQueue({ base, institutionId, botId }: { base: string; institution
     onSuccess: () => {
       void client.invalidateQueries({ queryKey: ["review", institutionId, botId] });
       void client.invalidateQueries({ queryKey: ["documents", institutionId, botId] });
+      void client.invalidateQueries({ queryKey: ["document", institutionId, botId] });
     },
   });
   return (

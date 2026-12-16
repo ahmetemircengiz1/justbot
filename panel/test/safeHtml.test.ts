@@ -1,7 +1,7 @@
 // The note preview renderer (frontend rules: the panel's only markup builder; SEC-026).
 import fc from "fast-check";
 import { describe, expect, it } from "vitest";
-import { noteProblem, renderNote } from "../src/lib/safeHtml";
+import { MAX_QUOTE_DEPTH, noteProblem, renderNote } from "../src/lib/safeHtml";
 
 const ALLOWED_TAGS = new Set(["P", "H3", "H4", "H5", "H6", "UL", "OL", "LI", "BLOCKQUOTE", "PRE", "CODE", "STRONG", "EM", "A", "HR"]);
 
@@ -51,6 +51,21 @@ describe("renderNote", () => {
         }
       }),
     );
+  });
+
+  it("lets a link target hold balanced parentheses", () => {
+    const box = render("[Madde](https://tr.wikipedia.org/wiki/Y%C3%B6netmelik_(hukuk)) ve [k](javascript:alert(1)) sonra");
+    expect(box.querySelector("a")?.getAttribute("href")).toBe("https://tr.wikipedia.org/wiki/Y%C3%B6netmelik_(hukuk)");
+    expect(box.textContent).toBe("Madde ve k sonra");
+  });
+
+  it("nests quotes at most MAX_QUOTE_DEPTH deep; a line of 15,000 '>' renders (#108 review round 1)", () => {
+    const box = render(">".repeat(15000) + " derin");
+    let depth = 0;
+    for (let el: Element | null = box.querySelector("blockquote"); el; el = el.querySelector(":scope > blockquote")) depth += 1;
+    expect(depth).toBe(MAX_QUOTE_DEPTH);
+    expect(box.textContent).toContain("derin");
+    expect(render("> > iki\n> bir").querySelectorAll("blockquote")).toHaveLength(2);
   });
 
   it("keeps plain text whole", () => {

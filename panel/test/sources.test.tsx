@@ -3,8 +3,13 @@
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import axe from "axe-core";
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { Api } from "../src/api/client";
 import { App } from "../src/App";
+import { Ctx } from "../src/context";
+import { messages } from "../src/i18n";
+import { Sources } from "../src/pages/Sources";
 import { empty, fakeServer, INSTITUTION, json, problem } from "./fakeServer";
 
 const BOT_ID = "bot_" + "C".repeat(22);
@@ -207,7 +212,7 @@ describe("a document", () => {
     expect(await screen.findByRole("heading", { name: "Lisans Yönetmeliği" })).toBeTruthy();
     expect(screen.getByText("Sayfaların bir kısmı taranmış görüntü.")).toBeTruthy();
     expect(screen.getByText("Belge düzensiz görünüyor; başlıklı ve maddeli bir sürüm daha iyi cevap verir.")).toBeTruthy();
-    expect(screen.getByRole("link", { name: "Orijinali indir" }).getAttribute("href")).toBe(`/admin/api${path}/original`);
+    expect(screen.getByRole("button", { name: "Orijinali indir" })).toBeTruthy();
     await noViolations();
     await user.upload(screen.getByLabelText("Dosya"), pdf("yeni.docx"));
     await user.click(screen.getByRole("button", { name: "Yükle" }));
@@ -224,5 +229,87 @@ describe("a document", () => {
     at(`/i/${INSTITUTION.id}/bots/${BOT_ID}/documents/${DOC_ID}`, s);
     expect(await screen.findByText("Notlar dosyayla güncellenemez.")).toBeTruthy();
     expect(screen.queryByLabelText("Dosya")).toBeNull();
+  });
+});
+
+describe("review round 1 (#108)", () => {
+  it("reads the review queue again once the last job settles", async () => {
+    let polls = 0;
+    const s = server("editor", {
+      [`GET /institutions/${INSTITUTION.id}/jobs`]: () => {
+        polls += 1;
+        const state = polls < 2 ? "embedding" : "done";
+        return json(200, { items: [{ id: "job_" + "H".repeat(22), kind: "ingest", state, error: null, bot_id: BOT_ID, document_id: DOC_ID, progress: {}, created_at: "2026-12-16T09:00:00Z", updated_at: "2026-12-16T09:00:00Z", finished_at: null }], next_cursor: null });
+      },
+    });
+    at(SOURCES, s);
+    expect(await screen.findByText("Vektörleniyor")).toBeTruthy();
+    const before = calls(s, "GET", `${BOT_PATH}/review-queue`).length;
+    expect(await screen.findByText("Bitti", {}, { timeout: 6000 })).toBeTruthy();
+    await waitFor(() => expect(calls(s, "GET", `${BOT_PATH}/review-queue`).length).toBeGreaterThan(before));
+  }, 10000);
+
+  it("locks the other Remove buttons while a delete is on its way", async () => {
+    const user = userEvent.setup();
+    const OTHER_DOC = "doc_" + "K".repeat(22);
+    let finish: (r: Response) => void = () => undefined;
+    const s = server("editor", {
+      [`GET ${BOT_PATH}/documents`]: () => json(200, { items: [doc(), doc({ id: OTHER_DOC, title: "Staj Yönergesi" })], next_cursor: null }),
+      [`POST ${BOT_PATH}/documents/${DOC_ID}/delete`]: () => new Promise<Response>((resolve) => (finish = resolve)),
+    });
+    at(SOURCES, s);
+    await user.click(await screen.findByRole("button", { name: "Sil: Lisans Yönetmeliği" }));
+    await user.type(screen.getByLabelText("Belgenin başlığı"), "Lisans Yönetmeliği");
+    await user.click(screen.getByRole("button", { name: "Belgeyi kalıcı olarak sil" }));
+    await waitFor(() => expect((screen.getByRole("button", { name: "Sil: Staj Yönergesi" }) as HTMLButtonElement).disabled).toBe(true));
+    finish(empty());
+    expect(await screen.findByText("Lisans Yönetmeliği silindi.")).toBeTruthy();
+  });
+
+  it("marks the document's own page stale after a review decision", async () => {
+    const user = userEvent.setup();
+    const s = server("owner", { [`POST ${BOT_PATH}/review-queue/${DOC_ID}/versions/1/chunks/7`]: () => json(200, reviewItem("approved")) });
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const key = ["document", INSTITUTION.id, BOT_ID, DOC_ID];
+    client.setQueryData(key, { pending_review: 1 });
+    const api = new Api({ fetch: s.fetch, lang: "tr", onSignedOut: vi.fn() });
+    render(
+      <QueryClientProvider client={client}>
+        <Ctx.Provider value={{ api, t: messages.tr, lang: "tr", setLang: vi.fn() }}>
+          <Sources institution={{ ...INSTITUTION, role: "owner" }} botId={BOT_ID} navigate={vi.fn()} />
+        </Ctx.Provider>
+      </QueryClientProvider>,
+    );
+    expect(client.getQueryState(key)?.isInvalidated).toBe(false);
+    await user.click(await screen.findByRole("button", { name: "Onayla" }));
+    await waitFor(() => expect(client.getQueryState(key)?.isInvalidated).toBe(true));
+  });
+
+  it("downloads the original through the client and says when it cannot", async () => {
+    const user = userEvent.setup();
+    const path = `${BOT_PATH}/documents/${DOC_ID}`;
+    let fresh = false;
+    const s = server("editor", {
+      [`GET ${path}`]: () => json(200, { ...doc(), versions: [version()] }),
+      [`GET ${path}/original`]: () => (fresh ? new Response("%PDF", { status: 200 }) : problem(401, "unauthorized")),
+      "POST /auth/refresh": () => {
+        fresh = true;
+        return empty();
+      },
+    });
+    const created = vi.fn(() => "blob:x");
+    const clicked = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => undefined);
+    Object.assign(URL, { createObjectURL: created, revokeObjectURL: vi.fn() });
+    at(`/i/${INSTITUTION.id}/bots/${BOT_ID}/documents/${DOC_ID}`, s);
+    await user.click(await screen.findByRole("button", { name: "Orijinali indir" }));
+    await waitFor(() => expect(clicked).toHaveBeenCalledTimes(1));
+    expect(created).toHaveBeenCalledTimes(1);
+    expect(calls(s, "POST", "/auth/refresh")).toHaveLength(1);
+    expect((clicked.mock.instances[0] as unknown as HTMLAnchorElement).download).toBe("yonetmelik.pdf");
+    s.routes[`GET ${path}/original`] = () => problem(404, "not_found", "Bulunamadı.");
+    await user.click(screen.getByRole("button", { name: "Orijinali indir" }));
+    expect((await screen.findByRole("alert")).textContent).toBe("Bulunamadı.");
+    expect(clicked).toHaveBeenCalledTimes(1);
+    clicked.mockRestore();
   });
 });
