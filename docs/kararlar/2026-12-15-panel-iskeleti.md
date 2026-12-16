@@ -79,3 +79,9 @@ M7'deki tüm ekranlar aynı temel üzerine kurulacak: giriş ve zorunlu iki adı
 - **Web Locks olmayan tarayıcılarda sekmeler arası kilit yoktu.** `navigator.locks` yoksa artık `localStorage` üzerinde süreli bir kira kilidi kullanılıyor (`src/lib/storageLock.ts`): kira yazılıyor, kısa bir bekleyişten sonra geri okunuyor, son yazan tutuyor; süresi dolmuş kira (kapanan sekme) devralınıyor; depolama engelliyse iş kilitsiz çalışıyor. Bu kesin bir kilit değil, en iyi çaba; kilit içinde çağrının önce olduğu gibi yinelenmesi kalan yarışı zararsız kılıyor. Testler: `storageLock.test.ts` (sıra, aynı anda boş görme, devralma, hata ve engelli depolama).
 - **Kilit tutulurken askıda kalan istek tüm sekmeleri bekletiyordu.** Kilit içindeki yineleme ve yenileme artık 15 sn ile sınırlı; süre dolunca ağ hatası, kilit serbest. Testler: `client.test.ts` "bounds the calls…", "bounds the repeated call…".
 - Dört değişiklik tek tek geri alınınca testler kırılıyor.
+
+## Ek inceleme 7 (code review, 7. tur)
+
+- **Kira, tutucunun ihtiyacından kısaydı.** Kilit içinde iki sınırlı çağrı (2 × 15 sn) olabiliyor, kira ve bekleme süresi 20 sn'ydi; süresi dolan bekleyen işi kilitsiz çalıştırıp aynı yenileme anahtarını ikinci kez kullanabiliyordu. Kira 45 sn oldu ve kirayı hiç alamayan bekleyen artık kilitsiz çalışmıyor, ağ hatasıyla bitiyor (depolama tümden kullanılamıyorsa iş yine çalışıyor: o durumda hiçbir sekme kilitleyemez).
+- **Aynı sekmenin iki isteği aynı sahipti.** Sahip kimliği sekme başına bir kezdi; aynı anda boş gören iki istek ikisi de tutucu sayılabiliyordu. Her istek artık kendi sahibi.
+- Testler: `storageLock.test.ts` (üç yeni). Üç değişiklik tek tek geri alınınca kırılıyor.

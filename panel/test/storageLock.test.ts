@@ -55,6 +55,41 @@ describe("the storage lock (browsers without Web Locks; review round 6)", () => 
     expect(most).toBe(1);
   });
 
+  it("treats two requests of one tab as two holders (review round 7)", async () => {
+    const shared = memoryStorage();
+    let blindReads = 2; // both requests see "free" before either writes
+    const racing: Storage = { ...shared, getItem: (k) => (blindReads-- > 0 ? null : shared.getItem(k)), setItem: shared.setItem, removeItem: shared.removeItem };
+    const tab = storageLock(racing, fast)!;
+    let inside = 0;
+    let most = 0;
+    const work = async () => {
+      inside += 1;
+      most = Math.max(most, inside);
+      await new Promise((r) => setTimeout(r, 30));
+      inside -= 1;
+    };
+    await Promise.all([tab.request("refresh", work), tab.request("refresh", work)]);
+    expect(most).toBe(1);
+  });
+
+  it("fails a waiter that never gets the lease instead of running unlocked (review round 7)", async () => {
+    const shared = memoryStorage();
+    shared.setItem("jb-lock:refresh", JSON.stringify({ owner: "other-tab", until: Date.now() + 60_000 }));
+    let ran = false;
+    const waiter = storageLock(shared, { settleMs: 1, pollMs: 5, leaseMs: 40 })!;
+    await expect(waiter.request("refresh", async () => { ran = true; })).rejects.toMatchObject({ code: "network_error" });
+    expect(ran).toBe(false);
+  });
+
+  it("holds a lease longer than the client's two bounded calls", () => {
+    const shared = memoryStorage();
+    let written = "";
+    const spy: Storage = { ...shared, getItem: shared.getItem, setItem: (k, v) => { written = v; shared.setItem(k, v); }, removeItem: shared.removeItem };
+    const now = 1_000_000;
+    void storageLock(spy, { now: () => now, sleep: () => new Promise(() => undefined) })!.request("refresh", async () => undefined);
+    expect(JSON.parse(written).until - now).toBeGreaterThan(2 * 15_000);
+  });
+
   it("takes over the lease of a tab that closed while holding it", async () => {
     const shared = memoryStorage();
     shared.setItem("jb-lock:refresh", JSON.stringify({ owner: "gone", until: Date.now() - 1 }));
