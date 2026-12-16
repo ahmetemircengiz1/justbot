@@ -73,3 +73,9 @@ M7'deki tüm ekranlar aynı temel üzerine kurulacak: giriş ve zorunlu iki adı
 - **Sonraki bir yenileme hatası paneli kapatıyordu.** Kabuk yalnız sorgu `success` iken çiziliyordu; react-query v5'te başarısız bir yeniden çekme durumu `error` yapıyor. Artık liste bir kez geldiyse panel kalıyor, hata içinde gösteriliyor. Test: "keeps the panel when a later refetch fails".
 - **Bozuk panel derlemesi ilk istekte fark ediliyordu.** `create_app` artık kabuğu açılışta okuyor (her ortamda); eksik dosyalı ya da satır içi betikli derleme uygulamayı başlatmıyor. Test: `test_create_app_refuses_a_broken_panel_build`.
 - Üç düzeltme tek tek geri alınınca testler kırılıyor.
+
+## Ek inceleme 6 (code review, 6. tur)
+
+- **Web Locks olmayan tarayıcılarda sekmeler arası kilit yoktu.** `navigator.locks` yoksa artık `localStorage` üzerinde süreli bir kira kilidi kullanılıyor (`src/lib/storageLock.ts`): kira yazılıyor, kısa bir bekleyişten sonra geri okunuyor, son yazan tutuyor; süresi dolmuş kira (kapanan sekme) devralınıyor; depolama engelliyse iş kilitsiz çalışıyor. Bu kesin bir kilit değil, en iyi çaba; kilit içinde çağrının önce olduğu gibi yinelenmesi kalan yarışı zararsız kılıyor. Testler: `storageLock.test.ts` (sıra, aynı anda boş görme, devralma, hata ve engelli depolama).
+- **Kilit tutulurken askıda kalan istek tüm sekmeleri bekletiyordu.** Kilit içindeki yineleme ve yenileme artık 15 sn ile sınırlı; süre dolunca ağ hatası, kilit serbest. Testler: `client.test.ts` "bounds the calls…", "bounds the repeated call…".
+- Dört değişiklik tek tek geri alınınca testler kırılıyor.

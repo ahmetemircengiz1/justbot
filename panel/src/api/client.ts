@@ -37,9 +37,13 @@ export interface ApiOptions {
   lang: string;
   /** Called once a session is gone for good (refresh refused). */
   onSignedOut: () => void;
-  /** `navigator.locks` where the browser has it. */
+  /** `navigator.locks` where the browser has it, else `storageLock` (lib/storageLock.ts). */
   locks?: LockManagerLike | null;
+  /** Bound on each call made while holding the refresh lock. */
+  lockedTimeoutMs?: number;
 }
+
+const LOCKED_TIMEOUT_MS = 15_000;
 
 // Calls that must never trigger a refresh: they are the session's own lifecycle.
 const NO_REFRESH = new Set(["/auth/login", "/auth/refresh", "/auth/logout"]);
@@ -83,7 +87,7 @@ export class Api {
     let response = await this.raw(method, path, body, signal);
     if (path === "/auth/login" && response.ok) this.ended = false;
     if (response.status === 401 && !NO_REFRESH.has(path)) {
-      response = await this.renewAndRetry(() => this.raw(method, path, body, signal));
+      response = await this.renewAndRetry((timeoutMs) => this.raw(method, path, body, signal, timeoutMs));
     }
     if (!response.ok) throw await toError(response);
     if (schema === null) return undefined;
@@ -98,7 +102,10 @@ export class Api {
     return parsed.data;
   }
 
-  private async raw(method: string, path: string, body: unknown, signal: AbortSignal | undefined): Promise<Response> {
+  /** One HTTP call. `timeoutMs` bounds it (calls made while holding the refresh lock: a stalled
+   * one must not hold every tab's renewal); a timeout is a network error, a caller's abort stays
+   * an abort. */
+  private async raw(method: string, path: string, body: unknown, signal: AbortSignal | undefined, timeoutMs?: number): Promise<Response> {
     const headers: Record<string, string> = { Accept: "application/json", "Accept-Language": this.lang };
     if (method !== "GET") headers[CSRF_HEADER] = "1";
     const init: RequestInit = { method, headers, credentials: "same-origin", cache: "no-store", redirect: "error" };
@@ -106,12 +113,26 @@ export class Api {
       headers["Content-Type"] = "application/json";
       init.body = JSON.stringify(body);
     }
-    if (signal) init.signal = signal;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let stop: (() => void) | undefined;
+    if (timeoutMs === undefined) {
+      if (signal) init.signal = signal;
+    } else {
+      const bounded = new AbortController();
+      timer = setTimeout(() => bounded.abort(), timeoutMs);
+      stop = () => bounded.abort();
+      if (signal?.aborted) bounded.abort();
+      signal?.addEventListener("abort", stop, { once: true });
+      init.signal = bounded.signal;
+    }
     try {
       return await this.options.fetch(API_BASE + path, init);
     } catch (error) {
       if (signal?.aborted) throw error;
       throw new ApiError(0, "network_error");
+    } finally {
+      if (timer !== undefined) clearTimeout(timer);
+      if (stop) signal?.removeEventListener("abort", stop);
     }
   }
 
@@ -121,11 +142,12 @@ export class Api {
    * lock the call is first repeated as it is, since another tab may have renewed the cookies
    * meanwhile. Only a refused refresh (401) signs out; a busy or unreachable server is an error
    * the visitor can retry, with the session left alone. */
-  private async renewAndRetry(again: () => Promise<Response>): Promise<Response> {
+  private async renewAndRetry(again: (timeoutMs?: number) => Promise<Response>): Promise<Response> {
+    const bound = this.options.lockedTimeoutMs ?? LOCKED_TIMEOUT_MS;
     const renewed = await this.exclusive(async () => {
-      const retried = await again();
+      const retried = await again(bound);
       if (retried.status !== 401 || this.ended) return retried;
-      this.refreshing ??= this.refresh().finally(() => {
+      this.refreshing ??= this.refresh(bound).finally(() => {
         this.refreshing = null;
       });
       await this.refreshing;
@@ -150,8 +172,8 @@ export class Api {
 
   /** Resolves when the session was renewed; signs out when the refresh is refused; throws (as an
    * ApiError) when the server could not answer it. */
-  private async refresh(): Promise<void> {
-    const response = await this.raw("POST", "/auth/refresh", undefined, undefined);
+  private async refresh(timeoutMs: number): Promise<void> {
+    const response = await this.raw("POST", "/auth/refresh", undefined, undefined, timeoutMs);
     if (response.status === 204) return;
     if (response.status === 401) {
       this.end();

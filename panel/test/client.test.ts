@@ -146,6 +146,47 @@ describe("the API client", () => {
     expect(onSignedOut).toHaveBeenCalledTimes(2);
   });
 
+  it("bounds the calls made while holding the refresh lock, so a stalled one frees it (review round 6)", async () => {
+    let stalled = true;
+    const server = fakeServer({
+      "GET /x": () => problem(401, "unauthorized"),
+      "POST /auth/refresh": () => (stalled ? new Promise<Response>(() => undefined) : problem(401, "unauthorized")),
+    });
+    const hanging: typeof server.fetch = vi.fn((input: string, init: RequestInit) =>
+      input.endsWith("/auth/refresh") && stalled
+        ? new Promise<Response>((_, reject) => init.signal?.addEventListener("abort", () => reject(new DOMException("aborted", "AbortError"))))
+        : server.fetch(input, init),
+    ) as typeof server.fetch;
+    let chain = Promise.resolve();
+    const locks = {
+      request<T>(_name: string, work: () => Promise<T>): Promise<T> {
+        const run = chain.then(work);
+        chain = run.then(() => undefined, () => undefined);
+        return run;
+      },
+    };
+    const onSignedOut = vi.fn();
+    const client = new Api({ fetch: hanging, lang: "tr", onSignedOut, locks, lockedTimeoutMs: 30 });
+    await expect(client.get("/x", ok)).rejects.toMatchObject({ code: "network_error" });
+    expect(onSignedOut).not.toHaveBeenCalled();
+    stalled = false;
+    await expect(client.get("/x", ok)).rejects.toMatchObject({ status: 401 }); // the lock was free again
+    expect(onSignedOut).toHaveBeenCalledTimes(1);
+  });
+
+  it("bounds the repeated call inside the lock too", async () => {
+    let calls = 0;
+    const hanging = vi.fn((input: string, init: RequestInit) => {
+      calls += 1;
+      if (calls === 2) {
+        return new Promise<Response>((_, reject) => init.signal?.addEventListener("abort", () => reject(new DOMException("aborted", "AbortError"))));
+      }
+      return Promise.resolve(input.endsWith("/auth/refresh") ? empty() : problem(401, "unauthorized"));
+    });
+    const client = new Api({ fetch: hanging, lang: "tr", onSignedOut: () => undefined, lockedTimeoutMs: 30 });
+    await expect(client.get("/x", ok)).rejects.toMatchObject({ code: "network_error" });
+  });
+
   it("refuses answers of an unexpected shape, and names network failures", async () => {
     const { client } = api({
       "GET /bad": () => json(200, { ok: "yes" }),
