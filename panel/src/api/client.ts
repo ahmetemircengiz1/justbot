@@ -1,0 +1,196 @@
+// The panel's one door to /admin/api (same origin). Every state-changing call carries the CSRF
+// header the backend demands beside SameSite=Strict cookies (SEC-047); the browser adds Origin.
+// An expired access cookie is renewed once through /auth/refresh (rotating refresh token,
+// SEC-046); when that fails the panel is signed out. Responses are checked against a zod schema:
+// the panel never trusts a shape it did not expect.
+import { z } from "zod";
+
+export const API_BASE = "/admin/api";
+export const CSRF_HEADER = "X-Justbot-CSRF";
+
+/** A refused or failed call. `code` is the problem's machine code (or a client-side one:
+ * `network_error`, `bad_response`); `title` is the server's localized sentence, when it sent one. */
+export class ApiError extends Error {
+  constructor(
+    readonly status: number,
+    readonly code: string,
+    readonly title: string | null = null,
+    readonly retryAfter: number | null = null,
+  ) {
+    super(code);
+    this.name = "ApiError";
+  }
+}
+
+const problemSchema = z.object({ code: z.string().max(64), title: z.string().max(300).optional() });
+
+export type FetchLike = (input: string, init: RequestInit) => Promise<Response>;
+
+/** The part of the Web Locks API the client uses: one refresh at a time across the panel's tabs. */
+export interface LockManagerLike {
+  request<T>(name: string, callback: () => Promise<T>): Promise<T>;
+}
+
+export interface ApiOptions {
+  fetch: FetchLike;
+  /** Accept-Language for the server's own messages. */
+  lang: string;
+  /** Called once a session is gone for good (refresh refused). */
+  onSignedOut: () => void;
+  /** `navigator.locks` where the browser has it, else `storageLock` (lib/storageLock.ts). */
+  locks?: LockManagerLike | null;
+  /** Bound on each call made while holding the refresh lock. */
+  lockedTimeoutMs?: number;
+}
+
+const LOCKED_TIMEOUT_MS = 15_000;
+
+// Calls that must never trigger a refresh: they are the session's own lifecycle.
+const NO_REFRESH = new Set(["/auth/login", "/auth/refresh", "/auth/logout"]);
+
+export class Api {
+  private refreshing: Promise<void> | null = null;
+  // Set once a refresh was refused: calls still waiting then fail at once, without another
+  // refresh or another sign-out. A successful sign-in clears it.
+  private ended = false;
+  private lang: string;
+
+  constructor(private readonly options: ApiOptions) {
+    this.lang = options.lang;
+  }
+
+  /** The language the server's messages come in; the panel sets it when the visitor switches. */
+  setLang(lang: string): void {
+    this.lang = lang;
+  }
+
+  async get<T>(path: string, schema: z.ZodType<T>, signal?: AbortSignal): Promise<T> {
+    return (await this.call("GET", path, schema, undefined, signal)) as T;
+  }
+
+  async post<T>(path: string, schema: z.ZodType<T>, body?: unknown, signal?: AbortSignal): Promise<T> {
+    return (await this.call("POST", path, schema, body, signal)) as T;
+  }
+
+  /** For 204 answers. */
+  send(path: string, body?: unknown, signal?: AbortSignal): Promise<void> {
+    return this.call("POST", path, null, body, signal) as Promise<void>;
+  }
+
+  private async call<T>(
+    method: "GET" | "POST",
+    path: string,
+    schema: z.ZodType<T> | null,
+    body: unknown,
+    signal: AbortSignal | undefined,
+  ): Promise<T | undefined> {
+    let response = await this.raw(method, path, body, signal);
+    if (path === "/auth/login" && response.ok) this.ended = false;
+    if (response.status === 401 && !NO_REFRESH.has(path)) {
+      response = await this.renewAndRetry((timeoutMs) => this.raw(method, path, body, signal, timeoutMs));
+    }
+    if (!response.ok) throw await toError(response);
+    if (schema === null) return undefined;
+    let data: unknown;
+    try {
+      data = await response.json();
+    } catch {
+      throw new ApiError(response.status, "bad_response");
+    }
+    const parsed = schema.safeParse(data);
+    if (!parsed.success) throw new ApiError(response.status, "bad_response");
+    return parsed.data;
+  }
+
+  /** One HTTP call. `timeoutMs` bounds it (calls made while holding the refresh lock: a stalled
+   * one must not hold every tab's renewal); a timeout is a network error, a caller's abort stays
+   * an abort. */
+  private async raw(method: string, path: string, body: unknown, signal: AbortSignal | undefined, timeoutMs?: number): Promise<Response> {
+    const headers: Record<string, string> = { Accept: "application/json", "Accept-Language": this.lang };
+    if (method !== "GET") headers[CSRF_HEADER] = "1";
+    const init: RequestInit = { method, headers, credentials: "same-origin", cache: "no-store", redirect: "error" };
+    if (body !== undefined) {
+      headers["Content-Type"] = "application/json";
+      init.body = JSON.stringify(body);
+    }
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let stop: (() => void) | undefined;
+    if (timeoutMs === undefined) {
+      if (signal) init.signal = signal;
+    } else {
+      const bounded = new AbortController();
+      timer = setTimeout(() => bounded.abort(), timeoutMs);
+      stop = () => bounded.abort();
+      if (signal?.aborted) bounded.abort();
+      signal?.addEventListener("abort", stop, { once: true });
+      init.signal = bounded.signal;
+    }
+    try {
+      return await this.options.fetch(API_BASE + path, init);
+    } catch (error) {
+      if (signal?.aborted) throw error;
+      throw new ApiError(0, "network_error");
+    } finally {
+      if (timer !== undefined) clearTimeout(timer);
+      if (stop) signal?.removeEventListener("abort", stop);
+    }
+  }
+
+  /** After a 401: renew the session and repeat the call. The refresh token rotates on every use
+   * and a second use of the old one ends the whole session (SEC-046), so refreshes never overlap:
+   * not within the tab (parallel 401s share one) and not across tabs (a Web Lock). Inside the
+   * lock the call is first repeated as it is, since another tab may have renewed the cookies
+   * meanwhile. Only a refused refresh (401) signs out; a busy or unreachable server is an error
+   * the visitor can retry, with the session left alone. */
+  private async renewAndRetry(again: (timeoutMs?: number) => Promise<Response>): Promise<Response> {
+    const bound = this.options.lockedTimeoutMs ?? LOCKED_TIMEOUT_MS;
+    const renewed = await this.exclusive(async () => {
+      const retried = await again(bound);
+      if (retried.status !== 401 || this.ended) return retried;
+      this.refreshing ??= this.refresh(bound).finally(() => {
+        this.refreshing = null;
+      });
+      await this.refreshing;
+      return null;
+    });
+    if (renewed) return renewed;
+    const response = await again();
+    if (response.status === 401) this.end();
+    return response;
+  }
+
+  private end(): void {
+    if (this.ended) return;
+    this.ended = true;
+    this.options.onSignedOut();
+  }
+
+  private exclusive<T>(work: () => Promise<T>): Promise<T> {
+    const locks = this.options.locks;
+    return locks ? locks.request("justbot-panel-refresh", work) : work();
+  }
+
+  /** Resolves when the session was renewed; signs out when the refresh is refused; throws (as an
+   * ApiError) when the server could not answer it. */
+  private async refresh(timeoutMs: number): Promise<void> {
+    const response = await this.raw("POST", "/auth/refresh", undefined, undefined, timeoutMs);
+    if (response.status === 204) return;
+    if (response.status === 401) {
+      this.end();
+      throw new ApiError(401, "unauthorized");
+    }
+    throw await toError(response);
+  }
+}
+
+async function toError(response: Response): Promise<ApiError> {
+  const retry = Number.parseInt(response.headers.get("Retry-After") ?? "", 10);
+  const retryAfter = Number.isFinite(retry) && retry >= 0 ? retry : null;
+  try {
+    const parsed = problemSchema.safeParse(await response.json());
+    if (parsed.success) return new ApiError(response.status, parsed.data.code, parsed.data.title ?? null, retryAfter);
+  } catch {
+    // not JSON: fall through to the generic error
+  }
+  return new ApiError(response.status, "http_" + response.status, null, retryAfter);
+}

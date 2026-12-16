@@ -39,3 +39,24 @@ def test_create_app_refuses_an_unreleased_widget_loader_in_prod(monkeypatch) -> 
     for env in (Environment.STAGING, Environment.PROD):
         create_app(Settings(justbot_env=env, **HTTPS, **make_strong_secrets()))
     assert calls == ["checked"]  # production only
+
+
+def test_create_app_refuses_a_broken_panel_build(monkeypatch, tmp_path) -> None:
+    # #106 review round 5: a stale index.html naming a missing asset stops the boot, not the
+    # first visit to /admin.
+    from app.main import create_app
+    from app.routers import panel_page
+    from tests.conftest import make_strong_secrets
+    from tests.test_config import HTTPS
+
+    (tmp_path / "assets").mkdir()
+    (tmp_path / "index.html").write_text('<script type="module" src="/admin/assets/gone.js"></script>', encoding="utf-8")
+    monkeypatch.setattr(panel_page, "STATIC", tmp_path)
+    panel_page.assets.cache_clear()
+    panel_page.shell.cache_clear()
+    try:
+        with pytest.raises(RuntimeError, match="panel build is incomplete"):
+            create_app(Settings(justbot_env=Environment.STAGING, **HTTPS, **make_strong_secrets()))
+    finally:
+        panel_page.assets.cache_clear()
+        panel_page.shell.cache_clear()

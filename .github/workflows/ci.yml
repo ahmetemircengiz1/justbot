@@ -110,6 +110,30 @@ jobs:
           git diff --exit-code -- backend/app/static/chat backend/app/static/loader
           test -z "$(git status --porcelain -- backend/app/static/chat backend/app/static/loader)"
 
+  panel:
+    name: Admin panel (tsc, eslint, vitest, axe, committed build)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "22.17.0"
+      - name: Install exact dependencies from the lockfile (no install scripts)
+        run: npm --prefix panel ci --ignore-scripts --no-audit --no-fund
+      - name: Type check
+        run: npm --prefix panel run check
+      - name: ESLint (no warnings)
+        run: npm --prefix panel run lint
+      - name: vitest (client, flows, properties, axe)
+        run: npm --prefix panel run test -- --run
+      # The panel the backend serves at /admin is the committed build: rebuilt here, it must not differ.
+      - name: Rebuild and compare with the committed bundle
+        run: |
+          npm --prefix panel run build
+          git diff --exit-code -- backend/app/static/panel
+          test -z "$(git status --porcelain -- backend/app/static/panel)"
+
   parser:
     name: Parser sandbox tests (limits on Linux)
     runs-on: ubuntu-24.04

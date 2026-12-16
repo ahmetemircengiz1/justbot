@@ -33,8 +33,10 @@ from app.services.limits.quota import (
 
 pytestmark = pytest.mark.redis
 
-NOW = datetime(2026, 12, 14, 9, 0, tzinfo=UTC)
-END = datetime(2026, 12, 15, 0, 0, tzinfo=UTC)
+# Redis expires keys by its own wall clock (EXAT), which no freeze reaches: a fixed "now" in
+# the past would make every key vanish as it is written. The test day lies far ahead instead.
+NOW = datetime(2099, 12, 14, 9, 0, tzinfo=UTC)
+END = datetime(2099, 12, 15, 0, 0, tzinfo=UTC)
 
 
 def uid() -> str:
