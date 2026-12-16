@@ -232,6 +232,22 @@ describe("the signed-in panel", () => {
     expect(await screen.findByLabelText("E-posta")).toBeTruthy();
   });
 
+  it("ends a session found half-open on a later refetch and returns to sign-in (review round 3)", async () => {
+    let pending = false;
+    const server = fakeServer({
+      "GET /institutions": () => (pending ? problem(403, "forbidden") : json(200, { items: [INSTITUTION], next_cursor: null })),
+      "POST /auth/logout": () => empty(),
+    });
+    start(server);
+    await screen.findByRole("heading", { name: INSTITUTION.name });
+    pending = true; // e.g. another tab's sign-in left this browser's session half-open
+    // Coming back online refetches the shell's institutions list.
+    window.dispatchEvent(new Event("offline"));
+    window.dispatchEvent(new Event("online"));
+    expect(await screen.findByLabelText("E-posta")).toBeTruthy();
+    expect(server.calls.some((c) => c.path === "/auth/logout")).toBe(true);
+  });
+
   it("signs out", async () => {
     const user = userEvent.setup();
     const server = signedInServer();

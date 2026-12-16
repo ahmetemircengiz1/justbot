@@ -17,6 +17,7 @@ from typing import Annotated
 
 from fastapi import APIRouter, Path, Request
 from fastapi.responses import FileResponse, HTMLResponse
+from starlette.convertors import Convertor, register_url_convertor
 
 from app.errors import ProblemError
 from app.routers.hosted_page import host_matches
@@ -71,10 +72,29 @@ def require_panel_origin(request: Request) -> None:
         raise ProblemError(404, "not_found")
 
 
+# A panel screen's address: anything under /admin except the API and the built files. The page
+# routes never match /admin/api/... or /admin/assets/...: there a missing route stays a 404, a
+# wrong method on a real one a 405, and trailing-slash redirects keep working.
+SHELL_PATH = r"(?!(?:api|assets)(?:/|$)).*"
+_SHELL = re.compile(SHELL_PATH, re.DOTALL)
+
+
 def is_shell_path(page: str) -> bool:
-    """Whether /admin/{page} is a panel screen. An unknown API or asset path stays a 404, never
-    the page (the API routers come first; a page there would hide a missing route)."""
-    return page.split("/", 1)[0] not in ("api", "assets")
+    """Whether /admin/{page} is a panel screen (the routes below match exactly these)."""
+    return _SHELL.fullmatch(page) is not None
+
+
+class ShellPathConvertor(Convertor[str]):
+    regex = SHELL_PATH
+
+    def convert(self, value: str) -> str:
+        return value
+
+    def to_string(self, value: str) -> str:
+        return value
+
+
+register_url_convertor("panelscreen", ShellPathConvertor())
 
 
 def _page() -> HTMLResponse:
@@ -99,16 +119,20 @@ async def panel_home(request: Request) -> HTMLResponse:
     return _page()
 
 
-@router.get("/{page:path}", response_class=HTMLResponse, responses={404: PROBLEM})
+@router.get("/{page:panelscreen}", response_class=HTMLResponse, responses={404: PROBLEM})
 async def panel_page(request: Request, page: Annotated[str, Path(max_length=200)]) -> HTMLResponse:
     # PUBLIC ENDPOINT: the same static shell for any panel screen's address, so reloads work; no data.
     require_panel_origin(request)
-    if not is_shell_path(page):
-        raise ProblemError(404, "not_found")
     return _page()
 
 
 OTHER_METHODS = ["POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"]
+
+
+@router.api_route("/assets/{name}", methods=OTHER_METHODS, responses={404: PROBLEM})
+async def panel_asset_other_methods(request: Request, name: Annotated[str, Path(max_length=80)]) -> None:
+    # PUBLIC ENDPOINT: answers nothing; another method on a built-file address is the generic 404, not a 405 that would reveal the route on any host.
+    raise ProblemError(404, "not_found")
 
 
 @router.api_route("", methods=OTHER_METHODS, responses={404: PROBLEM})
@@ -117,7 +141,7 @@ async def panel_home_other_methods(request: Request) -> None:
     raise ProblemError(404, "not_found")
 
 
-@router.api_route("/{page:path}", methods=OTHER_METHODS, responses={404: PROBLEM})
+@router.api_route("/{page:panelscreen}", methods=OTHER_METHODS, responses={404: PROBLEM})
 async def panel_page_other_methods(request: Request, page: Annotated[str, Path(max_length=200)]) -> None:
     # PUBLIC ENDPOINT: answers nothing; an unknown non-GET path under /admin stays the generic 404, not a 405 that would reveal the page route on any host.
     raise ProblemError(404, "not_found")

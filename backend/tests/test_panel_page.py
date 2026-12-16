@@ -114,6 +114,16 @@ async def test_unknown_paths_are_a_404_for_every_method_and_host(panel_app, http
     hosts = [ON_PANEL] + [{"host": o.split("://", 1)[1]} for o in (settings.public_api_origin, settings.public_chat_origin)]
     for host in hosts:
         for method in ("POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"):  # HEAD/OPTIONS: review round 2
-            for path in ("/admin", "/admin/api/does-not-exist", "/admin/foo", "/admin/api/institutions/x/nonexistent"):
+            for path in ("/admin", "/admin/api/does-not-exist", "/admin/foo", "/admin/assets/x.js", "/admin/api/institutions/x/nonexistent"):
                 response = await http.request(method, path, headers=host)
                 assert response.status_code == 404, (method, path, host)
+
+
+@pytest.mark.db
+async def test_the_api_keeps_its_own_method_and_slash_answers(panel_app, http) -> None:
+    # Review round 3: the page routes matched /admin/api/... fully, so a wrong method on a real
+    # API route became a 404 (not 405) and trailing-slash redirects stopped.
+    wrong_method = await http.post("/admin/api/sessions", headers=ON_PANEL)
+    assert wrong_method.status_code == 405
+    slash = await http.get("/admin/api/sessions/", headers=ON_PANEL)
+    assert slash.status_code == 307 and slash.headers["location"].endswith("/admin/api/sessions")

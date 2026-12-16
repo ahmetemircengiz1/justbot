@@ -114,6 +114,38 @@ describe("the API client", () => {
     expect(server.calls.filter((c) => c.path === "/auth/refresh")).toHaveLength(1);
   });
 
+  it("refuses a session once: waiting calls neither refresh again nor sign out twice (review round 3)", async () => {
+    let signedIn = false;
+    let chain = Promise.resolve();
+    const locks = {
+      request<T>(_name: string, work: () => Promise<T>): Promise<T> {
+        const run = chain.then(work);
+        chain = run.then(() => undefined, () => undefined);
+        return run;
+      },
+    };
+    const server = fakeServer({
+      "GET /x": () => (signedIn ? json(200, { ok: true }) : problem(401, "unauthorized")),
+      "POST /auth/refresh": () => (signedIn ? empty() : problem(401, "unauthorized")),
+      "POST /auth/login": () => {
+        signedIn = true;
+        return json(200, { ok: true });
+      },
+    });
+    const onSignedOut = vi.fn();
+    const client = new Api({ fetch: server.fetch, lang: "tr", onSignedOut, locks });
+    const results = await Promise.allSettled([client.get("/x", ok), client.get("/x", ok), client.get("/x", ok)]);
+    expect(results.every((r) => r.status === "rejected")).toBe(true);
+    expect(server.calls.filter((c) => c.path === "/auth/refresh")).toHaveLength(1);
+    expect(onSignedOut).toHaveBeenCalledTimes(1);
+    // Signing in again brings the refresh back.
+    await client.post("/auth/login", ok, {});
+    signedIn = false;
+    await expect(client.get("/x", ok)).rejects.toMatchObject({ status: 401 });
+    expect(server.calls.filter((c) => c.path === "/auth/refresh")).toHaveLength(2);
+    expect(onSignedOut).toHaveBeenCalledTimes(2);
+  });
+
   it("refuses answers of an unexpected shape, and names network failures", async () => {
     const { client } = api({
       "GET /bad": () => json(200, { ok: "yes" }),

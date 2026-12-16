@@ -46,6 +46,9 @@ const NO_REFRESH = new Set(["/auth/login", "/auth/refresh", "/auth/logout"]);
 
 export class Api {
   private refreshing: Promise<void> | null = null;
+  // Set once a refresh was refused: calls still waiting then fail at once, without another
+  // refresh or another sign-out. A successful sign-in clears it.
+  private ended = false;
   private lang: string;
 
   constructor(private readonly options: ApiOptions) {
@@ -78,6 +81,7 @@ export class Api {
     signal: AbortSignal | undefined,
   ): Promise<T | undefined> {
     let response = await this.raw(method, path, body, signal);
+    if (path === "/auth/login" && response.ok) this.ended = false;
     if (response.status === 401 && !NO_REFRESH.has(path)) {
       response = await this.renewAndRetry(() => this.raw(method, path, body, signal));
     }
@@ -120,7 +124,7 @@ export class Api {
   private async renewAndRetry(again: () => Promise<Response>): Promise<Response> {
     const renewed = await this.exclusive(async () => {
       const retried = await again();
-      if (retried.status !== 401) return retried;
+      if (retried.status !== 401 || this.ended) return retried;
       this.refreshing ??= this.refresh().finally(() => {
         this.refreshing = null;
       });
@@ -129,8 +133,14 @@ export class Api {
     });
     if (renewed) return renewed;
     const response = await again();
-    if (response.status === 401) this.options.onSignedOut();
+    if (response.status === 401) this.end();
     return response;
+  }
+
+  private end(): void {
+    if (this.ended) return;
+    this.ended = true;
+    this.options.onSignedOut();
   }
 
   private exclusive<T>(work: () => Promise<T>): Promise<T> {
@@ -144,7 +154,7 @@ export class Api {
     const response = await this.raw("POST", "/auth/refresh", undefined, undefined);
     if (response.status === 204) return;
     if (response.status === 401) {
-      this.options.onSignedOut();
+      this.end();
       throw new ApiError(401, "unauthorized");
     }
     throw await toError(response);

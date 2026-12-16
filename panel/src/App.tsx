@@ -68,10 +68,14 @@ export function App({ fetch, locks = null, storage, languages, win = window }: A
  * not known, so sign-in simply starts again. */
 function useProbe(enabled: boolean) {
   const { api } = usePanel();
-  return useQuery({
+  return useQuery(institutionsQuery(api, enabled));
+}
+
+function institutionsQuery(api: Api, enabled: boolean) {
+  return {
     queryKey: ["institutions"],
     enabled,
-    queryFn: async ({ signal }) => {
+    queryFn: async ({ signal }: { signal: AbortSignal }) => {
       try {
         return await allInstitutions(api, signal);
       } catch (error) {
@@ -82,7 +86,7 @@ function useProbe(enabled: boolean) {
         throw error;
       }
     },
-  });
+  };
 }
 
 function Door({ gate, setGate, signedOut, win }: { gate: Gate; setGate: (g: Gate) => void; signedOut: () => void; win: Window }) {
@@ -161,12 +165,11 @@ function LangSwitch() {
 }
 
 function Shell({ signOut, win }: { signOut: () => void; win: Window }) {
-  const { api, t } = usePanel();
+  const { t } = usePanel();
   const [route, navigate] = useRoute(win);
-  const institutions = useQuery({
-    queryKey: ["institutions"],
-    queryFn: ({ signal }) => allInstitutions(api, signal),
-  });
+  // The same query as the entrance's probe (one key, one function): a half-open session found
+  // on a later refetch also ends and returns to sign-in.
+  const institutions = useProbe(true);
   const items = institutions.data?.items ?? [];
   const current: Institution | undefined =
     route.name === "institution" ? items.find((i) => i.id === route.institutionId) : undefined;
