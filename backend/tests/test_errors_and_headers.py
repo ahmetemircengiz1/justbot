@@ -125,3 +125,22 @@ def test_path_prefixes_match_whole_segments(path: str, expected: bool) -> None:
     from app.middleware import _under_any
 
     assert _under_any(path, ("/admin/api",)) is expected
+
+
+def test_a_validation_problem_names_the_fields_but_never_values_or_invented_keys() -> None:
+    # covers: API-003
+    from app.errors import MAX_FIELDS, invalid_fields
+
+    errors = [
+        {"loc": ("body", "settings", "top_k"), "type": "less_than_equal", "input": 99},
+        {"loc": ("body", "sample_questions", 2), "type": "string_too_long", "input": "x" * 300},
+        {"loc": ("body", "settings", "top_k"), "type": "int_type", "input": "a"},  # once
+        {"loc": ("body", "Evil Key<script>"), "type": "missing"},  # not an identifier: left out
+        {"loc": ("body", "anything"), "type": "extra_forbidden", "input": 1},  # the caller's own key
+        {"loc": ("query", "limit"), "type": "less_than_equal"},  # not the body
+        {"loc": ("body",), "type": "missing"},
+        "not a dict",
+    ]
+    assert invalid_fields(errors) == ["settings.top_k", "sample_questions.2"]
+    many = [{"loc": ("body", f"f{n}"), "type": "missing"} for n in range(50)]
+    assert len(invalid_fields(many)) == MAX_FIELDS

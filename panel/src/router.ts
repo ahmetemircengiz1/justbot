@@ -7,6 +7,8 @@ const PUBLIC_ID = /^[a-z]{3,4}_[0-9A-Za-z]{22}$/;
 export type Route =
   | { name: "home" }
   | { name: "institution"; institutionId: string }
+  | { name: "bots"; institutionId: string }
+  | { name: "bot"; institutionId: string; botId: string }
   | { name: "sessions" }
   | { name: "notFound" };
 
@@ -16,10 +18,17 @@ export function parseRoute(pathname: string): Route {
   const parts = pathname.slice(BASE.length).split("/").filter(Boolean);
   if (parts.length === 0) return { name: "home" };
   if (parts.length === 2 && parts[0] === "account" && parts[1] === "sessions") return { name: "sessions" };
-  if (parts.length === 2 && parts[0] === "i" && PUBLIC_ID.test(parts[1] ?? "") && parts[1]?.startsWith("inst_")) {
-    return { name: "institution", institutionId: parts[1] };
-  }
+  const [first, institutionId, section, botId] = parts;
+  if (first !== "i" || !institutionId || !isId(institutionId, "inst")) return { name: "notFound" };
+  if (parts.length === 2) return { name: "institution", institutionId };
+  if (section !== "bots") return { name: "notFound" };
+  if (parts.length === 3) return { name: "bots", institutionId };
+  if (parts.length === 4 && botId && isId(botId, "bot")) return { name: "bot", institutionId, botId };
   return { name: "notFound" };
+}
+
+function isId(value: string, prefix: string): boolean {
+  return PUBLIC_ID.test(value) && value.startsWith(prefix + "_");
 }
 
 export function href(route: Route): string {
@@ -31,6 +40,10 @@ export function href(route: Route): string {
       return BASE + "/account/sessions";
     case "institution":
       return `${BASE}/i/${route.institutionId}`;
+    case "bots":
+      return `${BASE}/i/${route.institutionId}/bots`;
+    case "bot":
+      return `${BASE}/i/${route.institutionId}/bots/${route.botId}`;
   }
 }
 

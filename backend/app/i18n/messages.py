@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Literal
+from typing import Any, Literal
 
 Lang = Literal["tr", "en"]
 DEFAULT_LANG: Lang = "tr"
@@ -35,6 +35,7 @@ PROBLEM_TITLES: dict[str, dict[Lang, str]] = {
         "en": "The institution's last owner cannot be demoted or removed; appoint another owner first.",
     },
     "slug_taken": {"tr": "Bu kısa ad bu kurumda zaten kullanılıyor.", "en": "This short name is already used in this institution."},
+    "invalid_transition": {"tr": "Botun şu anki durumu bu değişikliğe izin vermiyor.", "en": "The bot's current status does not allow this change."},
     "question_empty": {"tr": "Lütfen bir soru yazın.", "en": "Please type a question."},
     "search_unavailable": {
         "tr": "Arama şu anda yapılamıyor; lütfen biraz sonra tekrar deneyin.",
@@ -238,7 +239,7 @@ PROBLEM_DETAILS: dict[str, tuple[str, dict[Lang, str]]] = {
 }
 
 
-def problem_detail(code: str, lang: Lang, extensions: dict[str, str]) -> str | None:
+def problem_detail(code: str, lang: Lang, extensions: dict[str, Any]) -> str | None:
     template = PROBLEM_DETAILS.get(code)
     if template is None or template[0] not in extensions:
         return None
