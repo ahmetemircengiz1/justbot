@@ -13,15 +13,16 @@ from __future__ import annotations
 import re
 from functools import lru_cache
 from pathlib import Path as FilePath
-from typing import Annotated
 
-from fastapi import APIRouter, Path, Request
+from fastapi import APIRouter, Request
 from fastapi.responses import FileResponse, HTMLResponse
 from starlette.convertors import Convertor, register_url_convertor
 
 from app.errors import ProblemError
 from app.routers.hosted_page import host_matches
 
+# No length limits on the path parameters: a limit is checked before the host, and its 422 would
+# show the route on a host where it must look absent. Names are only compared with known files.
 router = APIRouter(prefix="/admin", tags=["panel-page"])
 
 STATIC = FilePath(__file__).resolve().parent.parent / "static" / "panel"
@@ -102,7 +103,7 @@ def _page() -> HTMLResponse:
 
 
 @router.get("/assets/{name}", responses={404: PROBLEM})
-async def panel_asset(request: Request, name: Annotated[str, Path(max_length=80)]) -> FileResponse:
+async def panel_asset(request: Request, name: str) -> FileResponse:
     # PUBLIC ENDPOINT: the panel's own built script and style, the same for everyone; no data.
     require_panel_origin(request)
     if name not in assets():
@@ -120,7 +121,7 @@ async def panel_home(request: Request) -> HTMLResponse:
 
 
 @router.get("/{page:panelscreen}", response_class=HTMLResponse, responses={404: PROBLEM})
-async def panel_page(request: Request, page: Annotated[str, Path(max_length=200)]) -> HTMLResponse:
+async def panel_page(request: Request, page: str) -> HTMLResponse:
     # PUBLIC ENDPOINT: the same static shell for any panel screen's address, so reloads work; no data.
     require_panel_origin(request)
     return _page()
@@ -130,7 +131,7 @@ OTHER_METHODS = ["POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"]
 
 
 @router.api_route("/assets/{name}", methods=OTHER_METHODS, responses={404: PROBLEM})
-async def panel_asset_other_methods(request: Request, name: Annotated[str, Path(max_length=80)]) -> None:
+async def panel_asset_other_methods(request: Request, name: str) -> None:
     # PUBLIC ENDPOINT: answers nothing; another method on a built-file address is the generic 404, not a 405 that would reveal the route on any host.
     raise ProblemError(404, "not_found")
 
@@ -142,6 +143,6 @@ async def panel_home_other_methods(request: Request) -> None:
 
 
 @router.api_route("/{page:panelscreen}", methods=OTHER_METHODS, responses={404: PROBLEM})
-async def panel_page_other_methods(request: Request, page: Annotated[str, Path(max_length=200)]) -> None:
+async def panel_page_other_methods(request: Request, page: str) -> None:
     # PUBLIC ENDPOINT: answers nothing; an unknown non-GET path under /admin stays the generic 404, not a 405 that would reveal the page route on any host.
     raise ProblemError(404, "not_found")

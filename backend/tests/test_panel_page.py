@@ -127,3 +127,15 @@ async def test_the_api_keeps_its_own_method_and_slash_answers(panel_app, http) -
     assert wrong_method.status_code == 405
     slash = await http.get("/admin/api/sessions/", headers=ON_PANEL)
     assert slash.status_code == 307 and slash.headers["location"].endswith("/admin/api/sessions")
+
+
+@pytest.mark.db
+async def test_a_long_path_is_no_different(panel_app, http) -> None:
+    # Review round 4: a length limit answered 422 before the host check.
+    api_host = {"host": panel_app.state.settings.public_api_origin.split("://", 1)[1]}
+    long = "x" * 300
+    for method in ("GET", "POST"):
+        assert (await http.request(method, f"/admin/{long}", headers=api_host)).status_code == 404
+        assert (await http.request(method, f"/admin/assets/{long}.js", headers=api_host)).status_code == 404
+    assert (await http.get(f"/admin/{long}", headers=ON_PANEL)).status_code == 200  # the panel's own not-found screen
+    assert (await http.get(f"/admin/assets/{long}.js", headers=ON_PANEL)).status_code == 404
