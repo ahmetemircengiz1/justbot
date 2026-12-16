@@ -9,7 +9,8 @@ from hypothesis import example, given
 from hypothesis import strategies as st
 
 from app.errors import ProblemError
-from app.services.content.bots import _INVISIBLE, SLUG, check_slug, clean_text, slug_from
+from app.services.rag.rerank import MAX_TOP_K, MIN_TOP_K
+from app.services.content.bots import BotSettings, _INVISIBLE, SLUG, check_slug, clean_text, slug_from
 
 TEXT = st.text(max_size=300)
 
@@ -52,3 +53,20 @@ def test_check_slug_accepts_exactly_the_slug_pattern(value: str) -> None:
         assert SLUG.fullmatch(value)
     except ProblemError:
         assert not SLUG.fullmatch(value)
+
+
+JSON_VALUES = st.recursive(
+    st.none() | st.booleans() | st.integers() | st.floats(allow_nan=False) | st.text(max_size=8),
+    lambda inner: st.lists(inner, max_size=3) | st.dictionaries(st.text(max_size=5), inner, max_size=3),
+    max_leaves=8,
+)
+
+
+@given(st.dictionaries(st.sampled_from(["announcement_ttl_days", "contact_info", "top_k", "other"]), JSON_VALUES))
+def test_settings_read_any_stored_row_and_round_trip(raw: dict) -> None:
+    # covers: ARC-042
+    settings = BotSettings.from_json(raw)
+    assert settings.top_k is None or (MIN_TOP_K <= settings.top_k <= MAX_TOP_K and type(settings.top_k) is int)
+    assert 1 <= settings.announcement_ttl_days <= 3650
+    assert BotSettings.from_json(settings.to_json()) == settings
+    assert ("top_k" in settings.to_json()) == (settings.top_k is not None)

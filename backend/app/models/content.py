@@ -38,6 +38,8 @@ from app.models.base import Base
 
 EMBEDDING_DIMENSIONS = 768
 BOT_STATUSES = ("draft", "published", "paused")
+STATUS_CHANGES = ("published", "paused")  # what an owner sets by hand (migration 020)
+MIN_STATUS_REASON, MAX_STATUS_REASON = 10, 500
 SOURCE_KINDS = ("file", "note", "crawl_section", "push")
 SOURCE_STATUSES = ("pending", "active", "disabled")
 CONTENT_TYPES = ("pdf", "docx", "txt", "md", "html", "note")
@@ -100,6 +102,27 @@ class Bot(Base):
     profile_embedding: Mapped[list[float] | None] = mapped_column(Vector(EMBEDDING_DIMENSIONS))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class BotStatusChange(Base):
+    """An owner's manual publish or pause, with the reason (migration 020); rows are only added."""
+
+    __tablename__ = "bot_status_changes"
+    __table_args__ = (
+        ForeignKeyConstraint(["bot_id", "institution_id"], ["bots.id", "bots.institution_id"], ondelete="CASCADE"),
+        CheckConstraint(_in("status", STATUS_CHANGES), name="status"),
+        CheckConstraint(f"char_length(reason) BETWEEN {MIN_STATUS_REASON} AND {MAX_STATUS_REASON}", name="reason"),
+        Index("ix_bot_status_changes_bot_id_created_at", "bot_id", "created_at"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True)
+    institution_id: Mapped[uuid.UUID] = _institution_fk()
+    bot_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True))
+    status: Mapped[str] = mapped_column(String(16))
+    reason: Mapped[str] = mapped_column(Text)
+    content_version: Mapped[int] = mapped_column(Integer)
+    actor_id: Mapped[str] = mapped_column(String(40))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 
 class Source(Base):

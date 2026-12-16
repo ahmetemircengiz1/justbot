@@ -16,13 +16,19 @@ export class ApiError extends Error {
     readonly code: string,
     readonly title: string | null = null,
     readonly retryAfter: number | null = null,
+    /** On a 422: the body fields that failed (`settings.top_k`), for a form to mark. */
+    readonly fields: readonly string[] = [],
   ) {
     super(code);
     this.name = "ApiError";
   }
 }
 
-const problemSchema = z.object({ code: z.string().max(64), title: z.string().max(300).optional() });
+const problemSchema = z.object({
+  code: z.string().max(64),
+  title: z.string().max(300).optional(),
+  fields: z.array(z.string().max(200)).max(20).optional(),
+});
 
 export type FetchLike = (input: string, init: RequestInit) => Promise<Response>;
 
@@ -72,13 +78,17 @@ export class Api {
     return (await this.call("POST", path, schema, body, signal)) as T;
   }
 
+  async patch<T>(path: string, schema: z.ZodType<T>, body: unknown, signal?: AbortSignal): Promise<T> {
+    return (await this.call("PATCH", path, schema, body, signal)) as T;
+  }
+
   /** For 204 answers. */
   send(path: string, body?: unknown, signal?: AbortSignal): Promise<void> {
     return this.call("POST", path, null, body, signal) as Promise<void>;
   }
 
   private async call<T>(
-    method: "GET" | "POST",
+    method: "GET" | "POST" | "PATCH",
     path: string,
     schema: z.ZodType<T> | null,
     body: unknown,
@@ -188,7 +198,9 @@ async function toError(response: Response): Promise<ApiError> {
   const retryAfter = Number.isFinite(retry) && retry >= 0 ? retry : null;
   try {
     const parsed = problemSchema.safeParse(await response.json());
-    if (parsed.success) return new ApiError(response.status, parsed.data.code, parsed.data.title ?? null, retryAfter);
+    if (parsed.success) {
+      return new ApiError(response.status, parsed.data.code, parsed.data.title ?? null, retryAfter, parsed.data.fields ?? []);
+    }
   } catch {
     // not JSON: fall through to the generic error
   }

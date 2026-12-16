@@ -9,6 +9,9 @@ stack traces, SQL, provider responses) never reach the client; they are logged
 from __future__ import annotations
 
 import logging
+import re
+from collections.abc import Sequence
+from typing import Any
 
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
@@ -57,7 +60,7 @@ def problem_response(
     status: int,
     code: str,
     headers: dict[str, str] | None = None,
-    extensions: dict[str, str] | None = None,
+    extensions: dict[str, Any] | None = None,
 ) -> JSONResponse:
     lang = negotiate_language(request.headers.get("accept-language"))
     request_id = request_id_var.get() or ""
@@ -90,10 +93,35 @@ async def _http_error(request: Request, exc: Exception) -> JSONResponse:
     return problem_response(request, exc.status_code, code, headers)
 
 
+FIELD_PART = re.compile(r"[a-z][a-z0-9_]{0,39}")
+MAX_FIELDS = 20
+
+
+def invalid_fields(errors: Sequence[Any]) -> list[str]:
+    """Where a request body failed validation, as dotted field paths (`settings.top_k`), so a form
+    can mark the field. Never the value; a key the caller invented (an extra field) is left out,
+    and only lower-case identifier parts and list positions are kept."""
+    fields: list[str] = []
+    for error in errors:
+        loc = error.get("loc") if isinstance(error, dict) else None
+        if not loc or loc[0] != "body" or error.get("type") == "extra_forbidden":
+            continue
+        parts = [str(p) for p in loc[1:] if isinstance(p, int) or (isinstance(p, str) and FIELD_PART.fullmatch(p))]
+        if len(parts) != len(loc) - 1 or not parts:
+            continue
+        path = ".".join(parts)
+        if path not in fields:
+            fields.append(path)
+        if len(fields) == MAX_FIELDS:
+            break
+    return fields
+
+
 async def _validation_error(request: Request, exc: Exception) -> JSONResponse:
     assert isinstance(exc, RequestValidationError)
     logger.info("request_validation_failed path=%s errors=%d", request.url.path, len(exc.errors()))
-    return problem_response(request, 422, "invalid_request")
+    fields = invalid_fields(exc.errors())
+    return problem_response(request, 422, "invalid_request", extensions={"fields": fields} if fields else None)
 
 
 def install_error_handlers(app: FastAPI) -> None:

@@ -8,8 +8,9 @@ the institution row, so a role lowered a moment ago is already in force.
 
 That lock also serializes slug checks and the per-institution bot cap. Text
 fields are NFC-normalized and refuse control, invisible and bidirectional
-characters (a name is shown in the panel and the widget). Publishing comes
-with the publish gate (M8); bots start as drafts.
+characters (a name is shown in the panel and the widget). Bots start as
+drafts; until the publish gate (M8) an owner publishes or pauses one by hand,
+with a reason kept in `bot_status_changes` (decision record 2026-12-17).
 """
 
 from __future__ import annotations
@@ -28,16 +29,20 @@ from app.clock import Clock
 from app.db import Database, tenant_session
 from app.errors import ProblemError
 from app.ids import is_public_id, public_id, uuid7
-from app.models import Bot, DocumentVersion, Institution, Membership
+from app.models import Bot, BotStatusChange, DocumentVersion, Institution, Membership
+from app.models.content import MAX_STATUS_REASON, MIN_STATUS_REASON
 from app.providers.object_store import ObjectStore
 from app.security.cursor import CursorCodec, Position
 from app.services.audit.chain import record as audit_record
 from app.services.identity.invites import Actor
 from app.services.content.storage import remove_objects
 from app.services.content.vocabulary import content_changed
+from app.services.rag.rerank import MAX_TOP_K, MIN_TOP_K
 from app.services.identity.members import Page, TenantPrincipal, _paged
 
 EDITOR_UP = frozenset({"owner", "editor"})
+OWNER = frozenset({"owner"})
+MAX_STATUS_CHANGES_SHOWN = 20
 LANGUAGES = ("tr", "en")
 MAX_BOTS_PER_INSTITUTION = 50  # decision record 2026-12-10-bot-yonetimi
 MAX_SAMPLE_QUESTIONS = 8
@@ -99,24 +104,39 @@ def check_slug(slug: str) -> str:
     return slug
 
 
+class _Keep:
+    """Marks a setting the caller leaves as it is (None there means "back to the default")."""
+
+
+KEEP = _Keep()
+
+
 @dataclass(frozen=True)
 class BotSettings:
     announcement_ttl_days: int = DEFAULT_ANNOUNCEMENT_TTL_DAYS
     contact_info: str = ""
+    top_k: int | None = None  # None: the platform default (ARC-042)
 
     @classmethod
     def from_json(cls, raw: dict[str, Any]) -> BotSettings:
         """Tolerant of rows this service did not write: anything unexpected reads as the default."""
         ttl = raw.get("announcement_ttl_days")
         contact = raw.get("contact_info")
+        top_k = raw.get("top_k")
         valid_ttl = isinstance(ttl, int) and not isinstance(ttl, bool) and 1 <= ttl <= 3650
+        valid_top_k = isinstance(top_k, int) and not isinstance(top_k, bool) and MIN_TOP_K <= top_k <= MAX_TOP_K
         return cls(
             announcement_ttl_days=ttl if valid_ttl else DEFAULT_ANNOUNCEMENT_TTL_DAYS,  # type: ignore[arg-type]
             contact_info=contact if isinstance(contact, str) else "",
+            top_k=top_k if valid_top_k else None,  # type: ignore[arg-type]
         )
 
     def to_json(self) -> dict[str, Any]:
-        return {"announcement_ttl_days": self.announcement_ttl_days, "contact_info": self.contact_info}
+        """The keys this service owns; `top_k` only when set (absent = the platform default)."""
+        out: dict[str, Any] = {"announcement_ttl_days": self.announcement_ttl_days, "contact_info": self.contact_info}
+        if self.top_k is not None:
+            out["top_k"] = self.top_k
+        return out
 
 
 @dataclass(frozen=True)
@@ -148,6 +168,16 @@ class BotChanges:
     languages: list[str] | None = None
     announcement_ttl_days: int | None = None
     contact_info: str | None = None
+    top_k: int | None | _Keep = KEEP
+
+
+@dataclass(frozen=True)
+class StatusChangeView:
+    status: str
+    reason: str
+    content_version: int
+    actor_id: str
+    created_at: datetime
 
 
 _COLUMNS = (
@@ -204,6 +234,12 @@ def _ttl(days: int) -> int:
     return days
 
 
+def _top_k(value: int | None) -> int | None:
+    if value is not None and not MIN_TOP_K <= value <= MAX_TOP_K:
+        raise _invalid()
+    return value
+
+
 class BotService:
     def __init__(self, db: Database, cursors: CursorCodec, clock: Clock, store: ObjectStore | None = None) -> None:
         self._db = db
@@ -240,10 +276,13 @@ class BotService:
         announcement_ttl_days: int,
         contact_info: str,
         ip_hash: str | None,
+        top_k: int | None = None,
     ) -> BotView:
         clean_name = clean_text(name, min_length=1, max_length=120)
         chosen_slug = check_slug(slug) if slug is not None else None
-        settings = BotSettings(_ttl(announcement_ttl_days), clean_text(contact_info, max_length=500, multiline=True))
+        settings = BotSettings(
+            _ttl(announcement_ttl_days), clean_text(contact_info, max_length=500, multiline=True), _top_k(top_k)
+        )
         values = {
             "description": clean_text(description, max_length=2000, multiline=True),
             "topic_profile": clean_text(topic_profile, max_length=4000, multiline=True),
@@ -299,20 +338,25 @@ class BotService:
         contact = (
             clean_text(changes.contact_info, max_length=500, multiline=True) if changes.contact_info is not None else None
         )
+        top_k = changes.top_k if isinstance(changes.top_k, _Keep) else _top_k(changes.top_k)
         async with tenant_session(self._db, ctx.institution_id, user_id=ctx.user_id) as s:
             await self._lock(s, ctx, EDITOR_UP)
             row = await self._row(s, ctx.institution_id, bot_public_id, lock=True)
-            ttl_changed = False
-            if ttl is not None or contact is not None:
+            ttl_changed = top_k_changed = False
+            if ttl is not None or contact is not None or not isinstance(top_k, _Keep):
                 current = BotSettings.from_json(row.settings or {})
                 ttl_changed = ttl is not None and ttl != current.announcement_ttl_days
                 updated = BotSettings(
                     ttl if ttl is not None else current.announcement_ttl_days,
                     contact if contact is not None else current.contact_info,
+                    current.top_k if isinstance(top_k, _Keep) else top_k,
                 )
+                top_k_changed = updated.top_k != current.top_k
                 if updated != current:
-                    # Merge: keys other services own (retrieval settings, collections) stay.
-                    values["settings"] = {**(row.settings or {}), **updated.to_json()}
+                    # Merge: keys other services own (collections, ...) stay; a top_k back to the
+                    # default leaves the row without the key.
+                    merged = {k: v for k, v in (row.settings or {}).items() if k != "top_k"}
+                    values["settings"] = {**merged, **updated.to_json()}
             changed = sorted(k for k, v in values.items() if v != getattr(row, k))
             if "slug" in changed:
                 await self._slug_free(s, ctx.institution_id, values["slug"], except_bot=row.id)
@@ -324,8 +368,9 @@ class BotService:
                 )
                 # What the answer prompt shows (the bot's name) or what decides whether and from
                 # what the bot answers (the topic judge, its languages, which announcements are
-                # searchable) retires its cached answers.
-                if {"name", "topic_profile", "languages"} & set(changed) or ttl_changed:
+                # searchable, how many passages the answer is written from) retires its cached
+                # answers.
+                if {"name", "topic_profile", "languages"} & set(changed) or ttl_changed or top_k_changed:
                     await content_changed(s, ctx.institution_id, row.id)
                 await self._audit(s, ctx, "bot.updated", bot_public_id, dict.fromkeys(changed, True), ip_hash)
             return _view(await self._row(s, ctx.institution_id, bot_public_id))
@@ -357,6 +402,62 @@ class BotService:
                 s, ctx, "bot.deleted", bot_public_id, {"status": row.status, "files": len(keys)}, ip_hash
             )
         await remove_objects(self._store, ctx.institution_id, keys)
+
+    async def set_status(
+        self, ctx: TenantPrincipal, bot_public_id: str, status: str, reason: str, *, ip_hash: str | None
+    ) -> BotView:
+        """An owner publishes (from draft or paused) or pauses (from published) a bot by hand, with
+        a reason (decision record 2026-12-17). Publishing pins the content version it opened;
+        anything else is a 409 `invalid_transition`. Roles re-read under the institution lock."""
+        if status not in ("published", "paused"):
+            raise _invalid()
+        text = clean_text(reason, min_length=MIN_STATUS_REASON, max_length=MAX_STATUS_REASON, multiline=True)
+        async with tenant_session(self._db, ctx.institution_id, user_id=ctx.user_id) as s:
+            await self._lock(s, ctx, OWNER)
+            row = await self._row(s, ctx.institution_id, bot_public_id, lock=True)
+            allowed_from = ("draft", "paused") if status == "published" else ("published",)
+            if row.status not in allowed_from:
+                raise ProblemError(409, "invalid_transition")
+            now = self._clock()
+            values: dict[str, Any] = {"status": status, "updated_at": now}
+            if status == "published":
+                values["published_version"] = row.content_version
+            await s.execute(update(Bot).where(Bot.id == row.id).values(**values))
+            s.add(
+                BotStatusChange(
+                    id=uuid7(),
+                    institution_id=ctx.institution_id,
+                    bot_id=row.id,
+                    status=status,
+                    reason=text,
+                    content_version=row.content_version,
+                    actor_id=ctx.user_public_id,
+                    created_at=now,
+                )
+            )
+            action = "bot.published" if status == "published" else "bot.paused"
+            await self._audit(s, ctx, action, bot_public_id, {"from": row.status, "manual": True}, ip_hash)
+            return _view(await self._row(s, ctx.institution_id, bot_public_id))
+
+    async def status_changes(self, ctx: TenantPrincipal, bot_public_id: str) -> list[StatusChangeView]:
+        """The bot's latest manual status changes, newest first (at most MAX_STATUS_CHANGES_SHOWN)."""
+        async with tenant_session(self._db, ctx.institution_id, user_id=ctx.user_id) as s:
+            row = await self._row(s, ctx.institution_id, bot_public_id)
+            rows = (
+                await s.execute(
+                    select(
+                        BotStatusChange.status,
+                        BotStatusChange.reason,
+                        BotStatusChange.content_version,
+                        BotStatusChange.actor_id,
+                        BotStatusChange.created_at,
+                    )
+                    .where(BotStatusChange.institution_id == ctx.institution_id, BotStatusChange.bot_id == row.id)
+                    .order_by(BotStatusChange.created_at.desc(), BotStatusChange.id.desc())
+                    .limit(MAX_STATUS_CHANGES_SHOWN)
+                )
+            ).all()
+        return [StatusChangeView(r.status, r.reason, r.content_version, r.actor_id, r.created_at) for r in rows]
 
     # --- helpers ----------------------------------------------------------------------------
 

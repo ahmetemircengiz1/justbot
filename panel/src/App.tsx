@@ -9,6 +9,8 @@ import { SignIn } from "./auth/SignIn";
 import { ErrorText } from "./components/ErrorText";
 import { Ctx, usePanel } from "./context";
 import { initialLang, messages, saveLang, type Lang } from "./i18n";
+import { BotDetail } from "./pages/BotDetail";
+import { Bots } from "./pages/Bots";
 import { Overview } from "./pages/Overview";
 import { Sessions } from "./pages/Sessions";
 import { href, useRoute, type Route } from "./router";
@@ -223,7 +225,7 @@ function Shell({
   const institutions = useProbe(true);
   const items = institutions.data?.items ?? [];
   const current: Institution | undefined =
-    route.name === "institution" ? items.find((i) => i.id === route.institutionId) : undefined;
+    "institutionId" in route ? items.find((i) => i.id === route.institutionId) : undefined;
   const first = items[0];
 
   useEffect(() => {
@@ -283,6 +285,17 @@ function Shell({
               </a>
             </li>
           ) : null}
+          {lastInstitution ? (
+            <li>
+              <a
+                href={href({ name: "bots", institutionId: lastInstitution.id })}
+                aria-current={route.name === "bots" ? "page" : route.name === "bot" ? "true" : undefined}
+                onClick={go({ name: "bots", institutionId: lastInstitution.id })}
+              >
+                {t.bots}
+              </a>
+            </li>
+          ) : null}
           <li>
             <a href={href({ name: "sessions" })} aria-current={route.name === "sessions" ? "page" : undefined} onClick={go({ name: "sessions" })}>
               {t.mySessions}
@@ -297,7 +310,17 @@ function Shell({
           </p>
         ) : null}
         <ErrorText error={signOutError ?? institutions.error} />
-        <Screen route={route} current={current} institutions={items} loaded={institutions.data !== undefined} signOut={signOut} />
+        <Screen
+          route={route}
+          current={current}
+          institutions={items}
+          loaded={institutions.data !== undefined}
+          signOut={signOut}
+          navigate={(next) => {
+            navigate(next);
+            mainRef.current?.focus();
+          }}
+        />
       </main>
     </div>
   );
@@ -309,18 +332,24 @@ function Screen({
   institutions,
   loaded,
   signOut,
+  navigate,
 }: {
   route: Route;
   current: Institution | undefined;
   institutions: Institution[];
   loaded: boolean;
   signOut: () => void;
+  navigate: (route: Route) => void;
 }) {
   const { t } = usePanel();
   if (route.name === "sessions") return <Sessions onSignedOut={signOut} />;
   if (!loaded) return <p role="status">{t.loading}</p>;
   if (route.name === "home") return institutions.length === 0 ? <p>{t.noInstitution}</p> : <p role="status">{t.loading}</p>;
   if (route.name === "institution" && current) return <Overview institution={current} />;
+  if (route.name === "bots" && current) return <Bots key={current.id} institution={current} navigate={navigate} />;
+  if (route.name === "bot" && current) {
+    return <BotDetail key={`${current.id}/${route.botId}`} institution={current} botId={route.botId} navigate={navigate} />;
+  }
   // An unknown path, or an institution the caller is not a member of: the same answer (SEC-002).
   return (
     <section>

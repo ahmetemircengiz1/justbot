@@ -1,4 +1,4 @@
-# covers: SEC-002, SEC-045, SEC-050, API-006, API-061, ING-071
+# covers: SEC-002, SEC-045, SEC-050, API-006, API-060, API-061, ING-071, ARC-042
 """Bot management in the panel: role matrix (Spec 04 §7.4), validation, step-up deletion, support reads."""
 
 from __future__ import annotations
@@ -96,7 +96,7 @@ async def test_create_derives_a_turkish_aware_slug_and_audits(panel_app, http, c
     body = created.json()
     assert body["slug"] == "ogrenci-isleri-asistani"
     assert body["status"] == "draft" and body["content_version"] == 0 and body["published_version"] is None
-    assert body["settings"] == {"announcement_ttl_days": 180, "contact_info": ""}
+    assert body["settings"] == {"announcement_ttl_days": 180, "contact_info": "", "top_k": None}
     assert body["languages"] == ["tr", "en"]
     assert ("bot.created", "user", body["id"]) in await audit(superuser_conn, iid)
     # A chosen slug already used in this institution is a conflict; elsewhere it is free.
@@ -148,7 +148,7 @@ async def test_update_changes_only_what_was_sent_and_audits_the_fields(panel_app
     assert patched.status_code == 200, patched.text
     body = patched.json()
     assert body["name"] == "Öğrenci Asistanı" and body["slug"] == bot["slug"] and body["description"] == "Eski"
-    assert body["settings"] == {"announcement_ttl_days": 90, "contact_info": "ogrenci@uni.edu.tr"}
+    assert body["settings"] == {"announcement_ttl_days": 90, "contact_info": "ogrenci@uni.edu.tr", "top_k": None}
     # Sending the current values changes nothing and writes no audit entry.
     assert (await req(http, "PATCH", f"/{pid}/bots/{bot['id']}", owner, {"description": "Eski"})).status_code == 200
     assert await audit_metadata(superuser_conn, iid, "bot.updated") == [{"name": True, "settings": True}]
@@ -294,7 +294,7 @@ async def test_settings_a_service_did_not_write_read_as_defaults(panel_app, http
     )
     listed = await req(http, "GET", f"/{pid}/bots", owner)
     assert listed.status_code == 200, listed.text
-    assert listed.json()["items"][0]["settings"] == {"announcement_ttl_days": 180, "contact_info": ""}
+    assert listed.json()["items"][0]["settings"] == {"announcement_ttl_days": 180, "contact_info": "", "top_k": None}
 
 
 async def test_answer_shaping_changes_retire_the_cache(panel_app, http, clock, superuser_conn) -> None:
@@ -321,3 +321,118 @@ async def test_answer_shaping_changes_retire_the_cache(panel_app, http, clock, s
         assert await version() == start + n, body
     assert (await req(http, "PATCH", f"/{pid}/bots/{bot['id']}", owner, steps[-1])).status_code == 200
     assert await version() == start + len(steps)  # the same value again: no change
+
+
+# --- top_k (ARC-042) and the owner's manual publish/pause (#107) --------------------------------------------
+
+
+async def test_top_k_is_set_kept_and_reset_and_retires_the_cache(panel_app, http, clock, superuser_conn) -> None:
+    iid, pid = await new_institution(superuser_conn)
+    owner = await join(panel_app, http, clock, superuser_conn, iid, "owner")
+    bot = (await create(http, pid, owner, settings={"top_k": 5})).json()
+    assert bot["settings"]["top_k"] == 5
+    path = f"/{pid}/bots/{bot['id']}"
+
+    async def stored() -> dict:
+        return json.loads(await superuser_conn.fetchval("SELECT settings FROM bots WHERE public_id = $1", bot["id"]))
+
+    async def version() -> int:
+        return await superuser_conn.fetchval("SELECT content_version FROM bots WHERE public_id = $1", bot["id"])
+
+    start = await version()
+    kept = await req(http, "PATCH", path, owner, {"settings": {"contact_info": "x@uni.edu.tr"}})
+    assert kept.json()["settings"]["top_k"] == 5 and await version() == start  # absent: unchanged
+    assert (await req(http, "PATCH", path, owner, {"settings": {"top_k": 9}})).json()["settings"]["top_k"] == 9
+    assert await version() == start + 1  # how many passages an answer uses: cached answers go
+    reset = await req(http, "PATCH", path, owner, {"settings": {"top_k": None}})
+    assert reset.json()["settings"]["top_k"] is None
+    assert "top_k" not in await stored() and await version() == start + 2
+    for wrong in (3, 11, True, 4.5):
+        assert_problem(await req(http, "PATCH", path, owner, {"settings": {"top_k": wrong}}), 422)
+
+
+async def publish(http, pid: str, bot: str, who: Member, reason: str = "Kaynaklar elle kontrol edildi.") -> httpx.Response:
+    return await req(http, "POST", f"/{pid}/bots/{bot}/publish", who, {"reason": reason})
+
+
+async def pause(http, pid: str, bot: str, who: Member, reason: str = "Yanlış duyuru düzeltiliyor.") -> httpx.Response:
+    return await req(http, "POST", f"/{pid}/bots/{bot}/pause", who, {"reason": reason})
+
+
+async def test_an_owner_publishes_and_pauses_by_hand_with_a_reason(panel_app, http, clock, superuser_conn) -> None:
+    iid, pid = await new_institution(superuser_conn)
+    owner = await join(panel_app, http, clock, superuser_conn, iid, "owner")
+    bot = (await create(http, pid, owner)).json()
+    await superuser_conn.execute("UPDATE bots SET content_version = 7 WHERE public_id = $1", bot["id"])
+
+    assert_problem(await pause(http, pid, bot["id"], owner), 409)  # a draft is not live
+    published = await publish(http, pid, bot["id"], owner, "  Kaynaklar elle\r\nkontrol edildi.  ")
+    assert published.status_code == 200, published.text
+    assert (published.json()["status"], published.json()["published_version"]) == ("published", 7)
+    assert (await publish(http, pid, bot["id"], owner)).json()["code"] == "invalid_transition"
+    assert (await pause(http, pid, bot["id"], owner)).json()["status"] == "paused"
+    assert (await publish(http, pid, bot["id"], owner)).json()["status"] == "published"
+
+    changes = (await req(http, "GET", f"/{pid}/bots/{bot['id']}/status-changes", owner)).json()["items"]
+    assert [(c["status"], c["content_version"], c["actor_id"]) for c in changes] == [
+        ("published", 7, owner.public_id), ("paused", 7, owner.public_id), ("published", 7, owner.public_id)
+    ]
+    assert changes[-1]["reason"] == "Kaynaklar elle\nkontrol edildi."
+    # The audit chain records the event, never the owner's text.
+    assert await audit_metadata(superuser_conn, iid, "bot.published") == [
+        {"from": "draft", "manual": True}, {"from": "paused", "manual": True}
+    ]
+    assert await audit_metadata(superuser_conn, iid, "bot.paused") == [{"from": "published", "manual": True}]
+
+
+@pytest.mark.parametrize("role", ["editor", "viewer"])
+async def test_only_an_owner_changes_a_bots_status(panel_app, http, clock, superuser_conn, role) -> None:
+    # covers: API-060
+    iid, pid = await new_institution(superuser_conn)
+    owner = await join(panel_app, http, clock, superuser_conn, iid, "owner")
+    caller = await join(panel_app, http, clock, superuser_conn, iid, role)
+    bot = (await create(http, pid, owner)).json()
+    assert_problem(await publish(http, pid, bot["id"], caller), 403)
+    assert (await publish(http, pid, bot["id"], owner)).status_code == 200
+    assert_problem(await pause(http, pid, bot["id"], caller), 403)
+    assert await superuser_conn.fetchval("SELECT status FROM bots WHERE public_id = $1", bot["id"]) == "published"
+    assert (await req(http, "GET", f"/{pid}/bots/{bot['id']}/status-changes", caller)).status_code == 200
+
+
+async def test_publishing_needs_a_recent_totp_but_pausing_does_not(panel_app, http, clock, superuser_conn) -> None:
+    iid, pid = await new_institution(superuser_conn)
+    owner = await join(panel_app, http, clock, superuser_conn, iid, "owner")
+    bot = (await create(http, pid, owner)).json()
+    assert (await publish(http, pid, bot["id"], owner)).status_code == 200  # the sign-in's TOTP is recent
+    clock.advance(timedelta(minutes=11))
+    assert (await pause(http, pid, bot["id"], owner)).json()["status"] == "paused"  # quick in an incident
+    stale = await publish(http, pid, bot["id"], owner)
+    assert_problem(stale, 403)
+    assert stale.json()["code"] == "step_up_required"
+    assert (await mfa_post(http, "/step-up", owner.access, {"code": code_now(owner.secret, clock)})).status_code == 204
+    assert (await publish(http, pid, bot["id"], owner)).json()["status"] == "published"
+
+
+@pytest.mark.parametrize(
+    ("reason", "status"), [("kısa", 422), ("x" * 501, 422), ("Gerekçe\u202eters yazı", 400), (" " * 12, 400)]
+)
+async def test_a_status_change_needs_a_real_reason(panel_app, http, clock, superuser_conn, reason, status) -> None:
+    iid, pid = await new_institution(superuser_conn)
+    owner = await join(panel_app, http, clock, superuser_conn, iid, "owner")
+    bot = (await create(http, pid, owner)).json()
+    assert_problem(await publish(http, pid, bot["id"], owner, reason), status)
+    assert await superuser_conn.fetchval("SELECT count(*) FROM bot_status_changes WHERE institution_id = $1", iid) == 0
+
+
+async def test_a_role_lowered_after_the_check_cannot_publish(panel_app, http, clock, superuser_conn) -> None:
+    iid, pid = await new_institution(superuser_conn)
+    owner = await join(panel_app, http, clock, superuser_conn, iid, "owner")
+    await join(panel_app, http, clock, superuser_conn, iid, "owner")  # the last owner cannot be lowered
+    bot = (await create(http, pid, owner)).json()
+    stale = TenantPrincipal(None, owner.user_id, owner.public_id, iid, pid, "owner")  # type: ignore[arg-type]
+    await superuser_conn.execute("UPDATE memberships SET role = 'editor' WHERE user_id = $1", owner.user_id)
+    with pytest.raises(ProblemError) as caught:
+        await panel_app.state.bots.set_status(stale, bot["id"], "published", "Kaynaklar kontrol edildi.", ip_hash=None)
+    assert (caught.value.status, caught.value.code) == (403, "forbidden")
+    assert await superuser_conn.fetchval("SELECT status FROM bots WHERE public_id = $1", bot["id"]) == "draft"
+

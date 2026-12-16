@@ -4,6 +4,7 @@ Kullanıcıya dönük her değişiklik `## Yayımlanmamış` altına tek satır 
 
 ## Yayımlanmamış
 
+- Panelde botlar: liste ve durum, oluşturma, ayarlar (ad, açıklama, örnek sorular, diller, birim iletişim, duyuru süresi, `top_k`), adı yazarak silme; yayın kapısı gelene dek Owner gerekçe yazarak elle yayınlıyor (taze TOTP ile) ve duraklatıyor, geçmiş görünüyor (#107).
 - Yönetim paneli `/admin`: giriş, zorunlu iki adımlı doğrulama kurulumu ve kurtarma kodları, kurum seçimi, oturumlarım (tek tek ya da her yerden çıkış), TR/EN; sıkı CSP ile yalnız panel adresinde sunuluyor (#106).
 - Gömme betiği `widget.js`: kurum sitesinde yüzen sohbet düğmesi; sohbet ilk tıklamada korumalı iframe'de açılıyor ve `Justbot.open/close/ask` ile sayfadan yönetilebiliyor; düğme yalnız widget'ın izinli sitelerinde görünüyor; gömme kılavuzu eklendi (#98).
 - Barındırılan sohbet sayfası (`/w/{widget_id}`): bot kartları, akan cevap, tıklanabilir atıf rozetleri ve kaynak kartları, ret ve bozulma kartları, 👍/👎, konuşmayı silme, TR/EN; yalnız widget'ın izinli sitelerinde çerçevelenebiliyor (#97).
