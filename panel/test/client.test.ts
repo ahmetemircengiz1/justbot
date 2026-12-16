@@ -61,6 +61,59 @@ describe("the API client", () => {
     expect(onSignedOut).toHaveBeenCalledTimes(1);
   });
 
+  it("keeps the session when the refresh cannot be answered: busy, down or offline (review round 2)", async () => {
+    for (const [answer, code] of [
+      [() => problem(429, "rate_limited", "Çok fazla istek", { "Retry-After": "5" }), "rate_limited"],
+      [() => problem(503, "service_degraded"), "service_degraded"],
+      [() => Promise.reject(new TypeError("offline")), "network_error"],
+    ] as const) {
+      const { server, client, onSignedOut } = api({ "GET /x": () => problem(401, "unauthorized"), "POST /auth/refresh": answer });
+      await expect(client.get("/x", ok)).rejects.toMatchObject({ code });
+      expect(onSignedOut).not.toHaveBeenCalled();
+      expect(server.calls.filter((c) => c.path === "/auth/refresh")).toHaveLength(1);
+    }
+  });
+
+  it("never lets two tabs refresh at once: the second finds the cookies already renewed (review round 2)", async () => {
+    // A browser-wide session: the refresh token rotates; using a spent one ends the session.
+    let token = 0;
+    let dead = false;
+    const cookie = { access: false };
+    const server = fakeServer({
+      "GET /x": () => (cookie.access && !dead ? json(200, { ok: true }) : problem(401, "unauthorized")),
+      "POST /auth/refresh": (call) => {
+        const used = Number(call.headers["X-Test-Token"] ?? token);
+        if (used !== token) {
+          dead = true; // replay of a rotated token: the family is revoked
+          return problem(401, "unauthorized");
+        }
+        token += 1;
+        cookie.access = true;
+        return empty();
+      },
+    });
+    // Both tabs read the refresh cookie when they send; the lock decides who sends first.
+    const tabFetch: typeof server.fetch = vi.fn((input: string, init: RequestInit) => {
+      const headers = { ...(init.headers as Record<string, string>), "X-Test-Token": String(token) };
+      return server.fetch(input, { ...init, headers });
+    }) as typeof server.fetch;
+    let chain = Promise.resolve();
+    const locks = {
+      request<T>(_name: string, work: () => Promise<T>): Promise<T> {
+        const run = chain.then(work);
+        chain = run.then(() => undefined, () => undefined);
+        return run;
+      },
+    };
+    const signedOut = vi.fn();
+    const tabs = [1, 2].map(() => new Api({ fetch: tabFetch, lang: "tr", onSignedOut: signedOut, locks }));
+    const results = await Promise.all(tabs.map((tab) => tab.get("/x", ok)));
+    expect(results).toEqual([{ ok: true }, { ok: true }]);
+    expect(dead).toBe(false);
+    expect(signedOut).not.toHaveBeenCalled();
+    expect(server.calls.filter((c) => c.path === "/auth/refresh")).toHaveLength(1);
+  });
+
   it("refuses answers of an unexpected shape, and names network failures", async () => {
     const { client } = api({
       "GET /bad": () => json(200, { ok: "yes" }),

@@ -5,33 +5,47 @@ import { usePanel } from "../context";
 
 /** Runs a sensitive action; when the server answers `step_up_required` (SEC-045), asks for a
  * fresh TOTP code in a dialog, then runs the action once more. */
+type Waiter = { resolve: () => void; reject: (e: unknown) => void };
+
 export function useStepUp(): [<T>(action: () => Promise<T>) => Promise<T>, ReactNode] {
   const { api, t } = usePanel();
-  const [pending, setPending] = useState<{ resolve: () => void; reject: (e: unknown) => void } | null>(null);
+  // Every action waiting for the code: one dialog serves them all, and each is settled exactly
+  // once (a confirmed code runs them again; a cancel or leaving the screen ends them).
+  const waiters = useRef<Waiter[]>([]);
+  const [open, setOpen] = useState(false);
+
+  const settle = useCallback((outcome: "confirmed" | "cancelled") => {
+    const all = waiters.current.splice(0);
+    for (const w of all) {
+      if (outcome === "confirmed") w.resolve();
+      else w.reject(new ApiError(403, "step_up_cancelled"));
+    }
+    setOpen(false);
+  }, []);
+
+  useEffect(() => () => {
+    for (const w of waiters.current.splice(0)) w.reject(new ApiError(403, "step_up_cancelled"));
+  }, []);
 
   const run = useCallback(<T,>(action: () => Promise<T>): Promise<T> => {
     return action().catch(async (error: unknown) => {
       if (!(error instanceof ApiError && error.code === "step_up_required")) throw error;
-      await new Promise<void>((resolve, reject) => setPending({ resolve, reject }));
+      await new Promise<void>((resolve, reject) => {
+        waiters.current.push({ resolve, reject });
+        setOpen(true);
+      });
       return action();
     });
   }, []);
 
-  const dialog = pending ? (
-    <StepUpDialog
-      title={t.stepUpTitle}
-      onCancel={() => {
-        pending.reject(new ApiError(403, "step_up_cancelled"));
-        setPending(null);
-      }}
-    >
+  const dialog = open ? (
+    <StepUpDialog title={t.stepUpTitle} onCancel={() => settle("cancelled")}>
       <p>{t.stepUpIntro}</p>
       <CodeForm
         submitLabel={t.verify}
         submit={async (code) => {
           await api.send("/auth/mfa/step-up", { code });
-          pending.resolve();
-          setPending(null);
+          settle("confirmed");
         }}
       />
     </StepUpDialog>

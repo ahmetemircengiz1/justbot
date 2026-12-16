@@ -47,3 +47,12 @@ M7'deki tüm ekranlar aynı temel üzerine kurulacak: giriş ve zorunlu iki adı
 ## Ek inceleme 1 (code review, 1. tur)
 
 - **Bilinmeyen POST'lar 405 alıyordu.** Yalnız GET kabul eden `/admin/{sayfa}` yolu her yolla kısmen eşleştiği için `/admin` altındaki bilinmeyen bir POST/PUT/PATCH/DELETE her host'ta 404 yerine 405 alıyordu; bu, sayfa rotasının varlığını panel dışındaki host'larda da belli ediyordu. Aynı yola diğer yöntemler için yalnız genel 404 dönen bir rota eklendi. Yan etkisi: var olan bir API yoluna yanlış yöntemle gelen istek de artık 405 değil 404 alıyor. Test: `test_unknown_paths_are_a_404_for_every_method_and_host`; rota kaldırılınca kırılıyor.
+
+## Ek inceleme 2 (code review, 2. tur)
+
+- **Yenileme hatasında oturumdan atılma.** 429, 503, 5xx ya da ağ hatası da "oturum bitti" sayılıyordu. Artık yalnız yenilemenin 401 ile reddi çıkış yaptırıyor; diğerleri yeniden denenebilir hata olarak gösteriliyor ve oturuma dokunulmuyor.
+- **İki sekmenin aynı anda yenilemesi oturumu kapatıyordu.** Yenileme anahtarı her kullanımda dönüyor ve eskisinin ikinci kullanımı tüm aileyi iptal ediyor. Yenileme artık sekmeler arası bir Web Lock (`navigator.locks`) içinde yapılıyor; kilidi alan sekme önce isteği olduğu gibi yineliyor (başka sekme çerezleri yenilemiş olabilir), yalnız hâlâ 401 alırsa yeniliyor.
+- **Bekleyen hassas işlemler asılı kalabiliyordu.** `useStepUp` tek bekleyen tutuyordu; ikinci istek ilkini eziyor, ekrandan çıkınca bekleyen hiç sonuçlanmıyordu. Artık bir kuyruk var: doğru kod hepsini yeniden çalıştırıyor, vazgeçmek ya da ekrandan ayrılmak hepsini `step_up_cancelled` ile bitiriyor.
+- **100'den fazla kurum.** Kurum listesi yalnız ilk sayfayı okuyordu. Artık tüm sayfalar (`next_cursor`) okunuyor; sonsuz bir listeye karşı 50 sayfa sınırı var.
+- **HEAD/OPTIONS 405.** 1. turdaki düzeltme bu iki yöntemi kapsamıyordu; artık `/admin` ve `/admin/{sayfa}` için onlar da genel 404.
+- Testler: `client.test.ts` (iki yeni), `stepup.test.tsx`, `app.test.tsx` (101 kurum), `test_panel_page.py`. Altı düzeltme tek tek geri alınınca ilgili testler kırılıyor.

@@ -15,7 +15,7 @@ const root = document.getElementById("root");
 if (root) {
   createRoot(root).render(
     <StrictMode>
-      <App fetch={(input, init) => window.fetch(input, init)} storage={storage()} languages={navigator.languages ?? [navigator.language]} />
+      <App fetch={(input, init) => window.fetch(input, init)} locks={"locks" in navigator ? navigator.locks : null} storage={storage()} languages={navigator.languages ?? [navigator.language]} />
     </StrictMode>,
   );
 }

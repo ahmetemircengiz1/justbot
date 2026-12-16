@@ -1,7 +1,8 @@
 import { QueryClient, QueryClientProvider, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Api, ApiError, type FetchLike } from "./api/client";
-import { institutionsSchema, type Institution } from "./api/schemas";
+import { Api, ApiError, type FetchLike, type LockManagerLike } from "./api/client";
+import { type Institution } from "./api/schemas";
+import { allInstitutions } from "./api/institutions";
 import { MfaEnroll } from "./auth/MfaEnroll";
 import { MfaVerify } from "./auth/MfaVerify";
 import { SignIn } from "./auth/SignIn";
@@ -17,12 +18,13 @@ type Gate = { kind: "probe" } | { kind: "signedOut" } | { kind: "mfa"; step: "ve
 
 export interface AppProps {
   fetch: FetchLike;
+  locks?: LockManagerLike | null;
   storage: Storage | null;
   languages: readonly string[];
   win?: Window;
 }
 
-export function App({ fetch, storage, languages, win = window }: AppProps) {
+export function App({ fetch, locks = null, storage, languages, win = window }: AppProps) {
   const [lang, setLangState] = useState<Lang>(() => initialLang(storage, languages));
   const [gate, setGate] = useState<Gate>({ kind: "probe" });
   const [queryClient] = useState(
@@ -38,7 +40,7 @@ export function App({ fetch, storage, languages, win = window }: AppProps) {
     queryClient.clear();
     setGate({ kind: "signedOut" });
   }, [queryClient]);
-  const [api] = useState(() => new Api({ fetch, lang, onSignedOut: signedOut }));
+  const [api] = useState(() => new Api({ fetch, lang, onSignedOut: signedOut, locks }));
   const setLang = useCallback(
     (next: Lang) => {
       saveLang(storage, next);
@@ -71,7 +73,7 @@ function useProbe(enabled: boolean) {
     enabled,
     queryFn: async ({ signal }) => {
       try {
-        return await api.get("/institutions?limit=100", institutionsSchema, signal);
+        return await allInstitutions(api, signal);
       } catch (error) {
         if (error instanceof ApiError && error.status === 403 && error.code === "forbidden") {
           await api.send("/auth/logout").catch(() => undefined);
@@ -163,7 +165,7 @@ function Shell({ signOut, win }: { signOut: () => void; win: Window }) {
   const [route, navigate] = useRoute(win);
   const institutions = useQuery({
     queryKey: ["institutions"],
-    queryFn: ({ signal }) => api.get("/institutions?limit=100", institutionsSchema, signal),
+    queryFn: ({ signal }) => allInstitutions(api, signal),
   });
   const items = institutions.data?.items ?? [];
   const current: Institution | undefined =

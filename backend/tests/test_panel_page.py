@@ -113,7 +113,7 @@ async def test_unknown_paths_are_a_404_for_every_method_and_host(panel_app, http
     settings = panel_app.state.settings
     hosts = [ON_PANEL] + [{"host": o.split("://", 1)[1]} for o in (settings.public_api_origin, settings.public_chat_origin)]
     for host in hosts:
-        for method in ("POST", "PUT", "PATCH", "DELETE"):
-            for path in ("/admin/api/does-not-exist", "/admin/foo", "/admin/api/institutions/x/nonexistent"):
+        for method in ("POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"):  # HEAD/OPTIONS: review round 2
+            for path in ("/admin", "/admin/api/does-not-exist", "/admin/foo", "/admin/api/institutions/x/nonexistent"):
                 response = await http.request(method, path, headers=host)
                 assert response.status_code == 404, (method, path, host)

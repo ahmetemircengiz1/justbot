@@ -108,7 +108,16 @@ async def panel_page(request: Request, page: Annotated[str, Path(max_length=200)
     return _page()
 
 
-@router.api_route("/{page:path}", methods=["POST", "PUT", "PATCH", "DELETE"], responses={404: PROBLEM})
+OTHER_METHODS = ["POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"]
+
+
+@router.api_route("", methods=OTHER_METHODS, responses={404: PROBLEM})
+async def panel_home_other_methods(request: Request) -> None:
+    # PUBLIC ENDPOINT: answers nothing; any other method on /admin is the generic 404, not a 405 that would reveal the page route on any host.
+    raise ProblemError(404, "not_found")
+
+
+@router.api_route("/{page:path}", methods=OTHER_METHODS, responses={404: PROBLEM})
 async def panel_page_other_methods(request: Request, page: Annotated[str, Path(max_length=200)]) -> None:
     # PUBLIC ENDPOINT: answers nothing; an unknown non-GET path under /admin stays the generic 404, not a 405 that would reveal the page route on any host.
     raise ProblemError(404, "not_found")

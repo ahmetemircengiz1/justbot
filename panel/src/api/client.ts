@@ -26,19 +26,26 @@ const problemSchema = z.object({ code: z.string().max(64), title: z.string().max
 
 export type FetchLike = (input: string, init: RequestInit) => Promise<Response>;
 
+/** The part of the Web Locks API the client uses: one refresh at a time across the panel's tabs. */
+export interface LockManagerLike {
+  request<T>(name: string, callback: () => Promise<T>): Promise<T>;
+}
+
 export interface ApiOptions {
   fetch: FetchLike;
   /** Accept-Language for the server's own messages. */
   lang: string;
   /** Called once a session is gone for good (refresh refused). */
   onSignedOut: () => void;
+  /** `navigator.locks` where the browser has it. */
+  locks?: LockManagerLike | null;
 }
 
 // Calls that must never trigger a refresh: they are the session's own lifecycle.
 const NO_REFRESH = new Set(["/auth/login", "/auth/refresh", "/auth/logout"]);
 
 export class Api {
-  private refreshing: Promise<boolean> | null = null;
+  private refreshing: Promise<void> | null = null;
   private lang: string;
 
   constructor(private readonly options: ApiOptions) {
@@ -72,12 +79,7 @@ export class Api {
   ): Promise<T | undefined> {
     let response = await this.raw(method, path, body, signal);
     if (response.status === 401 && !NO_REFRESH.has(path)) {
-      if (await this.refresh()) {
-        response = await this.raw(method, path, body, signal);
-      }
-      if (response.status === 401) {
-        this.options.onSignedOut();
-      }
+      response = await this.renewAndRetry(() => this.raw(method, path, body, signal));
     }
     if (!response.ok) throw await toError(response);
     if (schema === null) return undefined;
@@ -109,16 +111,43 @@ export class Api {
     }
   }
 
-  /** One refresh at a time: parallel 401s share it (the refresh token rotates on every use, so
-   * two refreshes would make the second look like a replay and end the session). */
-  private refresh(): Promise<boolean> {
-    this.refreshing ??= this.raw("POST", "/auth/refresh", undefined, undefined)
-      .then((r) => r.status === 204)
-      .catch(() => false)
-      .finally(() => {
+  /** After a 401: renew the session and repeat the call. The refresh token rotates on every use
+   * and a second use of the old one ends the whole session (SEC-046), so refreshes never overlap:
+   * not within the tab (parallel 401s share one) and not across tabs (a Web Lock). Inside the
+   * lock the call is first repeated as it is, since another tab may have renewed the cookies
+   * meanwhile. Only a refused refresh (401) signs out; a busy or unreachable server is an error
+   * the visitor can retry, with the session left alone. */
+  private async renewAndRetry(again: () => Promise<Response>): Promise<Response> {
+    const renewed = await this.exclusive(async () => {
+      const retried = await again();
+      if (retried.status !== 401) return retried;
+      this.refreshing ??= this.refresh().finally(() => {
         this.refreshing = null;
       });
-    return this.refreshing;
+      await this.refreshing;
+      return null;
+    });
+    if (renewed) return renewed;
+    const response = await again();
+    if (response.status === 401) this.options.onSignedOut();
+    return response;
+  }
+
+  private exclusive<T>(work: () => Promise<T>): Promise<T> {
+    const locks = this.options.locks;
+    return locks ? locks.request("justbot-panel-refresh", work) : work();
+  }
+
+  /** Resolves when the session was renewed; signs out when the refresh is refused; throws (as an
+   * ApiError) when the server could not answer it. */
+  private async refresh(): Promise<void> {
+    const response = await this.raw("POST", "/auth/refresh", undefined, undefined);
+    if (response.status === 204) return;
+    if (response.status === 401) {
+      this.options.onSignedOut();
+      throw new ApiError(401, "unauthorized");
+    }
+    throw await toError(response);
   }
 }
 

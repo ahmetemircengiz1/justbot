@@ -242,6 +242,20 @@ describe("the signed-in panel", () => {
     expect(server.calls.some((c) => c.path === "/auth/logout")).toBe(true);
   });
 
+  it("reads every page of institutions, so one past the first hundred is reachable (review round 2)", async () => {
+    const many = Array.from({ length: 101 }, (_, i) => ({ ...OTHER, id: "inst_" + String(i).padStart(22, "0"), name: `Kurum ${i}` }));
+    const server = fakeServer({
+      "GET /institutions": (call) =>
+        call.path.includes("cursor=c1")
+          ? json(200, { items: many.slice(100), next_cursor: null })
+          : json(200, { items: many.slice(0, 100), next_cursor: "c1" }),
+    });
+    window.history.replaceState(null, "", `/admin/i/${many[100]!.id}`);
+    start(server);
+    expect(await screen.findByRole("heading", { name: "Kurum 100" })).toBeTruthy();
+    expect(screen.getAllByRole("option")).toHaveLength(101 + 2); // institutions + the two languages
+  });
+
   it("tells a member of no institution what to do", async () => {
     const server = fakeServer({ "GET /institutions": () => json(200, { items: [], next_cursor: null }) });
     start(server, ["en-US"]);
