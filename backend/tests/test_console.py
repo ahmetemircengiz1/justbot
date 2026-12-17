@@ -72,6 +72,15 @@ async def test_an_editor_asks_a_draft_bot_and_sees_the_answer_citations_and_trac
     assert await counts(superuser_conn, iid) == before
 
 
+async def test_a_passage_of_another_bot_is_not_named(panel_app, http, clock, superuser_conn, redis_client) -> None:
+    iid, pid, editor, content, llm = await setup(panel_app, http, clock, superuser_conn, redis_client)
+    sibling = await seed_content(superuser_conn, iid, "Komsu")  # same institution, another bot
+    install(panel_app, redis_client, llm, searcher=FakeSearcher([dataclasses.replace(HARC, chunk_id=sibling.chunk)]))
+    body = (await req(http, "POST", path(pid, content.bot_public), editor, {"question": QUESTION})).json()
+    assert body["trace"]["passages"][0]["document_id"] is None
+    assert sibling.document_public not in json.dumps(body)
+
+
 async def test_only_editors_and_owners_may_ask(panel_app, http, clock, superuser_conn, redis_client) -> None:
     iid, pid, editor, content, llm = await setup(panel_app, http, clock, superuser_conn, redis_client)
     viewer = await join(panel_app, http, clock, superuser_conn, iid, "viewer")
@@ -99,6 +108,22 @@ async def test_personal_data_is_masked_before_the_llm_and_nothing_is_kept(panel_
     sent = json.dumps([[m.text for m in r.messages] + [r.system] for r in llm.calls], ensure_ascii=False)
     assert tckn not in sent
     assert await counts(superuser_conn, iid) == before
+
+
+async def test_an_answer_to_a_question_with_personal_data_is_never_cached(panel_app, http, clock, superuser_conn, redis_client) -> None:
+    # RAG-071: the console shares the widget's answer cache; a masked question must not fill it.
+    _, pid, editor, content, _ = await setup(panel_app, http, clock, superuser_conn, redis_client)
+    llm = FakeLLM([FakeResponse(GOOD)] * 3)
+    install(panel_app, redis_client, llm, searcher=FakeSearcher([dataclasses.replace(HARC, chunk_id=content.chunk), YURT]))
+    panel_app.state.chat.orchestrator._config = dataclasses.replace(panel_app.state.chat.orchestrator._config, cache_enabled=True)
+    url = path(pid, content.bot_public)
+    first = (await req(http, "POST", url, editor, {"question": "TC 10000000146, harç ne kadar?"})).json()
+    assert first["pii_masked"] is True and first["trace"]["cache_hit"] is False
+    # The fake searcher gives every question the same vector: a stored answer would be hit here.
+    second = (await req(http, "POST", url, editor, {"question": QUESTION})).json()
+    assert second["trace"]["cache_hit"] is False and len(llm.calls) == 2
+    third = (await req(http, "POST", url, editor, {"question": QUESTION})).json()
+    assert third["trace"]["cache_hit"] is True and len(llm.calls) == 2  # the cache works: a clean answer is reused
 
 
 async def test_an_attack_is_refused_by_the_guard_without_the_llm(panel_app, http, clock, superuser_conn, redis_client) -> None:

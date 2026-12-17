@@ -78,6 +78,10 @@ def _str(value: Any) -> str | None:
     return value if isinstance(value, str) else None
 
 
+def _page(value: Any) -> int | None:
+    return value if isinstance(value, int) and not isinstance(value, bool) else None
+
+
 def console_out(answer: ConsoleAnswer) -> ConsoleOut:
     t = answer.trace
     return ConsoleOut(
@@ -91,7 +95,7 @@ def console_out(answer: ConsoleAnswer) -> ConsoleOut:
                 id=_str(c.get("id")),
                 title=_str(c.get("title")),
                 article_no=_str(c.get("article_no")),
-                page=c.get("page") if isinstance(c.get("page"), int) else None,
+                page=_page(c.get("page")),
                 date=_str(c.get("date")),
                 url=_str(c.get("url")),
                 snippet=_str(c.get("snippet")),

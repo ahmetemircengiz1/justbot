@@ -4,6 +4,7 @@ Kullanıcıya dönük her değişiklik `## Yayımlanmamış` altına tek satır 
 
 ## Yayımlanmamış
 
+- Panelde test konsolu: editör botu (taslakta da) kendi içeriğiyle deneyip cevabı, atıfları ve iz özetini (hat, süreler, skorlar, getirilen parçalar) görüyor; soru maskeleniyor, muhafızlar ve token bütçesi geçerli, hiçbir şey kaydedilmiyor (#109).
 - Panelde kaynaklar: dosya yükleme (tür ve boyut önceden denetleniyor, kişisel veri uyarısı), iş durumunun canlı takibi, Markdown kurum notu (güvenli önizlemeyle), belge listesi ve ayrıntısı (sürümler, kalite raporu, orijinali indirme, yeni sürüm), başlığı yazarak belge silme, şüpheli parça inceleme kuyruğu (#108).
 - Panelde botlar: liste ve durum, oluşturma, ayarlar (ad, açıklama, örnek sorular, diller, birim iletişim, duyuru süresi, `top_k`), adı yazarak silme; yayın kapısı gelene dek Owner gerekçe yazarak elle yayınlıyor (taze TOTP ile) ve duraklatıyor, geçmiş görünüyor (#107).
 - Yönetim paneli `/admin`: giriş, zorunlu iki adımlı doğrulama kurulumu ve kurtarma kodları, kurum seçimi, oturumlarım (tek tek ya da her yerden çıkış), TR/EN; sıkı CSP ile yalnız panel adresinde sunuluyor (#106).
