@@ -93,7 +93,8 @@ from app.services.identity.support import SupportService
 
 # Every JSON body the API accepts is far below this; uploads get the per-file limit.
 JSON_BODY_LIMIT = 1024 * 1024
-UPLOAD_PATH = re.compile(r"/admin/api/institutions/[^/]+/bots/[^/]+/sources/files")
+# The raw-file uploads: a new source and a new version of a document both take a whole file.
+UPLOAD_PATH = re.compile(r"/admin/api/institutions/[^/]+/bots/[^/]+/(?:sources/files|documents/[^/]+/versions)")
 
 
 async def _start_job_queue(settings: Settings, resources: AsyncExitStack) -> JobQueue:

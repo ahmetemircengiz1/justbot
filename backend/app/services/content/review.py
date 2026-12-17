@@ -120,12 +120,19 @@ class ReviewService:
         self._clock = clock
 
     async def list(
-        self, ctx: TenantPrincipal, bot_public_id: str, *, status: str, limit: int, cursor: str | None
+        self,
+        ctx: TenantPrincipal,
+        bot_public_id: str,
+        *,
+        status: str,
+        limit: int,
+        cursor: str | None,
+        newest: bool = False,
     ) -> Page[ReviewItem]:
         if status not in QUEUE_STATUSES:
             raise _invalid()
         # The cursor is bound to the bot and the status, so it cannot be replayed under others.
-        name = f"review/{ctx.institution_public_id}/{bot_public_id}/{status}"
+        name = f"review/{ctx.institution_public_id}/{bot_public_id}/{status}" + ("/newest" if newest else "")
         after: Position | None = None
         if cursor is not None:
             after = self._cursors.decode(name, cursor)
@@ -134,7 +141,7 @@ class ReviewService:
         async with tenant_session(self._db, ctx.institution_id, user_id=ctx.user_id) as s:
             bot_id = await _bot_id(s, ctx.institution_id, bot_public_id)
             query = _query(ctx.institution_id, bot_id).where(Chunk.review_status == status)
-            rows = (await s.execute(_paged(query, Chunk.created_at, Chunk.id, after, limit))).all()
+            rows = (await s.execute(_paged(query, Chunk.created_at, Chunk.id, after, limit, newest=newest))).all()
         items = rows[:limit]
         next_cursor = None
         if len(rows) > limit:

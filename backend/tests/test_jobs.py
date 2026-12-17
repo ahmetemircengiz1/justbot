@@ -525,6 +525,14 @@ async def test_members_read_job_status_in_their_language(panel_app, http, clock,
     # A cursor is bound to its filters.
     replayed = await req(http, "GET", f"/{pid}/jobs?state=parsing&cursor={page['next_cursor']}", viewer)
     assert replayed.status_code == 400
+    # Newest first (#108): the panel polls the latest jobs; the cursor is bound to the order.
+    everything = (await req(http, "GET", f"/{pid}/jobs?bot_id={content.bot_public}&limit=100", viewer)).json()["items"]
+    latest = (await req(http, "GET", f"/{pid}/jobs?bot_id={content.bot_public}&limit=1&order=newest", viewer)).json()
+    assert [j["id"] for j in latest["items"]] == [running] == [everything[-1]["id"]] and latest["next_cursor"]
+    older = await req(http, "GET", f"/{pid}/jobs?bot_id={content.bot_public}&limit=100&order=newest&cursor={latest['next_cursor']}", viewer)
+    assert [j["id"] for j in older.json()["items"]] == [j["id"] for j in everything[-2::-1]]
+    mixed = await req(http, "GET", f"/{pid}/jobs?bot_id={content.bot_public}&order=newest&cursor={page['next_cursor']}", viewer)
+    assert mixed.status_code == 400
     assert (await req(http, "GET", f"/{pid}/jobs?state=nope", viewer)).status_code == 422
 
 

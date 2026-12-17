@@ -493,11 +493,12 @@ class JobService:
         state: str | None,
         limit: int,
         cursor: str | None,
+        newest: bool = False,
     ) -> Page[JobView]:
         if state is not None and state not in JOB_STATES:
             raise _invalid()
         # The cursor is bound to the filters, so it cannot be replayed under other ones.
-        name = f"jobs/{ctx.institution_public_id}/{bot_public_id or '-'}/{state or '-'}"
+        name = f"jobs/{ctx.institution_public_id}/{bot_public_id or '-'}/{state or '-'}" + ("/newest" if newest else "")
         after: Position | None = None
         if cursor is not None:
             after = self._cursors.decode(name, cursor)
@@ -516,7 +517,7 @@ class JobService:
                 if bot_id is None:
                     raise _not_found()
                 query = query.where(Job.bot_id == bot_id)
-            rows = (await s.execute(_paged(query, Job.created_at, Job.id, after, limit))).all()
+            rows = (await s.execute(_paged(query, Job.created_at, Job.id, after, limit, newest=newest))).all()
         items = rows[:limit]
         next_cursor = None
         if len(rows) > limit:

@@ -189,6 +189,14 @@ async def test_the_queue_pages_and_a_cursor_cannot_be_replayed_under_another_sta
     assert sorted(item["ordinal"] for item in first["items"] + second["items"]) == [1, 2, 3]
     replay = await req(http, "GET", f"{base}?status=approved&cursor={first['next_cursor']}", editor)
     assert replay.status_code == 400
+    # Newest first (#108): the same queue reversed, its cursor bound to the order.
+    oldest = [(item["ordinal"], item["created_at"]) for item in first["items"] + second["items"]]
+    top = (await req(http, "GET", f"{base}?limit=2&order=newest", editor)).json()
+    rest = (await req(http, "GET", f"{base}?limit=2&order=newest&cursor={top['next_cursor']}", editor)).json()
+    assert [(item["ordinal"], item["created_at"]) for item in top["items"] + rest["items"]] == oldest[::-1]
+    assert rest["next_cursor"] is None
+    assert (await req(http, "GET", f"{base}?order=newest&cursor={first['next_cursor']}", editor)).status_code == 400
+    assert (await req(http, "GET", f"{base}?order=latest", editor)).status_code == 422
 
 
 # --- the database keeps the rules for every role -------------------------------------------------------------
