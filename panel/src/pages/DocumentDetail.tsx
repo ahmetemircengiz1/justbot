@@ -162,11 +162,11 @@ function Download({ path, filename }: { path: string; filename: string }) {
     setBusy(true);
     setFailure(null);
     try {
-      const blob = await api.blob(path);
-      const url = URL.createObjectURL(blob);
+      const download = await api.blob(path);
+      const url = URL.createObjectURL(download.blob);
       const link = document.createElement("a");
       link.href = url;
-      link.download = filename;
+      link.download = download.filename ?? filename; // the server's name carries the sniffed type's extension
       link.click();
       setTimeout(() => URL.revokeObjectURL(url), 60_000);
     } catch (error) {

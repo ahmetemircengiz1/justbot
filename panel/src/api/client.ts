@@ -56,6 +56,32 @@ export interface ApiOptions {
   locks?: LockManagerLike | null;
   /** Bound on each call made while holding the refresh lock. */
   lockedTimeoutMs?: number;
+  /** A cheap signed-in GET sent before an upload, so an ended access cookie is renewed before
+   * megabytes go (the server may refuse them early and drop the connection mid-send). */
+  probePath?: string;
+}
+
+const PROBE_PATH = "/institutions?limit=1";
+
+/** A file the server sent: its bytes and the name it chose (Content-Disposition), if any. */
+export interface Download {
+  blob: Blob;
+  filename: string | null;
+}
+
+/** The name in a Content-Disposition header: the UTF-8 `filename*` first, else `filename`. */
+export function dispositionName(header: string | null): string | null {
+  if (!header) return null;
+  const extended = /filename\*\s*=\s*UTF-8''([^;\s]+)/i.exec(header);
+  if (extended?.[1]) {
+    try {
+      return decodeURIComponent(extended[1]);
+    } catch {
+      // a malformed escape: fall back to the plain name
+    }
+  }
+  const plain = /filename\s*=\s*"([^"]*)"/i.exec(header);
+  return plain?.[1] || null;
 }
 
 const LOCKED_TIMEOUT_MS = 15_000;
@@ -98,10 +124,10 @@ export class Api {
 
   /** A file the server sends (an original document), fetched with the session's renewal like any
    * call: a plain link would save a 401 problem in place of the file once the access cookie ends. */
-  async blob(path: string, signal?: AbortSignal): Promise<Blob> {
+  async blob(path: string, signal?: AbortSignal): Promise<Download> {
     const response = await this.answered("GET", path, undefined, signal);
     try {
-      return await response.blob();
+      return { blob: await response.blob(), filename: dispositionName(response.headers.get("Content-Disposition")) };
     } catch {
       throw new ApiError(0, "network_error");
     }
@@ -129,6 +155,7 @@ export class Api {
 
   /** A call that succeeded, renewing the session once on a 401; anything else throws. */
   private async answered(method: "GET" | "POST" | "PATCH", path: string, body: unknown, signal: AbortSignal | undefined): Promise<Response> {
+    if (body instanceof Upload) await this.answered("GET", this.options.probePath ?? PROBE_PATH, undefined, signal);
     let response = await this.raw(method, path, body, signal);
     if (path === "/auth/login" && response.ok) this.ended = false;
     if (response.status === 401 && !NO_REFRESH.has(path)) {

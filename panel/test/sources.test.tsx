@@ -292,7 +292,8 @@ describe("review round 1 (#108)", () => {
     let fresh = false;
     const s = server("editor", {
       [`GET ${path}`]: () => json(200, { ...doc(), versions: [version()] }),
-      [`GET ${path}/original`]: () => (fresh ? new Response("%PDF", { status: 200 }) : problem(401, "unauthorized")),
+      [`GET ${path}/original`]: () =>
+        fresh ? new Response("%PDF", { status: 200, headers: { "Content-Disposition": "attachment; filename=\"yonetmelik.pdf\"; filename*=UTF-8''y%C3%B6netmelik.pdf" } }) : problem(401, "unauthorized"),
       "POST /auth/refresh": () => {
         fresh = true;
         return empty();
@@ -306,7 +307,7 @@ describe("review round 1 (#108)", () => {
     await waitFor(() => expect(clicked).toHaveBeenCalledTimes(1));
     expect(created).toHaveBeenCalledTimes(1);
     expect(calls(s, "POST", "/auth/refresh")).toHaveLength(1);
-    expect((clicked.mock.instances[0] as unknown as HTMLAnchorElement).download).toBe("yonetmelik.pdf");
+    expect((clicked.mock.instances[0] as unknown as HTMLAnchorElement).download).toBe("yönetmelik.pdf"); // the server's name
     s.routes[`GET ${path}/original`] = () => problem(404, "not_found", "Bulunamadı.");
     await user.click(screen.getByRole("button", { name: "Orijinali indir" }));
     expect((await screen.findByRole("alert")).textContent).toBe("Bulunamadı.");

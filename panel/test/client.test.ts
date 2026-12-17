@@ -1,7 +1,7 @@
 /* eslint-disable @typescript-eslint/no-non-null-assertion -- a test reads what it just made; a missing element fails it either way */
 import { describe, expect, it, vi } from "vitest";
 import { z } from "zod";
-import { Api, ApiError, CSRF_HEADER, Upload } from "../src/api/client";
+import { Api, ApiError, CSRF_HEADER, dispositionName, Upload } from "../src/api/client";
 import { empty, fakeServer, json, problem } from "./fakeServer";
 
 const ok = z.object({ ok: z.boolean() });
@@ -224,6 +224,7 @@ describe("the API client", () => {
   it("sends an upload once more only after the session is renewed, without a time bound (#108 review round 1)", async () => {
     let fresh = false;
     const { server, client, onSignedOut } = api({
+      "GET /institutions": () => json(200, { items: [], next_cursor: null }), // the probe passes; the cookie ends just after
       "POST /up": () => (fresh ? json(201, { ok: true }) : problem(401, "unauthorized")),
       "POST /auth/refresh": () => {
         fresh = true;
@@ -232,8 +233,8 @@ describe("the API client", () => {
     });
     const file = new Blob([new Uint8Array(64)]);
     expect(await client.post("/up", ok, new Upload(file, "ğ ş.pdf"))).toEqual({ ok: true });
-    expect(server.calls.map((c) => c.path)).toEqual(["/up", "/auth/refresh", "/up"]);
-    const resend = server.fetch.mock.calls[2]![1];
+    expect(server.calls.map((c) => c.path)).toEqual(["/institutions?limit=1", "/up", "/auth/refresh", "/up"]);
+    const resend = server.fetch.mock.calls[3]![1];
     expect(resend.signal).toBeUndefined(); // the 15 s lock bound would cut a large file short
     expect(resend.body).toBe(file);
     expect(onSignedOut).not.toHaveBeenCalled();
@@ -242,15 +243,42 @@ describe("the API client", () => {
   it("fetches a file as a blob, renewing the session on the way (#108 review round 1)", async () => {
     let fresh = false;
     const { server, client } = api({
-      "GET /f": () => (fresh ? new Response("%PDF", { status: 200 }) : problem(401, "unauthorized")),
+      "GET /f": () =>
+        fresh
+          ? new Response("%PDF", { status: 200, headers: { "Content-Disposition": "attachment; filename=\"notlar.txt.md\"; filename*=UTF-8''not%C4%9Flar.txt.md" } })
+          : problem(401, "unauthorized"),
       "POST /auth/refresh": () => {
         fresh = true;
         return empty();
       },
     });
-    expect(await (await client.blob("/f")).text()).toBe("%PDF");
+    const download = await client.blob("/f");
+    expect(await download.blob.text()).toBe("%PDF");
+    expect(download.filename).toBe("notğlar.txt.md");
     expect(server.calls.map((c) => c.path)).toEqual(["/f", "/f", "/auth/refresh", "/f"]);
     const refused = api({ "GET /f": () => problem(404, "not_found") });
     await expect(refused.client.blob("/f")).rejects.toMatchObject({ status: 404, code: "not_found" });
+  });
+  it("renews an ended session with a small probe before an upload sends its bytes (#108 review round 4)", async () => {
+    let fresh = false;
+    const { server, client } = api({
+      "GET /institutions": () => (fresh ? json(200, { items: [], next_cursor: null }) : problem(401, "unauthorized")),
+      "POST /auth/refresh": () => {
+        fresh = true;
+        return empty();
+      },
+      "POST /up": () => (fresh ? json(201, { ok: true }) : problem(401, "unauthorized")),
+    });
+    expect(await client.post("/up", ok, new Upload(new Blob(["x"]), "a.pdf"))).toEqual({ ok: true });
+    expect(server.calls.filter((c) => c.path === "/up")).toHaveLength(1); // the file went once, after the renewal
+    expect(server.calls.findIndex((c) => c.path === "/auth/refresh")).toBeLessThan(server.calls.findIndex((c) => c.path === "/up"));
+  });
+
+  it("reads the server's download name: the UTF-8 one first, then the plain one", () => {
+    expect(dispositionName("attachment; filename=\"a.pdf\"; filename*=UTF-8''%C3%B6%C4%9F.pdf")).toBe("öğ.pdf");
+    expect(dispositionName('attachment; filename="yonetmelik.pdf"')).toBe("yonetmelik.pdf");
+    expect(dispositionName("attachment; filename=\"b.pdf\"; filename*=UTF-8''%E0%A4%A")).toBe("b.pdf");
+    expect(dispositionName("attachment")).toBeNull();
+    expect(dispositionName(null)).toBeNull();
   });
 });
