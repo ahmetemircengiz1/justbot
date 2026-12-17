@@ -227,7 +227,7 @@ describe("a document", () => {
   it("says a note cannot take a file", async () => {
     const s = server("editor", { [`GET ${BOT_PATH}/documents/${DOC_ID}`]: () => json(200, { ...doc({ content_type: "note", source_kind: "note" }), versions: [version()] }) });
     at(`/i/${INSTITUTION.id}/bots/${BOT_ID}/documents/${DOC_ID}`, s);
-    expect(await screen.findByText("Notlar dosyayla güncellenemez.")).toBeTruthy();
+    expect(await screen.findByText(/Yeni sürümü yalnız yüklenen dosyalar alır/)).toBeTruthy();
     expect(screen.queryByLabelText("Dosya")).toBeNull();
   });
 });
@@ -313,3 +313,55 @@ describe("review round 1 (#108)", () => {
     clicked.mockRestore();
   });
 });
+
+describe("review round 2 (#108)", () => {
+  it("asks for the newest jobs, documents and passages", async () => {
+    const s = server("editor");
+    at(SOURCES, s);
+    await screen.findByRole("link", { name: "Lisans Yönetmeliği" });
+    await waitFor(() => expect(calls(s, "GET", `${BOT_PATH}/review-queue`).length).toBeGreaterThan(0));
+    for (const path of [`/institutions/${INSTITUTION.id}/jobs`, `${BOT_PATH}/documents`, `${BOT_PATH}/review-queue`]) {
+      expect(calls(s, "GET", path).every((c) => new URLSearchParams(c.path.split("?")[1]).get("order") === "newest")).toBe(true);
+    }
+  });
+
+  it("follows a document whose job ended before the jobs were read again", async () => {
+    let reads = 0;
+    const s = server("editor", {
+      // The job is already done; the document's first read still shows its version pending.
+      [`GET /institutions/${INSTITUTION.id}/jobs`]: () => json(200, { items: [{ id: "job_" + "H".repeat(22), kind: "ingest", state: "done", error: null, bot_id: BOT_ID, document_id: DOC_ID, progress: {}, created_at: "2026-12-16T09:00:00Z", updated_at: "2026-12-16T09:00:00Z", finished_at: null }], next_cursor: null }),
+      [`GET ${BOT_PATH}/documents`]: () => {
+        reads += 1;
+        const latest = reads < 2 ? version({ status: "pending", current: false }) : version();
+        return json(200, { items: [doc({ latest_version: latest })], next_cursor: null });
+      },
+    });
+    at(SOURCES, s);
+    const row = (await screen.findByRole("link", { name: "Lisans Yönetmeliği" })).closest("tr")!;
+    expect(within(row).getByText("İşleniyor")).toBeTruthy();
+    const queue = calls(s, "GET", `${BOT_PATH}/review-queue`).length;
+    await waitFor(() => expect(within(row).getByText("Hazır")).toBeTruthy(), { timeout: 6000 });
+    await waitFor(() => expect(calls(s, "GET", `${BOT_PATH}/review-queue`).length).toBeGreaterThan(queue));
+  }, 10000);
+
+  it("offers a new version only for an uploaded file, and lets the server sniff text types", async () => {
+    const user = userEvent.setup({ applyAccept: false });
+    const path = `${BOT_PATH}/documents/${DOC_ID}`;
+    const crawled = server("editor", { [`GET ${path}`]: () => json(200, { ...doc({ content_type: "html", source_kind: "crawl_section" }), versions: [version()] }) });
+    const view = at(`/i/${INSTITUTION.id}/bots/${BOT_ID}/documents/${DOC_ID}`, crawled);
+    expect(await screen.findByText(/Yeni sürümü yalnız yüklenen dosyalar alır/)).toBeTruthy();
+    expect(screen.queryByLabelText("Dosya")).toBeNull();
+    view.unmount();
+
+    const s = server("editor", {
+      [`GET ${path}`]: () => json(200, { ...doc({ content_type: "md", filename: "takvim.txt" }), versions: [version()] }),
+      [`POST ${path}/versions`]: () => json(201, { document_id: DOC_ID, version_no: 2, content_type: "md", filename: "takvim.txt", byte_size: 10, created_at: "2026-12-16T10:00:00Z", job: { id: "job_" + "J".repeat(22), state: "queued" }, warnings: [] }),
+    });
+    at(`/i/${INSTITUTION.id}/bots/${BOT_ID}/documents/${DOC_ID}`, s);
+    await user.upload(await screen.findByLabelText("Dosya"), new File(["# Takvim"], "takvim.txt", { type: "text/plain" }));
+    await user.click(screen.getByRole("button", { name: "Yükle" }));
+    expect(await screen.findByText("Sürüm 2 yüklendi; işleniyor.")).toBeTruthy();
+    expect(calls(s, "POST", `${path}/versions`)[0]!.headers["X-Filename"]).toBe("takvim.txt");
+  });
+});
+

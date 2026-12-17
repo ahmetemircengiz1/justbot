@@ -68,6 +68,16 @@ describe("renderNote", () => {
     expect(render("> > iki\n> bir").querySelectorAll("blockquote")).toHaveLength(2);
   });
 
+  it("draws headings in linear time and keeps a closing run of '#' out (#108 review round 2)", () => {
+    const start = performance.now();
+    render("# a" + " ".repeat(5000) + "b\n- " + " ".repeat(5000) + "\u2028\n> " + " ".repeat(5000) + "\u2028");
+    expect(performance.now() - start).toBeLessThan(1000); // the backtracking pattern took about 30 s here
+    expect(render("## Başlık ##").querySelector("h4")?.textContent).toBe("Başlık");
+    expect(render("# C#").querySelector("h3")?.textContent).toBe("C#");
+    expect(render("#    Kayıt   ").querySelector("h3")?.textContent).toBe("Kayıt");
+    expect(render("- madde\u2028devam").querySelector("li")?.textContent).toBe("madde\u2028devam");
+  });
+
   it("keeps plain text whole", () => {
     fc.assert(
       fc.property(fc.stringMatching(/^[A-Za-z0-9çğıöşüÇĞİÖŞÜ ,.]{1,80}$/), (text) => {

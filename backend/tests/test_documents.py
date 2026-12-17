@@ -101,6 +101,13 @@ async def test_a_failed_document_shows_its_code_and_the_list_pages(panel_app, ht
     assert body["items"][1]["current_version"]["status"] == "pending"
     rest = await req(http, "GET", f"/{pid}/bots/{bot}/documents?limit=2&cursor={body['next_cursor']}", owner)
     assert [item["id"] for item in rest.json()["items"]] == ids[2:] and rest.json()["next_cursor"] is None
+    # Newest first (#108): the panel watches the latest uploads; the cursor is bound to the order.
+    top = (await req(http, "GET", f"/{pid}/bots/{bot}/documents?limit=2&order=newest", owner)).json()
+    assert [item["id"] for item in top["items"]] == ids[::-1][:2] and top["next_cursor"]
+    tail = (await req(http, "GET", f"/{pid}/bots/{bot}/documents?limit=2&order=newest&cursor={top['next_cursor']}", owner)).json()
+    assert [item["id"] for item in tail["items"]] == ids[:1] and tail["next_cursor"] is None
+    mixed = await req(http, "GET", f"/{pid}/bots/{bot}/documents?order=newest&cursor={body['next_cursor']}", owner)
+    assert mixed.status_code == 400
     # A cursor of another bot's list is refused.
     other = await new_bot(http, pid, owner, "Kütüphane")
     assert (await req(http, "GET", f"/{pid}/bots/{other}/documents?cursor={body['next_cursor']}", owner)).status_code == 400

@@ -61,19 +61,32 @@ export function Sources({ institution, botId, navigate }: { institution: Institu
 
   const jobs = useQuery({
     queryKey: ["jobs", institution.id, botId],
-    queryFn: ({ signal }) => api.get(`/institutions/${institution.id}/jobs?bot_id=${botId}&limit=20`, jobsSchema, signal),
-    // Polled while any job is still running (the acceptance: job states update).
-    refetchInterval: (query) => (query.state.data?.items.some((j) => !TERMINAL.has(j.state)) ? POLL_MS : false),
+    // The newest first: the list of the oldest 20 would never show a new job.
+    queryFn: ({ signal }) => api.get(`/institutions/${institution.id}/jobs?bot_id=${botId}&limit=20&order=newest`, jobsSchema, signal),
   });
-  const running = jobs.data?.items.some((j) => !TERMINAL.has(j.state)) ?? false;
   const documents = useQuery({
     queryKey: ["documents", institution.id, botId],
-    queryFn: ({ signal }) => api.get(`${base}/documents?limit=${PAGE}`, documentsSchema, signal),
-    refetchInterval: running ? POLL_MS : false,
+    queryFn: ({ signal }) => api.get(`${base}/documents?limit=${PAGE}&order=newest`, documentsSchema, signal),
   });
+  // Work is under way while a job runs or a document's latest version is still being processed;
+  // the second also covers a job that ended before the jobs list was read again. Both lists are
+  // polled meanwhile (the acceptance: job states update).
+  const running =
+    (jobs.data?.items.some((j) => !TERMINAL.has(j.state)) ?? false) ||
+    (documents.data?.items.some((d) => d.latest_version?.status === "pending") ?? false);
+  const { refetch: refetchJobs } = jobs;
+  const { refetch: refetchDocuments } = documents;
+  useEffect(() => {
+    if (!running) return;
+    const timer = setInterval(() => {
+      void refetchJobs();
+      void refetchDocuments();
+    }, POLL_MS);
+    return () => clearInterval(timer);
+  }, [running, refetchJobs, refetchDocuments]);
   const client = useQueryClient();
-  // When the last job settles, read once more what it changed: the documents poll stops with
-  // `running`, possibly a beat before the final state, and new flags reach the review queue.
+  // When the work settles, read once more what it changed: the last poll may have come a beat
+  // before the final state, and new flags reach the review queue.
   const wasRunning = useRef(false);
   useEffect(() => {
     if (wasRunning.current && !running) {
@@ -331,7 +344,7 @@ function ReviewQueue({ base, institutionId, botId }: { base: string; institution
   const [status, setStatus] = useState<ReviewStatus>("pending");
   const queue = useQuery({
     queryKey: ["review", institutionId, botId, status],
-    queryFn: ({ signal }) => api.get(`${base}/review-queue?status=${status}&limit=50`, reviewQueueSchema, signal),
+    queryFn: ({ signal }) => api.get(`${base}/review-queue?status=${status}&limit=50&order=newest`, reviewQueueSchema, signal),
   });
   const decide = useMutation({
     mutationFn: ({ item, decision }: { item: ReviewItem; decision: "approve" | "reject" }) =>

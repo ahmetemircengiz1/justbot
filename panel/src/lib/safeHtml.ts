@@ -6,10 +6,11 @@
 // It is a preview, not the indexer: what gets searched is what the backend parses.
 
 const ALLOWED_LINK = /^(https?:\/\/|mailto:|tel:)/i;
-const HEADING = /^(#{1,6})\s+(.*?)\s*#*\s*$/;
-const BULLET = /^\s{0,3}[-*+]\s+(.*)$/;
-const ORDERED = /^\s{0,3}\d{1,9}[.)]\s+(.*)$/;
-const QUOTE = /^\s{0,3}>\s?(.*)$/;
+// Linear on any line: the closing "#"s are stripped with string operations, not backtracking.
+const HEADING = /^(#{1,6})\s+(.*)$/s;
+const BULLET = /^\s{0,3}[-*+]\s+(.*)$/s;
+const ORDERED = /^\s{0,3}\d{1,9}[.)]\s+(.*)$/s;
+const QUOTE = /^\s{0,3}>\s?(.*)$/s;
 const FENCE = /^\s{0,3}(```|~~~)/;
 const RULE = /^\s{0,3}([-*_])(\s*\1){2,}\s*$/;
 const ESCAPABLE = new Set("\\`*_{}[]()#+-.!>~|");
@@ -52,7 +53,7 @@ function blocks(doc: Document, markdown: string, depth: number): DocumentFragmen
     const heading = HEADING.exec(line);
     if (heading) {
       const h = doc.createElement(`h${Math.min(6, (heading[1] ?? "#").length + 2)}`); // under the page's own h1/h2
-      h.appendChild(inline(doc, heading[2] ?? ""));
+      h.appendChild(inline(doc, headingText(heading[2] ?? "")));
       out.appendChild(h);
       i += 1;
       continue;
@@ -98,6 +99,14 @@ function blocks(doc: Document, markdown: string, depth: number): DocumentFragmen
     out.appendChild(p);
   }
   return out;
+}
+
+/** A heading's text without the optional closing run of "#" (CommonMark: it must follow a space). */
+function headingText(text: string): string {
+  const trimmed = text.trimEnd();
+  const stripped = trimmed.replace(/#+$/, "");
+  if (stripped === "") return "";
+  return stripped === trimmed || /\s$/.test(stripped) ? stripped.trimEnd() : trimmed;
 }
 
 /** Emphasis, code and links inside a block; everything else is text. */

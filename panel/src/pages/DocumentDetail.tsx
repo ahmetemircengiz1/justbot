@@ -8,14 +8,11 @@ import { usePanel } from "../context";
 import { href, type Route } from "../router";
 import { botBase } from "./Sources";
 
-// A new version keeps the document's type (409 version_type_mismatch otherwise).
-const EXTENSIONS: Record<string, string[]> = {
-  pdf: [".pdf"],
-  docx: [".docx"],
-  txt: [".txt"],
-  md: [".md", ".markdown"],
-  html: [".html", ".htm"],
-};
+// A new version keeps the document's type (409 version_type_mismatch otherwise). The type comes
+// from the bytes, not the name: a .txt with headings is Markdown. So for the text types any text
+// file may go and the server's sniff decides; PDF and DOCX are checked here.
+const TEXT = [".txt", ".md", ".markdown", ".html", ".htm"];
+const EXTENSIONS: Record<string, string[]> = { pdf: [".pdf"], docx: [".docx"], txt: TEXT, md: TEXT, html: TEXT };
 
 /** A document's versions and quality report (ING-025), the original, and a new version. */
 export function DocumentDetail({
@@ -73,7 +70,8 @@ export function DocumentDetail({
     );
   }
   const data = doc.data;
-  const accept = EXTENSIONS[data.content_type];
+  // Only an uploaded file takes a new version; crawled, pushed and note documents do not.
+  const accept = data.source_kind === "file" ? EXTENSIONS[data.content_type] : undefined;
   return (
     <section aria-labelledby="jb-document-title">
       <p>{backLink}</p>
