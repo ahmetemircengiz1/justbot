@@ -77,6 +77,7 @@ describe("the dashboard", () => {
     expect(within(tile("Önbellek isabeti")).getByText("%25")).toBeTruthy();
     expect(within(tile("Token")).getByText("15.400")).toBeTruthy();
     expect(within(tile("Maliyet")).getByText(/1,23/)).toBeTruthy();
+    expect(within(tile("Maliyet")).getByText(/tahmini/)).toBeTruthy();
     const meter = screen.getByRole("meter", { name: "Aylık token bütçesi" });
     expect(meter.getAttribute("value")).toBe("24000000");
     expect(screen.getByText(/2026-12: 24\.000\.000 \/ 30\.000\.000 token \(%80\)/)).toBeTruthy();
@@ -137,6 +138,9 @@ describe("the dashboard", () => {
     await screen.findByText("Bu dönemde atıf yapılan belge yok.");
     expect(within(tile("Cevaplanan")).getByText("–")).toBeTruthy();
     expect(within(tile("👍 oranı")).getByText("–")).toBeTruthy();
+    // No price set: no false "$0.00".
+    expect(within(tile("Maliyet")).getByText("–")).toBeTruthy();
+    expect(within(tile("Maliyet")).getByText("Token fiyatı tanımlı değil")).toBeTruthy();
     expect(screen.getByRole("img", { name: "Günlük soru sayısı" }).querySelectorAll("path.jb-bar")).toHaveLength(0);
     await noViolations();
   });

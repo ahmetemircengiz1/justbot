@@ -42,7 +42,7 @@ class DashboardOut(BaseModel):
     cache_hits: int
     tokens_in: int
     tokens_out: int
-    cost_micro_usd: int
+    cost_micro_usd: int | None  # None: no price is set
     daily: list[DayOut]
     top_documents: list[CitedDocumentOut]
     budget: BudgetOut | None

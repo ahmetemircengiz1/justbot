@@ -6,7 +6,10 @@ What it counts, over the local days of the window (the content time zone, like t
 - answered / refused / interrupted: the answers. An interrupted answer (the asker left, the time
   limit or an outage cut it) is no refusal by the bot, so it is counted on its own (#111);
 - thumbs up / down: the ratings of the window's answers;
-- cache hits, tokens and cost: the query traces of the window's answers;
+- cache hits and tokens: the query traces of the window's answers;
+- cost: those tokens at the configured list price. No trace row carries a cost yet, so the price
+  of today is applied to the whole window; with no price set the cost is left out (None), never
+  shown as a false zero;
 - the most cited documents: until topic clustering exists (M10), the documents the answers cited
   most stand in for "the most asked topics" (docs/kararlar/2026-12-17-panel-gosterge.md);
 - the budget: what the institution's month billed on the quota ledger against its ceiling. The
@@ -87,10 +90,24 @@ class Dashboard:
     cache_hits: int
     tokens_in: int
     tokens_out: int
-    cost_micro_usd: int
+    cost_micro_usd: int | None
     daily: list[DayCounts]
     top_documents: list[CitedDocument]
     budget: BudgetUse | None
+
+
+@dataclass(frozen=True)
+class Prices:
+    """The LLM's list price, micro-dollars per million tokens; 0 = not set."""
+
+    input_per_mtok: int = 0
+    output_per_mtok: int = 0
+
+    def cost(self, tokens_in: int, tokens_out: int) -> int | None:
+        """Micro-dollars, rounded half up; None while either price is not set."""
+        if self.input_per_mtok <= 0 or self.output_per_mtok <= 0:
+            return None
+        return (tokens_in * self.input_per_mtok + tokens_out * self.output_per_mtok + 500_000) // 1_000_000
 
 
 @dataclass(frozen=True)
@@ -137,10 +154,11 @@ def merge_titles(rows: list[tuple[Any, int]], student_format: re.Pattern[str] | 
 
 
 class DashboardService:
-    def __init__(self, db: Database, ledger: TokenLedger, quota: QuotaSettings, clock: Clock) -> None:
+    def __init__(self, db: Database, ledger: TokenLedger, quota: QuotaSettings, prices: Prices, clock: Clock) -> None:
         self._db = db
         self._ledger = ledger
         self._quota = quota
+        self._prices = prices
         self._clock = clock
 
     async def summary(self, ctx: TenantPrincipal, days: int) -> Dashboard:
@@ -208,7 +226,6 @@ class DashboardService:
                         func.count().filter(QueryTrace.cache_hit.is_(True)),
                         func.coalesce(func.sum(QueryTrace.tokens_in), 0),
                         func.coalesce(func.sum(QueryTrace.tokens_out), 0),
-                        func.coalesce(func.sum(QueryTrace.cost_micro_usd), 0),
                     )
                     .select_from(QueryTrace)
                     .join(
@@ -266,7 +283,7 @@ class DashboardService:
             cache_hits=int(traces[1]),
             tokens_in=int(traces[2]),
             tokens_out=int(traces[3]),
-            cost_micro_usd=int(traces[4]),
+            cost_micro_usd=self._prices.cost(int(traces[2]), int(traces[3])),
             daily=daily,
             top_documents=merge_titles([(r[0], r[1]) for r in top], student_format),
             budget=await self._budget(iid, int(institution.monthly_token_budget or 0), now),

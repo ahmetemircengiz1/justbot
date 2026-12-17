@@ -11,7 +11,7 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
-from app.services.chat.dashboard import DashboardService
+from app.services.chat.dashboard import DashboardService, Prices
 from app.services.limits.base import LimiterUnavailable
 from tests.content_seed import seed_content
 from tests.test_conversations import Seeded, conversation, message, problem, setup
@@ -117,7 +117,7 @@ async def test_the_last_seven_days_are_counted_per_local_day(panel_app, http, cl
         "cache_hits": 1,
         "tokens_in": 110,
         "tokens_out": 20,
-        "cost_micro_usd": 55,
+        "cost_micro_usd": None,  # no price is set in the test settings
         "top_documents": [{"title": "Yönetmelik A", "answers": 2}, {"title": "Yönerge B", "answers": 1}],
     }
     assert [d["day"] for d in daily] == [f"2026-12-0{n}" for n in range(1, 8)]
@@ -146,7 +146,7 @@ async def test_the_thirty_day_window_reaches_further_back(panel_app, http, clock
 async def test_an_empty_institution_has_zero_days(panel_app, http, clock, superuser_conn) -> None:
     iid, pid, viewer, content = await setup(panel_app, http, clock, superuser_conn)
     body = (await req(http, "GET", base(pid), viewer)).json()
-    assert body["questions"] == body["traced"] == body["cost_micro_usd"] == 0
+    assert body["questions"] == body["traced"] == body["tokens_in"] == 0 and body["cost_micro_usd"] is None
     assert body["top_documents"] == []
     assert all(d["questions"] == 0 for d in body["daily"]) and len(body["daily"]) == 7
 
@@ -175,7 +175,7 @@ async def test_without_redis_the_budget_is_left_out_and_the_rest_answers(panel_a
     iid, pid, viewer, content = await setup(panel_app, http, clock, superuser_conn)
     await seed_window(superuser_conn, iid, content, clock.now)
     real = panel_app.state.dashboard
-    panel_app.state.dashboard = DashboardService(panel_app.state.db, _NoRedis(), real._quota, clock)  # type: ignore[arg-type]
+    panel_app.state.dashboard = DashboardService(panel_app.state.db, _NoRedis(), real._quota, Prices(), clock)  # type: ignore[arg-type]
     try:
         response = await req(http, "GET", base(pid), viewer)
     finally:
@@ -215,3 +215,16 @@ async def test_every_role_reads_it_and_no_one_else(panel_app, http, clock, super
     http.cookies.clear()
     response = await http.get(f"/admin/api/institutions/{pid}/dashboard", headers=CSRF)
     assert_problem(response, 401)
+
+
+async def test_the_cost_is_the_tokens_at_the_set_price(panel_app, http, clock, superuser_conn) -> None:
+    iid, pid, viewer, content = await setup(panel_app, http, clock, superuser_conn)
+    await seed_window(superuser_conn, iid, content, clock.now)
+    real = panel_app.state.dashboard
+    # 110 in at 100 000 µ$/Mtok + 20 out at 400 000 µ$/Mtok = 11 + 8 = 19 µ$ (the traces' own column is not read).
+    panel_app.state.dashboard = DashboardService(panel_app.state.db, real._ledger, real._quota, Prices(100_000, 400_000), clock)
+    try:
+        body = (await req(http, "GET", base(pid), viewer)).json()
+    finally:
+        panel_app.state.dashboard = real
+    assert (body["tokens_in"], body["tokens_out"], body["cost_micro_usd"]) == (110, 20, 19)

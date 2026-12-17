@@ -67,7 +67,7 @@ function DashboardView({ data }: { data: Dashboard }) {
     [t.dashThumbsUp, percent(share(data.thumbs_up, data.thumbs_up + data.thumbs_down), locale), t.dashRatings(number(data.thumbs_up + data.thumbs_down))],
     [t.dashCacheHits, percent(share(data.cache_hits, data.traced), locale)],
     [t.dashTokens, number(data.tokens_in + data.tokens_out), t.dashTokensSplit(number(data.tokens_in), number(data.tokens_out))],
-    [t.dashCost, dollars(data.cost_micro_usd, locale)],
+    data.cost_micro_usd === null ? [t.dashCost, "–", t.dashNoPrice] : [t.dashCost, dollars(data.cost_micro_usd, locale), t.dashCostNote],
   ];
   return (
     <>

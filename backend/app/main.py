@@ -90,7 +90,7 @@ from app.services.widgets.sessions import (
 )
 from app.services.content.jobs import JobQueue, JobService
 from app.services.chat.conversations import ConversationBrowser
-from app.services.chat.dashboard import DashboardService
+from app.services.chat.dashboard import DashboardService, Prices
 from app.services.content.documents import DocumentService
 from app.services.content.review import ReviewService
 from app.services.content.sources import SourceService, UploadLimits
@@ -471,7 +471,11 @@ def _build_auth(app: FastAPI, settings: Settings, resources: AsyncExitStack) -> 
     app.state.jobs = JobService(app.state.db, list_cursors, clock)
     app.state.conversations = ConversationBrowser(app.state.db, list_cursors, clock)
     app.state.dashboard = DashboardService(
-        app.state.db, TokenLedger(app.state.redis), QuotaSettings.from_settings(settings), clock
+        app.state.db,
+        TokenLedger(app.state.redis),
+        QuotaSettings.from_settings(settings),
+        Prices(settings.llm_price_input_micro_usd_per_mtok, settings.llm_price_output_micro_usd_per_mtok),
+        clock,
     )
     app.state.review = ReviewService(app.state.db, list_cursors, clock)
     app.state.documents = DocumentService(app.state.db, list_cursors, clock, app.state.object_store)

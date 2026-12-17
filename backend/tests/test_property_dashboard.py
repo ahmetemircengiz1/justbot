@@ -11,7 +11,7 @@ import pytest
 from hypothesis import example, given
 from hypothesis import strategies as st
 
-from app.services.chat.dashboard import TITLE_CHARS, TOP_DOCUMENTS, WINDOWS, merge_titles, window
+from app.services.chat.dashboard import TITLE_CHARS, TOP_DOCUMENTS, WINDOWS, Prices, merge_titles, window
 from app.services.privacy import pii
 
 ZONES = st.sampled_from(["Europe/Istanbul", "UTC", "America/New_York", "Pacific/Kiritimati", "Not/AZone"])
@@ -65,3 +65,17 @@ def test_titles_are_masked_merged_bounded_and_ranked(rows) -> None:
     assert sum(counts) <= total
     if len(out) < TOP_DOCUMENTS:
         assert sum(counts) == total
+
+
+TOKENS = st.integers(min_value=0, max_value=10**12)
+PRICE = st.integers(min_value=0, max_value=10**9)
+
+
+@given(TOKENS, TOKENS, PRICE, PRICE)
+def test_the_cost_is_absent_without_a_price_and_exact_with_one(tin: int, tout: int, pin: int, pout: int) -> None:
+    cost = Prices(pin, pout).cost(tin, tout)
+    if pin == 0 or pout == 0:
+        assert cost is None
+        return
+    exact = (tin * pin + tout * pout) / 1_000_000
+    assert cost is not None and cost >= 0 and abs(cost - exact) <= 0.5

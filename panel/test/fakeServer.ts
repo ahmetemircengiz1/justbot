@@ -74,7 +74,7 @@ export function dashboardBody(overrides: Record<string, unknown> = {}) {
     cache_hits: 0,
     tokens_in: 0,
     tokens_out: 0,
-    cost_micro_usd: 0,
+    cost_micro_usd: null,
     daily,
     top_documents: [],
     budget: { period: "2026-12", used: 0, limit: 30_000_000 },
