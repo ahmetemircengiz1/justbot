@@ -274,7 +274,7 @@ describe("review round 1 (#110)", () => {
     expect(sent(s, "PATCH", `${BASE}/${WID}`)).toHaveLength(0);
     await user.clear(allowance);
     await user.click(screen.getByRole("button", { name: "Kaydet" }));
-    await waitFor(() => expect((sent(s, "PATCH", `${BASE}/${WID}`)[0]?.body as { usage_limit: unknown }).usage_limit).toEqual({ question_allowance: null, question_window_hours: 24 }));
+    await waitFor(() => expect((sent(s, "PATCH", `${BASE}/${WID}`)[0]?.body as { usage_limit: unknown }).usage_limit).toEqual({ question_allowance: null }));
   });
 });
 
@@ -296,6 +296,29 @@ describe("review round 2 (#110)", () => {
     await user.type(screen.getByLabelText("Süre (saat)"), "24");
     await user.click(screen.getByRole("button", { name: "Kaydet" }));
     await waitFor(() => expect(sent(s, "PATCH", `${BASE}/${WID}`)).toHaveLength(1));
+  });
+});
+
+describe("review round 3 (#110)", () => {
+  it("saves other changes when a stored limit is over a lowered cap, sending only the edited limits", async () => {
+    const user = userEvent.setup();
+    const s = server("editor", {}, widget({ usage_limit: { question_allowance: 50, question_window_hours: 12, max_question_allowance: 30, max_question_window_hours: 24 } }));
+    at(PAGE, s);
+    const name = await screen.findByLabelText("Ad");
+    await user.clear(name);
+    await user.type(name, "Kütüphane");
+    await user.click(screen.getByRole("button", { name: "Kaydet" }));
+    await waitFor(() => expect(sent(s, "PATCH", `${BASE}/${WID}`)).toHaveLength(1));
+    const first = sent(s, "PATCH", `${BASE}/${WID}`)[0]!.body as Record<string, unknown>;
+    expect(first.name).toBe("Kütüphane");
+    expect("usage_limit" in first).toBe(false);
+    await screen.findByText("Kaydedildi.");
+    const hours = screen.getByLabelText("Süre (saat)");
+    await user.clear(hours);
+    await user.type(hours, "6");
+    await user.click(screen.getByRole("button", { name: "Kaydet" }));
+    await waitFor(() => expect(sent(s, "PATCH", `${BASE}/${WID}`)).toHaveLength(2));
+    expect((sent(s, "PATCH", `${BASE}/${WID}`)[1]!.body as Record<string, unknown>).usage_limit).toEqual({ question_window_hours: 6 });
   });
 });
 

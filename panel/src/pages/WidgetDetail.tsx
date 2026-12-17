@@ -211,6 +211,8 @@ function SettingsForm({
       chosen.map((id, i) => (i === index ? chosen[index + by] : i === index + by ? chosen[index] : id) ?? id),
     );
 
+  const allowanceEdited = allowance.trim() !== toText(widget.usage_limit.question_allowance);
+  const hoursEdited = hours.trim() !== toText(widget.usage_limit.question_window_hours);
   const submit = (event: FormEvent) => {
     event.preventDefault();
     if (save.isPending) return;
@@ -220,8 +222,10 @@ function SettingsForm({
       primary_color: color,
       position,
       default_language: language,
-      question_allowance: toNumber(allowance),
-      question_window_hours: toNumber(hours),
+      // A limit is checked and sent only when edited: the server clamps a stored value over a
+      // lowered cap by itself, and sending it back unchanged would block every other change.
+      question_allowance: allowanceEdited ? toNumber(allowance) : null,
+      question_window_hours: hoursEdited ? toNumber(hours) : null,
       privacy_url: privacy,
       direct_access: direct,
       status,
@@ -234,7 +238,14 @@ function SettingsForm({
       name: f.name,
       allowed_origins: f.allowed_origins,
       theme: { primary_color: f.primary_color, position: f.position, default_language: f.default_language },
-      usage_limit: { question_allowance: f.question_allowance, question_window_hours: f.question_window_hours },
+      ...(allowanceEdited || hoursEdited
+        ? {
+            usage_limit: {
+              ...(allowanceEdited ? { question_allowance: f.question_allowance } : {}),
+              ...(hoursEdited ? { question_window_hours: f.question_window_hours } : {}),
+            },
+          }
+        : {}),
       privacy_url: f.privacy_url,
       direct_access: f.direct_access,
       status: f.status,
