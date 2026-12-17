@@ -89,8 +89,12 @@ class Page(Generic[T]):
     next_cursor: str | None
 
 
-def _paged(query, at_column, id_column, after: Position | None, limit: int):
-    """Oldest first; keyset pagination on (created_at, id) (API-006)."""
+def _paged(query, at_column, id_column, after: Position | None, limit: int, *, newest: bool = False):
+    """Oldest first (or newest first); keyset pagination on (created_at, id) (API-006)."""
+    if newest:
+        if after is not None:
+            query = query.where(or_(at_column < after.at, and_(at_column == after.at, id_column < after.id)))
+        return query.order_by(at_column.desc(), id_column.desc()).limit(max(1, min(limit, MAX_PAGE)) + 1)
     if after is not None:
         query = query.where(or_(at_column > after.at, and_(at_column == after.at, id_column > after.id)))
     return query.order_by(at_column, id_column).limit(max(1, min(limit, MAX_PAGE)) + 1)

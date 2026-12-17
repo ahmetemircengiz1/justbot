@@ -26,6 +26,8 @@ VersionNo = Annotated[int, Path(ge=1, le=MAX_VERSION_NO)]
 Ordinal = Annotated[int, Path(ge=0, le=MAX_ORDINAL)]
 Limit = Annotated[int, Query(ge=1, le=100)]
 Cursor = Annotated[str | None, Query(max_length=128)]
+# The panel shows the latest first: a bot's newest jobs and documents are the ones being watched.
+Order = Annotated[Literal["oldest", "newest"], Query()]
 
 
 class DecisionIn(BaseModel):
@@ -42,8 +44,11 @@ async def list_review_queue(
     status: ReviewStatus = "pending",
     limit: Limit = 50,
     cursor: Cursor = None,
+    order: Order = "oldest",
 ) -> ReviewQueueOut:
-    page = await request.app.state.review.list(ctx, bot_id, status=status, limit=limit, cursor=cursor)
+    page = await request.app.state.review.list(
+        ctx, bot_id, status=status, limit=limit, cursor=cursor, newest=order == "newest"
+    )
     return ReviewQueueOut(items=[review_item_out(item) for item in page.items], next_cursor=page.next_cursor)
 
 

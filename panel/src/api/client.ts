@@ -24,6 +24,15 @@ export class ApiError extends Error {
   }
 }
 
+/** A file sent as the raw request body (the upload endpoints stream it); the name travels
+ * percent-encoded in `X-Filename`, as the backend's contract asks. */
+export class Upload {
+  constructor(
+    readonly file: Blob,
+    readonly filename: string,
+  ) {}
+}
+
 const problemSchema = z.object({
   code: z.string().max(64),
   title: z.string().max(300).optional(),
@@ -47,6 +56,32 @@ export interface ApiOptions {
   locks?: LockManagerLike | null;
   /** Bound on each call made while holding the refresh lock. */
   lockedTimeoutMs?: number;
+  /** A cheap signed-in GET sent before an upload, so an ended access cookie is renewed before
+   * megabytes go (the server may refuse them early and drop the connection mid-send). */
+  probePath?: string;
+}
+
+const PROBE_PATH = "/institutions?limit=1";
+
+/** A file the server sent: its bytes and the name it chose (Content-Disposition), if any. */
+export interface Download {
+  blob: Blob;
+  filename: string | null;
+}
+
+/** The name in a Content-Disposition header: the UTF-8 `filename*` first, else `filename`. */
+export function dispositionName(header: string | null): string | null {
+  if (!header) return null;
+  const extended = /filename\*\s*=\s*UTF-8''([^;\s]+)/i.exec(header);
+  if (extended?.[1]) {
+    try {
+      return decodeURIComponent(extended[1]);
+    } catch {
+      // a malformed escape: fall back to the plain name
+    }
+  }
+  const plain = /filename\s*=\s*"([^"]*)"/i.exec(header);
+  return plain?.[1] || null;
 }
 
 const LOCKED_TIMEOUT_MS = 15_000;
@@ -87,6 +122,17 @@ export class Api {
     return this.call("POST", path, null, body, signal) as Promise<void>;
   }
 
+  /** A file the server sends (an original document), fetched with the session's renewal like any
+   * call: a plain link would save a 401 problem in place of the file once the access cookie ends. */
+  async blob(path: string, signal?: AbortSignal): Promise<Download> {
+    const response = await this.answered("GET", path, undefined, signal);
+    try {
+      return { blob: await response.blob(), filename: dispositionName(response.headers.get("Content-Disposition")) };
+    } catch {
+      throw new ApiError(0, "network_error");
+    }
+  }
+
   private async call<T>(
     method: "GET" | "POST" | "PATCH",
     path: string,
@@ -94,12 +140,7 @@ export class Api {
     body: unknown,
     signal: AbortSignal | undefined,
   ): Promise<T | undefined> {
-    let response = await this.raw(method, path, body, signal);
-    if (path === "/auth/login" && response.ok) this.ended = false;
-    if (response.status === 401 && !NO_REFRESH.has(path)) {
-      response = await this.renewAndRetry((timeoutMs) => this.raw(method, path, body, signal, timeoutMs));
-    }
-    if (!response.ok) throw await toError(response);
+    const response = await this.answered(method, path, body, signal);
     if (schema === null) return undefined;
     let data: unknown;
     try {
@@ -112,6 +153,21 @@ export class Api {
     return parsed.data;
   }
 
+  /** A call that succeeded, renewing the session once on a 401; anything else throws. */
+  private async answered(method: "GET" | "POST" | "PATCH", path: string, body: unknown, signal: AbortSignal | undefined): Promise<Response> {
+    if (body instanceof Upload) await this.answered("GET", this.options.probePath ?? PROBE_PATH, undefined, signal);
+    let response = await this.raw(method, path, body, signal);
+    if (path === "/auth/login" && response.ok) this.ended = false;
+    if (response.status === 401 && !NO_REFRESH.has(path)) {
+      // A file is not resent inside the lock: under its time bound a large one would fail, and
+      // a probe is not worth sending megabytes. The session is renewed, then the file goes once.
+      const replay = body instanceof Upload ? null : (timeoutMs?: number) => this.raw(method, path, body, signal, timeoutMs);
+      response = await this.renewAndRetry(replay, () => this.raw(method, path, body, signal));
+    }
+    if (!response.ok) throw await toError(response);
+    return response;
+  }
+
   /** One HTTP call. `timeoutMs` bounds it (calls made while holding the refresh lock: a stalled
    * one must not hold every tab's renewal); a timeout is a network error, a caller's abort stays
    * an abort. */
@@ -119,7 +175,11 @@ export class Api {
     const headers: Record<string, string> = { Accept: "application/json", "Accept-Language": this.lang };
     if (method !== "GET") headers[CSRF_HEADER] = "1";
     const init: RequestInit = { method, headers, credentials: "same-origin", cache: "no-store", redirect: "error" };
-    if (body !== undefined) {
+    if (body instanceof Upload) {
+      headers["Content-Type"] = "application/octet-stream";
+      headers["X-Filename"] = encodeURIComponent(body.filename);
+      init.body = body.file;
+    } else if (body !== undefined) {
       headers["Content-Type"] = "application/json";
       init.body = JSON.stringify(body);
     }
@@ -150,13 +210,17 @@ export class Api {
    * and a second use of the old one ends the whole session (SEC-046), so refreshes never overlap:
    * not within the tab (parallel 401s share one) and not across tabs (a Web Lock). Inside the
    * lock the call is first repeated as it is, since another tab may have renewed the cookies
-   * meanwhile. Only a refused refresh (401) signs out; a busy or unreachable server is an error
-   * the visitor can retry, with the session left alone. */
-  private async renewAndRetry(again: (timeoutMs?: number) => Promise<Response>): Promise<Response> {
+   * meanwhile (`replay`; an upload has none and refreshes at once). Only a refused refresh (401)
+   * signs out; a busy or unreachable server is an error the visitor can retry, with the session
+   * left alone. */
+  private async renewAndRetry(replay: ((timeoutMs: number) => Promise<Response>) | null, again: () => Promise<Response>): Promise<Response> {
     const bound = this.options.lockedTimeoutMs ?? LOCKED_TIMEOUT_MS;
     const renewed = await this.exclusive(async () => {
-      const retried = await again(bound);
-      if (retried.status !== 401 || this.ended) return retried;
+      if (this.ended && !replay) throw new ApiError(401, "unauthorized"); // signed out: no file goes
+      if (replay) {
+        const retried = await replay(bound);
+        if (retried.status !== 401 || this.ended) return retried;
+      }
       this.refreshing ??= this.refresh(bound).finally(() => {
         this.refreshing = null;
       });

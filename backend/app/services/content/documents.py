@@ -108,8 +108,11 @@ class DocumentService:
         self._clock = clock
         self._store = store
 
-    async def list(self, ctx: TenantPrincipal, bot_public_id: str, *, limit: int, cursor: str | None) -> Page[DocumentView]:
-        name = f"documents/{ctx.institution_public_id}/{bot_public_id}"
+    async def list(
+        self, ctx: TenantPrincipal, bot_public_id: str, *, limit: int, cursor: str | None, newest: bool = False
+    ) -> Page[DocumentView]:
+        # The cursor is bound to the order, so a page of one cannot continue the other.
+        name = f"documents/{ctx.institution_public_id}/{bot_public_id}" + ("/newest" if newest else "")
         after: Position | None = None
         if cursor is not None:
             after = self._cursors.decode(name, cursor)
@@ -118,7 +121,7 @@ class DocumentService:
         async with tenant_session(self._db, ctx.institution_id, user_id=ctx.user_id) as s:
             bot_id = await _bot_id(s, ctx.institution_id, bot_public_id)
             query = _documents(ctx.institution_id, bot_id)
-            rows = (await s.execute(_paged(query, Document.created_at, Document.id, after, limit))).all()
+            rows = (await s.execute(_paged(query, Document.created_at, Document.id, after, limit, newest=newest))).all()
             page = rows[:limit]
             views = await _views(s, ctx.institution_id, page, all_versions=False)
         next_cursor = None

@@ -7,7 +7,7 @@ body is read only after `Editor` passed (see `panel_sources`).
 
 from __future__ import annotations
 
-from typing import Annotated
+from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, Query, Request, Response
 
@@ -38,13 +38,20 @@ router = APIRouter(prefix="/admin/api/institutions", tags=["panel-documents"], d
 
 Limit = Annotated[int, Query(ge=1, le=100)]
 Cursor = Annotated[str | None, Query(max_length=128)]
+# The panel shows the latest first: a bot's newest documents are the ones being watched.
+Order = Annotated[Literal["oldest", "newest"], Query()]
 
 
 @router.get("/{institution_id}/bots/{bot_id}/documents", responses=ERRORS)
 async def list_documents(
-    request: Request, bot_id: BotId, ctx: AnyMember, limit: Limit = 50, cursor: Cursor = None
+    request: Request,
+    bot_id: BotId,
+    ctx: AnyMember,
+    limit: Limit = 50,
+    cursor: Cursor = None,
+    order: Order = "oldest",
 ) -> DocumentsOut:
-    page = await request.app.state.documents.list(ctx, bot_id, limit=limit, cursor=cursor)
+    page = await request.app.state.documents.list(ctx, bot_id, limit=limit, cursor=cursor, newest=order == "newest")
     lang = negotiate_language(request.headers.get("accept-language"))
     return DocumentsOut(items=[document_out(item, lang) for item in page.items], next_cursor=page.next_cursor)
 

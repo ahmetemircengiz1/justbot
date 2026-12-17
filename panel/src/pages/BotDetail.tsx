@@ -96,6 +96,18 @@ export function BotDetail({
       <p>
         {t.botStatusLabel}: <span className={`jb-status jb-status-${bot.data.status}`}>{t.botStatus[bot.data.status]}</span>
       </p>
+      <p>
+        <a
+          href={href({ name: "sources", institutionId: institution.id, botId })}
+          onClick={(event) => {
+            if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+            event.preventDefault();
+            navigate({ name: "sources", institutionId: institution.id, botId });
+          }}
+        >
+          {t.sources}
+        </a>
+      </p>
       {/* Remounted when the saved settings change (a save here or a member's elsewhere), so the
           form starts from what the server holds; a publish or pause leaves a draft alone. */}
       <p role="status" className="jb-notice">
