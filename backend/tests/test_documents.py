@@ -43,6 +43,23 @@ async def _new_version(http, pid, bot, document, who, content=PDF_V2, filename="
     )
 
 
+async def test_a_new_version_may_be_as_large_as_a_new_file(panel_app, http, clock, superuser_conn) -> None:
+    # #108 review round 5: the version upload had the 1 MiB JSON body limit, not the file limit.
+    from app.main import JSON_BODY_LIMIT
+
+    _, pid, owner, bot, document = await _ingested(panel_app, http, clock, superuser_conn)
+    big = PDF_V2.replace(b"%%EOF", b"%" + b"x" * (2 * JSON_BODY_LIMIT) + b"\n%%EOF")
+    response = await _new_version(http, pid, bot, document, owner, content=big)
+    assert response.status_code == 201, response.text
+    cap = panel_app.state.settings.upload_max_file_bytes
+    over = await http.post(
+        f"{BASE}/{pid}/bots/{bot}/documents/{document}/versions",
+        content=b"%PDF",
+        headers={**headers(owner, "a.pdf"), "content-length": str(cap + 1)},
+    )
+    assert over.status_code == 413 and over.json()["code"] == "payload_too_large"
+
+
 async def _run_latest(panel_app, superuser_conn, iid, document, parser=None) -> str | None:
     job = await superuser_conn.fetchval(
         "SELECT j.id FROM jobs j JOIN document_versions v ON v.id = j.document_version_id"
