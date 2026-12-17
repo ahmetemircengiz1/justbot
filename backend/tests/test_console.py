@@ -158,6 +158,22 @@ async def test_each_member_has_a_per_minute_limit(panel_app, http, clock, superu
     assert (await req(http, "POST", path(pid, content.bot_public), other, {"question": QUESTION})).status_code == 200
 
 
+async def test_the_platform_and_institution_tiers_count_console_questions(panel_app, http, clock, superuser_conn, redis_client) -> None:
+    # #109 review round 1: the console shares the widget's platform-wide tier too.
+    _, pid, editor, content, llm = await setup(panel_app, http, clock, superuser_conn, redis_client)
+    console = panel_app.state.console
+    for tier in ("global_per_minute", "institution_per_minute"):
+        before = console._rates
+        console._rates = dataclasses.replace(before, **{tier: 1})
+        try:
+            # With room for one, the second question is refused whatever the tier counted before.
+            await req(http, "POST", path(pid, content.bot_public), editor, {"question": QUESTION})
+            limited = await req(http, "POST", path(pid, content.bot_public), editor, {"question": QUESTION})
+            assert_problem(limited, 429)
+        finally:
+            console._rates = before
+
+
 async def test_bad_input_and_a_missing_pipeline_are_refused(panel_app, http, clock, superuser_conn, redis_client) -> None:
     _, pid, editor, content, llm = await setup(panel_app, http, clock, superuser_conn, redis_client)
     url = path(pid, content.bot_public)

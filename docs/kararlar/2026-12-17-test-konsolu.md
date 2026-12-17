@@ -12,7 +12,7 @@ Editör, botu yayınlamadan önce kendi içeriğiyle denemek ve cevabın neden �
 - **Aynı hat:** widget'ın orkestratörü kullanılıyor. Giriş muhafızı, kişisel veri maskeleme (LLM'e giden metin maskeli), cevap muhafızları, kurumun ve botun token bütçesi (`metered`) aynen geçerli; bütçe bitince arama modu. Bot taslakta da olsa içerik aranıyor ("taslak içerikle deneme").
 - **Saklama yok:** konuşma, mesaj ve `query_traces` satırı yazılmıyor. Deneme son kullanıcı trafiği değil; analitiği, bilgi boşluklarını ve konuşma listesini kirletmesin. İz yalnız cevapta dönüyor. Log satırı (`console_answered`) yalnız kimlik, hat ve sayılar taşıyor.
 - **İz:** soru ve cevap metni dışında hat, sorgu sınıfı, önbellek isabeti, prompt/model sürümü, token, ilk token ve toplam süre, aşama süreleri, bütçe aşımları, bayraklar, getirilen parçalar (en çok 50). Parçalar iç chunk kimliğiyle değil, belgenin genel kimliği, başlığı ve parça sırasıyla adlandırılıyor; başka bota ait ya da silinmiş parça adsız, yalnız skorlarıyla.
-- **Sınırlar:** üye başına dakikada `RATE_CONSOLE_PER_MINUTE` (varsayılan 10); kurum ve bot katmanları widget'la ortak, böylece denemeler son kullanıcıların payını aşamaz. Soğuma (cooldown) yok: sorgulayan kimliği bilinen bir panel üyesi; saldırı sorusu yine reddediliyor.
+- **Sınırlar:** üye başına dakikada `RATE_CONSOLE_PER_MINUTE` (varsayılan 10); platform, kurum ve bot katmanları widget'la ortak, böylece denemeler son kullanıcıların payını aşamaz. Soğuma (cooldown) yok: sorgulayan kimliği bilinen bir panel üyesi; saldırı sorusu yine reddediliyor.
 - **Panel:** Bot ayrıntısından "Test konsolu" (yalnız Owner/Editor; viewer'a bağlantı yok, ekran açıklama gösteriyor). Cevap düz metin olarak gösteriliyor: modelin yazdığı hiçbir şey panelde işaretleme ya da bağlantı olmuyor (SEC-026; widget'taki Markdown görünümü burada gereksiz, `[S#]` işaretleri olduğu gibi okunuyor). Atıf bağlantısı yalnız http(s) ve belgenin kendi adresinden. İzdeki parçalar belge sayfasına bağlanıyor. Bot iki dil sunuyorsa cevap dili seçilebiliyor.
 - **Önbellek:** cevap önbelleği widget'takiyle aynı (anahtar bot + içerik sürümü + prompt + model + dil); izde `cache_hit` görünüyor.
 
@@ -24,3 +24,6 @@ Editör, botu yayınlamadan önce kendi içeriğiyle denemek ve cevabın neden �
 ## Sonuçlar
 - Konsol gerçek LLM çağırır ve bütçeden harcar; sınır üye başına.
 - İz alanları ileride `query_traces`'e eklenen alanlarla genişletilebilir; panel bilinmeyen aşama adlarını olduğu gibi gösterir.
+
+## Ek inceleme 1 (code review medium, 1 bulgu)
+- **Platform katmanı:** konsol, widget isteklerinin saydığı platform geneli (`global`) katmanı atlıyordu; olay anında ya da yük altında konsol soruları sağlayıcıyı korumak için konan tavanı geçebilirdi. Konsol artık `global`, `institution`, üye ve `bot` katmanlarının hepsine sayılıyor. Test: platform ya da kurum katmanında yer bir soruluk olduğunda ikinci soru 429. Mutasyon: katman çıkarılınca test kırılıyor.

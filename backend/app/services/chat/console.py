@@ -89,10 +89,12 @@ class TestConsole:
             raise ProblemError(503, "service_degraded")
         if not is_public_id(bot_public_id, "bot"):
             raise ProblemError(404, "not_found")
-        # Counted before any lookup, as the chat does: per member, and on the bot and institution
-        # tiers the widget shares, so tests cannot crowd out the end users.
+        # Counted before any lookup, as the chat does: per member, and on the platform, institution
+        # and bot tiers the widget shares, so tests cannot crowd out the end users or pass the
+        # platform's ceiling on the providers.
         decision = await self._limiter.hit(
             [
+                Tier("global", "all", self._rates.global_per_minute, WINDOW),
                 Tier("institution", str(ctx.institution_id), self._rates.institution_per_minute, WINDOW),
                 Tier("subject", f"console:{ctx.user_id}", self._per_minute, WINDOW),
             ]
