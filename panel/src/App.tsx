@@ -11,6 +11,7 @@ import { Ctx, usePanel } from "./context";
 import { initialLang, messages, saveLang, type Lang } from "./i18n";
 import { BotDetail } from "./pages/BotDetail";
 import { Bots } from "./pages/Bots";
+import { Console } from "./pages/Console";
 import { DocumentDetail } from "./pages/DocumentDetail";
 import { Overview } from "./pages/Overview";
 import { Sources } from "./pages/Sources";
@@ -291,7 +292,7 @@ function Shell({
             <li>
               <a
                 href={href({ name: "bots", institutionId: lastInstitution.id })}
-                aria-current={route.name === "bots" ? "page" : ["bot", "sources", "document"].includes(route.name) ? "true" : undefined}
+                aria-current={route.name === "bots" ? "page" : ["bot", "sources", "document", "console"].includes(route.name) ? "true" : undefined}
                 onClick={go({ name: "bots", institutionId: lastInstitution.id })}
               >
                 {t.bots}
@@ -354,6 +355,9 @@ function Screen({
   }
   if (route.name === "sources" && current) {
     return <Sources key={`${current.id}/${route.botId}`} institution={current} botId={route.botId} navigate={navigate} />;
+  }
+  if (route.name === "console" && current) {
+    return <Console key={`${current.id}/${route.botId}`} institution={current} botId={route.botId} navigate={navigate} />;
   }
   if (route.name === "document" && current) {
     return (

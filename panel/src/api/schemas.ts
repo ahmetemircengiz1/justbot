@@ -241,3 +241,69 @@ export const noteFormSchema = z.object({
     .pipe(text(20_000, "noteTooLong")),
   pinned: z.boolean(),
 });
+
+// The test console (#109, Spec 05 section 6.1). Texts carry no length cap here: the server bounds
+// them, and a stricter client check would only turn an answer into an error.
+const suggestionSchema = z.object({ title: z.string(), document_id: z.string().nullable(), url: z.string().nullable(), excerpt: z.string().nullable() });
+export const consoleSchema = z.object({
+  answer: z.string(),
+  refused: z.boolean(),
+  reason: z.string().nullable(),
+  refusal: z
+    .object({
+      message: z.string(),
+      contact_heading: z.string().nullable(),
+      contact_info: z.string().nullable(),
+      suggestions_heading: z.string().nullable(),
+      suggestions: z.array(suggestionSchema).max(20),
+    })
+    .nullable(),
+  citations: z
+    .array(
+      z.object({
+        n: z.number().int(),
+        id: z.string().nullable(),
+        title: z.string().nullable(),
+        article_no: z.string().nullable(),
+        page: z.number().int().nullable(),
+        date: z.string().nullable(),
+        url: z.string().nullable(),
+        snippet: z.string().nullable(),
+      }),
+    )
+    .max(50),
+  pii_masked: z.boolean(),
+  language: languageSchema,
+  trace: z.object({
+    pipeline: z.string().max(16),
+    query_class: z.string().max(16).nullable(),
+    cache_hit: z.boolean(),
+    prompt_version: z.string().max(64).nullable(),
+    model_id: z.string().max(128).nullable(),
+    tokens_in: z.number().int(),
+    tokens_out: z.number().int(),
+    ttft_ms: z.number().int().nullable(),
+    total_ms: z.number().int(),
+    timings_ms: z.record(z.string().max(64), z.number().int()),
+    over_budget: z.array(z.string().max(64)).max(50),
+    flags: z.array(z.string().max(128)).max(100),
+    passages: z
+      .array(
+        z.object({
+          document_id: z.string().nullable(),
+          document_title: z.string().nullable(),
+          ordinal: z.number().int().nullable(),
+          score: z.number().nullable(),
+          similarity: z.number().nullable(),
+          rerank_score: z.number().nullable(),
+        }),
+      )
+      .max(50),
+  }),
+});
+export type ConsoleAnswer = z.infer<typeof consoleSchema>;
+
+export const MAX_QUESTION = 1000;
+export const consoleFormSchema = z.object({
+  question: text(MAX_QUESTION, "consoleQuestionTooLong").refine((value) => value.trim().length > 0, "questionRequired"),
+});

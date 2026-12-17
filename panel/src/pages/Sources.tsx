@@ -39,7 +39,7 @@ export function botBase(institutionId: string, botId: string): string {
   return `/institutions/${institutionId}/bots/${botId}`;
 }
 
-function linkTo(route: Route, navigate: Nav, label: string) {
+export function linkTo(route: Route, navigate: Nav, label: string) {
   return (
     <a
       href={href(route)}
