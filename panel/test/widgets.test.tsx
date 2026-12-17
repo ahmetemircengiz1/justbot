@@ -216,6 +216,67 @@ describe("settings", () => {
   });
 });
 
+describe("review round 1 (#110)", () => {
+  it("keeps unsaved settings when the key is rotated", async () => {
+    const user = userEvent.setup();
+    const s = server("editor", {
+      [`POST ${BASE}/${WID}/rotate-key`]: () =>
+        json(200, { widget: { ...widget(), key_prefix: "pk_live_NeWw", key_rotated_at: "2026-12-17T10:00:00Z", updated_at: "2026-12-17T10:00:00Z" }, key: KEY }),
+    });
+    at(PAGE, s);
+    const origins = await screen.findByLabelText("İzinli siteler");
+    await user.type(origins, "\nhttps://kutuphane.yildiz.edu.tr");
+    await user.click(screen.getByRole("button", { name: "Anahtarı döndür" }));
+    await user.click(screen.getByRole("button", { name: "Evet, eski anahtarı durdur" }));
+    expect(await screen.findByText(KEY)).toBeTruthy();
+    expect((screen.getByLabelText("İzinli siteler") as HTMLTextAreaElement).value).toBe("https://www.yildiz.edu.tr\nhttps://kutuphane.yildiz.edu.tr");
+  });
+
+  it("refuses the sites the server refuses: plain http off localhost, IPv6, non-ASCII", async () => {
+    const user = userEvent.setup();
+    const s = server("owner");
+    at(PAGE, s);
+    const origins = await screen.findByLabelText("İzinli siteler");
+    for (const bad of ["http://www.yildiz.edu.tr", "https://[::1]", "https://öğrenci.edu.tr"]) {
+      await user.clear(origins);
+      await user.click(origins);
+      await user.paste(bad);
+      await user.click(screen.getByRole("button", { name: "Kaydet" }));
+      expect(screen.getByText(/Her satır yolsuz bir site adresi olmalı/)).toBeTruthy();
+    }
+    expect(sent(s, "PATCH", `${BASE}/${WID}`)).toHaveLength(0);
+    await user.clear(origins);
+    await user.type(origins, "http://localhost:5173");
+    await user.click(screen.getByRole("button", { name: "Kaydet" }));
+    await waitFor(() => expect(sent(s, "PATCH", `${BASE}/${WID}`)).toHaveLength(1));
+  });
+
+  it("never calls a chosen bot deleted while the bots cannot be read", { timeout: 15000 }, async () => {
+    const s = server("editor", { [`GET /institutions/${INSTITUTION.id}/bots`]: () => problem(503, "service_degraded", "Hizmet geçici olarak kullanılamıyor.") });
+    at(PAGE, s);
+    await screen.findByLabelText("İzinli siteler");
+    expect(screen.queryByText("Silinmiş bot")).toBeNull(); // still loading (5xx is retried)
+    expect(await screen.findByText("Hizmet geçici olarak kullanılamıyor.", {}, { timeout: 8000 })).toBeTruthy();
+    expect(screen.queryByText("Silinmiş bot")).toBeNull();
+    expect(screen.getByText(BOT_A)).toBeTruthy();
+  });
+
+  it("does not turn a mistyped limit into the platform default", async () => {
+    const user = userEvent.setup();
+    const s = server("editor", {}, widget({ usage_limit: { question_allowance: 30, question_window_hours: 24 } }));
+    at(PAGE, s);
+    const allowance = await screen.findByLabelText("Soru hakkı");
+    await user.clear(allowance);
+    await user.type(allowance, "50a");
+    await user.click(screen.getByRole("button", { name: "Kaydet" }));
+    expect(screen.getByText("Değer aralığın dışında.")).toBeTruthy();
+    expect(sent(s, "PATCH", `${BASE}/${WID}`)).toHaveLength(0);
+    await user.clear(allowance);
+    await user.click(screen.getByRole("button", { name: "Kaydet" }));
+    await waitFor(() => expect((sent(s, "PATCH", `${BASE}/${WID}`)[0]?.body as { usage_limit: unknown }).usage_limit).toEqual({ question_allowance: null, question_window_hours: 24 }));
+  });
+});
+
 describe("the key", () => {
   it("is rotated only after a confirmation and a fresh code, and the new one is shown once", async () => {
     const user = userEvent.setup();

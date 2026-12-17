@@ -39,3 +39,10 @@ M7'nin widget ekranı. Widget uçları (#93) var, ama üç şey eksikti:
 - Kurumlar gömme kodunu ancak bir yükleyici sürümü sabitlendikten sonra alabiliyor: ilk canlı kurumdan önce `widget/loader-release.json` içinde `v1` sabitlenmeli (açık iş).
 - `rotate-key` için 10 dk'dan eski oturum `step_up_required` alıyor; panel bunu kendisi karşılıyor.
 - Otomatik yönlendirme (M9) bu ekranda yok.
+
+## Ek inceleme 1 (code review medium, 4 bulgu)
+1. **Döndürme taslağı siliyordu:** ayar formu `updated_at`'e bağlıydı; döndürme de `updated_at`'i değiştirdiği için kaydedilmemiş ayarlar sessizce kayboluyordu. Form artık yalnız düzenlediği alanlar sunucuda değişince yeniden kuruluyor. Test: siteler düzenlenip anahtar döndürülünce taslak duruyor.
+2. **Sunucunun reddettiği siteler:** panel her `http:` adresini ve IPv6'yı kabul ediyor, sunucu genel bir 400 dönüyordu, hangi satırın yanlış olduğu görünmüyordu. `siteOrigin` artık `canonical_origin` kurallarına uyuyor: https; http yalnız localhost ve 127.0.0.1 için; IPv6 yok; en çok 255 karakter. ASCII olmayan host da reddediliyor, çünkü tarayıcı onu punycode'a çeviriyor ve satırla eşleşmiyor. Test: üç kötü örnek alanda hata veriyor, localhost kabul ediliyor; property testi sunucu kuralını izliyor.
+3. **"Silinmiş bot" yanlış alarmı:** botlar yüklenirken ya da okunamadığında seçili her bot "Silinmiş bot" görünüyordu. Artık yükleniyor ya da kimliğiyle gösteriliyor, hata da yazılıyor. Kurum başına en çok 50 bot var (2026-12-10-bot-yonetimi), tek sayfa (100) yeterli.
+4. **Sayı yazım hatası sınırı siliyordu:** `type="number"` alanında ayrıştırılamayan metin boş değer veriyordu, panel `null` gönderip soru hakkını platform varsayılanına çeviriyordu. Alanlar artık metin (`inputMode="numeric"`); rakam dışı bir değer "aralık dışında" hatası veriyor, yalnız gerçekten boş alan varsayılan demek. Test: `50a` gönderilmiyor; boşaltılan alan `null` gidiyor.
+- **Mutasyon:** 7 mutantın 6'sı öldü. Hayatta kalan ASCII denetimiydi ve gereksiz çıktı, kaldırıldı; yerine uzunluk sınırı geldi, onun mutantı da öldü.

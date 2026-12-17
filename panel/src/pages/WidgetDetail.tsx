@@ -80,10 +80,11 @@ export function WidgetDetail({ institution, widgetId, navigate }: { institution:
         {saved ? t.saved : null}
       </p>
       <SettingsForm
-        key={widget.data.updated_at}
+        key={settingsKey(widget.data)}
         institution={institution}
         widget={widget.data}
-        bots={bots.data?.items ?? []}
+        bots={bots.data?.items ?? null}
+        botsError={bots.error}
         canEdit={canEdit}
         onEdit={() => setSaved(false)}
         onSaved={() => setSaved(true)}
@@ -95,6 +96,12 @@ export function WidgetDetail({ institution, widgetId, navigate }: { institution:
       ) : null}
     </section>
   );
+}
+
+/** The form restarts only when a setting it edits changes on the server (a save here or a
+ * member's elsewhere); a key rotation, which touches only the key, keeps a draft. */
+function settingsKey(w: Widget): string {
+  return JSON.stringify([w.name, w.allowed_origins, w.theme, w.usage_limit, w.privacy_url, w.direct_access, w.status, w.bot_ids]);
 }
 
 function CopyButton({ text }: { text: string }) {
@@ -143,21 +150,26 @@ function KeyReveal({ keyValue }: { keyValue: string }) {
 function toText(n: number | null): string {
   return n === null ? "" : String(n);
 }
+/** Empty is "the platform default"; anything but digits is an error, never a silent default. */
 function toNumber(v: string): number | null {
-  return v.trim() === "" ? null : Number(v);
+  const trimmed = v.trim();
+  if (trimmed === "") return null;
+  return /^[0-9]+$/.test(trimmed) ? Number(trimmed) : Number.NaN;
 }
 
 function SettingsForm({
   institution,
   widget,
   bots,
+  botsError,
   canEdit,
   onEdit,
   onSaved,
 }: {
   institution: Institution;
   widget: Widget;
-  bots: Bot[];
+  bots: Bot[] | null;
+  botsError: unknown;
   canEdit: boolean;
   onEdit: () => void;
   onSaved: () => void;
@@ -190,8 +202,9 @@ function SettingsForm({
       onSaved();
     },
   });
-  const byId = new Map(bots.map((b) => [b.id, b]));
-  const addable = bots.filter((b) => !chosen.includes(b.id));
+  // Until the institution's bots are here, a chosen bot is "loading", never "deleted".
+  const byId = new Map((bots ?? []).map((b) => [b.id, b]));
+  const addable = (bots ?? []).filter((b) => !chosen.includes(b.id));
   const ratio = contrastOnWhite(color);
   const move = (index: number, by: -1 | 1) =>
     edit(setChosen)(
@@ -248,12 +261,13 @@ function SettingsForm({
         <h3>{t.widgetBots}</h3>
         <p className="jb-hint">{t.widgetBotsIntro}</p>
         {errors.bot_ids ? <p className="jb-field-error">{errors.bot_ids}</p> : null}
+        <ErrorText error={botsError} />
         {chosen.length === 0 ? <p>{t.noWidgetBots}</p> : null}
         {chosen.length > 0 ? (
           <ol className="jb-bot-order">
             {chosen.map((id, index) => {
               const bot = byId.get(id);
-              const label = bot?.name ?? t.unknownBot;
+              const label = bot?.name ?? (bots === null ? (botsError ? id : t.loading) : t.unknownBot);
               return (
                 <li key={id}>
                   <span>
@@ -350,10 +364,7 @@ function SettingsForm({
         <Field
           label={t.questionAllowance}
           name="question_allowance"
-          type="number"
           inputMode="numeric"
-          min={1}
-          max={1000}
           hint={t.questionAllowanceHint}
           value={allowance}
           onChange={(e) => edit(setAllowance)(e.target.value)}
@@ -362,10 +373,7 @@ function SettingsForm({
         <Field
           label={t.questionWindow}
           name="question_window_hours"
-          type="number"
           inputMode="numeric"
-          min={1}
-          max={168}
           hint={t.questionWindowHint}
           value={hours}
           onChange={(e) => edit(setHours)(e.target.value)}

@@ -72,15 +72,25 @@ describe("siteOrigin", () => {
         const out = siteOrigin(url);
         const parsed = new URL(url);
         const bare = parsed.pathname === "/" && !parsed.search && !parsed.hash && !parsed.username && !parsed.password;
+        // What the server accepts (canonical_origin): https, or http on localhost only; no IPv6.
+        const allowed = (parsed.protocol === "https:" || ["localhost", "127.0.0.1"].includes(parsed.hostname)) && !parsed.hostname.includes("[");
         if (out !== null) {
-          expect(bare).toBe(true);
+          expect(bare && allowed).toBe(true);
           expect(out).toBe(parsed.origin);
         }
-        expect(siteOrigin(parsed.origin)).toBe(parsed.origin);
-        expect(siteOrigin(parsed.origin + "/")).toBe(parsed.origin);
+        if (allowed) {
+          expect(siteOrigin(parsed.origin)).toBe(parsed.origin);
+          expect(siteOrigin(parsed.origin + "/")).toBe(parsed.origin);
+        } else {
+          expect(siteOrigin(parsed.origin)).toBeNull();
+        }
       }),
     );
-    for (const bad of ["ftp://x.edu", "javascript:alert(1)", "https://u:p@x.edu", "https://x.edu/path", "x.edu", ""]) expect(siteOrigin(bad)).toBeNull();
+    expect(siteOrigin("http://localhost:5173")).toBe("http://localhost:5173");
+    const host = ("a".repeat(60) + ".").repeat(4) + "edu"; // 247 characters
+    expect(siteOrigin("https://" + host)).toBe("https://" + host); // 255: the server's limit
+    expect(siteOrigin("https://b" + host)).toBeNull();
+    for (const bad of ["http://x.edu", "https://[::1]", "https://öğr.edu", "ftp://x.edu", "javascript:alert(1)", "https://u:p@x.edu", "https://x.edu/path", "x.edu", ""]) expect(siteOrigin(bad)).toBeNull();
   });
 });
 

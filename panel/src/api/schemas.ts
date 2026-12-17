@@ -342,16 +342,21 @@ export const MAX_ORIGINS = 20;
 export const MIN_CONTRAST = 4.5; // WCAG 2.1 AA, white text on the color (services/widgets/fields.py)
 const HEX = /^#[0-9A-Fa-f]{6}$/;
 
-/** An embedding site as the server stores it: scheme and host (and port), nothing else. */
+/** An embedding site as the server stores it (services/widgets/fields.py canonical_origin): https,
+ * or http on localhost / 127.0.0.1 only; an ASCII host name or IPv4 address (no IPv6 literal: CSP
+ * frame-ancestors cannot name one); scheme and host (and port), nothing else. */
 export function siteOrigin(line: string): string | null {
+  // A non-ASCII host comes back from URL as punycode, so it never equals the line below.
+  if (line.length > 255) return null;
   let url: URL;
   try {
     url = new URL(line);
   } catch {
     return null;
   }
-  if (url.protocol !== "https:" && url.protocol !== "http:") return null;
-  if (url.username || url.password || url.search || url.hash) return null;
+  const local = url.hostname === "localhost" || url.hostname === "127.0.0.1";
+  if (url.protocol !== "https:" && !(url.protocol === "http:" && local)) return null;
+  if (url.username || url.password || url.search || url.hash || url.hostname.includes("[") || url.hostname.includes(":")) return null;
   const bare = line.endsWith("/") ? line.slice(0, -1) : line;
   return url.origin.toLowerCase() === bare.toLowerCase() ? url.origin : null;
 }
