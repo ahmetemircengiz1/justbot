@@ -1,0 +1,25 @@
+# Test konsolu: izli deneme ucu
+
+- **Tarih:** 2026-12-17
+- **Durum:** Kabul
+- **İlgili:** Spec 05 §6.1 (Bot ayrıntısı › Test konsolu), RAG-001, SEC-011, SEC-030, SEC-063, API-060; issue #109
+
+## Bağlam
+Editör, botu yayınlamadan önce kendi içeriğiyle denemek ve cevabın neden öyle çıktığını (hangi parçalar, hangi skorlar, hangi aşama ne kadar sürdü) görmek istiyor. Widget yalnız yayımlanmış botla ve anonim oturumla konuşuyor.
+
+## Karar
+- **Uç:** `POST /admin/api/institutions/{id}/bots/{bot}/console` (Owner, Editor; CSRF). Gövde `{question ≤1000, language?}`. Akış değil, tek JSON cevap: konsol bir okuma aracı, akış gerektirmiyor.
+- **Aynı hat:** widget'ın orkestratörü kullanılıyor. Giriş muhafızı, kişisel veri maskeleme (LLM'e giden metin maskeli), cevap muhafızları, kurumun ve botun token bütçesi (`metered`) aynen geçerli; bütçe bitince arama modu. Bot taslakta da olsa içerik aranıyor ("taslak içerikle deneme").
+- **Saklama yok:** konuşma, mesaj ve `query_traces` satırı yazılmıyor. Deneme son kullanıcı trafiği değil; analitiği, bilgi boşluklarını ve konuşma listesini kirletmesin. İz yalnız cevapta dönüyor. Log satırı (`console_answered`) yalnız kimlik, hat ve sayılar taşıyor.
+- **İz:** soru ve cevap metni dışında hat, sorgu sınıfı, önbellek isabeti, prompt/model sürümü, token, ilk token ve toplam süre, aşama süreleri, bütçe aşımları, bayraklar, getirilen parçalar (en çok 50). Parçalar iç chunk kimliğiyle değil, belgenin genel kimliği, başlığı ve parça sırasıyla adlandırılıyor; başka bota ait ya da silinmiş parça adsız, yalnız skorlarıyla.
+- **Sınırlar:** üye başına dakikada `RATE_CONSOLE_PER_MINUTE` (varsayılan 10); kurum ve bot katmanları widget'la ortak, böylece denemeler son kullanıcıların payını aşamaz. Soğuma (cooldown) yok: sorgulayan kimliği bilinen bir panel üyesi; saldırı sorusu yine reddediliyor.
+- **Önbellek:** cevap önbelleği widget'takiyle aynı (anahtar bot + içerik sürümü + prompt + model + dil); izde `cache_hit` görünüyor.
+
+## Alternatifler
+- *Konsol sorularını `channel = "panel"` konuşması olarak saklamak:* migration ve analitikte ayıklama gerektirir; denemenin değeri anlık.
+- *Akışlı (SSE) cevap:* widget'taki deneyimi taklit eder ama iz zaten sonda; konsolda gereksiz karmaşıklık.
+- *Ayrı, önbelleksiz hat:* izin üretimdeki davranışı göstermesi amaçlanıyor; ayrı hat yanıltır.
+
+## Sonuçlar
+- Konsol gerçek LLM çağırır ve bütçeden harcar; sınır üye başına.
+- İz alanları ileride `query_traces`'e eklenen alanlarla genişletilebilir; panel bilinmeyen aşama adlarını olduğu gibi gösterir.

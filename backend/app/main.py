@@ -26,6 +26,7 @@ from app.routers import (
     health,
     panel_audit,
     panel_bots,
+    panel_console,
     panel_widgets,
     panel_documents,
     panel_jobs,
@@ -225,6 +226,7 @@ def create_app(settings: Settings | None = None, providers: Providers | None = N
     app.include_router(panel_jobs.router)
     app.include_router(panel_sources.router)
     app.include_router(panel_review.router)
+    app.include_router(panel_console.router)
     app.include_router(panel_documents.router)
     app.include_router(platform_institutions.router)
     app.include_router(platform_support.router)
@@ -310,6 +312,16 @@ async def _build_chat(app: FastAPI, settings: Settings, resources: AsyncExitStac
         ),
     )
     resources.push_async_callback(chat.drain)  # answers still being stored finish before shutdown
+    from app.services.chat.console import TestConsole
+
+    app.state.console = TestConsole(
+        db=app.state.db,
+        clock=clock,
+        limiter=app.state.tiered_limiter,
+        chat=chat,
+        rates=RateSettings.from_settings(settings),
+        per_minute=settings.rate_console_per_minute,
+    )
     app.state.chat_helpers = ChatHelpers(
         db=app.state.db,
         clock=clock,

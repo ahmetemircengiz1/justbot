@@ -167,6 +167,8 @@ class Settings(BaseSettings):
     rate_session_per_minute: int = Field(default=10, ge=1, le=1000)
     # Per IP: a campus NAT puts many students behind one address, so 30 sessions' worth.
     rate_ip_per_minute: int = Field(default=300, ge=1, le=100_000)
+    # Test console questions per panel member (Spec 05 section 6.1): each runs the full pipeline.
+    rate_console_per_minute: int = Field(default=10, ge=1, le=1000)
     # End-user question allowance (SEC-060): questions per anonymous subject per sliding window.
     # The defaults are temporary until OPEN-2 is decided; a bot may set its own numbers, never
     # above the platform caps. The IP gets 20 times the subject's allowance (SEC-061).
