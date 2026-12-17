@@ -52,3 +52,6 @@ M7'nin widget ekranı. Widget uçları (#93) var, ama üç şey eksikti:
 
 ## Ek inceleme 3 (code review medium, 1 bulgu)
 - **Düşürülen sınır kaydı kilitliyordu:** platform üst sınırı düşürülünce, kayıtlı değeri sınırın üstünde kalan widget'ta hiçbir değişiklik kaydedilemiyordu; yalnız ad değişikliği bile. Form iki soru hakkı alanını da her seferinde gönderip yeni sınırla denetliyordu. Sunucu ise sınırın üstündeki kayıtlı değeri yalnız alan gönderilmediğinde kırpıyor. Panel artık bir sınır alanını yalnız düzenlendiyse denetleyip gönderiyor; dokunulmayan alan gövdeye girmiyor. Test: kayıtlı 50, sınır 30 iken ad değişikliği `usage_limit`'siz gidiyor; yalnız süre düzenlenince yalnız süre gidiyor. Mutasyon: iki mutant da öldü.
+
+## Ek inceleme 4 (code review medium, 1 bulgu)
+- **Türkçe karakterli aydınlatma bağlantısı:** panel `https://www.uni.edu.tr/kişisel-verilerin-korunması` gibi bir adresi kabul ediyordu, sunucu ASCII olmayan karakter yüzünden genel bir 400 dönüyordu. Panel adresi artık tarayıcının kodlanmış biçimiyle (`URL.href`: yolu yüzde kodlu, host punycode) gönderiyor; 500 karakter sınırı bu biçime uygulanıyor. Test: Türkçe host ve yol ASCII olarak gidiyor; property testi her https adresin yazdırılabilir ASCII ve en çok 500 karakter gittiğini gösteriyor. Mutasyon: kodlama çıkarılınca iki test de kırılıyor.

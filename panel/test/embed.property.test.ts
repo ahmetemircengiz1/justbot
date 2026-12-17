@@ -2,7 +2,7 @@
 import fc from "fast-check";
 import qrcode from "qrcode-generator";
 import { describe, expect, it } from "vitest";
-import { contrastOnWhite, siteOrigin } from "../src/api/schemas";
+import { contrastOnWhite, siteOrigin, widgetFormSchema } from "../src/api/schemas";
 import { attribute, embedSnippet, qrModules, qrPath } from "../src/lib/embed";
 
 describe("attribute", () => {
@@ -107,5 +107,21 @@ describe("contrastOnWhite", () => {
     expect(contrastOnWhite("#000000")).toBeCloseTo(21);
     expect(contrastOnWhite("#1F4E79")).toBeGreaterThan(4.5);
     expect(contrastOnWhite("nope")).toBe(1);
+  });
+});
+
+describe("the privacy link", () => {
+  it("is sent as printable ASCII without spaces, whatever https address was typed", () => {
+    const schema = widgetFormSchema({ allowance: 50, hours: 24 });
+    const base = { name: "W", allowed_origins: [], primary_color: "#1F4E79", position: "right", default_language: "tr", question_allowance: null, question_window_hours: null, direct_access: false, status: "active", bot_ids: [] };
+    fc.assert(
+      fc.property(fc.webUrl({ validSchemes: ["https"], withQueryParameters: true, withFragments: true }), fc.string({ unit: "grapheme", maxLength: 20 }), (url, tail) => {
+        const parsed = schema.safeParse({ ...base, privacy_url: url + tail });
+        if (parsed.success && parsed.data.privacy_url !== "") {
+          expect(parsed.data.privacy_url).toMatch(/^https:[\x21-\x7e]+$/);
+          expect(parsed.data.privacy_url.length).toBeLessThanOrEqual(500);
+        }
+      }),
+    );
   });
 });

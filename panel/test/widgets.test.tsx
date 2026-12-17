@@ -322,6 +322,20 @@ describe("review round 3 (#110)", () => {
   });
 });
 
+describe("review round 4 (#110)", () => {
+  it("sends a privacy link with Turkish letters in its encoded, ASCII form", async () => {
+    const user = userEvent.setup();
+    const s = server("editor");
+    at(PAGE, s);
+    await user.type(await screen.findByLabelText("Aydınlatma metni bağlantısı"), "https://öğrenci.yildiz.edu.tr/kişisel-verilerin-korunması");
+    await user.click(screen.getByRole("button", { name: "Kaydet" }));
+    await waitFor(() => expect(sent(s, "PATCH", `${BASE}/${WID}`)).toHaveLength(1));
+    const url = (sent(s, "PATCH", `${BASE}/${WID}`)[0]!.body as { privacy_url: string }).privacy_url;
+    expect(url).toMatch(/^https:..xn--[a-z0-9-]+\.yildiz\.edu\.tr\/ki%C5%9Fisel-verilerin-korunmas%C4%B1$/);
+    expect(/^[\x21-\x7e]+$/.test(url)).toBe(true);
+  });
+});
+
 describe("the key", () => {
   it("is rotated only after a confirmation and a fresh code, and the new one is shown once", async () => {
     const user = userEvent.setup();

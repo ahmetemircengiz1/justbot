@@ -408,11 +408,14 @@ export function widgetFormSchema(caps: { allowance: number; hours: number }) {
   default_language: languageSchema,
   question_allowance: optionalCount(caps.allowance),
   question_window_hours: optionalCount(caps.hours),
+  // Sent in the URL's encoded form (percent-encoded path, punycode host): the server takes
+  // ASCII only, so a Turkish address typed as read must still be saved.
   privacy_url: z
     .string()
     .trim()
-    .max(500, "tooLong")
-    .refine((v) => v === "" || httpsUrl(v), { message: "privacyUrlFormat" }),
+    .refine((v) => v === "" || httpsUrl(v), { message: "privacyUrlFormat" })
+    .transform((v) => (v === "" ? "" : new URL(v).href))
+    .refine((v) => v.length <= 500, { message: "tooLong" }),
   direct_access: z.boolean(),
   status: z.enum(["active", "disabled"]),
   bot_ids: z.array(z.string()).max(MAX_WIDGET_BOTS, "tooManyBots"),
