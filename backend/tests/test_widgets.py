@@ -345,9 +345,9 @@ async def test_a_partial_theme_or_limit_patch_keeps_the_other_keys(panel_app, ht
     body = (await req(http, "PATCH", f"/{pid}/widgets/{wid}", owner, {"theme": {"position": "left"}})).json()
     assert body["theme"] == {"primary_color": "#7A1F1F", "position": "left", "default_language": "en"}
     body = (await req(http, "PATCH", f"/{pid}/widgets/{wid}", owner, {"usage_limit": {"question_allowance": 5}})).json()
-    assert body["usage_limit"] == {"question_allowance": 5, "question_window_hours": 3}
+    assert {k: body["usage_limit"][k] for k in ("question_allowance", "question_window_hours")} == {"question_allowance": 5, "question_window_hours": 3}
     body = (await req(http, "PATCH", f"/{pid}/widgets/{wid}", owner, {"usage_limit": {"question_window_hours": None}})).json()
-    assert body["usage_limit"] == {"question_allowance": 5, "question_window_hours": None}
+    assert {k: body["usage_limit"][k] for k in ("question_allowance", "question_window_hours")} == {"question_allowance": 5, "question_window_hours": None}
     assert_problem(await req(http, "PATCH", f"/{pid}/widgets/{wid}", owner, {"theme": {"primary_color": "#FFFF00"}}), 400)
 
 
@@ -390,7 +390,11 @@ async def test_a_stored_limit_over_a_lowered_cap_does_not_block_other_changes(pa
     service._rules = replace(service._rules, max_allowance=30)
     response = await req(http, "PATCH", f"/{pid}/widgets/{wid}", owner, {"usage_limit": {"question_window_hours": 12}})
     assert response.status_code == 200, response.text
-    assert response.json()["usage_limit"] == {"question_allowance": 30, "question_window_hours": 12}
+    # The caps travel with the widget, so the panel checks a value before sending it (#110 review round 2).
+    assert response.json()["usage_limit"] == {
+        "question_allowance": 30, "question_window_hours": 12,
+        "max_question_allowance": 30, "max_question_window_hours": service.rules.max_window_hours,
+    }
     assert_problem(await req(http, "PATCH", f"/{pid}/widgets/{wid}", owner, {"usage_limit": {"question_allowance": 31}}), 400)
 
 
@@ -398,3 +402,71 @@ def test_the_config_limit_leaves_room_for_a_campus_behind_nat() -> None:
     from app.config import Settings
 
     assert Settings.model_fields["widget_config_ip_limit_per_minute"].default >= 1000
+
+
+# --- embed code and key rotation (#110) -----------------------------------------------------------
+
+
+async def test_the_embed_code_uses_only_a_released_loader_and_the_link_needs_direct_access(panel_app, http, clock, superuser_conn, monkeypatch) -> None:
+    # covers: API-033, API-070
+    import app.routers.panel_widgets as routes
+
+    iid, pid = await new_institution(superuser_conn)
+    owner = await join(panel_app, http, clock, superuser_conn, iid, "owner")
+    viewer = await join(panel_app, http, clock, superuser_conn, iid, "viewer")
+    created = (await create(http, pid, owner)).json()
+    wid = created["widget"]["id"]
+    chat = panel_app.state.settings.public_chat_origin
+
+    monkeypatch.setattr(routes, "released_loader", lambda: None)
+    body = (await req(http, "GET", f"/{pid}/widgets/{wid}/embed", owner)).json()
+    assert body == {"widget_id": wid, "key_prefix": created["widget"]["key_prefix"], "loader": None, "hosted_url": None}
+    assert created["key"] not in json.dumps(body)
+
+    monkeypatch.setattr(routes, "released_loader", lambda: ("v2", "sha384-" + "A" * 64))
+    await req(http, "PATCH", f"/{pid}/widgets/{wid}", owner, {"direct_access": True})
+    body = (await req(http, "GET", f"/{pid}/widgets/{wid}/embed", owner)).json()
+    assert body["loader"] == {"version": "v2", "script_url": f"{chat}/widget/v2/widget.js", "integrity": "sha384-" + "A" * 64}
+    assert body["hosted_url"] == f"{chat}/w/{wid}"
+
+    assert_problem(await req(http, "GET", f"/{pid}/widgets/{wid}/embed", viewer), 403)
+    other_iid, other_pid = await new_institution(superuser_conn)
+    stranger = await join(panel_app, http, clock, superuser_conn, other_iid, "owner")
+    assert_problem(await req(http, "GET", f"/{other_pid}/widgets/{wid}/embed", stranger), 404)
+
+
+def test_the_released_loader_is_the_newest_pinned_version(tmp_path, monkeypatch) -> None:
+    import app.routers.widget_loader as loader
+
+    monkeypatch.setattr(loader, "loader_files", lambda: {"v1": (b"", "sha384-one"), "v2": (b"", "sha384-two"), "v10": (b"", "sha384-ten")})
+    manifest = tmp_path / "manifest.json"
+    monkeypatch.setattr(loader, "STATIC", tmp_path)
+
+    def released(**flags: bool) -> tuple[str, str] | None:
+        manifest.write_text(json.dumps({v: {"released": r} for v, r in flags.items()}), encoding="utf-8")
+        return loader.released_loader()
+
+    assert released(v1=False) is None
+    assert released(v1=True, v2=False) == ("v1", "sha384-one")
+    assert released(v1=True, v2=True, v10=True) == ("v10", "sha384-ten")  # numeric, not text order
+
+
+async def test_rotating_the_key_needs_a_recent_totp(panel_app, http, clock, superuser_conn) -> None:
+    # covers: SEC-045, SEC-090
+    from datetime import timedelta
+
+    from tests.test_panel_mfa import code_now, post as mfa_post
+
+    iid, pid = await new_institution(superuser_conn)
+    editor = await join(panel_app, http, clock, superuser_conn, iid, "editor")
+    created = (await create(http, pid, editor)).json()
+    path = f"/{pid}/widgets/{created['widget']['id']}/rotate-key"
+    clock.advance(timedelta(minutes=11))
+    stale = await req(http, "POST", path, editor)
+    assert_problem(stale, 403)
+    assert stale.json()["code"] == "step_up_required"
+    # Refused: the old key is still the one stored.
+    assert bytes((await stored(superuser_conn, created["widget"]["id"]))["key_hash"]) == panel_app.state.widgets._keys.digest(created["key"])
+    assert (await mfa_post(http, "/step-up", editor.access, {"code": code_now(editor.secret, clock)})).status_code == 204
+    rotated = await req(http, "POST", path, editor)
+    assert rotated.status_code == 200 and rotated.json()["key"] != created["key"]

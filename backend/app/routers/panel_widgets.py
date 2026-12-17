@@ -13,7 +13,8 @@ from fastapi import APIRouter, Depends, Path, Query, Request, Response
 from pydantic import BaseModel, ConfigDict, Field
 
 from app.security.panel_auth import client_ip, require_csrf
-from app.security.tenant_auth import AnyMember, Editor
+from app.routers.widget_loader import released_loader
+from app.security.tenant_auth import AnyMember, Editor, EditorRecentMfa
 from app.services.widgets.service import WidgetCreated, WidgetSpec, WidgetView
 
 router = APIRouter(prefix="/admin/api/institutions", tags=["panel-widgets"], dependencies=[Depends(require_csrf)])
@@ -84,6 +85,10 @@ class ThemeOut(BaseModel):
 class UsageLimitOut(BaseModel):
     question_allowance: int | None
     question_window_hours: int | None
+    # The platform's caps (WidgetRules: QUESTION_ALLOWANCE_MAX, QUESTION_WINDOW_HOURS_MAX): the panel checks
+    # a value against them before sending it, so a refusal names the field.
+    max_question_allowance: int
+    max_question_window_hours: int
 
 
 class WidgetOut(BaseModel):
@@ -116,7 +121,24 @@ class WidgetKeyOut(BaseModel):
     key: str
 
 
-def widget_out(view: WidgetView) -> WidgetOut:
+class LoaderOut(BaseModel):
+    version: str
+    script_url: str
+    integrity: str
+
+
+class EmbedOut(BaseModel):
+    """What the snippet and the direct link are made of (API-033, API-070). The key is not here:
+    only its prefix is stored, so the plain key is shown once, by a create or a rotation."""
+
+    widget_id: str
+    key_prefix: str
+    loader: LoaderOut | None  # null while no widget.js version is released (pinned)
+    hosted_url: str | None  # the direct link and its QR: only with direct access on (SEC-092)
+
+
+def widget_out(view: WidgetView, request: Request) -> WidgetOut:
+    rules = request.app.state.widgets.rules
     return WidgetOut(
         id=view.public_id,
         name=view.name,
@@ -125,6 +147,8 @@ def widget_out(view: WidgetView) -> WidgetOut:
         usage_limit=UsageLimitOut(
             question_allowance=view.usage_limit.question_allowance,
             question_window_hours=view.usage_limit.question_window_hours,
+            max_question_allowance=rules.max_allowance,
+            max_question_window_hours=rules.max_window_hours,
         ),
         privacy_url=view.privacy_url,
         auto_routing=view.auto_routing,
@@ -139,8 +163,8 @@ def widget_out(view: WidgetView) -> WidgetOut:
     )
 
 
-def _key_out(created: WidgetCreated) -> WidgetKeyOut:
-    return WidgetKeyOut(widget=widget_out(created.widget), key=created.key)
+def _key_out(created: WidgetCreated, request: Request) -> WidgetKeyOut:
+    return WidgetKeyOut(widget=widget_out(created.widget, request), key=created.key)
 
 
 def _ip_hash(request: Request) -> str | None:
@@ -150,7 +174,7 @@ def _ip_hash(request: Request) -> str | None:
 @router.get("/{institution_id}/widgets", responses=ERRORS)
 async def list_widgets(request: Request, ctx: AnyMember, limit: Limit = 50, cursor: Cursor = None) -> WidgetsOut:
     page = await request.app.state.widgets.list(ctx, limit=limit, cursor=cursor)
-    return WidgetsOut(items=[widget_out(w) for w in page.items], next_cursor=page.next_cursor)
+    return WidgetsOut(items=[widget_out(w, request) for w in page.items], next_cursor=page.next_cursor)
 
 
 @router.post("/{institution_id}/widgets", status_code=201, responses=ERRORS)
@@ -164,12 +188,12 @@ async def create_widget(request: Request, body: WidgetIn, ctx: Editor) -> Widget
         direct_access=body.direct_access,
         bot_ids=list(body.bot_ids),
     )
-    return _key_out(await request.app.state.widgets.create(ctx, spec, ip_hash=_ip_hash(request)))
+    return _key_out(await request.app.state.widgets.create(ctx, spec, ip_hash=_ip_hash(request)), request)
 
 
 @router.get("/{institution_id}/widgets/{widget_id}", responses=ERRORS)
 async def get_widget(request: Request, widget_id: WidgetId, ctx: AnyMember) -> WidgetOut:
-    return widget_out(await request.app.state.widgets.get(ctx, widget_id))
+    return widget_out(await request.app.state.widgets.get(ctx, widget_id), request)
 
 
 @router.patch("/{institution_id}/widgets/{widget_id}", responses=ERRORS)
@@ -186,12 +210,28 @@ async def update_widget(request: Request, widget_id: WidgetId, body: WidgetPatch
         status=body.status,
         bot_ids=list(body.bot_ids) if body.bot_ids is not None else None,
     )
-    return widget_out(await request.app.state.widgets.update(ctx, widget_id, spec, ip_hash=_ip_hash(request)))
+    return widget_out(await request.app.state.widgets.update(ctx, widget_id, spec, ip_hash=_ip_hash(request)), request)
 
 
+@router.get("/{institution_id}/widgets/{widget_id}/embed", responses=ERRORS)
+async def widget_embed(request: Request, widget_id: WidgetId, ctx: Editor) -> EmbedOut:
+    view = await request.app.state.widgets.get(ctx, widget_id)
+    chat = request.app.state.settings.public_chat_origin
+    released = released_loader()
+    return EmbedOut(
+        widget_id=view.public_id,
+        key_prefix=view.key_prefix,
+        loader=LoaderOut(version=released[0], script_url=f"{chat}/widget/{released[0]}/widget.js", integrity=released[1])
+        if released
+        else None,
+        hosted_url=f"{chat}/w/{view.public_id}" if view.direct_access else None,
+    )
+
+
+# A new key stops the old one at once: a fresh TOTP is asked for, as for other sensitive actions (SEC-045).
 @router.post("/{institution_id}/widgets/{widget_id}/rotate-key", responses=ERRORS)
-async def rotate_widget_key(request: Request, widget_id: WidgetId, ctx: Editor) -> WidgetKeyOut:
-    return _key_out(await request.app.state.widgets.rotate_key(ctx, widget_id, ip_hash=_ip_hash(request)))
+async def rotate_widget_key(request: Request, widget_id: WidgetId, ctx: EditorRecentMfa) -> WidgetKeyOut:
+    return _key_out(await request.app.state.widgets.rotate_key(ctx, widget_id, ip_hash=_ip_hash(request)), request)
 
 
 @router.post("/{institution_id}/widgets/{widget_id}/delete", status_code=204, responses=ERRORS)
