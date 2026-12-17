@@ -65,6 +65,8 @@ async def seed_window(conn, iid, content, now: datetime) -> None:
     refused = await message(conn, iid, bot, today, "assistant", "Bilmiyorum.", refusal="low_relevance", rating="down")
     await message(conn, iid, bot, today, "user", "Burs?")
     await message(conn, iid, bot, today, "assistant", "", refusal="interrupted")
+    # The budget was used up: search results were given. Not a refusal by the bot either.
+    await message(conn, iid, bot, today, "assistant", "Arama sonuçları", refusal="search_only")
     await trace(conn, iid, bot, answered, tokens_in=100, tokens_out=20, cost=50, cache_hit=True)
     await trace(conn, iid, bot, refused, tokens_in=10, tokens_out=0, cost=5, cache_hit=False)
 
@@ -111,6 +113,7 @@ async def test_the_last_seven_days_are_counted_per_local_day(panel_app, http, cl
         "answered": 2,
         "refused": 1,
         "interrupted": 1,
+        "search_only": 1,
         "thumbs_up": 1,
         "thumbs_down": 1,
         "traced": 2,
@@ -118,7 +121,10 @@ async def test_the_last_seven_days_are_counted_per_local_day(panel_app, http, cl
         "tokens_in": 110,
         "tokens_out": 20,
         "cost_micro_usd": None,  # no price is set in the test settings
-        "top_documents": [{"title": "Yönetmelik A", "answers": 2}, {"title": "Yönerge B", "answers": 1}],
+        "top_documents": [
+            {"bot_id": content.bot_public, "bot_name": "Sohbet bot", "title": "Yönetmelik A", "answers": 2},
+            {"bot_id": content.bot_public, "bot_name": "Sohbet bot", "title": "Yönerge B", "answers": 1},
+        ],
     }
     assert [d["day"] for d in daily] == [f"2026-12-0{n}" for n in range(1, 8)]
     counts = {d["day"]: (d["questions"], d["answered"], d["refused"]) for d in daily}
@@ -126,7 +132,7 @@ async def test_the_last_seven_days_are_counted_per_local_day(panel_app, http, cl
     assert counts["2026-12-04"] == (1, 1, 0)
     assert counts["2026-12-01"] == (1, 0, 0)
     assert sum(q for q, _, _ in counts.values()) == 5
-    assert budget == {"period": "2026-12", "used": 0, "limit": panel_app.state.settings.quota_institution_monthly_tokens}
+    assert budget == {"period": "2026-12", "used": 0, "reserved": 0, "limit": panel_app.state.settings.quota_institution_monthly_tokens}
     assert "Silinecek" not in response.text
 
 
@@ -140,7 +146,7 @@ async def test_the_thirty_day_window_reaches_further_back(panel_app, http, clock
     assert (body["questions"], body["answered"], body["refused"]) == (7, 3, 1)
     assert (body["thumbs_up"], body["thumbs_down"]) == (1, 2)
     assert len(body["daily"]) == 30
-    assert body["top_documents"] == [{"title": "Yönerge B", "answers": 2}, {"title": "Yönetmelik A", "answers": 2}]
+    assert [(d["title"], d["answers"]) for d in body["top_documents"]] == [("Yönerge B", 2), ("Yönetmelik A", 2)]
 
 
 async def test_an_empty_institution_has_zero_days(panel_app, http, clock, superuser_conn) -> None:
@@ -163,11 +169,12 @@ async def test_the_budget_is_what_the_month_billed_on_the_ledger(panel_app, http
         body = (await req(http, "GET", base(pid), viewer)).json()
     finally:
         await redis_client.delete(billed, booked, f"quota:billed:institution:{iid}:2026-11")
-    assert body["budget"] == {"period": "2026-12", "used": 1234, "limit": 5000}
+    # The gate counts what is booked; the panel shows both, so "used up" can follow the gate.
+    assert body["budget"] == {"period": "2026-12", "used": 1234, "reserved": 4000, "limit": 5000}
 
 
 class _NoRedis:
-    async def billed_total(self, budget) -> int:
+    async def usage(self, budget) -> tuple[int, int]:
         raise LimiterUnavailable
 
 
@@ -228,3 +235,19 @@ async def test_the_cost_is_the_tokens_at_the_set_price(panel_app, http, clock, s
     finally:
         panel_app.state.dashboard = real
     assert (body["tokens_in"], body["tokens_out"], body["cost_micro_usd"]) == (110, 20, 19)
+
+
+async def test_the_same_title_in_two_bots_is_two_rows(panel_app, http, clock, superuser_conn) -> None:
+    iid, pid, viewer, content = await setup(panel_app, http, clock, superuser_conn)
+    other = await seed_content(superuser_conn, iid, "Kutuphane")
+    await superuser_conn.execute("DELETE FROM conversations WHERE id = $1", other.conversation)
+    for bot, n in ((content.bot, 2), (other.bot, 1)):
+        for _ in range(n):
+            c = await conversation(superuser_conn, iid, bot, clock.now)
+            await message(superuser_conn, iid, bot, c, "user", "Soru")
+            await message(superuser_conn, iid, bot, c, "assistant", "Cevap", citations=cites("Yönetmelik"))
+    body = (await req(http, "GET", base(pid), viewer)).json()
+    assert [(d["bot_id"], d["title"], d["answers"]) for d in body["top_documents"]] == [
+        (content.bot_public, "Yönetmelik", 2),
+        (other.bot_public, "Yönetmelik", 1),
+    ]

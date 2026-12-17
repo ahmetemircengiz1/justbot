@@ -12,7 +12,7 @@ Spec 05 §6.1 kurumun ana ekranında son 7/30 günün özetini istiyor: soru say
 2. **Pencere yerel günlerle:** bugün dahil son `days` gün, içerik saat diliminde (`CONTENT_TIMEZONE`, kota bütçeleriyle aynı). Günlük dağılım boş günleri sıfırla doldurur, böylece grafik ve tablo her zaman `days` satırdır.
 3. **Ne sayılıyor:**
    - **Soru:** ziyaretçinin mesajları.
-   - **Cevaplanan / ret:** asistan mesajları; ret `refusal_reason` dolu olanlar. Yarıda kalan cevap (`interrupted`) bota ait bir ret değil (#111 ile aynı), ayrı sayılır ve oranlara girmez. Oranın paydası cevaplanan + ret.
+   - **Cevaplanan / ret:** asistan mesajları; ret `refusal_reason` dolu olanlar. Yarıda kalan cevap (`interrupted`, #111 ile aynı) ve bütçe dolunca verilen yalnız arama cevabı (`search_only`) botun reddi değil; ayrı sayılır, oranlara girmez. Oranın paydası cevaplanan + ret.
    - **👍 oranı:** penceredeki cevapların puanları; paydası 👍 + 👎.
    - **Önbellek, token:** penceredeki cevapların `query_traces` satırları.
    - **Maliyet:** o token'lar × ayarlı liste fiyatı (`LLM_PRICE_INPUT/OUTPUT_MICRO_USD_PER_MTOK`, milyon token başına mikro-dolar). Fiyat tanımlı değilse `null` ve ekranda "–"; asla yanlış bir "$0,00" değil. Ekranda tahmini olduğu yazar.
@@ -45,3 +45,9 @@ Spec 05 §6.1 kurumun ana ekranında son 7/30 günün özetini istiyor: soru say
 ## Ek inceleme 2 (code review, medium)
 - **Maliyet hep $0 görünürdü (düzeltildi):** `query_traces.cost_micro_usd` sütununu yazan kod yok; toplamı hep 0'dı. Gösterge artık bu sütunu okumuyor: maliyet, penceredeki token'ların ayarlı liste fiyatıyla çarpımı. Fiyat ayarı yoksa (varsayılan 0) maliyet `null` döner ve ekranda "–" ile "fiyat tanımlı değil" yazar. Regresyon testleri: fiyatsız `null`, fiyatla tam hesap (izin kendi sütunu okunmuyor), Hypothesis ile yuvarlama.
 - **Sınır:** fiyat bugünkü fiyat; değişirse geçmiş pencere de yeni fiyatla hesaplanır. İz satırına çağrı anındaki maliyeti yazmak orkestratöre dokunur; ayrı bir iş (kullanıcıyla birlikte incelenecek: gerçek fiyat değerleri ve izde maliyet).
+
+## Ek inceleme 3 (code review, medium)
+- **"Yalnız arama" cevabı ret sayılıyordu (düzeltildi):** bütçe dolunca verilen arama sonucu cevabı (`search_only`) botun reddi değil. Yarıda kalan gibi ayrı sayılıyor, oranlara girmiyor; ekranda "Cevaplanmayan" kartının notunda yazıyor. Böylece bütçe dolan bir ayda ret oranı yapay olarak %100'e çıkmıyor.
+- **"Doldu" uyarısı kapıdan geç geliyordu (düzeltildi):** kota kapısı ayrılmış sayaca (faturalanan + süren çağrıların tahmini) bakıyor; panel yalnız faturalananı okuyordu. Artık ikisi de dönüyor (`used`, `reserved`); ölçek faturalananı gösteriyor, "doldu" ikisinden büyüğüne göre çıkıyor ve ayrılmış fazlaysa ayrıca yazıyor.
+- **Aynı başlık iki botta birleşiyordu (düzeltildi):** atıf belgeyi yalnız başlığıyla anıyor (kaynak kimliği `S1` gibi bir sıra no; belge kimliği yok), bu yüzden belge kimliğiyle gruplanamıyor. Gruplama artık bot + başlık; tabloda bot sütunu var.
+- **Kalan sınırlar (belgelendi):** aynı bottaki aynı başlıklı iki belge tek satır; bir belgenin başlığı sürümler arasında değiştiyse iki satır. Maskelemenin eşitlediği iki başlık sayılarını topluyor; ikisine birden atıf yapan bir cevap iki kez sayılır. Bu yalnız kişisel veri taşıyan başlıklarda olur. Kesin çözüm atıfa belge kimliği yazmak (orkestratör değişikliği, M10'daki konu çalışmasıyla birlikte ele alınacak).

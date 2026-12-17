@@ -156,14 +156,13 @@ class TokenLedger:
         reply = await self._run(reservation.budgets, billed - reservation.tokens, billed, check=False)
         return [reservation.budgets[int(i) - 1] for i in reply[1:]]
 
-    async def billed_total(self, budget: Budget) -> int:
-        """What calls billed on `budget` in its period so far (the panel's budget fullness).
-        Raise LimiterUnavailable when Redis cannot answer."""
-        value = await call_redis("quota_read", self._redis.get(KEY_PREFIX + "billed:" + budget.key))
-        try:
-            return max(0, int(value or 0))
-        except (TypeError, ValueError):
-            return 0
+    async def usage(self, budget: Budget) -> tuple[int, int]:
+        """(booked, billed) on `budget` in its period so far, for the panel: booked is what the
+        gate counts (billed plus reservations in flight), billed what calls billed. Raise
+        LimiterUnavailable when Redis cannot answer."""
+        keys = [KEY_PREFIX + budget.key, KEY_PREFIX + "billed:" + budget.key]
+        booked, billed_now = await call_redis("quota_read", self._redis.mget(keys))
+        return _count(booked), _count(billed_now)
 
     async def _run(self, budgets: Sequence[Budget], amount: int, billed: int, *, check: bool) -> list[Any]:
         if not budgets:
@@ -177,6 +176,13 @@ class TokenLedger:
         for b in budgets:
             args += [b.limit, int((b.period_end + _GRACE).timestamp()), b.warn_at]
         return await call_redis("quota_book", self._book(keys=keys, args=args))
+
+
+def _count(value: object) -> int:
+    try:
+        return max(0, int(value or 0))  # type: ignore[call-overload]
+    except (TypeError, ValueError):
+        return 0
 
 
 # --- budgets of one call ---------------------------------------------------------------------------

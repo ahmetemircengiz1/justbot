@@ -20,6 +20,7 @@ function busy(days = 7) {
     answered: 18,
     refused: 2,
     interrupted: 1,
+    search_only: 4,
     thumbs_up: 3,
     thumbs_down: 1,
     traced: 20,
@@ -28,10 +29,10 @@ function busy(days = 7) {
     tokens_out: 3400,
     cost_micro_usd: 1_234_567,
     top_documents: [
-      { title: "Lisans Yönetmeliği <script>x</script>", answers: 7 },
-      { title: "Burs Yönergesi [TCKN]", answers: 2 },
+      { bot_id: "bot_" + "C".repeat(22), bot_name: "Öğrenci İşleri", title: "Lisans Yönetmeliği <script>x</script>", answers: 7 },
+      { bot_id: "bot_" + "C".repeat(22), bot_name: "Öğrenci İşleri", title: "Burs Yönergesi [TCKN]", answers: 2 },
     ],
-    budget: { period: "2026-12", used: 24_000_000, limit: 30_000_000 },
+    budget: { period: "2026-12", used: 24_000_000, reserved: 24_000_000, limit: 30_000_000 },
   };
 }
 
@@ -72,7 +73,7 @@ describe("the dashboard", () => {
     // 18 of 20 decided answers; the interrupted one is in neither.
     expect(within(tile("Cevaplanan")).getByText("%90")).toBeTruthy();
     expect(within(tile("Cevaplanmayan")).getByText("%10")).toBeTruthy();
-    expect(within(tile("Cevaplanmayan")).getByText(/1 cevap yarıda kaldı/)).toBeTruthy();
+    expect(within(tile("Cevaplanmayan")).getByText(/1 cevap yarıda kaldı.*4 cevap bütçe dolu/)).toBeTruthy();
     expect(within(tile("👍 oranı")).getByText("%75")).toBeTruthy();
     expect(within(tile("Önbellek isabeti")).getByText("%25")).toBeTruthy();
     expect(within(tile("Token")).getByText("15.400")).toBeTruthy();
@@ -151,8 +152,15 @@ describe("the dashboard", () => {
     expect(screen.queryByRole("meter")).toBeNull();
     view.unmount();
     forgetDashboardWindow();
-    home(server("viewer", { [`GET ${PATH}`]: () => json(200, dashboardBody({ budget: { period: "2026-12", used: 31, limit: 30 } })) }));
+    home(server("viewer", { [`GET ${PATH}`]: () => json(200, dashboardBody({ budget: { period: "2026-12", used: 31, reserved: 31, limit: 30 } })) }));
     expect(await screen.findByText(/Bütçe doldu/)).toBeTruthy();
+  });
+
+  it("says the budget is used up once the gate's booked count reaches it, before billing does (review round 3)", async () => {
+    home(server("viewer", { [`GET ${PATH}`]: () => json(200, dashboardBody({ budget: { period: "2026-12", used: 29_500_000, reserved: 30_100_000, limit: 30_000_000 } })) }));
+    expect(await screen.findByText(/Bütçe doldu/)).toBeTruthy();
+    expect(screen.getByText(/Süren çağrılarla birlikte 30\.100\.000 token ayrılmış/)).toBeTruthy();
+    expect(screen.getByRole("meter").getAttribute("value")).toBe("29500000");
   });
 
   it("shows the server's refusal and keeps the rest of the page", async () => {
@@ -164,7 +172,7 @@ describe("the dashboard", () => {
 
   it("accepts a title the server cut at 200 code points, even of emoji: 400 UTF-16 units (review round 1)", async () => {
     const title = "📘".repeat(200);
-    home(server("viewer", { [`GET ${PATH}`]: () => json(200, dashboardBody({ top_documents: [{ title, answers: 1 }] })) }));
+    home(server("viewer", { [`GET ${PATH}`]: () => json(200, dashboardBody({ top_documents: [{ bot_id: "bot_" + "C".repeat(22), bot_name: "B", title, answers: 1 }] })) }));
     expect(await screen.findByText(title)).toBeTruthy();
   });
 

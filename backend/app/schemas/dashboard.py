@@ -18,6 +18,8 @@ class DayOut(BaseModel):
 
 
 class CitedDocumentOut(BaseModel):
+    bot_id: str
+    bot_name: str
     title: str
     answers: int
 
@@ -25,6 +27,7 @@ class CitedDocumentOut(BaseModel):
 class BudgetOut(BaseModel):
     period: str
     used: int
+    reserved: int
     limit: int
 
 
@@ -36,6 +39,7 @@ class DashboardOut(BaseModel):
     answered: int
     refused: int
     interrupted: int
+    search_only: int
     thumbs_up: int
     thumbs_down: int
     traced: int
@@ -57,6 +61,7 @@ def dashboard_out(d: Dashboard) -> DashboardOut:
         answered=d.answered,
         refused=d.refused,
         interrupted=d.interrupted,
+        search_only=d.search_only,
         thumbs_up=d.thumbs_up,
         thumbs_down=d.thumbs_down,
         traced=d.traced,
@@ -65,6 +70,8 @@ def dashboard_out(d: Dashboard) -> DashboardOut:
         tokens_out=d.tokens_out,
         cost_micro_usd=d.cost_micro_usd,
         daily=[DayOut(day=x.day, questions=x.questions, answered=x.answered, refused=x.refused) for x in d.daily],
-        top_documents=[CitedDocumentOut(title=x.title, answers=x.answers) for x in d.top_documents],
-        budget=None if d.budget is None else BudgetOut(period=d.budget.period, used=d.budget.used, limit=d.budget.limit),
+        top_documents=[CitedDocumentOut(bot_id=x.bot_public_id, bot_name=x.bot_name, title=x.title, answers=x.answers) for x in d.top_documents],
+        budget=None if d.budget is None else BudgetOut(
+            period=d.budget.period, used=d.budget.used, reserved=d.budget.reserved, limit=d.budget.limit
+        ),
     )

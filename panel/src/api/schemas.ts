@@ -498,6 +498,7 @@ export const dashboardSchema = z.object({
   answered: count,
   refused: count,
   interrupted: count,
+  search_only: count,
   thumbs_up: count,
   thumbs_down: count,
   traced: count,
@@ -508,7 +509,7 @@ export const dashboardSchema = z.object({
   daily: z.array(z.object({ day: z.string().max(10), questions: count, answered: count, refused: count })).max(31),
   // The server cuts a title at 200 code points; zod counts code points too (an emoji is one), as
   // the dashboard test locks.
-  top_documents: z.array(z.object({ title: z.string().max(200), answers: count })).max(5),
-  budget: z.object({ period: z.string().max(7), used: count, limit: count }).nullable(),
+  top_documents: z.array(z.object({ bot_id: z.string().max(40), bot_name: z.string().max(200), title: z.string().max(200), answers: count })).max(5),
+  budget: z.object({ period: z.string().max(7), used: count, reserved: count, limit: count }).nullable(),
 });
 export type Dashboard = z.infer<typeof dashboardSchema>;

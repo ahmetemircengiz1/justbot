@@ -3,8 +3,9 @@ for every member.
 
 What it counts, over the local days of the window (the content time zone, like the budgets):
 - questions: the askers' messages;
-- answered / refused / interrupted: the answers. An interrupted answer (the asker left, the time
-  limit or an outage cut it) is no refusal by the bot, so it is counted on its own (#111);
+- answered / refused / interrupted / search only: the answers. An interrupted answer (the asker
+  left, the time limit or an outage cut it, #111) and a search-only one (the budget was used up)
+  are no refusal by the bot, so each is counted on its own, outside the shares;
 - thumbs up / down: the ratings of the window's answers;
 - cache hits and tokens: the query traces of the window's answers;
 - cost: those tokens at the configured list price. No trace row carries a cost yet, so the price
@@ -12,7 +13,8 @@ What it counts, over the local days of the window (the content time zone, like t
   shown as a false zero;
 - the most cited documents: until topic clustering exists (M10), the documents the answers cited
   most stand in for "the most asked topics" (docs/kararlar/2026-12-17-panel-gosterge.md);
-- the budget: what the institution's month billed on the quota ledger against its ceiling. The
+- the budget: what the institution's month billed on the quota ledger against its ceiling, and
+  what the ledger's gate counts (billed plus the estimates of calls in flight). The
   ledger counts every paid call of the institution (chat, test console, ingestion), not only the
   window's answers. When Redis cannot answer, the budget is left out and the rest is returned.
 
@@ -35,7 +37,7 @@ from sqlalchemy.sql.expression import type_coerce
 
 from app.clock import Clock
 from app.db import Database, tenant_session
-from app.models import Institution
+from app.models import Bot, Institution
 from app.models.chat import Conversation, Feedback, Message, QueryTrace
 from app.services.chat.service import parse_student_format
 from app.services.identity.members import TenantPrincipal
@@ -51,7 +53,10 @@ TOP_DOCUMENTS = 5
 # than shown are read and merged again.
 _TOP_READ = 20
 TITLE_CHARS = 200
-NOT_A_REFUSAL = "interrupted"
+INTERRUPTED = "interrupted"  # the asker left, the time limit or an outage cut it
+SEARCH_ONLY = "search_only"  # the budget was used up: search results were given instead
+# Neither is the bot declining a question: each is counted on its own, outside the shares.
+NOT_REFUSALS = (INTERRUPTED, SEARCH_ONLY)
 
 
 @dataclass(frozen=True)
@@ -64,6 +69,8 @@ class DayCounts:
 
 @dataclass(frozen=True)
 class CitedDocument:
+    bot_public_id: str
+    bot_name: str
     title: str
     answers: int  # answers in the window that cited it (once per answer)
 
@@ -72,6 +79,7 @@ class CitedDocument:
 class BudgetUse:
     period: str  # YYYY-MM, in the content time zone
     used: int  # tokens billed this month
+    reserved: int  # what the ledger's gate counts: billed plus the estimates of calls in flight
     limit: int
 
 
@@ -84,6 +92,7 @@ class Dashboard:
     answered: int
     refused: int
     interrupted: int
+    search_only: int
     thumbs_up: int
     thumbs_down: int
     traced: int
@@ -138,19 +147,26 @@ def cut_title(title: str) -> str:
     return title if len(title) <= TITLE_CHARS else title[: TITLE_CHARS - 1] + "…"
 
 
-def merge_titles(rows: list[tuple[Any, int]], student_format: re.Pattern[str] | None) -> list[CitedDocument]:
-    """Mask each title, merge the ones masking made equal, keep the most cited (ties by title)."""
-    merged: dict[str, int] = {}
-    for title, count in rows:
+def merge_titles(
+    rows: list[tuple[str, str, Any, int]], student_format: re.Pattern[str] | None
+) -> list[CitedDocument]:
+    """Rows of (bot public id, bot name, title, answers). Mask each title, merge the ones of one
+    bot that masking made equal, keep the most cited (ties by bot name, then title).
+
+    A citation names its document only by title, so two documents of one bot with the same title
+    are one row. Merged titles add their counts: an answer that cited two titles masking made
+    equal counts twice (only titles holding personal data merge)."""
+    merged: dict[tuple[str, str, str], int] = {}
+    for bot_public_id, bot_name, title, count in rows:
         if not isinstance(title, str):
             continue
         masked = pii.mask(title, student_format=student_format).text.strip()
         if not masked:  # blank, or only characters the normalizer drops
             continue
-        shown = cut_title(masked)
-        merged[shown] = merged.get(shown, 0) + int(count)
-    ranked = sorted(merged.items(), key=lambda item: (-item[1], item[0]))
-    return [CitedDocument(title, count) for title, count in ranked[:TOP_DOCUMENTS]]
+        key = (bot_public_id, bot_name, cut_title(masked))
+        merged[key] = merged.get(key, 0) + int(count)
+    ranked = sorted(merged.items(), key=lambda item: (-item[1], item[0][1], item[0][2], item[0][0]))
+    return [CitedDocument(bot, name, title, count) for (bot, name, title), count in ranked[:TOP_DOCUMENTS]]
 
 
 class DashboardService:
@@ -175,7 +191,7 @@ class DashboardService:
         refused = and_(
             Message.role == "assistant",
             Message.refusal_reason.is_not(None),
-            Message.refusal_reason != NOT_A_REFUSAL,
+            Message.refusal_reason.not_in(NOT_REFUSALS),
         )
         # The zone the window was computed in (the setting, or UTC if it cannot be loaded), so the
         # day grouping and the window bounds always agree.
@@ -197,7 +213,8 @@ class DashboardService:
                         func.count().filter(Message.role == "user"),
                         func.count().filter(answered),
                         func.count().filter(refused),
-                        func.count().filter(Message.refusal_reason == NOT_A_REFUSAL),
+                        func.count().filter(Message.refusal_reason == INTERRUPTED),
+                        func.count().filter(Message.refusal_reason == SEARCH_ONLY),
                     )
                     .join(Conversation, visible)
                     .where(in_window)
@@ -240,6 +257,7 @@ class DashboardService:
             entries = (
                 select(
                     Message.id.label("message_id"),
+                    Message.bot_id.label("bot_id"),
                     type_coerce(func.jsonb_array_elements(Message.citations), JSONB).label("entry"),
                 )
                 .join(Conversation, visible)
@@ -250,13 +268,14 @@ class DashboardService:
             cited = func.count(func.distinct(entries.c.message_id))
             top = (
                 await s.execute(
-                    select(title, cited)
+                    select(Bot.public_id, Bot.name, title, cited)
+                    .join(Bot, and_(Bot.id == entries.c.bot_id, Bot.institution_id == iid))
                     .where(
                         func.jsonb_typeof(entries.c.entry) == "object",
                         func.jsonb_typeof(entries.c.entry.op("->")("title")) == "string",
                     )
-                    .group_by(title)
-                    .order_by(cited.desc(), title)
+                    .group_by(Bot.public_id, Bot.name, title)
+                    .order_by(cited.desc(), Bot.name, title)
                     .limit(_TOP_READ)
                 )
             ).all()
@@ -267,7 +286,7 @@ class DashboardService:
             day = span.first_day + timedelta(days=offset)
             row = days_found.get(day)
             daily.append(DayCounts(day, *(int(v) for v in row[1:4])) if row else DayCounts(day, 0, 0, 0))
-        totals = [sum(int(row[i]) for row in per_day) for i in range(1, 5)]
+        totals = [sum(int(row[i]) for row in per_day) for i in range(1, 6)]
         student_format = parse_student_format(institution.student_number_format)
         return Dashboard(
             days=days,
@@ -277,6 +296,7 @@ class DashboardService:
             answered=totals[1],
             refused=totals[2],
             interrupted=totals[3],
+            search_only=totals[4],
             thumbs_up=int(ratings[0]),
             thumbs_down=int(ratings[1]),
             traced=int(traces[0]),
@@ -285,7 +305,7 @@ class DashboardService:
             tokens_out=int(traces[3]),
             cost_micro_usd=self._prices.cost(int(traces[2]), int(traces[3])),
             daily=daily,
-            top_documents=merge_titles([(r[0], r[1]) for r in top], student_format),
+            top_documents=merge_titles([(r[0], r[1], r[2], r[3]) for r in top], student_format),
             budget=await self._budget(iid, int(institution.monthly_token_budget or 0), now),
         )
 
@@ -293,7 +313,7 @@ class DashboardService:
         scope = QuotaScope(institution_id=str(iid), bot_id="-", institution_monthly=monthly)
         budget = next(b for b in budgets_for(scope, self._quota, now) if b.name == "institution")
         try:
-            used = await self._ledger.billed_total(budget)
+            reserved, used = await self._ledger.usage(budget)
         except LimiterUnavailable:
             return None  # logged by call_redis; the rest of the dashboard still answers
-        return BudgetUse(period=budget.key.rsplit(":", 1)[1], used=used, limit=budget.limit)
+        return BudgetUse(period=budget.key.rsplit(":", 1)[1], used=used, reserved=reserved, limit=budget.limit)

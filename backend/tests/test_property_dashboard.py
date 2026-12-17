@@ -42,17 +42,21 @@ TITLES = st.one_of(
     st.integers(),
     st.sampled_from([f"Liste {TCKN}", f"İletişim {EMAIL}", "Yönetmelik", "Yönetmelik", "   "]),
 )
-ROWS = st.lists(st.tuples(TITLES, st.integers(min_value=1, max_value=10_000)), max_size=30)
+BOTS = st.sampled_from([("bot_" + "a" * 22, "Öğrenci İşleri"), ("bot_" + "b" * 22, "Kütüphane")])
+ROWS = st.lists(
+    st.builds(lambda bot, title, n: (*bot, title, n), BOTS, TITLES, st.integers(min_value=1, max_value=10_000)), max_size=30
+)
+B = ("bot_" + "a" * 22, "Öğrenci İşleri")
 
 
 @given(ROWS)
-@example([("a" * 190 + EMAIL, 1)])  # an e-mail across the cut stays masked
-@example([(f"Liste {TCKN}", 2), (f"Liste {TCKN}", 3)])
-@example([("\x1b", 1)])  # nothing left after normalizing: not a title
+@example([(*B, "a" * 190 + EMAIL, 1)])  # an e-mail across the cut stays masked
+@example([(*B, f"Liste {TCKN}", 2), (*B, f"Liste {TCKN}", 3)])
+@example([(*B, "\x1b", 1)])  # nothing left after normalizing: not a title
 def test_titles_are_masked_merged_bounded_and_ranked(rows) -> None:
     out = merge_titles(rows, None)
     assert len(out) <= TOP_DOCUMENTS
-    assert len({d.title for d in out}) == len(out)
+    assert len({(d.bot_public_id, d.title) for d in out}) == len(out)
     for d in out:
         assert len(d.title) <= TITLE_CHARS
         assert TCKN not in d.title and EMAIL not in d.title
@@ -61,7 +65,7 @@ def test_titles_are_masked_merged_bounded_and_ranked(rows) -> None:
         assert d.title == d.title.strip()
     counts = [d.answers for d in out]
     assert counts == sorted(counts, reverse=True)
-    total = sum(c for t, c in rows if isinstance(t, str) and pii.mask(t).text.strip())
+    total = sum(c for _, _, t, c in rows if isinstance(t, str) and pii.mask(t).text.strip())
     assert sum(counts) <= total
     if len(out) < TOP_DOCUMENTS:
         assert sum(counts) == total

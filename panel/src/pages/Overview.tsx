@@ -63,7 +63,7 @@ function DashboardView({ data }: { data: Dashboard }) {
   const tiles: [string, string, (string | undefined)?][] = [
     [t.dashQuestions, number(data.questions)],
     [t.dashAnswered, percent(share(data.answered, decided), locale), t.dashOfDecided(number(decided))],
-    [t.dashRefused, percent(share(data.refused, decided), locale), data.interrupted > 0 ? t.dashInterrupted(number(data.interrupted)) : undefined],
+    [t.dashRefused, percent(share(data.refused, decided), locale), notCounted(data, number, t)],
     [t.dashThumbsUp, percent(share(data.thumbs_up, data.thumbs_up + data.thumbs_down), locale), t.dashRatings(number(data.thumbs_up + data.thumbs_down))],
     [t.dashCacheHits, percent(share(data.cache_hits, data.traced), locale)],
     [t.dashTokens, number(data.tokens_in + data.tokens_out), t.dashTokensSplit(number(data.tokens_in), number(data.tokens_out))],
@@ -92,13 +92,15 @@ function DashboardView({ data }: { data: Dashboard }) {
           <thead>
             <tr>
               <th scope="col">{t.dashDocument}</th>
+              <th scope="col">{t.dashBot}</th>
               <th scope="col">{t.dashCitedAnswers}</th>
             </tr>
           </thead>
           <tbody>
             {data.top_documents.map((doc) => (
-              <tr key={doc.title}>
+              <tr key={`${doc.bot_id} ${doc.title}`}>
                 <td>{doc.title}</td>
+                <td>{doc.bot_name}</td>
                 <td>{number(doc.answers)}</td>
               </tr>
             ))}
@@ -107,6 +109,15 @@ function DashboardView({ data }: { data: Dashboard }) {
       )}
     </>
   );
+}
+
+/** The answers outside the shares: cut short, or search results only (budget used up). */
+function notCounted(data: Dashboard, number: (n: number) => string, t: ReturnType<typeof usePanel>["t"]): string | undefined {
+  const parts = [
+    data.interrupted > 0 ? t.dashInterrupted(number(data.interrupted)) : null,
+    data.search_only > 0 ? t.dashSearchOnly(number(data.search_only)) : null,
+  ].filter((p): p is string => p !== null);
+  return parts.length > 0 ? parts.join("; ") : undefined;
 }
 
 function Budget({ data, locale }: { data: Dashboard; locale: string }) {
@@ -121,7 +132,9 @@ function Budget({ data, locale }: { data: Dashboard; locale: string }) {
       </>
     );
   }
-  const { used, limit, period } = data.budget;
+  const { used, reserved, limit, period } = data.budget;
+  // The gate refuses by what is booked (billed plus calls in flight), so "used up" follows it.
+  const full = limit > 0 && Math.max(used, reserved) >= limit;
   return (
     <>
       <h3 id={id}>{t.dashBudget}</h3>
@@ -129,7 +142,8 @@ function Budget({ data, locale }: { data: Dashboard; locale: string }) {
         <meter aria-labelledby={id} min={0} max={Math.max(limit, 1)} value={Math.min(used, limit)} />
         <p>
           {t.dashBudgetUse(number(used), number(limit), percent(share(used, limit), locale), period)}
-          {used >= limit && limit > 0 && <strong> {t.dashBudgetFull}</strong>}
+          {reserved > used && <> {t.dashBudgetReserved(number(reserved))}</>}
+          {full && <strong> {t.dashBudgetFull}</strong>}
         </p>
       </div>
     </>

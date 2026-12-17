@@ -68,6 +68,7 @@ export function dashboardBody(overrides: Record<string, unknown> = {}) {
     answered: 0,
     refused: 0,
     interrupted: 0,
+    search_only: 0,
     thumbs_up: 0,
     thumbs_down: 0,
     traced: 0,
@@ -77,7 +78,7 @@ export function dashboardBody(overrides: Record<string, unknown> = {}) {
     cost_micro_usd: null,
     daily,
     top_documents: [],
-    budget: { period: "2026-12", used: 0, limit: 30_000_000 },
+    budget: { period: "2026-12", used: 0, reserved: 0, limit: 30_000_000 },
     ...overrides,
   };
 }
