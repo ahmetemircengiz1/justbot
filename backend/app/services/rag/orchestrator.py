@@ -126,6 +126,7 @@ class Trace:
     total_ms: int = 0
     refusal_reason: str | None = None
     over_budget: list[str] = field(default_factory=list)
+    language: str | None = None  # the language the answer was written in, detected from the question
 
     def flag(self, *names: str) -> None:
         for name in names:
@@ -314,6 +315,7 @@ class Orchestrator:
         t = time.perf_counter()
         query = prepare_query(ask.question_masked, default_language=bot.default_language)
         lang = query.language
+        trace.language = lang
         trace.timings_ms["prepare"] = _ms(t)
 
         # [5] Pipeline from the policy table (RAG-081..083), before any LLM call: a j5 question
