@@ -73,7 +73,7 @@ describe("the dashboard", () => {
     // 18 of 20 decided answers; the interrupted one is in neither.
     expect(within(tile("Cevaplanan")).getByText("%90")).toBeTruthy();
     expect(within(tile("Cevaplanmayan")).getByText("%10")).toBeTruthy();
-    expect(within(tile("Cevaplanmayan")).getByText(/1 cevap yarıda kaldı.*4 cevap bütçe dolu/)).toBeTruthy();
+    expect(within(tile("Cevaplanmayan")).getByText(/1 cevap yarıda kaldı.*4 cevap yalnız arama sonucuydu: model kullanılamadı ya da bütçe doldu/)).toBeTruthy();
     expect(within(tile("👍 oranı")).getByText("%75")).toBeTruthy();
     expect(within(tile("Önbellek isabeti")).getByText("%25")).toBeTruthy();
     expect(within(tile("Token")).getByText("15.400")).toBeTruthy();

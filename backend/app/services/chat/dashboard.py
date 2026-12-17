@@ -4,7 +4,8 @@ for every member.
 What it counts, over the local days of the window (the content time zone, like the budgets):
 - questions: the askers' messages;
 - answered / refused / interrupted / search only: the answers. An interrupted answer (the asker
-  left, the time limit or an outage cut it, #111) and a search-only one (the budget was used up)
+  left, the time limit or an outage cut it, #111) and a search-only one (the model was unavailable or
+  the budget was used up)
   are no refusal by the bot, so each is counted on its own, outside the shares;
 - thumbs up / down: the ratings of the window's answers;
 - cache hits and tokens: the query traces of the window's answers;
@@ -54,7 +55,7 @@ TOP_DOCUMENTS = 5
 _TOP_READ = 20
 TITLE_CHARS = 200
 INTERRUPTED = "interrupted"  # the asker left, the time limit or an outage cut it
-SEARCH_ONLY = "search_only"  # the budget was used up: search results were given instead
+SEARCH_ONLY = "search_only"  # search results instead: the model was unavailable or the budget used up
 # Neither is the bot declining a question: each is counted on its own, outside the shares.
 NOT_REFUSALS = (INTERRUPTED, SEARCH_ONLY)
 

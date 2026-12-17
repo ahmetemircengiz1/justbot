@@ -12,7 +12,7 @@ Spec 05 §6.1 kurumun ana ekranında son 7/30 günün özetini istiyor: soru say
 2. **Pencere yerel günlerle:** bugün dahil son `days` gün, içerik saat diliminde (`CONTENT_TIMEZONE`, kota bütçeleriyle aynı). Günlük dağılım boş günleri sıfırla doldurur, böylece grafik ve tablo her zaman `days` satırdır.
 3. **Ne sayılıyor:**
    - **Soru:** ziyaretçinin mesajları.
-   - **Cevaplanan / ret:** asistan mesajları; ret `refusal_reason` dolu olanlar. Yarıda kalan cevap (`interrupted`, #111 ile aynı) ve bütçe dolunca verilen yalnız arama cevabı (`search_only`) botun reddi değil; ayrı sayılır, oranlara girmez. Oranın paydası cevaplanan + ret.
+   - **Cevaplanan / ret:** asistan mesajları; ret `refusal_reason` dolu olanlar. Yarıda kalan cevap (`interrupted`, #111 ile aynı) ve yalnız arama sonucuyla verilen cevap (`search_only`: model kullanılamadı, zaman aşımı ya da bütçe doldu) botun reddi değil; ayrı sayılır, oranlara girmez. Oranın paydası cevaplanan + ret.
    - **👍 oranı:** penceredeki cevapların puanları; paydası 👍 + 👎.
    - **Önbellek, token:** penceredeki cevapların `query_traces` satırları.
    - **Maliyet:** o token'lar × ayarlı liste fiyatı (`LLM_PRICE_INPUT/OUTPUT_MICRO_USD_PER_MTOK`, milyon token başına mikro-dolar). Fiyat tanımlı değilse `null` ve ekranda "–"; asla yanlış bir "$0,00" değil. Ekranda tahmini olduğu yazar.
@@ -51,3 +51,6 @@ Spec 05 §6.1 kurumun ana ekranında son 7/30 günün özetini istiyor: soru say
 - **"Doldu" uyarısı kapıdan geç geliyordu (düzeltildi):** kota kapısı ayrılmış sayaca (faturalanan + süren çağrıların tahmini) bakıyor; panel yalnız faturalananı okuyordu. Artık ikisi de dönüyor (`used`, `reserved`); ölçek faturalananı gösteriyor, "doldu" ikisinden büyüğüne göre çıkıyor ve ayrılmış fazlaysa ayrıca yazıyor.
 - **Aynı başlık iki botta birleşiyordu (düzeltildi):** atıf belgeyi yalnız başlığıyla anıyor (kaynak kimliği `S1` gibi bir sıra no; belge kimliği yok), bu yüzden belge kimliğiyle gruplanamıyor. Gruplama artık bot + başlık; tabloda bot sütunu var.
 - **Kalan sınırlar (belgelendi):** aynı bottaki aynı başlıklı iki belge tek satır; bir belgenin başlığı sürümler arasında değiştiyse iki satır. Maskelemenin eşitlediği iki başlık sayılarını topluyor; ikisine birden atıf yapan bir cevap iki kez sayılır. Bu yalnız kişisel veri taşıyan başlıklarda olur. Kesin çözüm atıfa belge kimliği yazmak (orkestratör değişikliği, M10'daki konu çalışmasıyla birlikte ele alınacak).
+
+## Ek inceleme 4 (code review, medium)
+- **"Yalnız arama" nedeni yanlış yazılıyordu (düzeltildi):** `search_only` yalnız bütçe dolunca değil, model devre kesicisi açıkken, model zaman aşımında ya da hata verdiğinde ve cevaplanabilirlik ölçülemediğinde de veriliyor. Gösterge ve konuşma ayrıntısı artık nedeni kesinleştirmiyor: "model kullanılamadı ya da bütçe doldu". Ayrımı yapmak için iz satırına neden yazmak gerekir; sonraya bırakıldı.
