@@ -66,13 +66,16 @@ export function Console({ institution, botId, navigate }: { institution: Institu
           {languages.length > 1 ? (
             <div className="jb-field">
               <label htmlFor="jb-console-language">{t.answerLanguage}</label>
-              <select id="jb-console-language" value={language ?? languages[0]} onChange={(e) => setLanguage(e.target.value as "tr" | "en")}>
+              <select id="jb-console-language" aria-describedby="jb-console-language-hint" value={language ?? languages[0]} onChange={(e) => setLanguage(e.target.value as "tr" | "en")}>
                 {languages.map((code) => (
                   <option key={code} value={code}>
                     {t.langName[code]}
                   </option>
                 ))}
               </select>
+              <p id="jb-console-language-hint" className="jb-hint">
+                {t.answerLanguageHint}
+              </p>
             </div>
           ) : null}
           <button type="submit" className="jb-primary" disabled={ask.isPending}>
@@ -155,6 +158,8 @@ function Result({
       <section className="jb-panel-form jb-wide" aria-labelledby="jb-trace-title">
         <h2 id="jb-trace-title">{t.traceTitle}</h2>
         <dl className="jb-quality">
+          <dt>{t.usedLanguage}</dt>
+          <dd>{answer.language === "tr" || answer.language === "en" ? t.langName[answer.language] : answer.language}</dd>
           <dt>{t.pipeline}</dt>
           <dd>{trace.pipeline}</dd>
           <dt>{t.queryClass}</dt>

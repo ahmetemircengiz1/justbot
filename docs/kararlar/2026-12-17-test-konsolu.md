@@ -27,3 +27,6 @@ Editör, botu yayınlamadan önce kendi içeriğiyle denemek ve cevabın neden �
 
 ## Ek inceleme 1 (code review medium, 1 bulgu)
 - **Platform katmanı:** konsol, widget isteklerinin saydığı platform geneli (`global`) katmanı atlıyordu; olay anında ya da yük altında konsol soruları sağlayıcıyı korumak için konan tavanı geçebilirdi. Konsol artık `global`, `institution`, üye ve `bot` katmanlarının hepsine sayılıyor. Test: platform ya da kurum katmanında yer bir soruluk olduğunda ikinci soru 429. Mutasyon: katman çıkarılınca test kırılıyor.
+
+## Ek inceleme 2 (code review medium, 1 bulgu)
+- **Cevap dili:** orkestratör cevabın dilini sorudan algılıyor; istenen dil yalnız algılanamazsa kullanılıyor. Konsol ise istenen dili cevap dili diye bildiriyordu: iki dilli botta "İngilizce" seçilip Türkçe sorulduğunda cevap Türkçe, yanıt `language="en"`. Algılanan dil artık izde (`Trace.language`) taşınıyor ve konsol onu döndürüyor; seçici "Varsayılan dil" olarak açıklamasıyla adlandırıldı, iz özeti kullanılan dili gösteriyor. Seçimi bağlayıcı yapmak widget'la farklı davranış olurdu (konsolun amacı aynı hattı göstermek), o yüzden seçilmedi. Test: iki dilli botta `en` istenip Türkçe sorulunca `tr`, İngilizce sorulunca `en`. Mutasyon: iki değişiklikten biri geri alınınca test kırılıyor.

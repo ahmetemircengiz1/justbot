@@ -187,7 +187,7 @@ class TestConsole:
             refusal=refusal,
             citations=citations,
             pii_masked=masked.pii_found,
-            language=lang,
+            language=trace.language or lang,  # detected from the question; the choice is the fallback
             trace=trace,
             passages=passages,
         )

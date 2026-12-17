@@ -156,10 +156,13 @@ describe("asking", () => {
     const user = userEvent.setup();
     const s = server("editor", {}, ["tr", "en"]);
     at(CONSOLE, s);
-    await user.selectOptions(await screen.findByLabelText("Cevap dili"), "en");
+    await user.selectOptions(await screen.findByLabelText("Varsayılan dil"), "en");
     await user.type(screen.getByLabelText("Soru"), "What is the fee?");
     await user.click(screen.getByRole("button", { name: "Sor" }));
     await waitFor(() => expect(posts(s)[0]?.body).toEqual({ question: "What is the fee?", language: "en" }));
+    // The answer's language is the one the server reports, not the picked fallback.
+    const used = (await screen.findByText("Cevap dili")).nextElementSibling!;
+    expect(used.textContent).toBe("Türkçe");
   });
 });
 

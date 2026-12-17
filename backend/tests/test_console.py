@@ -190,3 +190,15 @@ async def test_an_english_question_on_a_turkish_only_bot_answers_in_turkish(pane
     _, pid, editor, content, _ = await setup(panel_app, http, clock, superuser_conn, redis_client)
     body = (await req(http, "POST", path(pid, content.bot_public), editor, {"question": QUESTION, "language": "en"})).json()
     assert body["language"] == "tr"
+
+
+async def test_the_reported_language_is_the_one_detected_from_the_question(panel_app, http, clock, superuser_conn, redis_client) -> None:
+    # #109 review round 2: on a bilingual bot the requested language is only the fallback; the
+    # orchestrator answers in the question's language, and the response says which.
+    _, pid, editor, content, _ = await setup(panel_app, http, clock, superuser_conn, redis_client)
+    await superuser_conn.execute("UPDATE bots SET languages = ARRAY['tr','en'] WHERE public_id = $1", content.bot_public)
+    url = path(pid, content.bot_public)
+    turkish = (await req(http, "POST", url, editor, {"question": "Kayıt yenileme ne zaman yapılır?", "language": "en"})).json()
+    assert turkish["language"] == "tr"
+    english = (await req(http, "POST", url, editor, {"question": "When is the registration renewal?", "language": "en"})).json()
+    assert english["language"] == "en"
