@@ -17,6 +17,8 @@ import { Overview } from "./pages/Overview";
 import { Sources } from "./pages/Sources";
 import { Sessions } from "./pages/Sessions";
 import { WidgetDetail } from "./pages/WidgetDetail";
+import { ConversationDetail } from "./pages/ConversationDetail";
+import { Conversations, forgetConversationFilters } from "./pages/Conversations";
 import { Widgets } from "./pages/Widgets";
 import { href, useRoute, type Route } from "./router";
 
@@ -45,6 +47,7 @@ export function App({ fetch, locks = null, storage, languages, win = window }: A
   );
   const signedOut = useCallback(() => {
     queryClient.clear();
+    forgetConversationFilters(); // the next account starts from an unfiltered list
     setGate({ kind: "signedOut" });
   }, [queryClient]);
   const [api] = useState(() => new Api({ fetch, lang, onSignedOut: signedOut, locks }));
@@ -312,6 +315,17 @@ function Shell({
               </a>
             </li>
           ) : null}
+          {lastInstitution ? (
+            <li>
+              <a
+                href={href({ name: "conversations", institutionId: lastInstitution.id })}
+                aria-current={route.name === "conversations" ? "page" : route.name === "conversation" ? "true" : undefined}
+                onClick={go({ name: "conversations", institutionId: lastInstitution.id })}
+              >
+                {t.conversations}
+              </a>
+            </li>
+          ) : null}
           <li>
             <a href={href({ name: "sessions" })} aria-current={route.name === "sessions" ? "page" : undefined} onClick={go({ name: "sessions" })}>
               {t.mySessions}
@@ -366,6 +380,17 @@ function Screen({
   if (route.name === "widgets" && current) return <Widgets key={current.id} institution={current} navigate={navigate} />;
   if (route.name === "widget" && current) {
     return <WidgetDetail key={`${current.id}/${route.widgetId}`} institution={current} widgetId={route.widgetId} navigate={navigate} />;
+  }
+  if (route.name === "conversations" && current) return <Conversations key={current.id} institution={current} navigate={navigate} />;
+  if (route.name === "conversation" && current) {
+    return (
+      <ConversationDetail
+        key={`${current.id}/${route.conversationId}`}
+        institution={current}
+        conversationId={route.conversationId}
+        navigate={navigate}
+      />
+    );
   }
   if (route.name === "bot" && current) {
     return <BotDetail key={`${current.id}/${route.botId}`} institution={current} botId={route.botId} navigate={navigate} />;

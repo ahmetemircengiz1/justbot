@@ -8,15 +8,9 @@ import { TextAreaField } from "../components/Field";
 import { usePanel } from "../context";
 import type { Route } from "../router";
 import { botBase, linkTo } from "./Sources";
+import { webAddress } from "../lib/web";
 
 type Nav = (route: Route) => void;
-// A citation's own address, linked only when it is a web address (string checks: a regex
-// literal with two slashes reads as a comment to the rule gate's scan of the built bundle).
-function webAddress(url: string | null): url is string {
-  const lower = (url ?? "").toLowerCase();
-  return lower.startsWith("https:" + "//") || lower.startsWith("http:" + "//");
-}
-
 /** Ask a bot from the panel (Spec 05 section 6.1, Bot detail > Test console; Editor+). */
 export function Console({ institution, botId, navigate }: { institution: Institution; botId: string; navigate: Nav }) {
   const { api, t } = usePanel();

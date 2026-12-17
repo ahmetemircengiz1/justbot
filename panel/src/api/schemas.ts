@@ -431,3 +431,57 @@ function httpsUrl(value: string): boolean {
     return false;
   }
 }
+
+// Conversations (#111): masked text only, shaped by routers/panel_conversations.py.
+export const conversationSchema = z.object({
+  conversation_id: z.string().max(40),
+  bot_id: z.string().max(40),
+  bot_name: z.string(),
+  widget_id: z.string().max(40).nullable(),
+  channel: z.string(),
+  language: z.string(),
+  started_at: z.string(),
+  last_activity_at: z.string(),
+  message_count: z.number().int().min(0),
+  thumbs_down_count: z.number().int().min(0),
+  refusal_count: z.number().int().min(0),
+  preview: z.string(),
+});
+export type Conversation = z.infer<typeof conversationSchema>;
+export const conversationsSchema = z.object({ items: z.array(conversationSchema), next_cursor: z.string().nullable() });
+
+export const conversationMessageSchema = z.object({
+  message_id: z.string().max(40),
+  role: z.enum(["user", "assistant"]),
+  text: z.string(),
+  refusal_reason: z.string().nullable(),
+  created_at: z.string(),
+  citations: z.array(
+    z.object({
+      n: z.number().int(),
+      title: z.string().nullable(),
+      article_no: z.string().nullable(),
+      page: z.number().int().nullable(),
+      url: z.string().nullable(),
+    }),
+  ),
+  feedback: z
+    .object({ rating: z.enum(["up", "down"]), reason_code: z.string().nullable(), comment: z.string().nullable() })
+    .nullable(),
+});
+export type ConversationMessage = z.infer<typeof conversationMessageSchema>;
+export const conversationDetailSchema = z.object({
+  conversation: conversationSchema,
+  messages: z.array(conversationMessageSchema),
+  next_cursor: z.string().nullable(),
+});
+
+/** The list's query string: only the filters that are set, in a fixed order. */
+export function conversationQuery(filters: { botId: string; thumbsDown: boolean; refused: boolean }, cursor: string | null, limit: number): string {
+  const params = new URLSearchParams({ order: "newest", limit: String(limit) });
+  if (filters.botId) params.set("bot_id", filters.botId);
+  if (filters.thumbsDown) params.set("feedback", "down");
+  if (filters.refused) params.set("refused", "true");
+  if (cursor) params.set("cursor", cursor);
+  return params.toString();
+}
