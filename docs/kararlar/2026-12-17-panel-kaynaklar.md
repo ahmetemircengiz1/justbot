@@ -41,3 +41,8 @@ Backend yükleme, not, belge, iş ve inceleme kuyruğu uçlarını M3–M4'te ku
 - **Taranan veya gönderilen belgeye yeni sürüm:** form her türde görünüyordu, sunucu ise yalnız dosya kaynağına sürüm kabul ediyor. Form yalnız `source_kind = file` iken görünüyor, ötekilerde açıklama var. Test eklendi.
 - **Tür eşlemesi:** belge türü baytlardan çıkıyor (başlıklı `.txt` Markdown sayılıyor). Metin türlerinde (txt/md/html) her metin uzantısı kabul ediliyor ve kararı sunucunun sniff'i veriyor; PDF ve DOCX panelde denetleniyor. Test: Markdown belgeye `.txt` sürüm gidiyor.
 - Mutasyon: panelde 7/7, backend'de 5/5 öldü.
+
+## Ek inceleme 3 (code review medium, 2 bulgu)
+- **Sonsuz yoklama:** işlenmekte görünen sürüm tek başına yoklamayı açık tutuyordu; işi kaybolan ya da hata kancası başarısız olan sürüm sayfa açık kaldıkça 3 sn'de bir iki istek demekti. Bekleyen sürüm yoklamayı artık yalnız bir yüklemeden ya da işlerin bitişinden sonraki 30 sn içinde açık tutuyor (`GRACE_MS`); süren iş her zaman tutuyor. Belge sayfası bekleyen sürümü sayfa açıldıktan ya da son yüklemeden sonra en çok 15 dk izliyor (`POLL_LIMIT_MS`). Test: işi olmayan bekleyen sürümde 40 sn'de yeni istek yok; belge sayfası sınırdan sonra duruyor; yeni notun hızlı biten işi yine izleniyor.
+- **Boşlukla biten başlık:** onay, kırpılmış yazılanı kırpılmamış başlıkla karşılaştırıyordu; 300 karakterde boşlukla kesilen başlıklı belge hiç silinemezdi. İki taraf da kırpılıyor. Test eklendi.
+- Mutasyon: 5/5 öldü.

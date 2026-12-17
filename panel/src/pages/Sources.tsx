@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useEffect, useRef, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 import { ApiError, Upload } from "../api/client";
 import {
   botSchema,
@@ -25,6 +25,10 @@ import { noteProblem } from "../lib/safeHtml";
 import { href, type Route } from "../router";
 
 const POLL_MS = 3000;
+// How long a pending document version alone keeps the polling on: long enough for a job that
+// ended before the jobs list was read again, short enough that a version whose job was lost
+// does not poll forever.
+export const GRACE_MS = 30_000;
 const TERMINAL = new Set(["done", "failed"]);
 // A bot's documents fit one page for the panel's purpose today; the list says when there are more.
 const PAGE = 100;
@@ -68,12 +72,26 @@ export function Sources({ institution, botId, navigate }: { institution: Institu
     queryKey: ["documents", institution.id, botId],
     queryFn: ({ signal }) => api.get(`${base}/documents?limit=${PAGE}&order=newest`, documentsSchema, signal),
   });
-  // Work is under way while a job runs or a document's latest version is still being processed;
-  // the second also covers a job that ended before the jobs list was read again. Both lists are
-  // polled meanwhile (the acceptance: job states update).
-  const running =
-    (jobs.data?.items.some((j) => !TERMINAL.has(j.state)) ?? false) ||
-    (documents.data?.items.some((d) => d.latest_version?.status === "pending") ?? false);
+  // Work is under way while a job runs, or, for a short grace after an upload or after the jobs
+  // settle, while a document's latest version is still pending (its job may have ended before
+  // the jobs list was read again). Both lists are polled meanwhile (the acceptance: job states
+  // update).
+  const [grace, setGrace] = useState(false);
+  const graceTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const startGrace = useCallback(() => {
+    setGrace(true);
+    clearTimeout(graceTimer.current);
+    graceTimer.current = setTimeout(() => setGrace(false), GRACE_MS);
+  }, []);
+  useEffect(() => () => clearTimeout(graceTimer.current), []);
+  const jobsRunning = jobs.data?.items.some((j) => !TERMINAL.has(j.state)) ?? false;
+  const documentsPending = documents.data?.items.some((d) => d.latest_version?.status === "pending") ?? false;
+  const running = jobsRunning || (grace && documentsPending);
+  const wasJobsRunning = useRef(false);
+  useEffect(() => {
+    if (wasJobsRunning.current && !jobsRunning) startGrace();
+    wasJobsRunning.current = jobsRunning;
+  }, [jobsRunning, startGrace]);
   const { refetch: refetchJobs } = jobs;
   const { refetch: refetchDocuments } = documents;
   useEffect(() => {
@@ -99,6 +117,7 @@ export function Sources({ institution, botId, navigate }: { institution: Institu
   const created = (result: SourceCreated, message: string) => {
     setNotice(message);
     setWarnings(result.warnings.map((w) => w.message));
+    startGrace();
     void client.invalidateQueries({ queryKey: ["jobs", institution.id, botId] });
     void client.invalidateQueries({ queryKey: ["documents", institution.id, botId] });
   };
@@ -317,7 +336,7 @@ function DocumentsTable({
           noValidate
           onSubmit={(event) => {
             event.preventDefault();
-            if (typed.trim() === target.title && !remove.isPending) remove.mutate(target);
+            if (typed.trim() === target.title.trim() && !remove.isPending) remove.mutate(target);
           }}
         >
           <h3 id="jb-delete-doc-title">{t.deleteDocTitle(target.title)}</h3>
@@ -325,7 +344,7 @@ function DocumentsTable({
           <ErrorText error={remove.error} />
           <Field label={t.documentTitleLabel} name="confirm_title" value={typed} onChange={(e) => setTyped(e.target.value)} autoComplete="off" />
           <div className="jb-row">
-            <button type="submit" className="jb-danger" disabled={typed.trim() !== target.title || remove.isPending}>
+            <button type="submit" className="jb-danger" disabled={typed.trim() !== target.title.trim() || remove.isPending}>
               {t.deleteDoc}
             </button>
             <button type="button" className="jb-link" onClick={() => setTarget(null)}>

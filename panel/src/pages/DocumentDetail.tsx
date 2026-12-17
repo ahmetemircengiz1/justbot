@@ -1,5 +1,5 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { ApiError, Upload } from "../api/client";
 import { documentDetailSchema, versionCreatedSchema, type Institution, type Version } from "../api/schemas";
 import { ErrorText } from "../components/ErrorText";
@@ -11,6 +11,8 @@ import { botBase } from "./Sources";
 // A new version keeps the document's type (409 version_type_mismatch otherwise). The type comes
 // from the bytes, not the name: a .txt with headings is Markdown. So for the text types any text
 // file may go and the server's sniff decides; PDF and DOCX are checked here.
+// A large scanned PDF takes minutes; longer than this a pending version is not followed live.
+export const POLL_LIMIT_MS = 15 * 60_000;
 const TEXT = [".txt", ".md", ".markdown", ".html", ".htm"];
 const EXTENSIONS: Record<string, string[]> = { pdf: [".pdf"], docx: [".docx"], txt: TEXT, md: TEXT, html: TEXT };
 
@@ -31,11 +33,17 @@ export function DocumentDetail({
   const path = `${botBase(institution.id, botId)}/documents/${documentId}`;
   const [notice, setNotice] = useState<string | null>(null);
   const [warnings, setWarnings] = useState<string[]>([]);
+  const since = useRef(0);
+  useEffect(() => {
+    since.current = Date.now();
+  }, []);
   const doc = useQuery({
     queryKey: ["document", institution.id, botId, documentId],
     queryFn: ({ signal }) => api.get(path, documentDetailSchema, signal),
-    // Polled while a version is still being processed.
-    refetchInterval: (query) => (query.state.data?.versions.some((v) => v.status === "pending") ? 3000 : false),
+    // Polled while a version is still being processed, for at most POLL_LIMIT_MS since the page
+    // opened or the last upload: a version whose job was lost must not poll forever.
+    refetchInterval: (query) =>
+      query.state.data?.versions.some((v) => v.status === "pending") && Date.now() - since.current < POLL_LIMIT_MS ? 3000 : false,
   });
   const back: Route = { name: "sources", institutionId: institution.id, botId };
   const backLink = (
@@ -107,6 +115,7 @@ export function DocumentDetail({
                 send={async (file) => {
                   setNotice(null);
                   const result = await api.post(`${path}/versions`, versionCreatedSchema, new Upload(file, file.name));
+                  since.current = Date.now();
                   setNotice(t.versionUploaded(result.version_no));
                   setWarnings(result.warnings.map((w) => w.message));
                   await client.invalidateQueries({ queryKey: ["document", institution.id, botId, documentId] });

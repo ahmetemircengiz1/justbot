@@ -9,7 +9,8 @@ import { Api } from "../src/api/client";
 import { App } from "../src/App";
 import { Ctx } from "../src/context";
 import { messages } from "../src/i18n";
-import { Sources } from "../src/pages/Sources";
+import { POLL_LIMIT_MS } from "../src/pages/DocumentDetail";
+import { GRACE_MS, Sources } from "../src/pages/Sources";
 import { empty, fakeServer, INSTITUTION, json, problem } from "./fakeServer";
 
 const BOT_ID = "bot_" + "C".repeat(22);
@@ -325,24 +326,78 @@ describe("review round 2 (#108)", () => {
     }
   });
 
-  it("follows a document whose job ended before the jobs were read again", async () => {
+  it("follows a new document whose job ended before the jobs were read again", async () => {
+    const user = userEvent.setup();
     let reads = 0;
     const s = server("editor", {
+      [`POST ${BOT_PATH}/sources/notes`]: () => json(201, created("Yaz okulu", "note")),
       // The job is already done; the document's first read still shows its version pending.
       [`GET /institutions/${INSTITUTION.id}/jobs`]: () => json(200, { items: [{ id: "job_" + "H".repeat(22), kind: "ingest", state: "done", error: null, bot_id: BOT_ID, document_id: DOC_ID, progress: {}, created_at: "2026-12-16T09:00:00Z", updated_at: "2026-12-16T09:00:00Z", finished_at: null }], next_cursor: null }),
       [`GET ${BOT_PATH}/documents`]: () => {
         reads += 1;
-        const latest = reads < 2 ? version({ status: "pending", current: false }) : version();
+        // Read 1: before the note; read 2: right after it, still pending; then ready.
+        const latest = reads === 2 ? version({ status: "pending", current: false }) : version();
         return json(200, { items: [doc({ latest_version: latest })], next_cursor: null });
       },
     });
     at(SOURCES, s);
     const row = (await screen.findByRole("link", { name: "Lisans Yönetmeliği" })).closest("tr")!;
-    expect(within(row).getByText("İşleniyor")).toBeTruthy();
+    await user.type(screen.getByLabelText("Başlık"), "Yaz okulu");
+    await user.type(screen.getByLabelText("Not (Markdown)"), "Metin");
+    await user.click(screen.getByRole("button", { name: "Notu ekle" }));
+    expect(await within(row).findByText("İşleniyor")).toBeTruthy();
     const queue = calls(s, "GET", `${BOT_PATH}/review-queue`).length;
     await waitFor(() => expect(within(row).getByText("Hazır")).toBeTruthy(), { timeout: 6000 });
     await waitFor(() => expect(calls(s, "GET", `${BOT_PATH}/review-queue`).length).toBeGreaterThan(queue));
   }, 10000);
+
+  it("does not poll forever for a version whose job was lost (review round 3)", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      const s = server("viewer", {
+        [`GET /institutions/${INSTITUTION.id}/jobs`]: () => json(200, { items: [], next_cursor: null }),
+        [`GET ${BOT_PATH}/documents`]: () => json(200, { items: [doc({ latest_version: version({ status: "pending", current: false }) })], next_cursor: null }),
+      });
+      at(SOURCES, s);
+      await screen.findByRole("link", { name: "Lisans Yönetmeliği" });
+      const before = calls(s, "GET", `${BOT_PATH}/documents`).length;
+      await vi.advanceTimersByTimeAsync(GRACE_MS + 10_000);
+      expect(calls(s, "GET", `${BOT_PATH}/documents`).length).toBe(before);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("stops following a pending version on the document page after the limit (review round 3)", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      const path = `${BOT_PATH}/documents/${DOC_ID}`;
+      const s = server("viewer", { [`GET ${path}`]: () => json(200, { ...doc(), versions: [version({ status: "pending", current: false })] }) });
+      at(`/i/${INSTITUTION.id}/bots/${BOT_ID}/documents/${DOC_ID}`, s);
+      await screen.findByRole("heading", { name: "Lisans Yönetmeliği" });
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(calls(s, "GET", path).length).toBeGreaterThan(1); // followed while it may still finish
+      await vi.advanceTimersByTimeAsync(POLL_LIMIT_MS);
+      const settled = calls(s, "GET", path).length;
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(calls(s, "GET", path).length).toBe(settled);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("deletes a document whose title ends with a space (review round 3)", async () => {
+    const user = userEvent.setup();
+    const s = server("editor", {
+      [`GET ${BOT_PATH}/documents`]: () => json(200, { items: [doc({ title: "Uzun belge adı " })], next_cursor: null }),
+      [`POST ${BOT_PATH}/documents/${DOC_ID}/delete`]: () => empty(),
+    });
+    at(SOURCES, s);
+    await user.click(await screen.findByRole("button", { name: "Sil: Uzun belge adı" }));
+    await user.type(screen.getByLabelText("Belgenin başlığı"), "Uzun belge adı");
+    await user.click(screen.getByRole("button", { name: "Belgeyi kalıcı olarak sil" }));
+    await waitFor(() => expect(calls(s, "POST", `${BOT_PATH}/documents/${DOC_ID}/delete`)).toHaveLength(1));
+  });
 
   it("offers a new version only for an uploaded file, and lets the server sniff text types", async () => {
     const user = userEvent.setup({ applyAccept: false });
