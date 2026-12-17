@@ -5,7 +5,7 @@ orchestrator's citation dicts and trace hold, the response is well typed and nev
 
 from __future__ import annotations
 
-from hypothesis import given
+from hypothesis import example, given
 from hypothesis import strategies as st
 
 from app.schemas.console import console_out
@@ -18,7 +18,8 @@ json_values = st.recursive(
     max_leaves=8,
 )
 KEYS = ["id", "title", "article_no", "page", "date", "url", "snippet", "other"]
-citations = st.lists(st.dictionaries(st.sampled_from(KEYS), json_values, max_size=len(KEYS)), max_size=6)
+# A cached row's citations are JSON: an entry may be anything, not only an object (#109 review round 3).
+citations = st.lists(st.dictionaries(st.sampled_from(KEYS), json_values, max_size=len(KEYS)) | json_values, max_size=6)
 numbers = st.none() | st.floats(allow_nan=False, allow_infinity=False, width=32)
 passages = st.lists(
     st.builds(
@@ -44,6 +45,7 @@ traces = st.builds(
 
 
 @given(cites=citations, trace=traces, found=passages, text=st.text(max_size=200))
+@example(cites=[None, "x", {"title": "Yönetmelik"}], trace=Trace(), found=[], text="")
 def test_the_response_is_well_typed_whatever_the_citations_and_trace_hold(cites, trace, found, text) -> None:
     out = console_out(
         ConsoleAnswer(
@@ -51,7 +53,8 @@ def test_the_response_is_well_typed_whatever_the_citations_and_trace_hold(cites,
             trace=trace, passages=found,
         )
     )
-    assert [c.n for c in out.citations] == list(range(1, len(cites) + 1))
+    objects = [c for c in cites if isinstance(c, dict)]
+    assert [c.n for c in out.citations] == list(range(1, len(objects) + 1))
     for c in out.citations:
         for value in (c.id, c.title, c.article_no, c.date, c.url, c.snippet):
             assert value is None or isinstance(value, str)

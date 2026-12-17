@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from typing import Any
 
 from pydantic import BaseModel
@@ -89,6 +90,8 @@ def console_out(answer: ConsoleAnswer) -> ConsoleOut:
         refused=answer.refused,
         reason=answer.reason,
         refusal=RefusalOut.model_validate(answer.refusal) if answer.refusal is not None else None,
+        # A cached row may hold entries that are not objects (old or corrupt): they are skipped, as
+        # the orchestrator skips them, rather than failing the whole answer.
         citations=[
             CitationOut(
                 n=n,
@@ -100,7 +103,7 @@ def console_out(answer: ConsoleAnswer) -> ConsoleOut:
                 url=_str(c.get("url")),
                 snippet=_str(c.get("snippet")),
             )
-            for n, c in enumerate(answer.citations, 1)
+            for n, c in enumerate((c for c in answer.citations if isinstance(c, Mapping)), 1)
         ],
         pii_masked=answer.pii_masked,
         language=answer.language,
