@@ -314,7 +314,12 @@ export const widgetSchema = z.object({
   name: z.string(),
   allowed_origins: z.array(z.string()).max(20),
   theme: z.object({ primary_color: z.string(), position: z.enum(["right", "left"]), default_language: languageSchema }),
-  usage_limit: z.object({ question_allowance: z.number().int().nullable(), question_window_hours: z.number().int().nullable() }),
+  usage_limit: z.object({
+    question_allowance: z.number().int().nullable(),
+    question_window_hours: z.number().int().nullable(),
+    max_question_allowance: z.number().int().min(1),
+    max_question_window_hours: z.number().int().min(1),
+  }),
   privacy_url: z.string(),
   auto_routing: z.boolean(),
   direct_access: z.boolean(),
@@ -384,7 +389,9 @@ export function contrastOnWhite(color: string): number {
 
 const optionalCount = (max: number) => z.number({ message: "countRange" }).int("countRange").min(1, "countRange").max(max, "countRange").nullable();
 
-export const widgetFormSchema = z.object({
+/** The widget form's rules; the limit caps are the server's (they come with the widget). */
+export function widgetFormSchema(caps: { allowance: number; hours: number }) {
+  return z.object({
   name: z.string().trim().min(1, "nameRequired").pipe(text(120)),
   allowed_origins: z
     .array(z.string())
@@ -399,8 +406,8 @@ export const widgetFormSchema = z.object({
     .transform((c) => c.toUpperCase()),
   position: z.enum(["right", "left"]),
   default_language: languageSchema,
-  question_allowance: optionalCount(1000),
-  question_window_hours: optionalCount(168),
+  question_allowance: optionalCount(caps.allowance),
+  question_window_hours: optionalCount(caps.hours),
   privacy_url: z
     .string()
     .trim()
@@ -409,8 +416,9 @@ export const widgetFormSchema = z.object({
   direct_access: z.boolean(),
   status: z.enum(["active", "disabled"]),
   bot_ids: z.array(z.string()).max(MAX_WIDGET_BOTS, "tooManyBots"),
-});
-export type WidgetForm = z.infer<typeof widgetFormSchema>;
+  });
+}
+export type WidgetForm = z.infer<ReturnType<typeof widgetFormSchema>>;
 
 function httpsUrl(value: string): boolean {
   try {

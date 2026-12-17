@@ -345,9 +345,9 @@ async def test_a_partial_theme_or_limit_patch_keeps_the_other_keys(panel_app, ht
     body = (await req(http, "PATCH", f"/{pid}/widgets/{wid}", owner, {"theme": {"position": "left"}})).json()
     assert body["theme"] == {"primary_color": "#7A1F1F", "position": "left", "default_language": "en"}
     body = (await req(http, "PATCH", f"/{pid}/widgets/{wid}", owner, {"usage_limit": {"question_allowance": 5}})).json()
-    assert body["usage_limit"] == {"question_allowance": 5, "question_window_hours": 3}
+    assert {k: body["usage_limit"][k] for k in ("question_allowance", "question_window_hours")} == {"question_allowance": 5, "question_window_hours": 3}
     body = (await req(http, "PATCH", f"/{pid}/widgets/{wid}", owner, {"usage_limit": {"question_window_hours": None}})).json()
-    assert body["usage_limit"] == {"question_allowance": 5, "question_window_hours": None}
+    assert {k: body["usage_limit"][k] for k in ("question_allowance", "question_window_hours")} == {"question_allowance": 5, "question_window_hours": None}
     assert_problem(await req(http, "PATCH", f"/{pid}/widgets/{wid}", owner, {"theme": {"primary_color": "#FFFF00"}}), 400)
 
 
@@ -390,7 +390,11 @@ async def test_a_stored_limit_over_a_lowered_cap_does_not_block_other_changes(pa
     service._rules = replace(service._rules, max_allowance=30)
     response = await req(http, "PATCH", f"/{pid}/widgets/{wid}", owner, {"usage_limit": {"question_window_hours": 12}})
     assert response.status_code == 200, response.text
-    assert response.json()["usage_limit"] == {"question_allowance": 30, "question_window_hours": 12}
+    # The caps travel with the widget, so the panel checks a value before sending it (#110 review round 2).
+    assert response.json()["usage_limit"] == {
+        "question_allowance": 30, "question_window_hours": 12,
+        "max_question_allowance": 30, "max_question_window_hours": service.rules.max_window_hours,
+    }
     assert_problem(await req(http, "PATCH", f"/{pid}/widgets/{wid}", owner, {"usage_limit": {"question_allowance": 31}}), 400)
 
 

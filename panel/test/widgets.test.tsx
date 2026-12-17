@@ -21,7 +21,7 @@ function widget(over: Record<string, unknown> = {}) {
   return {
     id: WID, name: "Ana sayfa", allowed_origins: ["https://www.yildiz.edu.tr"],
     theme: { primary_color: "#1F4E79", position: "right", default_language: "tr" },
-    usage_limit: { question_allowance: null as number | null, question_window_hours: null as number | null },
+    usage_limit: { question_allowance: null as number | null, question_window_hours: null as number | null, max_question_allowance: 50, max_question_window_hours: 24 },
     privacy_url: "", auto_routing: false, direct_access: false, human_check_mode: "invisible", status: "active",
     key_prefix: "pk_live_AbCd", key_rotated_at: "2026-12-16T08:00:00Z", bot_ids: [BOT_A],
     created_at: "2026-12-16T08:00:00Z", updated_at: "2026-12-16T08:00:00Z", ...over,
@@ -47,7 +47,8 @@ function server(role: "owner" | "editor" | "viewer", extra: Parameters<typeof fa
     [`GET ${BASE}/${WID}`]: () => json(200, current),
     [`PATCH ${BASE}/${WID}`]: (call) => {
       const body = call.body as Record<string, unknown>;
-      current = { ...current, ...body, updated_at: "2026-12-17T09:00:00Z" } as typeof current;
+      const limit = { ...current.usage_limit, ...(body.usage_limit as object | undefined) };
+      current = { ...current, ...body, usage_limit: limit, updated_at: "2026-12-17T09:00:00Z" } as typeof current;
       return json(200, current);
     },
     [`GET ${BASE}/${WID}/embed`]: () =>
@@ -263,7 +264,7 @@ describe("review round 1 (#110)", () => {
 
   it("does not turn a mistyped limit into the platform default", async () => {
     const user = userEvent.setup();
-    const s = server("editor", {}, widget({ usage_limit: { question_allowance: 30, question_window_hours: 24 } }));
+    const s = server("editor", {}, widget({ usage_limit: { question_allowance: 30, question_window_hours: 24, max_question_allowance: 50, max_question_window_hours: 24 } }));
     at(PAGE, s);
     const allowance = await screen.findByLabelText("Soru hakkı");
     await user.clear(allowance);
@@ -274,6 +275,27 @@ describe("review round 1 (#110)", () => {
     await user.clear(allowance);
     await user.click(screen.getByRole("button", { name: "Kaydet" }));
     await waitFor(() => expect((sent(s, "PATCH", `${BASE}/${WID}`)[0]?.body as { usage_limit: unknown }).usage_limit).toEqual({ question_allowance: null, question_window_hours: 24 }));
+  });
+});
+
+describe("review round 2 (#110)", () => {
+  it("checks the limits against the server's caps, which the hints name", async () => {
+    const user = userEvent.setup();
+    const s = server("editor");
+    at(PAGE, s);
+    expect(await screen.findByText("Bir ziyaretçinin süre içinde sorabileceği soru sayısı (1–50). Boşsa platform varsayılanı.")).toBeTruthy();
+    expect(screen.getByText("Soru hakkının yenilendiği süre (1–24 saat). Boşsa platform varsayılanı.")).toBeTruthy();
+    await user.type(screen.getByLabelText("Soru hakkı"), "51");
+    await user.type(screen.getByLabelText("Süre (saat)"), "48");
+    await user.click(screen.getByRole("button", { name: "Kaydet" }));
+    expect(screen.getAllByText("Değer aralığın dışında.")).toHaveLength(2);
+    expect(sent(s, "PATCH", `${BASE}/${WID}`)).toHaveLength(0);
+    await user.clear(screen.getByLabelText("Soru hakkı"));
+    await user.type(screen.getByLabelText("Soru hakkı"), "50");
+    await user.clear(screen.getByLabelText("Süre (saat)"));
+    await user.type(screen.getByLabelText("Süre (saat)"), "24");
+    await user.click(screen.getByRole("button", { name: "Kaydet" }));
+    await waitFor(() => expect(sent(s, "PATCH", `${BASE}/${WID}`)).toHaveLength(1));
   });
 });
 

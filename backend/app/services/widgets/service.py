@@ -166,6 +166,11 @@ class WidgetService:
         self._keys = keys
         self._rules = rules
 
+    @property
+    def rules(self) -> WidgetRules:
+        """What an editor may set here (the panel checks a value against it before sending)."""
+        return self._rules
+
     # --- reads ------------------------------------------------------------------------------
 
     async def list(self, ctx: TenantPrincipal, *, limit: int, cursor: str | None) -> Page[WidgetView]:

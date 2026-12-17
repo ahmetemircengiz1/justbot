@@ -214,7 +214,7 @@ function SettingsForm({
   const submit = (event: FormEvent) => {
     event.preventDefault();
     if (save.isPending) return;
-    const parsed = widgetFormSchema.safeParse({
+    const parsed = widgetFormSchema({ allowance: widget.usage_limit.max_question_allowance, hours: widget.usage_limit.max_question_window_hours }).safeParse({
       name,
       allowed_origins: originLines(origins),
       primary_color: color,
@@ -365,7 +365,7 @@ function SettingsForm({
           label={t.questionAllowance}
           name="question_allowance"
           inputMode="numeric"
-          hint={t.questionAllowanceHint}
+          hint={t.questionAllowanceHint(widget.usage_limit.max_question_allowance)}
           value={allowance}
           onChange={(e) => edit(setAllowance)(e.target.value)}
           error={errors.question_allowance}
@@ -374,7 +374,7 @@ function SettingsForm({
           label={t.questionWindow}
           name="question_window_hours"
           inputMode="numeric"
-          hint={t.questionWindowHint}
+          hint={t.questionWindowHint(widget.usage_limit.max_question_window_hours)}
           value={hours}
           onChange={(e) => edit(setHours)(e.target.value)}
           error={errors.question_window_hours}
