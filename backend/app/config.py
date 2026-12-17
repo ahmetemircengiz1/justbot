@@ -395,6 +395,10 @@ class Settings(BaseSettings):
     quota_bot_daily_tokens: int = Field(default=1_000_000, ge=1, le=1_000_000_000)
     quota_bot_daily_tokens_max: int = Field(default=10_000_000, ge=1, le=1_000_000_000)
     quota_warn_percent: int = Field(default=80, ge=1, le=100)
+    # The panel dashboard's cost (#112): the LLM's list price, micro-dollars per million tokens.
+    # 0 = not set: the dashboard shows no cost rather than a false zero.
+    llm_price_input_micro_usd_per_mtok: int = Field(default=0, ge=0, le=1_000_000_000)
+    llm_price_output_micro_usd_per_mtok: int = Field(default=0, ge=0, le=1_000_000_000)
 
     @field_validator("content_timezone")
     @classmethod

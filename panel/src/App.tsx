@@ -13,7 +13,7 @@ import { BotDetail } from "./pages/BotDetail";
 import { Bots } from "./pages/Bots";
 import { Console } from "./pages/Console";
 import { DocumentDetail } from "./pages/DocumentDetail";
-import { Overview } from "./pages/Overview";
+import { forgetDashboardWindow, Overview } from "./pages/Overview";
 import { Sources } from "./pages/Sources";
 import { Sessions } from "./pages/Sessions";
 import { WidgetDetail } from "./pages/WidgetDetail";
@@ -48,6 +48,7 @@ export function App({ fetch, locks = null, storage, languages, win = window }: A
   const signedOut = useCallback(() => {
     queryClient.clear();
     forgetConversationFilters(); // the next account starts from an unfiltered list
+    forgetDashboardWindow();
     setGate({ kind: "signedOut" });
   }, [queryClient]);
   const [api] = useState(() => new Api({ fetch, lang, onSignedOut: signedOut, locks }));
@@ -375,7 +376,7 @@ function Screen({
   if (route.name === "sessions") return <Sessions onSignedOut={signOut} />;
   if (!loaded) return <p role="status">{t.loading}</p>;
   if (route.name === "home") return institutions.length === 0 ? <p>{t.noInstitution}</p> : <p role="status">{t.loading}</p>;
-  if (route.name === "institution" && current) return <Overview institution={current} />;
+  if (route.name === "institution" && current) return <Overview key={current.id} institution={current} />;
   if (route.name === "bots" && current) return <Bots key={current.id} institution={current} navigate={navigate} />;
   if (route.name === "widgets" && current) return <Widgets key={current.id} institution={current} navigate={navigate} />;
   if (route.name === "widget" && current) {

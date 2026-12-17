@@ -4,6 +4,7 @@ Kullanıcıya dönük her değişiklik `## Yayımlanmamış` altına tek satır 
 
 ## Yayımlanmamış
 
+- Panelde gösterge paneli: her üye kurumun son 7 ya da 30 gününü görüyor: soru sayısı, cevaplanan/cevaplanmayan oranı, 👍 oranı, önbellek isabeti, token ve maliyet, aylık token bütçesinin doluluğu, günlük soru grafiği (tablo karşılığıyla) ve en çok atıf alan belgeler (#112).
 - Panelde konuşmalar: her üye ziyaretçi konuşmalarını maskeli görüyor (liste ve ayrıntı); bota, 👎 alan ve cevaplanmayan sorulara göre filtreleme; atıflar, ret nedeni ve geri bildirim yorumu; metinler gösterilirken yeniden maskeleniyor (#111).
 - Panelde widget'lar: liste, oluşturma, izinli siteler, sıralı bot seçimi, tema önizlemesi, soru hakkı, doğrudan erişim; yayımlanmış yükleyici sürümüyle gömme kodu, doğrudan bağlantı ve QR kodu; yeniden doğrulamalı anahtar döndürme ve adı yazarak silme. Anahtar yalnız bir kez gösteriliyor (#110).
 - Panelde test konsolu: editör botu (taslakta da) kendi içeriğiyle deneyip cevabı, atıfları ve iz özetini (hat, süreler, skorlar, getirilen parçalar) görüyor; soru maskeleniyor, muhafızlar ve token bütçesi geçerli, hiçbir şey kaydedilmiyor (#109).

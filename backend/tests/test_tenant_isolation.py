@@ -26,6 +26,7 @@ import json
 import re
 import uuid
 from dataclasses import dataclass, field
+from datetime import timedelta
 
 import pytest
 from sqlalchemy import text
@@ -36,6 +37,7 @@ from tests.openapi_strategies import operations
 from tests.test_members import Member, join, req
 from tests.test_panel_sessions import (  # noqa: F401  (fixtures)
     CSRF,
+    FrozenClock,
     clock,
     cookies,
     http,
@@ -159,10 +161,14 @@ async def make_tenant(panel_app, http, clock, superuser_conn, label: str, grant_
         content.conversation, public("cnv"),
     )
     # A second message (the answer, carrying the tag), so the conversation's messages page too.
+    cited = f"{tag} canary title"
+    # Dated on the app's frozen clock and citing a tagged title, so the dashboard counts it.
     await superuser_conn.execute(
-        "INSERT INTO messages (id, public_id, conversation_id, institution_id, bot_id, role, text_masked)"
-        " SELECT gen_random_uuid(), $2, conversation_id, institution_id, bot_id, 'assistant', $3 FROM messages WHERE id = $1",
-        content.message, public("msg"), f"{tag} canary answer",
+        "INSERT INTO messages (id, public_id, conversation_id, institution_id, bot_id, role, text_masked, citations, created_at)"
+        " SELECT gen_random_uuid(), $2, conversation_id, institution_id, bot_id, 'assistant', $3, $4::jsonb, $5"
+        " FROM messages WHERE id = $1",
+        content.message, public("msg"), f"{tag} canary answer", json.dumps([{"title": cited}]),
+        FrozenClock().now - timedelta(hours=1),
     )
     ids = {"conversation": conversation, "widget": widget_ids[0], "institution": pid, "member": viewer.public_id, "invite": invited.json()["id"], "session": session, "bot": content.bot_public, "job": content.job_public, "document": content.document_public, "version": "1", "ordinal": "0"}
     tenant = Tenant(iid, ids, owner)
@@ -175,7 +181,7 @@ async def make_tenant(panel_app, http, clock, superuser_conn, label: str, grant_
         ids.setdefault("grant", granted.json()["id"])
     tenant.target = f"{tag}-target"
     # Data: what only members (or staff under a grant) may read.
-    tenant.data_markers = {owner.email, viewer.email, invite_email, second_email, tenant.target, ids["member"], ids["invite"], ids["grant"], ids["session"], ids["bot"], ids["job"], ids["document"], ids["conversation"], *widget_ids, f"https://{tag.lower()}-0.edu.tr"}
+    tenant.data_markers = {owner.email, viewer.email, invite_email, second_email, tenant.target, ids["member"], ids["invite"], ids["grant"], ids["session"], ids["bot"], ids["job"], ids["document"], ids["conversation"], cited, *widget_ids, f"https://{tag.lower()}-0.edu.tr"}
     # Everything, including the name, slug, domains and id that platform staff see in their list.
     tenant.markers = tenant.data_markers | {tag, tag.lower(), pid}
     return tenant
@@ -304,6 +310,7 @@ async def test_an_owner_never_sees_or_touches_another_institution(panel_app, htt
     assert await snapshot(superuser_conn, b) == before  # 404s that changed nothing
     # Not vacuous: the scan reached A's own data (institution, members, invites, audit, grant).
     assert {a.ids["institution"], a.owner.email, a.ids["invite"], a.ids["grant"], a.target} <= result.own_markers_seen
+    assert any(m.endswith(" canary title") for m in result.own_markers_seen)  # a cited title was read (detail, dashboard)
     assert result.reads >= 8
 
 

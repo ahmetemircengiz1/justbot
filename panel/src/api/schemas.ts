@@ -485,3 +485,31 @@ export function conversationQuery(filters: { botId: string; thumbsDown: boolean;
   if (cursor) params.set("cursor", cursor);
   return params.toString();
 }
+
+// --- dashboard (#112) ---
+
+const count = z.number().int().nonnegative();
+
+export const dashboardSchema = z.object({
+  days: z.union([z.literal(7), z.literal(30)]),
+  first_day: z.string().max(10),
+  last_day: z.string().max(10),
+  questions: count,
+  answered: count,
+  refused: count,
+  interrupted: count,
+  search_only: count,
+  thumbs_up: count,
+  thumbs_down: count,
+  traced: count,
+  cache_hits: count,
+  tokens_in: count,
+  tokens_out: count,
+  cost_micro_usd: count.nullable(), // null: no price is set
+  daily: z.array(z.object({ day: z.string().max(10), questions: count, answered: count, refused: count })).max(31),
+  // The server cuts a title at 200 code points; zod counts code points too (an emoji is one), as
+  // the dashboard test locks.
+  top_documents: z.array(z.object({ bot_id: z.string().max(40), bot_name: z.string().max(200), title: z.string().max(200), answers: count })).max(5),
+  budget: z.object({ period: z.string().max(7), used: count, reserved: count, limit: count }).nullable(),
+});
+export type Dashboard = z.infer<typeof dashboardSchema>;
