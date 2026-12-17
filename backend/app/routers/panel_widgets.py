@@ -13,7 +13,8 @@ from fastapi import APIRouter, Depends, Path, Query, Request, Response
 from pydantic import BaseModel, ConfigDict, Field
 
 from app.security.panel_auth import client_ip, require_csrf
-from app.security.tenant_auth import AnyMember, Editor
+from app.routers.widget_loader import released_loader
+from app.security.tenant_auth import AnyMember, Editor, EditorRecentMfa
 from app.services.widgets.service import WidgetCreated, WidgetSpec, WidgetView
 
 router = APIRouter(prefix="/admin/api/institutions", tags=["panel-widgets"], dependencies=[Depends(require_csrf)])
@@ -116,6 +117,22 @@ class WidgetKeyOut(BaseModel):
     key: str
 
 
+class LoaderOut(BaseModel):
+    version: str
+    script_url: str
+    integrity: str
+
+
+class EmbedOut(BaseModel):
+    """What the snippet and the direct link are made of (API-033, API-070). The key is not here:
+    only its prefix is stored, so the plain key is shown once, by a create or a rotation."""
+
+    widget_id: str
+    key_prefix: str
+    loader: LoaderOut | None  # null while no widget.js version is released (pinned)
+    hosted_url: str | None  # the direct link and its QR: only with direct access on (SEC-092)
+
+
 def widget_out(view: WidgetView) -> WidgetOut:
     return WidgetOut(
         id=view.public_id,
@@ -189,8 +206,24 @@ async def update_widget(request: Request, widget_id: WidgetId, body: WidgetPatch
     return widget_out(await request.app.state.widgets.update(ctx, widget_id, spec, ip_hash=_ip_hash(request)))
 
 
+@router.get("/{institution_id}/widgets/{widget_id}/embed", responses=ERRORS)
+async def widget_embed(request: Request, widget_id: WidgetId, ctx: Editor) -> EmbedOut:
+    view = await request.app.state.widgets.get(ctx, widget_id)
+    chat = request.app.state.settings.public_chat_origin
+    released = released_loader()
+    return EmbedOut(
+        widget_id=view.public_id,
+        key_prefix=view.key_prefix,
+        loader=LoaderOut(version=released[0], script_url=f"{chat}/widget/{released[0]}/widget.js", integrity=released[1])
+        if released
+        else None,
+        hosted_url=f"{chat}/w/{view.public_id}" if view.direct_access else None,
+    )
+
+
+# A new key stops the old one at once: a fresh TOTP is asked for, as for other sensitive actions (SEC-045).
 @router.post("/{institution_id}/widgets/{widget_id}/rotate-key", responses=ERRORS)
-async def rotate_widget_key(request: Request, widget_id: WidgetId, ctx: Editor) -> WidgetKeyOut:
+async def rotate_widget_key(request: Request, widget_id: WidgetId, ctx: EditorRecentMfa) -> WidgetKeyOut:
     return _key_out(await request.app.state.widgets.rotate_key(ctx, widget_id, ip_hash=_ip_hash(request)))
 
 

@@ -62,4 +62,5 @@ def require_role(
 Owner = Annotated[TenantPrincipal, Depends(require_role(*OWNER))]
 Editor = Annotated[TenantPrincipal, Depends(require_role(*EDITOR_UP))]
 OwnerRecentMfa = Annotated[TenantPrincipal, Depends(require_role(*OWNER, recent_mfa=True))]
+EditorRecentMfa = Annotated[TenantPrincipal, Depends(require_role(*EDITOR_UP, recent_mfa=True))]
 AnyMember = Annotated[TenantPrincipal, Depends(require_role(*ANY_MEMBER))]

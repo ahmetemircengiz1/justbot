@@ -58,6 +58,18 @@ def require_released_loader() -> None:
         raise RuntimeError("widget loader versions not released (pin them in widget/loader-release.json): " + ", ".join(pending))
 
 
+def released_loader() -> tuple[str, str] | None:
+    """The newest released widget.js version and its SRI value, for a snippet (API-033). A version
+    that can still change never goes into one: an institution's page pins it for good."""
+    data = json.loads((STATIC / "manifest.json").read_text(encoding="utf-8"))
+    files = loader_files()
+    released = [version for version, entry in data.items() if entry["released"] is True]
+    if not released:
+        return None
+    newest = max(released, key=lambda version: int(version[1:]))
+    return newest, files[newest][1]
+
+
 @lru_cache(maxsize=1)
 def loader_files() -> dict[str, tuple[bytes, str]]:
     """Every published widget.js version and its SRI value (`v1` -> `v1/widget.js`). A file that
