@@ -48,7 +48,8 @@ function server(role: "owner" | "editor" | "viewer", extra: Parameters<typeof fa
     [`PATCH ${BASE}/${WID}`]: (call) => {
       const body = call.body as Record<string, unknown>;
       const limit = { ...current.usage_limit, ...(body.usage_limit as object | undefined) };
-      current = { ...current, ...body, usage_limit: limit, updated_at: "2026-12-17T09:00:00Z" } as typeof current;
+      const theme = { ...current.theme, ...(body.theme as object | undefined) }; // the server merges these keys too
+      current = { ...current, ...body, usage_limit: limit, theme, updated_at: "2026-12-17T09:00:00Z" } as typeof current;
       return json(200, current);
     },
     [`GET ${BASE}/${WID}/embed`]: () =>
@@ -105,7 +106,7 @@ describe("creating a widget", () => {
     await screen.findByRole("heading", { name: "Ana sayfa" });
     expect(screen.queryByText(KEY)).toBeNull();
     const again = (await screen.findByLabelText("Sayfaya eklenecek kod")) as HTMLTextAreaElement;
-    expect(again.value).toContain('data-key="pk_live_AbCd…"');
+    expect(again.value).toContain('data-key="ANAHTARINIZ"');
     expect(again.value).not.toContain(KEY);
   });
 });
@@ -139,8 +140,13 @@ describe("the embed section", () => {
     const s = server("owner");
     at(PAGE, s);
     const section = (await screen.findByRole("heading", { name: "Gömme kodu" })).closest("section")!;
+    // Without the key there is nothing to copy: a placeholder snippet would fail on the site.
+    await within(section).findByLabelText("Sayfaya eklenecek kod");
+    expect(within(section).queryByRole("button", { name: "Kopyala" })).toBeNull();
+    await user.click(screen.getByRole("button", { name: "Anahtarı döndür" }));
+    await user.click(screen.getByRole("button", { name: "Evet, eski anahtarı durdur" }));
     await user.click(await within(section).findByRole("button", { name: "Kopyala" }));
-    expect(writeText).toHaveBeenCalledWith(expect.stringContaining(`data-widget="${WID}"`));
+    expect(writeText).toHaveBeenCalledWith(expect.stringContaining(`data-key="${KEY}"`));
     expect(await within(section).findByText("Kopyalandı.")).toBeTruthy();
   });
 });
@@ -166,14 +172,12 @@ describe("settings", () => {
     await user.click(screen.getByLabelText("Doğrudan erişim (bağlantı, QR kodu, mobil uygulama)"));
     await user.click(screen.getByRole("button", { name: "Kaydet" }));
     await waitFor(() => expect(sent(s, "PATCH", `${BASE}/${WID}`)).toHaveLength(1));
+    // Only what changed goes (#110 review round 5): name, privacy link, status and language stay out.
     expect(sent(s, "PATCH", `${BASE}/${WID}`)[0]!.body).toEqual({
-      name: "Ana sayfa",
       allowed_origins: ["https://www.yildiz.edu.tr", "https://kutuphane.yildiz.edu.tr"],
-      theme: { primary_color: "#7A1F1F", position: "left", default_language: "tr" },
+      theme: { primary_color: "#7A1F1F", position: "left" },
       usage_limit: { question_allowance: 20, question_window_hours: 24 },
-      privacy_url: "",
       direct_access: true,
-      status: "active",
       bot_ids: [BOT_B, BOT_A],
     });
     expect(await screen.findByText("Kaydedildi.")).toBeTruthy();
@@ -333,6 +337,20 @@ describe("review round 4 (#110)", () => {
     const url = (sent(s, "PATCH", `${BASE}/${WID}`)[0]!.body as { privacy_url: string }).privacy_url;
     expect(url).toMatch(/^https:..xn--[a-z0-9-]+\.yildiz\.edu\.tr\/ki%C5%9Fisel-verilerin-korunmas%C4%B1$/);
     expect(/^[\x21-\x7e]+$/.test(url)).toBe(true);
+  });
+});
+
+describe("review round 5 (#110)", () => {
+  it("does not write back what another member changed meanwhile: only the edited fields go", async () => {
+    const user = userEvent.setup();
+    const s = server("editor");
+    at(PAGE, s);
+    const color = await screen.findByLabelText("Ana renk (#RRGGBB)");
+    await user.clear(color);
+    await user.type(color, "#7A1F1F");
+    await user.click(screen.getByRole("button", { name: "Kaydet" }));
+    await waitFor(() => expect(sent(s, "PATCH", `${BASE}/${WID}`)).toHaveLength(1));
+    expect(sent(s, "PATCH", `${BASE}/${WID}`)[0]!.body).toEqual({ theme: { primary_color: "#7A1F1F" } });
   });
 });
 

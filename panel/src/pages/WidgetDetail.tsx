@@ -234,10 +234,17 @@ function SettingsForm({
     setErrors(parsed.success ? {} : fieldErrors(parsed.error, t));
     if (!parsed.success) return;
     const f = parsed.data;
+    // Only what changed goes: a save never writes back a field another member changed meanwhile.
+    const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
+    const theme = {
+      ...(f.primary_color !== widget.theme.primary_color ? { primary_color: f.primary_color } : {}),
+      ...(f.position !== widget.theme.position ? { position: f.position } : {}),
+      ...(f.default_language !== widget.theme.default_language ? { default_language: f.default_language } : {}),
+    };
     save.mutate({
-      name: f.name,
-      allowed_origins: f.allowed_origins,
-      theme: { primary_color: f.primary_color, position: f.position, default_language: f.default_language },
+      ...(f.name !== widget.name ? { name: f.name } : {}),
+      ...(!same(f.allowed_origins, widget.allowed_origins) ? { allowed_origins: f.allowed_origins } : {}),
+      ...(Object.keys(theme).length > 0 ? { theme } : {}),
       ...(allowanceEdited || hoursEdited
         ? {
             usage_limit: {
@@ -246,10 +253,10 @@ function SettingsForm({
             },
           }
         : {}),
-      privacy_url: f.privacy_url,
-      direct_access: f.direct_access,
-      status: f.status,
-      bot_ids: f.bot_ids,
+      ...(f.privacy_url !== widget.privacy_url ? { privacy_url: f.privacy_url } : {}),
+      ...(f.direct_access !== widget.direct_access ? { direct_access: f.direct_access } : {}),
+      ...(f.status !== widget.status ? { status: f.status } : {}),
+      ...(!same(f.bot_ids, widget.bot_ids) ? { bot_ids: f.bot_ids } : {}),
     });
   };
 
@@ -440,16 +447,17 @@ function EmbedSection({ institution, widget, freshKey }: { institution: Institut
 
 function EmbedBody({ embed, freshKey }: { embed: Embed; freshKey: string | null }) {
   const { t } = usePanel();
-  // Without the key at hand the snippet carries its prefix: the plain key is never stored.
-  const key = freshKey ?? `${embed.key_prefix}…`;
+  // Without the key at hand the snippet carries an obvious placeholder and cannot be copied: the
+  // plain key is never stored, and a snippet with a made-up key would fail on the site.
+  const key = freshKey ?? t.keyPlaceholder;
   return (
     <>
       {embed.loader ? (
         <>
           <p>{t.embedIntro}</p>
-          {freshKey ? null : <p className="jb-hint">{t.keyPlaceholderNote}</p>}
+          {freshKey ? null : <p className="jb-warning">{t.keyPlaceholderNote}</p>}
           <TextAreaField label={t.snippetLabel} name="snippet" rows={5} readOnly value={embedSnippet(embed.loader, embed.widget_id, key)} className="jb-code" />
-          <CopyButton text={embedSnippet(embed.loader, embed.widget_id, key)} />
+          {freshKey ? <CopyButton text={embedSnippet(embed.loader, embed.widget_id, key)} /> : null}
         </>
       ) : (
         <p className="jb-warning">{t.loaderNotReleased}</p>
