@@ -376,7 +376,7 @@ function Screen({
   if (route.name === "sessions") return <Sessions onSignedOut={signOut} />;
   if (!loaded) return <p role="status">{t.loading}</p>;
   if (route.name === "home") return institutions.length === 0 ? <p>{t.noInstitution}</p> : <p role="status">{t.loading}</p>;
-  if (route.name === "institution" && current) return <Overview institution={current} />;
+  if (route.name === "institution" && current) return <Overview key={current.id} institution={current} />;
   if (route.name === "bots" && current) return <Bots key={current.id} institution={current} navigate={navigate} />;
   if (route.name === "widgets" && current) return <Widgets key={current.id} institution={current} navigate={navigate} />;
   if (route.name === "widget" && current) {

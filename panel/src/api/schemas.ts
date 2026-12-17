@@ -506,6 +506,8 @@ export const dashboardSchema = z.object({
   tokens_out: count,
   cost_micro_usd: count,
   daily: z.array(z.object({ day: z.string().max(10), questions: count, answered: count, refused: count })).max(31),
+  // The server cuts a title at 200 code points; zod counts code points too (an emoji is one), as
+  // the dashboard test locks.
   top_documents: z.array(z.object({ title: z.string().max(200), answers: count })).max(5),
   budget: z.object({ period: z.string().max(7), used: count, limit: count }).nullable(),
 });

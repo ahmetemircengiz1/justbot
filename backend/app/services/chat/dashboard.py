@@ -159,7 +159,10 @@ class DashboardService:
             Message.refusal_reason.is_not(None),
             Message.refusal_reason != NOT_A_REFUSAL,
         )
-        local_day = func.date(func.timezone(self._quota.zone, Message.created_at)).label("day")
+        # The zone the window was computed in (the setting, or UTC if it cannot be loaded), so the
+        # day grouping and the window bounds always agree.
+        zone = _zone(self._quota.zone).key
+        local_day = func.date(func.timezone(zone, Message.created_at)).label("day")
 
         async with tenant_session(self._db, iid, user_id=ctx.user_id) as s:
             institution = (

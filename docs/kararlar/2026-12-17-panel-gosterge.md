@@ -35,3 +35,8 @@ Spec 05 §6.1 kurumun ana ekranında son 7/30 günün özetini istiyor: soru say
 - Sorgular kurumun penceresindeki mesajları tarar; `messages` için kurum + zaman indeksi yok. Demo ölçeğinde sorun değil; gerçek trafikte ölçülüp gerekirse indeks ya da günlük özet tablosu eklenir (OPEN).
 - M10 gelince "en çok atıf alan belgeler" konu kümeleriyle değiştirilir ya da yanına eklenir.
 - Kurum saklama süresini 30 günden kısa tutarsa 30 günlük pencere eksik görünür; bu, saklama kuralının doğal sonucu.
+
+## Ek inceleme 1 (code review, medium)
+- **Kurum değişince pencere taşınıyordu (düzeltildi):** Genel bakış ekranı kurum değişince yeniden kurulmuyordu; A'da seçilen 30 gün B'ye geçiyordu. Diğer ekranlar gibi kurum kimliğiyle anahtarlandı; regresyon testi var (düzeltme olmadan kırmızı).
+- **Emoji'li başlık zod sınırını aşar mı (oluşmuyor):** sunucu başlığı 200 kod noktasında kesiyor; zod 4.6.7 da kod noktası sayıyor (200 emoji = 400 UTF-16 birimi `.max(200)`'den geçiyor, elle denendi). Sınır aynı kaldı; test bu davranışı kilitliyor.
+- **Saat dilimi (sertleştirildi):** yazım hatalı `CONTENT_TIMEZONE` zaten açılışta reddediliyor (`config.py`), bu yüzden 500 senaryosu oluşmuyor. Yine de SQL'deki gün gruplaması artık Python'un çözdüğü bölge adını kullanıyor; pencere ve gruplama hep aynı bölgede.

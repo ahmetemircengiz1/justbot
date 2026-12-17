@@ -6,7 +6,7 @@ import axe from "axe-core";
 import { beforeEach, describe, expect, it } from "vitest";
 import { App } from "../src/App";
 import { forgetDashboardWindow } from "../src/pages/Overview";
-import { dashboardBody, fakeServer, INSTITUTION, json, problem } from "./fakeServer";
+import { dashboardBody, fakeServer, INSTITUTION, json, OTHER, problem } from "./fakeServer";
 
 const PATH = `/institutions/${INSTITUTION.id}/dashboard`;
 
@@ -157,6 +157,26 @@ describe("the dashboard", () => {
     expect((await screen.findByRole("alert", {}, { timeout: 8000 })).textContent).toBe("Hizmet geçici olarak kullanılamıyor.");
     expect(screen.getByRole("heading", { name: INSTITUTION.name })).toBeTruthy();
   }, 15000);
+
+  it("accepts a title the server cut at 200 code points, even of emoji: 400 UTF-16 units (review round 1)", async () => {
+    const title = "📘".repeat(200);
+    home(server("viewer", { [`GET ${PATH}`]: () => json(200, dashboardBody({ top_documents: [{ title, answers: 1 }] })) }));
+    expect(await screen.findByText(title)).toBeTruthy();
+  });
+
+  it("starts another institution from its own window, not the last one's (review round 1)", async () => {
+    const user = userEvent.setup();
+    const s = fakeServer({ "GET /institutions": () => json(200, { items: [INSTITUTION, OTHER], next_cursor: null }) });
+    home(s);
+    await screen.findByText("Günlük soru sayısı");
+    await user.click(screen.getByRole("radio", { name: "Son 30 gün" }));
+    await waitFor(() => expect(s.calls.some((c) => c.path === `${PATH}?days=30`)).toBe(true));
+    await user.selectOptions(screen.getByLabelText("Kurum"), OTHER.id);
+    await screen.findByRole("heading", { name: OTHER.name });
+    await waitFor(() => expect(s.calls.some((c) => c.path === `/institutions/${OTHER.id}/dashboard?days=7`)).toBe(true));
+    expect((screen.getByRole("radio", { name: "Son 7 gün" }) as HTMLInputElement).checked).toBe(true);
+    expect(s.calls.some((c) => c.path === `/institutions/${OTHER.id}/dashboard?days=30`)).toBe(false);
+  });
 
   it("refuses a malformed answer instead of drawing it", async () => {
     home(server("viewer", { [`GET ${PATH}`]: () => json(200, { ...dashboardBody(), questions: -1 }) }));
