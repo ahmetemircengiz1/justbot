@@ -37,6 +37,10 @@ export function fakeServer(routes: Record<string, Handler>) {
     calls.push(call);
     const key = `${call.method} ${call.path.split("?")[0]}`;
     const handler = routes[key];
+    // Every institution's home reads its dashboard: a quiet one unless a test scripts it.
+    if (!handler && call.method === "GET" && /^\/institutions\/[^/]+\/dashboard$/.test(call.path.split("?")[0] ?? "")) {
+      return json(200, dashboardBody({ days: call.path.includes("days=30") ? 30 : 7 }));
+    }
     if (!handler) return problem(404, "not_found");
     return handler(call);
   });
@@ -45,3 +49,35 @@ export function fakeServer(routes: Record<string, Handler>) {
 
 export const INSTITUTION = { id: "inst_" + "A".repeat(22), name: "Yıldız Teknik Üniversitesi", status: "active", role: "owner" } as const;
 export const OTHER = { id: "inst_" + "B".repeat(22), name: "Örnek Üniversitesi", status: "pending", role: "viewer" } as const;
+
+/** A dashboard response: every count zero, one row per day, unless overridden. */
+export function dashboardBody(overrides: Record<string, unknown> = {}) {
+  const days = (overrides.days as number | undefined) ?? 7;
+  const first = Date.UTC(2026, 11, 7) - (days - 1) * 86_400_000;
+  const daily = Array.from({ length: days }, (_, i) => ({
+    day: new Date(first + i * 86_400_000).toISOString().slice(0, 10),
+    questions: 0,
+    answered: 0,
+    refused: 0,
+  }));
+  return {
+    days,
+    first_day: daily[0]?.day,
+    last_day: "2026-12-07",
+    questions: 0,
+    answered: 0,
+    refused: 0,
+    interrupted: 0,
+    thumbs_up: 0,
+    thumbs_down: 0,
+    traced: 0,
+    cache_hits: 0,
+    tokens_in: 0,
+    tokens_out: 0,
+    cost_micro_usd: 0,
+    daily,
+    top_documents: [],
+    budget: { period: "2026-12", used: 0, limit: 30_000_000 },
+    ...overrides,
+  };
+}

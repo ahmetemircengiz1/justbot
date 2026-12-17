@@ -485,3 +485,28 @@ export function conversationQuery(filters: { botId: string; thumbsDown: boolean;
   if (cursor) params.set("cursor", cursor);
   return params.toString();
 }
+
+// --- dashboard (#112) ---
+
+const count = z.number().int().nonnegative();
+
+export const dashboardSchema = z.object({
+  days: z.union([z.literal(7), z.literal(30)]),
+  first_day: z.string().max(10),
+  last_day: z.string().max(10),
+  questions: count,
+  answered: count,
+  refused: count,
+  interrupted: count,
+  thumbs_up: count,
+  thumbs_down: count,
+  traced: count,
+  cache_hits: count,
+  tokens_in: count,
+  tokens_out: count,
+  cost_micro_usd: count,
+  daily: z.array(z.object({ day: z.string().max(10), questions: count, answered: count, refused: count })).max(31),
+  top_documents: z.array(z.object({ title: z.string().max(200), answers: count })).max(5),
+  budget: z.object({ period: z.string().max(7), used: count, limit: count }).nullable(),
+});
+export type Dashboard = z.infer<typeof dashboardSchema>;

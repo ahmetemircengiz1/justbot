@@ -28,6 +28,7 @@ from app.routers import (
     panel_bots,
     panel_console,
     panel_conversations,
+    panel_dashboard,
     panel_widgets,
     panel_documents,
     panel_jobs,
@@ -67,6 +68,7 @@ from app.services.auth.passwords import PasswordService
 from app.services.auth.sessions import SessionService
 from app.services.limits import AccountLockout, SlidingWindowLimiter
 from app.services.limits.human import HumanGate
+from app.services.limits.quota import QuotaSettings, TokenLedger
 from app.services.limits.tiers import AllowanceSettings, TieredLimiter
 from app.providers import build_mailer, build_object_store
 from app.security.cursor import CursorCodec
@@ -88,6 +90,7 @@ from app.services.widgets.sessions import (
 )
 from app.services.content.jobs import JobQueue, JobService
 from app.services.chat.conversations import ConversationBrowser
+from app.services.chat.dashboard import DashboardService
 from app.services.content.documents import DocumentService
 from app.services.content.review import ReviewService
 from app.services.content.sources import SourceService, UploadLimits
@@ -231,6 +234,7 @@ def create_app(settings: Settings | None = None, providers: Providers | None = N
     app.include_router(panel_review.router)
     app.include_router(panel_console.router)
     app.include_router(panel_conversations.router)
+    app.include_router(panel_dashboard.router)
     app.include_router(panel_documents.router)
     app.include_router(platform_institutions.router)
     app.include_router(platform_support.router)
@@ -466,6 +470,9 @@ def _build_auth(app: FastAPI, settings: Settings, resources: AsyncExitStack) -> 
     )
     app.state.jobs = JobService(app.state.db, list_cursors, clock)
     app.state.conversations = ConversationBrowser(app.state.db, list_cursors, clock)
+    app.state.dashboard = DashboardService(
+        app.state.db, TokenLedger(app.state.redis), QuotaSettings.from_settings(settings), clock
+    )
     app.state.review = ReviewService(app.state.db, list_cursors, clock)
     app.state.documents = DocumentService(app.state.db, list_cursors, clock, app.state.object_store)
     app.state.sources = SourceService(

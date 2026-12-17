@@ -1,0 +1,37 @@
+# Panelde gösterge paneli (#112)
+
+- **Tarih:** 2026-12-17
+- **Durum:** Kabul
+- **İlgili:** Spec 05 §6.1 (Gösterge paneli), API-006, API-060; SEC-002, SEC-031, SEC-049, SEC-063
+
+## Bağlam
+Spec 05 §6.1 kurumun ana ekranında son 7/30 günün özetini istiyor: soru sayısı, cevaplanan/ret oranı, 👍 oranı, önbellek isabeti, token ve maliyet, bütçe doluluğu, en çok sorulan konular. Veriler zaten var: `messages`, `feedback`, `query_traces` (M6) ve Redis'teki kota defteri (#94). "Konular" için soruları kümelemek M10'un işi; henüz yok.
+
+## Karar
+1. **Tek uç, her üye:** `GET …/{id}/dashboard?days=7|30`. Yalnız iki pencere var; başka değer 422.
+2. **Pencere yerel günlerle:** bugün dahil son `days` gün, içerik saat diliminde (`CONTENT_TIMEZONE`, kota bütçeleriyle aynı). Günlük dağılım boş günleri sıfırla doldurur, böylece grafik ve tablo her zaman `days` satırdır.
+3. **Ne sayılıyor:**
+   - **Soru:** ziyaretçinin mesajları.
+   - **Cevaplanan / ret:** asistan mesajları; ret `refusal_reason` dolu olanlar. Yarıda kalan cevap (`interrupted`) bota ait bir ret değil (#111 ile aynı), ayrı sayılır ve oranlara girmez. Oranın paydası cevaplanan + ret.
+   - **👍 oranı:** penceredeki cevapların puanları; paydası 👍 + 👎.
+   - **Önbellek, token, maliyet:** penceredeki cevapların `query_traces` satırları.
+   - Payda sıfırsa oran "–" gösterilir, %0 değil.
+4. **Süresi dolmuş konuşma sayılmaz:** konuşma ekranının gördüğünün aynısı; saklama temizliğini bekleyen veri hiçbir yerde kullanılmaz.
+5. **"En çok sorulan konular" yerine en çok atıf alan belgeler:** M10'daki konu kümeleri gelene kadar, penceredeki cevapların en çok kaynak gösterdiği 5 belge (her cevap bir belgeyi bir kez sayar). Başlık çıkışta kurumun güncel öğrenci no deseniyle maskelenir ve 200 karakterde kesilir (önce maskeleme, sonra kesme). Maskeleme iki başlığı eşitlerse sayıları birleşir. Nesne olmayan ya da başlığı metin olmayan atıf atlanır. Ekranda bunun geçici bir yaklaşım olduğu yazar.
+6. **Bütçe doluluğu:** kurumun bu ayki **faturalanan** token'ı (`quota:billed:institution:{id}:{YYYY-MM}`) / kurum bütçesi (`monthly_token_budget`, 0 ise platform varsayılanı). Rezerve edilip henüz kapanmamış tahminler sayılmaz. Defter kurumun bütün ücretli çağrılarını tutar (sohbet, test konsolu, belge işleme); ekranda bu yazar.
+7. **Redis yoksa:** bütçe `null` döner, ekran "şu an alınamıyor" der, diğer sayılar gelir. Bu bir okuma; kota kapısı yine kapalı başarısız (SEC-065).
+8. **Panel:** kurumun ana ekranı (Genel bakış).
+   - Özet kartları, bütçe için `<meter>` (tek nötr renk; "doldu" metinle söylenir), günlük soru sayısı için tek serili çubuk grafik.
+   - Grafik `role="img"` + özet cümlesi; tablo karşılığı "Tablo olarak göster" altında (gün, soru, cevaplanan, ret). Üzerine gelince günün sayıları görünür.
+   - Seçilen pencere kurum başına hatırlanır, çıkışta unutulur.
+
+## Alternatifler
+- **Konuları şimdi basit bir yöntemle çıkarmak (anahtar kelime sayımı):** soru metnini işlemek gerekir; maskeli de olsa ziyaretçi metninden "konu" üretmek M10'un tasarımına (kümeleme, isimlendirme) bağlı. Yarım bir yöntem sonra geri alınması zor bir beklenti yaratır.
+- **Bütçede rezerve edileni göstermek:** kapı onu kullanır, ama süren çağrıların tahminleri (çıkış tavanı) sayıyı geçici olarak şişirir; kurum için anlamlı olan faturalanan.
+- **Pencereyi UTC günleriyle almak:** Türkiye'de gece 00:00–03:00 arası sorular bir önceki güne yazılırdı.
+- **Grafik kütüphanesi:** tek serili çubuk için gereksiz; elle SVG paketi büyütmüyor (150,4 KB gzip, bütçe 200).
+
+## Sonuçlar
+- Sorgular kurumun penceresindeki mesajları tarar; `messages` için kurum + zaman indeksi yok. Demo ölçeğinde sorun değil; gerçek trafikte ölçülüp gerekirse indeks ya da günlük özet tablosu eklenir (OPEN).
+- M10 gelince "en çok atıf alan belgeler" konu kümeleriyle değiştirilir ya da yanına eklenir.
+- Kurum saklama süresini 30 günden kısa tutarsa 30 günlük pencere eksik görünür; bu, saklama kuralının doğal sonucu.

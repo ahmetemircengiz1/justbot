@@ -156,6 +156,15 @@ class TokenLedger:
         reply = await self._run(reservation.budgets, billed - reservation.tokens, billed, check=False)
         return [reservation.budgets[int(i) - 1] for i in reply[1:]]
 
+    async def billed_total(self, budget: Budget) -> int:
+        """What calls billed on `budget` in its period so far (the panel's budget fullness).
+        Raise LimiterUnavailable when Redis cannot answer."""
+        value = await call_redis("quota_read", self._redis.get(KEY_PREFIX + "billed:" + budget.key))
+        try:
+            return max(0, int(value or 0))
+        except (TypeError, ValueError):
+            return 0
+
     async def _run(self, budgets: Sequence[Budget], amount: int, billed: int, *, check: bool) -> list[Any]:
         if not budgets:
             raise ValueError("a booking needs at least one budget")

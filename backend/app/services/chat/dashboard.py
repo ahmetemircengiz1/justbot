@@ -1,0 +1,279 @@
+"""The panel's dashboard (Spec 05 section 6.1, issue #112): the institution's last 7 or 30 days
+for every member.
+
+What it counts, over the local days of the window (the content time zone, like the budgets):
+- questions: the askers' messages;
+- answered / refused / interrupted: the answers. An interrupted answer (the asker left, the time
+  limit or an outage cut it) is no refusal by the bot, so it is counted on its own (#111);
+- thumbs up / down: the ratings of the window's answers;
+- cache hits, tokens and cost: the query traces of the window's answers;
+- the most cited documents: until topic clustering exists (M10), the documents the answers cited
+  most stand in for "the most asked topics" (docs/kararlar/2026-12-17-panel-gosterge.md);
+- the budget: what the institution's month billed on the quota ledger against its ceiling. The
+  ledger counts every paid call of the institution (chat, test console, ingestion), not only the
+  window's answers. When Redis cannot answer, the budget is left out and the rest is returned.
+
+Only conversations the conversation screen shows are counted: an expired one (past
+`expires_at`, waiting for the retention purge) is not. Every figure is an aggregate; the only
+text returned is a document title, masked on the way out like every text of the panel.
+"""
+
+from __future__ import annotations
+
+import logging
+import re
+from dataclasses import dataclass
+from datetime import date, datetime, time, timedelta
+from typing import Any
+
+from sqlalchemy import and_, case, func, select
+from sqlalchemy.dialects.postgresql import JSONB
+from sqlalchemy.sql.expression import type_coerce
+
+from app.clock import Clock
+from app.db import Database, tenant_session
+from app.models import Institution
+from app.models.chat import Conversation, Feedback, Message, QueryTrace
+from app.services.chat.service import parse_student_format
+from app.services.identity.members import TenantPrincipal
+from app.services.limits.base import LimiterUnavailable
+from app.services.limits.quota import QuotaScope, QuotaSettings, TokenLedger, _zone, budgets_for
+from app.services.privacy import pii
+
+logger = logging.getLogger(__name__)
+
+WINDOWS = (7, 30)
+TOP_DOCUMENTS = 5
+# Titles are grouped in SQL before they are masked; masking can merge two titles, so a few more
+# than shown are read and merged again.
+_TOP_READ = 20
+TITLE_CHARS = 200
+NOT_A_REFUSAL = "interrupted"
+
+
+@dataclass(frozen=True)
+class DayCounts:
+    day: date
+    questions: int
+    answered: int
+    refused: int
+
+
+@dataclass(frozen=True)
+class CitedDocument:
+    title: str
+    answers: int  # answers in the window that cited it (once per answer)
+
+
+@dataclass(frozen=True)
+class BudgetUse:
+    period: str  # YYYY-MM, in the content time zone
+    used: int  # tokens billed this month
+    limit: int
+
+
+@dataclass(frozen=True)
+class Dashboard:
+    days: int
+    first_day: date
+    last_day: date
+    questions: int
+    answered: int
+    refused: int
+    interrupted: int
+    thumbs_up: int
+    thumbs_down: int
+    traced: int
+    cache_hits: int
+    tokens_in: int
+    tokens_out: int
+    cost_micro_usd: int
+    daily: list[DayCounts]
+    top_documents: list[CitedDocument]
+    budget: BudgetUse | None
+
+
+@dataclass(frozen=True)
+class Window:
+    first_day: date
+    last_day: date
+    since: datetime  # the first day's local midnight
+    until: datetime  # the local midnight after the last day
+
+
+def window(days: int, now: datetime, zone: str) -> Window:
+    """The `days` local days that end today, in `zone`."""
+    if days not in WINDOWS:
+        raise ValueError("unsupported window")
+    tz = _zone(zone)
+    today = now.astimezone(tz).date()
+    first = today - timedelta(days=days - 1)
+    return Window(
+        first_day=first,
+        last_day=today,
+        since=datetime.combine(first, time(), tz),
+        until=datetime.combine(today + timedelta(days=1), time(), tz),
+    )
+
+
+def cut_title(title: str) -> str:
+    """Masked first, then cut: a cut never splits a span the masker would have found."""
+    return title if len(title) <= TITLE_CHARS else title[: TITLE_CHARS - 1] + "…"
+
+
+def merge_titles(rows: list[tuple[Any, int]], student_format: re.Pattern[str] | None) -> list[CitedDocument]:
+    """Mask each title, merge the ones masking made equal, keep the most cited (ties by title)."""
+    merged: dict[str, int] = {}
+    for title, count in rows:
+        if not isinstance(title, str):
+            continue
+        masked = pii.mask(title, student_format=student_format).text.strip()
+        if not masked:  # blank, or only characters the normalizer drops
+            continue
+        shown = cut_title(masked)
+        merged[shown] = merged.get(shown, 0) + int(count)
+    ranked = sorted(merged.items(), key=lambda item: (-item[1], item[0]))
+    return [CitedDocument(title, count) for title, count in ranked[:TOP_DOCUMENTS]]
+
+
+class DashboardService:
+    def __init__(self, db: Database, ledger: TokenLedger, quota: QuotaSettings, clock: Clock) -> None:
+        self._db = db
+        self._ledger = ledger
+        self._quota = quota
+        self._clock = clock
+
+    async def summary(self, ctx: TenantPrincipal, days: int) -> Dashboard:
+        now = self._clock()
+        span = window(days, now, self._quota.zone)
+        iid = ctx.institution_id
+        visible = and_(
+            Conversation.id == Message.conversation_id,
+            Conversation.institution_id == Message.institution_id,
+            Conversation.expires_at > now,
+        )
+        in_window = and_(Message.institution_id == iid, Message.created_at >= span.since, Message.created_at < span.until)
+        answered = and_(Message.role == "assistant", Message.refusal_reason.is_(None))
+        refused = and_(
+            Message.role == "assistant",
+            Message.refusal_reason.is_not(None),
+            Message.refusal_reason != NOT_A_REFUSAL,
+        )
+        local_day = func.date(func.timezone(self._quota.zone, Message.created_at)).label("day")
+
+        async with tenant_session(self._db, iid, user_id=ctx.user_id) as s:
+            institution = (
+                await s.execute(
+                    select(Institution.student_number_format, Institution.monthly_token_budget).where(
+                        Institution.id == iid
+                    )
+                )
+            ).one()
+            per_day = (
+                await s.execute(
+                    select(
+                        local_day,
+                        func.count().filter(Message.role == "user"),
+                        func.count().filter(answered),
+                        func.count().filter(refused),
+                        func.count().filter(Message.refusal_reason == NOT_A_REFUSAL),
+                    )
+                    .join(Conversation, visible)
+                    .where(in_window)
+                    .group_by(local_day)
+                )
+            ).all()
+            ratings = (
+                await s.execute(
+                    select(
+                        func.count().filter(Feedback.rating == "up"),
+                        func.count().filter(Feedback.rating == "down"),
+                    )
+                    .select_from(Feedback)
+                    .join(
+                        Message,
+                        and_(Message.id == Feedback.message_id, Message.institution_id == Feedback.institution_id),
+                    )
+                    .join(Conversation, visible)
+                    .where(in_window)
+                )
+            ).one()
+            traces = (
+                await s.execute(
+                    select(
+                        func.count(),
+                        func.count().filter(QueryTrace.cache_hit.is_(True)),
+                        func.coalesce(func.sum(QueryTrace.tokens_in), 0),
+                        func.coalesce(func.sum(QueryTrace.tokens_out), 0),
+                        func.coalesce(func.sum(QueryTrace.cost_micro_usd), 0),
+                    )
+                    .select_from(QueryTrace)
+                    .join(
+                        Message,
+                        and_(Message.id == QueryTrace.message_id, Message.institution_id == QueryTrace.institution_id),
+                    )
+                    .join(Conversation, visible)
+                    .where(in_window)
+                )
+            ).one()
+            # One row per cited entry; an entry that is not an object (old or corrupt) is skipped.
+            entries = (
+                select(
+                    Message.id.label("message_id"),
+                    type_coerce(func.jsonb_array_elements(Message.citations), JSONB).label("entry"),
+                )
+                .join(Conversation, visible)
+                .where(in_window, Message.role == "assistant", func.jsonb_typeof(Message.citations) == "array")
+                .subquery()
+            )
+            title = entries.c.entry.op("->>")("title")
+            cited = func.count(func.distinct(entries.c.message_id))
+            top = (
+                await s.execute(
+                    select(title, cited)
+                    .where(
+                        func.jsonb_typeof(entries.c.entry) == "object",
+                        func.jsonb_typeof(entries.c.entry.op("->")("title")) == "string",
+                    )
+                    .group_by(title)
+                    .order_by(cited.desc(), title)
+                    .limit(_TOP_READ)
+                )
+            ).all()
+
+        days_found = {row.day: row for row in per_day}
+        daily: list[DayCounts] = []
+        for offset in range(days):
+            day = span.first_day + timedelta(days=offset)
+            row = days_found.get(day)
+            daily.append(DayCounts(day, *(int(v) for v in row[1:4])) if row else DayCounts(day, 0, 0, 0))
+        totals = [sum(int(row[i]) for row in per_day) for i in range(1, 5)]
+        student_format = parse_student_format(institution.student_number_format)
+        return Dashboard(
+            days=days,
+            first_day=span.first_day,
+            last_day=span.last_day,
+            questions=totals[0],
+            answered=totals[1],
+            refused=totals[2],
+            interrupted=totals[3],
+            thumbs_up=int(ratings[0]),
+            thumbs_down=int(ratings[1]),
+            traced=int(traces[0]),
+            cache_hits=int(traces[1]),
+            tokens_in=int(traces[2]),
+            tokens_out=int(traces[3]),
+            cost_micro_usd=int(traces[4]),
+            daily=daily,
+            top_documents=merge_titles([(r[0], r[1]) for r in top], student_format),
+            budget=await self._budget(iid, int(institution.monthly_token_budget or 0), now),
+        )
+
+    async def _budget(self, iid: Any, monthly: int, now: datetime) -> BudgetUse | None:
+        scope = QuotaScope(institution_id=str(iid), bot_id="-", institution_monthly=monthly)
+        budget = next(b for b in budgets_for(scope, self._quota, now) if b.name == "institution")
+        try:
+            used = await self._ledger.billed_total(budget)
+        except LimiterUnavailable:
+            return None  # logged by call_redis; the rest of the dashboard still answers
+        return BudgetUse(period=budget.key.rsplit(":", 1)[1], used=used, limit=budget.limit)
