@@ -124,3 +124,14 @@ button:disabled { cursor: not-allowed; opacity: 0.6; }
 .jb-preview-right .jb-preview-button { right: 0.75rem; }
 .jb-preview-left .jb-preview-button { left: 0.75rem; }
 .jb-qr { display: block; max-width: 100%; height: auto; background: #fff; }
+/* conversations (#111) */
+.jb-filters { display: flex; flex-wrap: wrap; gap: 0.5rem 1.5rem; align-items: center; border: 1px solid var(--jb-line); border-radius: 8px; padding: 0.5rem 1rem; margin: 1rem 0; }
+.jb-filters .jb-check { margin: 0; }
+.jb-facts { display: grid; grid-template-columns: max-content 1fr; gap: 0.25rem 1rem; }
+.jb-facts dd { margin: 0; }
+.jb-transcript { list-style: none; padding: 0; }
+.jb-turn { margin: 0 0 1rem; }
+.jb-turn-head { margin: 0 0 0.25rem; font-size: 0.875rem; }
+.jb-turn-user .jb-answer { background: #f6f8fa; }
+.jb-citations { margin: 0.5rem 0 0; font-size: 0.875rem; overflow-wrap: anywhere; }
+.jb-feedback p { margin: 0.25rem 0 0; white-space: pre-wrap; overflow-wrap: anywhere; }

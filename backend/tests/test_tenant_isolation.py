@@ -56,6 +56,7 @@ PATH_PARAMS = {
     "job_id": "job",
     "document_id": "document",
     "widget_id": "widget",
+    "conversation_id": "conversation",
     # Not secret on their own: the foreign bot and document around them make the path foreign.
     "version_no": "version",
     "ordinal": "ordinal",
@@ -150,7 +151,20 @@ async def make_tenant(panel_app, http, clock, superuser_conn, label: str, grant_
             widget_uuid, iid, content.bot_public,
         )
         widget_ids.append(widget_public)
-    ids = {"widget": widget_ids[0], "institution": pid, "member": viewer.public_id, "invite": invited.json()["id"], "session": session, "bot": content.bot_public, "job": content.job_public, "document": content.document_public, "version": "1", "ordinal": "0"}
+    # The seed's conversation (its question carries the tag) and a second one, so the list pages too.
+    conversation = await superuser_conn.fetchval("SELECT public_id FROM conversations WHERE id = $1", content.conversation)
+    await superuser_conn.execute(
+        "INSERT INTO conversations (id, public_id, institution_id, bot_id, channel, anon_subject_hash, expires_at)"
+        " SELECT gen_random_uuid(), $2, institution_id, bot_id, channel, anon_subject_hash, expires_at FROM conversations WHERE id = $1",
+        content.conversation, public("cnv"),
+    )
+    # A second message (the answer, carrying the tag), so the conversation's messages page too.
+    await superuser_conn.execute(
+        "INSERT INTO messages (id, public_id, conversation_id, institution_id, bot_id, role, text_masked)"
+        " SELECT gen_random_uuid(), $2, conversation_id, institution_id, bot_id, 'assistant', $3 FROM messages WHERE id = $1",
+        content.message, public("msg"), f"{tag} canary answer",
+    )
+    ids = {"conversation": conversation, "widget": widget_ids[0], "institution": pid, "member": viewer.public_id, "invite": invited.json()["id"], "session": session, "bot": content.bot_public, "job": content.job_public, "document": content.document_public, "version": "1", "ordinal": "0"}
     tenant = Tenant(iid, ids, owner)
     for staff in grant_to:
         granted = await req(
@@ -161,7 +175,7 @@ async def make_tenant(panel_app, http, clock, superuser_conn, label: str, grant_
         ids.setdefault("grant", granted.json()["id"])
     tenant.target = f"{tag}-target"
     # Data: what only members (or staff under a grant) may read.
-    tenant.data_markers = {owner.email, viewer.email, invite_email, second_email, tenant.target, ids["member"], ids["invite"], ids["grant"], ids["session"], ids["bot"], ids["job"], ids["document"], *widget_ids, f"https://{tag.lower()}-0.edu.tr"}
+    tenant.data_markers = {owner.email, viewer.email, invite_email, second_email, tenant.target, ids["member"], ids["invite"], ids["grant"], ids["session"], ids["bot"], ids["job"], ids["document"], ids["conversation"], *widget_ids, f"https://{tag.lower()}-0.edu.tr"}
     # Everything, including the name, slug, domains and id that platform staff see in their list.
     tenant.markers = tenant.data_markers | {tag, tag.lower(), pid}
     return tenant
