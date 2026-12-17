@@ -307,3 +307,111 @@ export const MAX_QUESTION = 1000;
 export const consoleFormSchema = z.object({
   question: text(MAX_QUESTION, "consoleQuestionTooLong").refine((value) => value.trim().length > 0, "questionRequired"),
 });
+
+// Widgets (#110, Spec 05 section 6.1; backend routers/panel_widgets.py, services/widgets/fields.py).
+export const widgetSchema = z.object({
+  id: z.string(),
+  name: z.string(),
+  allowed_origins: z.array(z.string()).max(20),
+  theme: z.object({ primary_color: z.string(), position: z.enum(["right", "left"]), default_language: languageSchema }),
+  usage_limit: z.object({ question_allowance: z.number().int().nullable(), question_window_hours: z.number().int().nullable() }),
+  privacy_url: z.string(),
+  auto_routing: z.boolean(),
+  direct_access: z.boolean(),
+  human_check_mode: z.enum(["invisible", "always"]),
+  status: z.enum(["active", "disabled"]),
+  key_prefix: z.string(),
+  key_rotated_at: z.string(),
+  bot_ids: z.array(z.string()).max(10),
+  created_at: z.string(),
+  updated_at: z.string(),
+});
+export type Widget = z.infer<typeof widgetSchema>;
+export const widgetsSchema = z.object({ items: z.array(widgetSchema), next_cursor: z.string().nullable() });
+export const widgetKeySchema = z.object({ widget: widgetSchema, key: z.string().regex(/^pk_(live|test)_[0-9A-Za-z]{20,40}$/) });
+export const embedSchema = z.object({
+  widget_id: z.string(),
+  key_prefix: z.string(),
+  loader: z.object({ version: z.string(), script_url: z.string(), integrity: z.string().regex(/^sha384-[A-Za-z0-9+/]{64}$/) }).nullable(),
+  hosted_url: z.string().nullable(),
+});
+export type Embed = z.infer<typeof embedSchema>;
+
+export const MAX_WIDGET_BOTS = 10;
+export const MAX_ORIGINS = 20;
+export const MIN_CONTRAST = 4.5; // WCAG 2.1 AA, white text on the color (services/widgets/fields.py)
+const HEX = /^#[0-9A-Fa-f]{6}$/;
+
+/** An embedding site as the server stores it: scheme and host (and port), nothing else. */
+export function siteOrigin(line: string): string | null {
+  let url: URL;
+  try {
+    url = new URL(line);
+  } catch {
+    return null;
+  }
+  if (url.protocol !== "https:" && url.protocol !== "http:") return null;
+  if (url.username || url.password || url.search || url.hash) return null;
+  const bare = line.endsWith("/") ? line.slice(0, -1) : line;
+  return url.origin.toLowerCase() === bare.toLowerCase() ? url.origin : null;
+}
+
+/** One site per line; blank lines dropped. */
+export function originLines(text: string): string[] {
+  return text
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter((line) => line.length > 0);
+}
+
+function channel(c: number): number {
+  const s = c / 255;
+  return s <= 0.03928 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
+}
+
+/** WCAG contrast of white text on a #RRGGBB color (1..21). */
+export function contrastOnWhite(color: string): number {
+  if (!HEX.test(color)) return 1;
+  const [r, g, b] = [1, 3, 5].map((i) => channel(parseInt(color.slice(i, i + 2), 16))) as [number, number, number];
+  const lum = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+  return 1.05 / (lum + 0.05);
+}
+
+const optionalCount = (max: number) => z.number({ message: "countRange" }).int("countRange").min(1, "countRange").max(max, "countRange").nullable();
+
+export const widgetFormSchema = z.object({
+  name: z.string().trim().min(1, "nameRequired").pipe(text(120)),
+  allowed_origins: z
+    .array(z.string())
+    .max(MAX_ORIGINS, "tooManyOrigins")
+    .refine((lines) => lines.every((line) => siteOrigin(line) !== null), { message: "originFormat" })
+    .transform((lines) => lines.map((line) => siteOrigin(line) ?? line))
+    .refine((origins) => new Set(origins).size === origins.length, { message: "originDuplicate" }),
+  primary_color: z
+    .string()
+    .regex(HEX, "colorFormat")
+    .refine((c) => contrastOnWhite(c) >= MIN_CONTRAST, { message: "colorContrast" })
+    .transform((c) => c.toUpperCase()),
+  position: z.enum(["right", "left"]),
+  default_language: languageSchema,
+  question_allowance: optionalCount(1000),
+  question_window_hours: optionalCount(168),
+  privacy_url: z
+    .string()
+    .trim()
+    .max(500, "tooLong")
+    .refine((v) => v === "" || httpsUrl(v), { message: "privacyUrlFormat" }),
+  direct_access: z.boolean(),
+  status: z.enum(["active", "disabled"]),
+  bot_ids: z.array(z.string()).max(MAX_WIDGET_BOTS, "tooManyBots"),
+});
+export type WidgetForm = z.infer<typeof widgetFormSchema>;
+
+function httpsUrl(value: string): boolean {
+  try {
+    const url = new URL(value);
+    return url.protocol === "https:" && !url.username && !url.password;
+  } catch {
+    return false;
+  }
+}

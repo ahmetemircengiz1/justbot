@@ -1,0 +1,41 @@
+# Panelde widget'lar ve gömme kodu (#110)
+
+- **Tarih:** 2026-12-17
+- **Durum:** Kabul
+- **İlgili:** Spec 05 §5.1, §6.1; API-030…033, API-051, API-060, API-061, API-070; SEC-045, SEC-090, SEC-092
+
+## Bağlam
+M7'nin widget ekranı. Widget uçları (#93) var, ama üç şey eksikti:
+- Panelin gömme kodunu kurabileceği bir kaynak: yayımlanmış yükleyici sürümü ve onun `integrity` değeri.
+- Anahtar döndürmede yeniden doğrulama: issue bunu istiyor; uç yalnız Editor rolü arıyordu.
+- Doğrudan bağlantının QR kodu.
+
+## Karar
+1. **Gömme bilgisi ucu:** `GET …/widgets/{wdg}/embed` (Owner, Editor).
+   - **Yükleyici:** `manifest.json`'da `released: true` olan en yeni `widget.js` sürümünü, adresini (`PUBLIC_CHAT_ORIGIN/widget/<v>/widget.js`) ve `integrity` değerini veriyor. Sabitlenmiş sürüm yoksa `loader: null` dönüyor; panel kod üretmiyor, nedenini yazıyor. Bir kurumun sayfasındaki kod sürümü ve özetiyle sonsuza dek sabit kalıyor; değişebilecek bir dosya koda girmemeli (2026-12-15-widget-yukleyici).
+   - **Doğrudan bağlantı:** barındırılan sayfanın adresi yalnız "doğrudan erişim" açıkken dönüyor (SEC-092 katman 3).
+   - **Anahtar:** uçta anahtar yok; yalnız önek saklanıyor. Düz anahtar yalnız oluşturma ya da döndürme cevabında bir kez görünüyor. Panel onu yalnız bellekte tutuyor, widget sayfası bir kez gösterip unutuyor. Sonraki ziyaretlerde kod önekle (`pk_live_AbCd…`) gösteriliyor, yanında "anahtarınızı yazın ya da döndürün" notu var.
+2. **Döndürme yeniden doğrulamalı:** `rotate-key` artık Owner/Editor + son 10 dk TOTP (`EditorRecentMfa`) istiyor. Döndürme eski anahtarı hemen durdurduğu için sitedeki widget'ı kapatabilen hassas bir işlem. Panelde önce bir onay adımı var (tarayıcı iletişim kutusu yok), ardından gerekirse TOTP penceresi açılıyor.
+3. **QR kodu panelde üretiliyor:** `qrcode-generator@2.0.4`.
+   - **Kütüphane:** MIT lisanslı, bağımlılıksız, tam sürümle sabit.
+   - **Çizim:** modüller React'in kurduğu tek bir SVG `path` olarak çiziliyor. HTML dizesi ya da dışarıdan görsel yok, CSP değişmiyor. Hata düzeltme seviyesi M.
+   - **Maliyet:** paket yaklaşık 15 KB gzip büyüdü (128,8 → 143,9 KB; bütçe 200 KB).
+4. **Ekranlar:**
+   - **Liste:** ad, durum, bot sayısı, anahtar öneki. Editörler ada göre yeni widget oluşturabiliyor.
+   - **Ayrıntı:**
+     - izinli siteler (satır başına bir site, yolsuz; panel aynı sitenin iki kez yazılmasını reddediyor), sıralı bot seçimi (yukarı/aşağı/çıkar);
+     - tema: renk, beyaz yazıyla karşıtlık oranı ve canlı önizleme, konum, varsayılan dil;
+     - soru hakkı ve süresi, aydınlatma bağlantısı (https), doğrudan erişim, durum, salt okunur insan doğrulaması modu;
+     - gömme kodu, doğrudan bağlantı ve QR, anahtar döndürme, adı yazarak silme.
+   - **Viewer:** ayarları salt okunur görüyor; gömme kodu, döndürme ve silme gösterilmiyor. Sunucu yine her çağrıda karar veriyor.
+
+## Alternatifler
+- **QR'ı sunucuda üretmek (Python `segno`):** bağımlılık imaja ve kilit dosyasına girer, ağsız derleme zinciri değişir. Tarayıcıda SVG daha az hareketli parça demek.
+- **QR kodlayıcıyı elle yazmak:** Reed-Solomon ve maske seçimi hataya açık; doğrulayacak bir kod çözücü de yok.
+- **Kodu sabitlenmemiş sürümle de üretmek:** sabitlenmemiş dosya değişince `integrity` uyuşmaz, kurumun sitesindeki düğme sessizce kaybolur. Reddedildi.
+- **Düz anahtarı saklayıp yeniden göstermek:** SEC-090'a aykırı.
+
+## Sonuçlar
+- Kurumlar gömme kodunu ancak bir yükleyici sürümü sabitlendikten sonra alabiliyor: ilk canlı kurumdan önce `widget/loader-release.json` içinde `v1` sabitlenmeli (açık iş).
+- `rotate-key` için 10 dk'dan eski oturum `step_up_required` alıyor; panel bunu kendisi karşılıyor.
+- Otomatik yönlendirme (M9) bu ekranda yok.

@@ -111,3 +111,16 @@ button:disabled { cursor: not-allowed; opacity: 0.6; }
 .jb-answer { white-space: pre-wrap; overflow-wrap: anywhere; padding: 0.75rem 1rem; border: 1px solid var(--jb-line); border-radius: 8px; background: #fff; }
 .jb-citations li { margin-bottom: 0.5rem; }
 .jb-flags-list { font-family: ui-monospace, monospace; overflow-wrap: anywhere; }
+/* widgets (#110) */
+.jb-plain { border: 0; padding: 0; margin: 0; min-width: 0; }
+.jb-inline { display: flex; flex-wrap: wrap; gap: 0.5rem; align-items: flex-end; }
+.jb-row-actions { display: inline-flex; gap: 0.25rem; margin-left: 0.5rem; }
+.jb-bot-order li { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 0.5rem; padding: 0.25rem 0; border-bottom: 1px solid var(--jb-line); }
+.jb-code { font-family: ui-monospace, Consolas, monospace; font-size: 0.85rem; width: 100%; }
+.jb-key code { overflow-wrap: anywhere; font-size: 1rem; }
+.jb-theme { display: flex; flex-wrap: wrap; gap: 1.5rem; align-items: flex-start; }
+.jb-preview { position: relative; width: 16rem; height: 10rem; border: 1px dashed var(--jb-line); border-radius: 8px; background: #fff; }
+.jb-preview-button { position: absolute; bottom: 0.75rem; padding: 0.5rem 1rem; border-radius: 999px; background: #1f4e79; color: #fff; font-weight: 600; }
+.jb-preview-right .jb-preview-button { right: 0.75rem; }
+.jb-preview-left .jb-preview-button { left: 0.75rem; }
+.jb-qr { display: block; max-width: 100%; height: auto; background: #fff; }

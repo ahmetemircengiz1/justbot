@@ -16,6 +16,8 @@ import { DocumentDetail } from "./pages/DocumentDetail";
 import { Overview } from "./pages/Overview";
 import { Sources } from "./pages/Sources";
 import { Sessions } from "./pages/Sessions";
+import { WidgetDetail } from "./pages/WidgetDetail";
+import { Widgets } from "./pages/Widgets";
 import { href, useRoute, type Route } from "./router";
 
 // "probe": the institutions call decides (signed in, or not). Its outcome is derived, not stored.
@@ -299,6 +301,17 @@ function Shell({
               </a>
             </li>
           ) : null}
+          {lastInstitution ? (
+            <li>
+              <a
+                href={href({ name: "widgets", institutionId: lastInstitution.id })}
+                aria-current={route.name === "widgets" ? "page" : route.name === "widget" ? "true" : undefined}
+                onClick={go({ name: "widgets", institutionId: lastInstitution.id })}
+              >
+                {t.widgets}
+              </a>
+            </li>
+          ) : null}
           <li>
             <a href={href({ name: "sessions" })} aria-current={route.name === "sessions" ? "page" : undefined} onClick={go({ name: "sessions" })}>
               {t.mySessions}
@@ -350,6 +363,10 @@ function Screen({
   if (route.name === "home") return institutions.length === 0 ? <p>{t.noInstitution}</p> : <p role="status">{t.loading}</p>;
   if (route.name === "institution" && current) return <Overview institution={current} />;
   if (route.name === "bots" && current) return <Bots key={current.id} institution={current} navigate={navigate} />;
+  if (route.name === "widgets" && current) return <Widgets key={current.id} institution={current} navigate={navigate} />;
+  if (route.name === "widget" && current) {
+    return <WidgetDetail key={`${current.id}/${route.widgetId}`} institution={current} widgetId={route.widgetId} navigate={navigate} />;
+  }
   if (route.name === "bot" && current) {
     return <BotDetail key={`${current.id}/${route.botId}`} institution={current} botId={route.botId} navigate={navigate} />;
   }
