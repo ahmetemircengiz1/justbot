@@ -103,3 +103,15 @@ Beş önemli bulgu vardı. Dördü düzeltildi; biri gerekçesiyle bırakıldı.
 3. **Cümle ortasındaki sıra sayısı ve kısaltmalar cümleyi bölüyordu** ("2. öğretim", "md. 12", "Prof. Dr.").
    - **Düzeltme:** cümle ancak noktalama, boşluk ve büyük harf sırasıyla biter. Kısaltmadan ya da satır başı sıra sayısından sonra bitmez.
 4. **Hep kullanıcıya soran bir yönlendirme seti "ölçülmedi" ihlaliyle kırmızı oluyordu.** Bu bulgu **bırakıldı.** Bilinçli bir tercih: kapı veri yokken geçmez (kapalı başarısızlık). İnceleme 2'deki "hep soran yönlendirici geçmesin" bulgusunun karşılığı budur. `choose_bot` eşiği kullanıcıya soruldu; o karar gelince bu davranış yeniden değerlendirilir.
+
+## Ek inceleme 6 (code review, medium)
+
+Dört önemli bulgu vardı; hepsi düzeltildi. Mutantların hepsi öldü.
+
+1. **Cümle bölme her turda başka bir uç durumda kırılıyordu** (satır ortası sıra sayısı, rakamla başlayan cümle).
+   - **Düzeltme:** kalıcı çözüm, değerlendirmenin canlı kontrolün bölücüsünü (`split_sentences`) kullanmasıdır. İğne, kapının tek tek denetlediği cümlelerin birinde bulunmalıdır. Bu, karar 1'deki "aynı okuma" ilkesinin cümlelere uygulanmasıdır. Kendi kurallarımız kalktı.
+   - **Not:** canlı bölücü, satır ortasında büyük harfle devam eden bir sıra sayısından sonra da cümleyi bitirir ("Normal ve 2. Öğretim …"). Bu canlı tarafta ayrı bir sorudur ve kullanıcıya soruldu. Değerlendirme kapının okuduğunu ölçer.
+2. **Etiketler cevabın dilinde okunuyordu.** İngilizce bir varyanta Türkçe yazılmış "1.500 TL" etiketi 1,5 diye okunuyordu.
+   - **Düzeltme:** `labels_lang` etiketlerin yazıldığı dili taşır; iğne o dilde okunur (`states(..., needle_lang)`).
+3. **Altın sette kalite verisi eksikken kapı geçiyordu.**
+   - **Düzeltme:** `required_for(..., golden=True)` bütün kalite eşiklerini zorunlu kılar. Cevaplanamaz maddeleri yüklenemeyen bir set kırmızı olur.

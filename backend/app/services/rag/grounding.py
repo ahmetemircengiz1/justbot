@@ -908,13 +908,14 @@ def fact_words() -> frozenset[str]:
     return frozenset({*_MONTHS, *_TR_NUMBER_WORDS, *_EN_NUMBER_WORDS})
 
 
-def states(text: str, needle: str, lang: str) -> bool:
+def states(text: str, needle: str, lang: str, needle_lang: str | None = None) -> bool:
     """Whether every date, time and number of `needle` is one of `text`, both read as answer text
-    in `lang` (a key fact against an answer, Spec 06 section 3). Citation ids in the text are no
+    in its language (`lang`; the needle in `needle_lang` when it was written in another), a key
+    fact against an answer (Spec 06 section 3). Citation ids in the text are no
     facts; nothing is taken for a list marker, on any line of either, so "2. term" keeps its 2."""
     pool = _Pool()
     pool.add(_answer_facts(text, lang, markers=frozenset()))
-    return pool.holds(_answer_facts(needle, lang, markers=frozenset()))
+    return pool.holds(_answer_facts(needle, needle_lang or lang, markers=frozenset()))
 
 
 def _link_text(source: PromptSource) -> str:

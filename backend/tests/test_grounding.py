@@ -2151,3 +2151,10 @@ def test_fact_words_are_the_readers_month_and_number_names() -> None:
     words = fact_words()
     assert {"mart", "march", "may", "iki", "two", "milyon"} <= words
     assert "harç" not in words
+
+
+def test_states_reads_the_needle_in_its_own_language() -> None:
+    from app.services.rag.grounding import states
+
+    assert states("The fee is 1,500 TL.", "1.500 TL", "en", "tr")
+    assert not states("The fee is 1,500 TL.", "1.500 TL", "en")

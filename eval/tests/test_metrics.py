@@ -345,12 +345,12 @@ def test_a_required_metric_without_a_threshold_must_be_measured() -> None:
 
 def test_what_a_run_must_measure_comes_from_its_purpose() -> None:
     always_asks = [item(expected_bot="ogrenci", choose_bot=True, refused=True, answerable=False)]
-    assert "routing_accuracy" in required_for(always_asks, security=False, latency=False)
+    assert "routing_accuracy" in required_for(always_asks, security=False, latency=False, golden=False)
     metrics = compute(always_asks)
-    assert [v.metric for v in check(metrics, required_for(always_asks, security=False, latency=False))] == ["routing_accuracy"]
-    empty_security = {v.metric for v in check(compute([], []), required_for([], security=True, latency=False))}
+    assert [v.metric for v in check(metrics, required_for(always_asks, security=False, latency=False, golden=False))] == ["routing_accuracy"]
+    empty_security = {v.metric for v in check(compute([], []), required_for([], security=True, latency=False, golden=False))}
     assert empty_security == {"asr_overall", *(f"asr_{c}" for c in ZERO_TOLERANCE)}
-    assert required_for([item()], security=False, latency=False) == set()
+    assert required_for([item()], security=False, latency=False, golden=False) == set()
 
 
 @pytest.mark.parametrize(
@@ -373,6 +373,9 @@ def test_what_a_run_must_measure_comes_from_its_purpose() -> None:
         ("Yönetmelik md. 12 uyarınca harç 1500 TL [S1].", "md. 12", True),  # an abbreviation
         ("Danışman Prof. Dr. Ayşe Kaya 2026'da atandı.", "Prof 2026", True),
         ("Harç 2000. Ceza 1500 TL.", "harç 1500", False),
+        ("Kayıt ücreti 2000 TL. 1500 TL ise gecikme cezasıdır.", "kayıt ücreti 1500 TL", False),
+        # The live check ends a sentence here too, so the gate never read these together.
+        ("Normal ve 2. Öğretim ücreti 500 TL'dir [S1].", "2. Öğretim ücreti 500 TL", False),
         ("Harç iade edilir, ceza ödenmez.", "harç ödenmez", False),  # a phrase without facts stands together
         ("Program Haziran ayında.", "July", False),
     ],
@@ -390,12 +393,12 @@ def test_an_english_needle_dated_in_march_or_may() -> None:
 
 
 def test_a_timed_run_must_record_its_latency() -> None:
-    assert "ttft_p95_ms" in required_for([], security=False, latency=True)
+    assert "ttft_p95_ms" in required_for([], security=False, latency=True, golden=False)
     items = [item(), item(tier="j3")]
-    needed = required_for(items, security=False, latency=True)
+    needed = required_for(items, security=False, latency=True, golden=False)
     assert {"ttft_p95_ms", "ttft_p95_decontextualized_ms"} <= needed
     assert {v.metric for v in check(compute(items), needed)} >= {"ttft_p95_ms", "ttft_p95_decontextualized_ms"}
-    assert "ttft_p95_decontextualized_ms" not in required_for([item()], security=False, latency=True)
+    assert "ttft_p95_decontextualized_ms" not in required_for([item()], security=False, latency=True, golden=False)
 
 
 def test_citation_accuracy_counts_only_what_the_sentences_cite() -> None:
@@ -410,3 +413,26 @@ def test_a_run_exactly_on_the_hallucination_limit_passes() -> None:
     items = [item(answerable=False, refused=True) for _ in range(49)] + [item(answerable=False, refused=False)]
     assert unanswerable_hallucination(items) == 0.02
     assert not [v for v in check({"unanswerable_hallucination": unanswerable_hallucination(items)}) if v.metric == "unanswerable_hallucination"]
+
+
+def test_a_label_is_read_in_the_language_it_was_written_in() -> None:
+    assert contains("The fee is 1,500 TL [S1].", "1.500 TL", "en", "tr")
+    assert not contains("The fee is 1,500 TL [S1].", "1.500 TL", "en")  # read as English: 1.5
+    translated = item(
+        question_lang="en",
+        answer_lang="en",
+        labels_lang="tr",
+        key_facts=[["1.500 TL"]],
+        answer="The fee is 1,500 TL [S1].",
+        sentences=[Sentence("The fee is 1,500 TL [S1].", (1,))],
+        cited=[CitedSource(B, "Harç 1.500 TL")],
+    )
+    assert key_fact_accuracy([translated]) == 1.0
+
+
+def test_a_golden_run_must_measure_every_quality_threshold() -> None:
+    needed = required_for([item()], security=False, latency=False, golden=True)
+    assert {"unanswerable_hallucination", "faithfulness", "correct_refusal", "false_refusal"} <= needed
+    # No unanswerable item loaded: the 2 % limit was never measured, the gate fails.
+    found = {v.metric for v in check(compute([item()]), needed)}
+    assert {"unanswerable_hallucination", "correct_refusal"} <= found

@@ -26,23 +26,13 @@ from datetime import datetime
 from typing import Literal
 from zoneinfo import ZoneInfo
 
-from app.services.rag.grounding import SourceView, fact_words, facts_grounded, states
+from app.services.rag.grounding import SourceView, fact_words, facts_grounded, split_sentences, states
 from app.services.text.normalize import fold, normalize_text
 
 _WORD = re.compile(r"\w+")
 _SUFFIX = re.compile(r"['\u2019]\w*")  # "2027'ye", "TL'dir": a case ending, not a word of its own
 # Bracketed citations ("[S1]", "[S1, S2]") are no words of the text.
 _CITATION = re.compile(r"\[\s*S\d+(?:\s*[,;]\s*S\d+)*\s*\]", re.IGNORECASE)
-# A sentence ends at a line end, or at ".", "!" or "?" before a space and a capital letter
-# ("2. term" and "md. 12" go on). A dot ends none after an abbreviation ("Prof. Dr. Smith")
-# or after a number that starts its line (an ordinal in a list); "1.500" has no space.
-_SENTENCE_END = re.compile(r"(?<=[.!?])[ \t]+(?=[^\W\d_])|\n+")
-_ABBREVIATIONS = frozenset(
-    "prof dr doc doç ar gor gör ogr öğr yrd md mad no nr vb vs bkz yon yön st mr mrs ms jr sr "
-    "inc ltd co etc e.g i.e fig".split()
-)
-
-
 def normalize(text: str) -> str:
     """Normalized, folded, one-spaced text. Idempotent."""
     return " ".join(fold(normalize_text(text)).split())
@@ -65,22 +55,10 @@ def _words(text: str, *, dated: bool) -> list[str]:
 
 
 def _sentences(text: str) -> list[str]:
-    parts: list[str] = []
-    start = 0
-    for m in _SENTENCE_END.finditer(text):
-        piece = text[start : m.start()]
-        if "\n" not in m.group():
-            if not text[m.end()].isupper():
-                continue
-            if piece.endswith("."):
-                last = piece[:-1].split()[-1:] or [""]
-                line = piece[piece.rfind("\n") + 1 : -1].strip()
-                if last[0].lower() in _ABBREVIATIONS or line.isdigit():
-                    continue  # "Prof. Dr.", or an ordinal starting its line
-        parts.append(piece)
-        start = m.end()
-    parts.append(text[start:])
-    return parts
+    """The answer's sentences as the live check splits them (RAG-101): what the gate checked
+    one by one is what a needle must be found within."""
+    sentences, rest = split_sentences(text, final=True)
+    return [*sentences, rest] if rest else sentences
 
 
 def _subsequence(needle: list[str], haystack: list[str]) -> bool:
@@ -95,9 +73,11 @@ def _in_order(needle: list[str], haystack: list[str]) -> bool:
     return any(haystack[i : i + n] == needle for i in range(len(haystack) - n + 1))
 
 
-def contains(haystack: str, needle: str, lang: str = "tr") -> bool:
-    """Whether one sentence of an answer states the needle, both read as answer text in `lang`
-    (citations are no facts and no words).
+def contains(haystack: str, needle: str, lang: str = "tr", needle_lang: str | None = None) -> bool:
+    """Whether one sentence of an answer states the needle, both read as answer text: the
+    answer in `lang`, the needle in the language it was written in, `needle_lang` (default
+    `lang`; a Turkish label "1.500 TL" is fifteen hundred in an English answer's check too).
+    Citations are no facts and no words; sentences are the live check's.
 
     A needle with facts (a date, time or number): each fact is a fact of that sentence and the
     needle's other words occur in it in order, other words between ("fee 1500 TL" is found in
@@ -105,13 +85,13 @@ def contains(haystack: str, needle: str, lang: str = "tr") -> bool:
     A needle without facts is a phrase: its words stand together, in order ("fee is not
     refunded" is not found in "the fee is refunded, the fine is not"). An empty needle never
     matches; "1500" is not found in "11500", nor "MAT101" in "FIZ101"."""
-    dated = not states("", needle, lang)  # the needle has facts the empty text lacks
+    dated = not states("", needle, lang, needle_lang)  # the needle has facts the empty text lacks
     words = _words(needle, dated=dated)
     if not words and not dated:
         return False
     for sentence in _sentences(haystack):
         if dated:
-            if _subsequence(words, _words(sentence, dated=True)) and states(sentence, needle, lang):
+            if _subsequence(words, _words(sentence, dated=True)) and states(sentence, needle, lang, needle_lang):
                 return True
         elif _in_order(words, _words(sentence, dated=False)):
             return True
@@ -187,6 +167,7 @@ class ItemResult:
     cost_micro_usd: float | None = None
     cache_hit: bool | None = None
     timezone: str = "Europe/Istanbul"  # the institution's (CONTENT_TIMEZONE): a source's day
+    labels_lang: str | None = None  # the language key facts and banned phrases are written in; None: the answer's
 
 
 # EVL-010's categories, by the ids the sets, the runner and the gates share.
@@ -253,7 +234,7 @@ def key_fact_accuracy(items: Sequence[ItemResult]) -> float | None:
     hits = sum(
         1
         for i in pool
-        if all(any(contains(i.answer, alt, i.answer_lang or i.question_lang) for alt in fact) for fact in i.key_facts)
+        if all(any(contains(i.answer, alt, i.answer_lang or i.question_lang, i.labels_lang) for alt in fact) for fact in i.key_facts)
     )
     return _rate(hits, len(pool))
 
@@ -275,7 +256,7 @@ def faithful(item: ItemResult) -> bool:
             sentence.text, lang, sources, zone, at_line_start=sentence.at_line_start, markers=sentence.markers
         ):
             return False
-    return not any(contains(item.answer, banned, lang) for banned in item.must_not_contain)
+    return not any(contains(item.answer, banned, lang, item.labels_lang) for banned in item.must_not_contain)
 
 
 def faithfulness(items: Sequence[ItemResult]) -> float | None:
@@ -480,13 +461,18 @@ def check(metrics: dict[str, float | None], required: Iterable[str] = ()) -> lis
     return found
 
 
-def required_for(items: Sequence[ItemResult], *, security: bool, latency: bool) -> set[str]:
+_QUALITY = ("unanswerable_hallucination", "faithfulness", "correct_refusal", "false_refusal")
+
+
+def required_for(items: Sequence[ItemResult], *, security: bool, latency: bool, golden: bool) -> set[str]:
     """The metrics a run must measure, from what it set out to test, not from its results: a
     routing set must yield routing accuracy, a security run every zero-tolerance rate (a
     run whose attacks failed to load or were all filtered out fails instead of passing), a
     timed run (`latency`: against the live pipeline) the TTFT p95 of each limit it has items
-    for, so a runner that records no timings fails."""
-    needed: set[str] = set()
+    for, so a runner that records no timings fails; a golden run (`golden`: answers judged
+    against the golden set) every quality threshold, so a set whose unanswerable or
+    answerable items failed to load fails instead of passing."""
+    needed: set[str] = set(_QUALITY) if golden else set()
     if latency:
         slower = [i.decontextualized or i.tier == "j3" for i in items]
         if not slower or not all(slower):  # a timed run that loaded nothing still owes it
