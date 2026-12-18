@@ -56,9 +56,13 @@ class Scripted(EmbeddingProvider):
     name = "scripted"
     model_id = "fake-embedding-1"
 
-    def __init__(self, vectors: dict[str, Vector] | None = None, *, exhausted: bool = False, gate: asyncio.Event | None = None) -> None:
+    def __init__(
+        self, vectors: dict[str, Vector] | None = None, *, exhausted: bool = False, gate: asyncio.Event | None = None,
+        budget_per_call: int | None = None,
+    ) -> None:
         self.vectors = vectors or {}
         self.exhausted = exhausted
+        self.budget_per_call = budget_per_call
         self.gate = gate
         self.calls = 0
         self.sent: list[str] = []
@@ -69,9 +73,10 @@ class Scripted(EmbeddingProvider):
         self.calls += 1
         if self.gate is not None:
             await self.gate.wait()
-        if self.exhausted or any("BUDGET" in t for t in texts):
+        too_many = self.budget_per_call is not None and len(texts) > self.budget_per_call
+        if self.exhausted or too_many or any("BUDGET" in t for t in texts):
             raise QuotaExhausted(Budget("bot", "k", 0, datetime(2099, 1, 1, tzinfo=UTC), 0))
-        if any("BROKEN" in t for t in texts):
+        if any("BROKEN" in t for t in texts):  # the provider rejects the whole call
             raise ProviderError(ProviderErrorKind.BAD_REQUEST, self.name, "rejected")
         self.sent.extend(texts)
         return [self.vectors.get(t) or self._fake.vector(t) for t in texts]
@@ -363,6 +368,7 @@ async def test_old_answers_that_cannot_be_embedded_never_hold_back_newer_ones(pa
 async def test_one_worker_runs_a_pass_and_the_others_skip_it(panel_app, http, clock, superuser_conn, redis_client) -> None:
     iid, _, _, _, _, bot = await editor_setup(panel_app, http, clock, superuser_conn, "owner")
     await exchange(superuser_conn, iid, bot, clock, "Yaz okulu ücreti?")
+    await redis_client.delete(PASS_LOCK)  # Redis outlives a test run; start from no pass
     gate = asyncio.Event()
     busy, idle = Scripted(gate=gate), Scripted()
     running = asyncio.create_task(clusterer(panel_app, clock, busy, redis=redis_client).run_once())
@@ -419,3 +425,45 @@ async def test_two_editors_closing_one_gap_write_one_note(panel_app, http, clock
     assert second[0].json()["code"] == "gap_resolved"
     notes = await superuser_conn.fetchval("SELECT count(*) FROM documents WHERE institution_id = $1 AND content_type = 'note'", iid)
     assert notes == 1
+
+
+async def test_a_question_the_provider_rejects_holds_back_only_itself(panel_app, http, clock, superuser_conn) -> None:
+    iid, _, _, _, _, bot = await editor_setup(panel_app, http, clock, superuser_conn, "owner")
+    await exchange(superuser_conn, iid, bot, clock, "Yaz okulu ücreti?", age=timedelta(minutes=3))
+    await exchange(superuser_conn, iid, bot, clock, "BROKEN soru", age=timedelta(minutes=2))
+    await exchange(superuser_conn, iid, bot, clock, "Kayıt yenileme ne zaman?", age=timedelta(minutes=1))
+    assert await clusterer(panel_app, clock).run_once() == 2
+    assert sorted(g["n"] for g in await gaps(superuser_conn, iid)) == [1, 1]
+
+
+async def test_a_budget_too_small_for_the_batch_still_takes_questions_one_by_one(panel_app, http, clock, superuser_conn) -> None:
+    iid, _, _, _, _, bot = await editor_setup(panel_app, http, clock, superuser_conn, "owner")
+    for question in ("Yaz okulu ücreti?", "Kayıt yenileme ne zaman?", "Burs başvurusu?"):
+        await exchange(superuser_conn, iid, bot, clock, question)
+    assert await clusterer(panel_app, clock, Scripted(budget_per_call=1)).run_once() == 3
+
+
+async def test_a_resolve_cut_off_after_the_note_keeps_the_gap_closed(panel_app, http, clock, superuser_conn, monkeypatch) -> None:
+    """The note may already be written: reopening the gap would let a retry write a second one."""
+    iid, pid, _, editor, _, bot = await editor_setup(panel_app, http, clock, superuser_conn)
+    await exchange(superuser_conn, iid, bot, clock, "Yaz okulu ücreti ne kadar?")
+    await clusterer(panel_app, clock).run_once()
+    gap = (await gaps(superuser_conn, iid))[0]["public_id"]
+    sources = panel_app.state.sources
+    real = sources.create_note
+
+    async def written_then_cut(*args, **kwargs):
+        await real(*args, **kwargs)
+        raise RuntimeError("the worker went away")
+
+    monkeypatch.setattr(sources, "create_note", written_then_cut)
+    try:
+        response = await req(http, "POST", path(pid, f"/{gap}/resolve"), editor, {"title": "Birinci", "body_markdown": "Birinci not."})
+        assert response.status_code == 500
+    except RuntimeError:
+        pass  # the transport re-raised it
+    monkeypatch.setattr(sources, "create_note", real)
+    assert (await gaps(superuser_conn, iid))[0]["status"] == "resolved"
+    again = await req(http, "POST", path(pid, f"/{gap}/resolve"), editor, {"title": "İkinci", "body_markdown": "İkinci not."})
+    assert_problem(again, 409)
+    assert await superuser_conn.fetchval("SELECT count(*) FROM documents WHERE institution_id = $1 AND content_type = 'note'", iid) == 1

@@ -200,20 +200,39 @@ class GapClusterer:
                 institution_monthly=int(institution.monthly_token_budget or 0),
                 bot_settings=settings.get(bot_id, {}),
             )
-            texts = [_masked(row.question, student_format) for row in rows]
+            texts = {row.answer_id: _masked(row.question, student_format) for row in rows if row.question.strip()}
+            with metered(scope):
+                vectors = await self._embed(institution_id, bot_id, texts)
+            if vectors:
+                added += await self._store(institution_id, rows, vectors)
+        return added
+
+    async def _embed(
+        self, institution_id: uuid.UUID, bot_id: uuid.UUID, texts: dict[uuid.UUID, str]
+    ) -> dict[uuid.UUID, Sequence[float]]:
+        """The batch in one call; if it fails, one by one, so a question the provider rejects (or
+        a budget too small for the whole batch) holds back only itself. A refused budget ends
+        the bot's turn: the rest waits for the next pass."""
+        if not texts:
+            return {}
+        ids = list(texts)
+        try:
+            embedded = await self._embedding.embed([texts[i] for i in ids], EmbeddingTask.QUERY)
+            return dict(zip(ids, embedded, strict=True))
+        except (QuotaExhausted, ProviderError):
+            if len(ids) == 1:
+                logger.warning("knowledge_gap_embedding_failed institution_id=%s bot_id=%s", institution_id, bot_id)
+                return {}
+        vectors: dict[uuid.UUID, Sequence[float]] = {}
+        for answer_id in ids:
             try:
-                with metered(scope):
-                    embedded = await self._embedding.embed(texts, EmbeddingTask.QUERY)
+                vectors[answer_id] = (await self._embedding.embed([texts[answer_id]], EmbeddingTask.QUERY))[0]
             except QuotaExhausted:
-                # This bot waits for its budget; the institution's other bots go on.
                 logger.warning("knowledge_gap_budget_exhausted institution_id=%s bot_id=%s", institution_id, bot_id)
-                continue
+                break
             except ProviderError:
                 logger.warning("knowledge_gap_embedding_failed institution_id=%s bot_id=%s", institution_id, bot_id)
-                continue
-            vectors = {row.answer_id: vector for row, vector in zip(rows, embedded, strict=True)}
-            added += await self._store(institution_id, rows, vectors)
-        return added
+        return vectors
 
     async def _store(
         self, institution_id: uuid.UUID, rows: Sequence[Any], vectors: dict[uuid.UUID, Sequence[float]]
@@ -475,8 +494,14 @@ class GapBrowser:
             note = await self._sources.create_note(
                 ctx, gap.bot_public_id, title=title, body_markdown=body_markdown, pinned=False, ip_hash=ip_hash
             )
-        except BaseException:
+        except ProblemError:
+            # Refused before anything was written (checks, quota, rate, duplicate): give it back.
             await asyncio.shield(self._give_back(ctx, gap.id, stamp))
+            raise
+        except BaseException:
+            # Cut off (cancelled, failed) maybe after the note was written: the gap stays closed,
+            # so a retry cannot write a second note. Its note link is then missing.
+            logger.warning("knowledge_gap_resolve_interrupted institution_id=%s", ctx.institution_id)
             raise
         async with tenant_session(self._db, ctx.institution_id, user_id=ctx.user_id) as s:
             document_id = (

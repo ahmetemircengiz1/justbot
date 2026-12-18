@@ -40,7 +40,9 @@ Bu tasarımın üç sorunu vardı:
    - Editor+ notu yazar. Not, kaynak servisinin `create_note` yolundan geçer: başlık/gövde denetimi, HTML reddi, kota, hız sınırı, kişisel veri taraması.
    - Not, kümenin botuna eklenir; küme `resolved` olur ve `resolved_document_id` ile nota bağlanır.
    - Denetim kaydı `knowledge_gap.resolved` yazılır; metadata yalnız kimlikleri içerir, metin içermez.
-   - Not yazılmadan önce küme koşullu bir UPDATE ile sahiplenilir (`open` → `resolved`). Aynı anda ikinci bir editör 409 `gap_resolved` alır ve not yazılmaz. Kaynaklar notu reddederse ya da istek kesilirse küme yeniden açılır.
+   - Not yazılmadan önce küme koşullu bir UPDATE ile sahiplenilir (`open` → `resolved`). Aynı anda ikinci bir editör 409 `gap_resolved` alır ve not yazılmaz.
+   - Kaynaklar notu yazmadan reddederse (denetim, kota, hız, kopya; hepsi commit'ten önce `ProblemError`) küme yeniden açılır.
+   - İstek not yazıldıktan sonra kesilebilir (iptal, beklenmeyen hata). Bu durumda küme kapalı kalır, not bağlantısı eksik olur ve liste "Eklenen not artık yok." der. Tekrar deneme ikinci bir not yazamaz.
 7. **Liste:**
    - Liste sayfalı değildir: en çok 100 küme döner. Açık kümeler en çok sorulandan, kapatılanlar en yeniden sıralanır.
    - Her kümede son üç farklı soru, 300 karaktere kesilerek gösterilir. Kesmeden önce maskelenir.
@@ -83,3 +85,12 @@ Beş önemli bulgu vardı; hepsi düzeltildi. Her biri için bir regresyon testi
    - **Düzeltme:** Redis geçiş kilidi (SET NX + belirteçli bırakma).
 5. **Eşzamanlı kapatma iki not yazıyordu.**
    - **Düzeltme:** önce sahiplenme, sonra not; not yazılamazsa küme geri verilir. `resolved` alanı ve "bu arada kapatılmış" mesajı kaldırıldı; artık gerekmiyor.
+
+## Ek inceleme 2 (code review, medium)
+
+İki önemli bulgu vardı; ikisi de düzeltildi. Regresyon testleri eklendi; mutantlar 4/4 öldü.
+
+1. **Toplu embedding ya hep ya hiç çalışıyordu.** Tek bir reddedilen soru ya da 100 soruya yetmeyen bir bütçe botu sürekli durduruyordu.
+   - **Düzeltme:** toplu çağrı başarısız olursa sorular tek tek embed edilir. Reddedilen soru yalnız kendini bekletir; bütçe reddi botun o geçişteki sırasını bitirir. Boş sorular gönderilmez.
+2. **Not yazıldıktan sonraki iptal kümeyi yeniden açıyordu.** Bu, ikinci bir nota yol açabiliyordu.
+   - **Düzeltme:** küme yalnız `ProblemError` ile geri verilir; diğer her hata kümeyi kapalı bırakır.
