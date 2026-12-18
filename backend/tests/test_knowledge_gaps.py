@@ -8,7 +8,7 @@ from __future__ import annotations
 import math
 import uuid
 from collections.abc import Sequence
-from datetime import UTC, datetime, timedelta
+from datetime import timedelta
 
 import pytest
 
@@ -18,7 +18,6 @@ from app.providers.base import ProviderError, ProviderErrorKind
 from app.providers.embedding import EMBEDDING_DIM, EmbeddingProvider, EmbeddingTask, Vector, l2_normalize
 from app.providers.fakes import FakeEmbedding
 from app.services.chat.gaps import PASS_LOCK, GapClusterer
-from app.services.limits.quota import Budget, QuotaExhausted
 from tests.test_conversations import Seeded, conversation, message
 from tests.test_members import join, new_institution, req
 from tests.test_panel_sessions import (  # noqa: F401  (fixtures)
@@ -58,8 +57,9 @@ class Scripted(EmbeddingProvider):
 
     def __init__(
         self, vectors: dict[str, Vector] | None = None, *, exhausted: bool = False, gate: asyncio.Event | None = None,
-        budget_per_call: int | None = None,
+        budget_per_call: int | None = None, retired: bool = False,
     ) -> None:
+        self.retired = retired
         self.vectors = vectors or {}
         self.exhausted = exhausted
         self.budget_per_call = budget_per_call
@@ -75,7 +75,10 @@ class Scripted(EmbeddingProvider):
             await self.gate.wait()
         too_many = self.budget_per_call is not None and len(texts) > self.budget_per_call
         if self.exhausted or too_many or any("BUDGET" in t for t in texts):
-            raise QuotaExhausted(Budget("bot", "k", 0, datetime(2099, 1, 1, tzinfo=UTC), 0))
+            # As the metered provider reports it (QuotaMeter.reserve turns QuotaExhausted into this).
+            raise ProviderError(ProviderErrorKind.QUOTA, self.name, "budget bot")
+        if self.retired:
+            raise ProviderError(ProviderErrorKind.BAD_REQUEST, self.name, "unknown model")
         if any("BROKEN" in t for t in texts):  # the provider rejects the whole call
             raise ProviderError(ProviderErrorKind.BAD_REQUEST, self.name, "rejected")
         if any("THROTTLED" in t for t in texts):
@@ -483,14 +486,15 @@ async def marked(conn, iid: uuid.UUID) -> int:
 
 async def test_answers_that_can_never_be_clustered_are_marked_and_not_taken_up_again(panel_app, http, clock, superuser_conn) -> None:
     iid, _, _, _, _, bot = await editor_setup(panel_app, http, clock, superuser_conn, "owner")
+    await exchange(superuser_conn, iid, bot, clock, "Yaz okulu ücreti?")  # proves the provider works
     await exchange(superuser_conn, iid, bot, clock, "BROKEN soru")
     await exchange(superuser_conn, iid, bot, clock, "   ")
     lone = await conversation(superuser_conn, iid, bot, clock.now)  # a refusal with no question before it
     await message(superuser_conn, iid, bot, lone, "assistant", "Bilgi bulamadım.", refusal="low_relevance")
     embedding = Scripted()
-    assert await clusterer(panel_app, clock, embedding).cluster(iid) == 0
+    assert await clusterer(panel_app, clock, embedding).cluster(iid) == 1
     assert await marked(superuser_conn, iid) == 3
-    assert await gaps(superuser_conn, iid) == []
+    assert [g["n"] for g in await gaps(superuser_conn, iid)] == [1]
     assert "   " not in embedding.sent
     assert await superuser_conn.fetchval("SELECT count(*) FROM knowledge_gap_backlog(1000) WHERE institution_id = $1", iid) == 0
     again = Scripted()
@@ -648,3 +652,46 @@ async def test_a_note_and_its_gap_commit_together(panel_app, http, clock, superu
         "SELECT g.status, d.public_id FROM knowledge_gaps g JOIN documents d ON d.id = g.resolved_document_id WHERE g.public_id = $1", gap
     )
     assert row["status"] == "resolved" and row["public_id"] == done.json()["note"]["document"]["id"]
+
+
+async def test_a_provider_refusing_every_question_marks_none_of_them(panel_app, http, clock, superuser_conn) -> None:
+    """An unknown model is a bad request too: that is the configuration's fault, not the questions'."""
+    iid, _, _, _, _, bot = await editor_setup(panel_app, http, clock, superuser_conn, "owner")
+    for question in ("Yaz okulu ücreti?", "Kayıt yenileme?"):
+        await exchange(superuser_conn, iid, bot, clock, question)
+    assert await clusterer(panel_app, clock, Scripted(retired=True)).cluster(iid) == 0
+    assert await marked(superuser_conn, iid) == 0
+    assert await clusterer(panel_app, clock).cluster(iid) == 2  # fixed configuration: all still there
+
+
+async def test_a_lone_rejected_question_waits_rather_than_being_marked(panel_app, http, clock, superuser_conn) -> None:
+    iid, _, _, _, _, bot = await editor_setup(panel_app, http, clock, superuser_conn, "owner")
+    await exchange(superuser_conn, iid, bot, clock, "BROKEN soru")
+    assert await clusterer(panel_app, clock).cluster(iid) == 0
+    assert await marked(superuser_conn, iid) == 0
+
+
+async def test_a_busy_bot_drains_its_backlog_in_one_pass(panel_app, http, clock, superuser_conn) -> None:
+    iid, _, _, _, _, bot = await editor_setup(panel_app, http, clock, superuser_conn, "owner")
+    for n in range(5):
+        await exchange(superuser_conn, iid, bot, clock, f"Soru {n}", age=timedelta(minutes=n + 1))
+    assert await clusterer(panel_app, clock, batch=2).cluster(iid) == 5
+
+
+async def test_an_expired_conversation_attracts_no_new_question(panel_app, http, clock, superuser_conn) -> None:
+    iid, _, _, _, _, bot = await editor_setup(panel_app, http, clock, superuser_conn, "owner")
+    old = await exchange(superuser_conn, iid, bot, clock, "Yaz okulu ücreti ne kadar?")
+    await clusterer(panel_app, clock).cluster(iid)
+    await superuser_conn.execute("UPDATE conversations SET expires_at = $2 WHERE id = $1", old.id, clock.now - timedelta(seconds=1))
+    await exchange(superuser_conn, iid, bot, clock, "Yaz okulu ücreti ne kadar?")
+    assert await clusterer(panel_app, clock).cluster(iid) == 1
+    assert len(await gaps(superuser_conn, iid)) == 2
+
+
+async def test_answers_held_back_are_not_read_again_in_the_same_pass(panel_app, http, clock, superuser_conn) -> None:
+    iid, _, _, _, _, bot = await editor_setup(panel_app, http, clock, superuser_conn, "owner")
+    for n in range(3):
+        await exchange(superuser_conn, iid, bot, clock, f"Soru {n}")
+    out_of_budget = Scripted(exhausted=True)
+    assert await clusterer(panel_app, clock, out_of_budget, batch=1).cluster(iid) == 0
+    assert out_of_budget.calls == 1

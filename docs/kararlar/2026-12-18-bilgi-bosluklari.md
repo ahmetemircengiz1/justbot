@@ -119,3 +119,16 @@ Dört önemli bulgu vardı. Yamalamak yerine tasarım iki yerde değişti. Regre
    - **Düzeltme:** tetikleyici önce küme satırını kilitler, sonra üye var mı diye yeni bir snapshot ile bakar.
 3. ve 4. **Not sayısıyla "yazıldı mı" tahmini ve bağlama adımının ayrı transaction'da olması.**
    - **Düzeltme:** sahiplenme, geri verme ve not sayımı kaldırıldı. Not, kapatma ve denetim kaydı aynı transaction'da.
+
+## Ek inceleme 5 (code review, medium)
+
+Üç önemli bulgu ve bir önceden var olan bulgu vardı. Regresyon testleri eklendi; mutantlar 5/5 öldü.
+
+1. **Bütçe reddi tanınmıyordu.** Gerçek sağlayıcı bütçe reddini `ProviderError(QUOTA)` olarak bildiriyor; tek tek gönderime geçiş hiç çalışmıyordu.
+   - **Düzeltme:** QUOTA türü de bütçe reddi sayılır (`LedgerUnavailable` hariç; o bir kesinti). Test sahtesi artık üretimdeki biçimi kullanıyor.
+2. **Yanlış model ayarı bütün soruları "reddedildi" diye işaretliyordu.** Bilinmeyen model de BAD_REQUEST olarak dönüyor.
+   - **Düzeltme:** bir soru yalnız aynı çağrıdaki başka bir soru embed edildiyse reddedilmiş sayılır. Hepsi reddedilirse hata yapılandırmada sayılır ve sorular bekler.
+3. **Yoğun bir botta eski sorular hiç sıraya giremiyordu.**
+   - **Düzeltme:** bir geçişte bot başına en çok 10 grup (1000 cevap) işlenir. Geri tutulan (bütçe, kesinti) bir cevap varsa botun sırası biter; aynı satırlar yeniden okunmaz.
+4. **Önceden var olan: süresi dolan konuşmalar silinmiyor.** Bu ayrı bir iş (saklama süresi temizliği) ve kullanıcıya soruldu.
+   - **Bu PR'daki önlem:** süresi dolmuş üyeler yeni soruları çekmez; eşleşme yalnız canlı konuşmaların üyelerine yapılır.

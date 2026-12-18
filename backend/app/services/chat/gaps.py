@@ -53,7 +53,7 @@ from app.services.audit.chain import record as audit_record
 from app.services.chat.service import parse_student_format
 from app.services.content.sources import SourceCreated, SourceService
 from app.services.identity.members import TenantPrincipal
-from app.services.limits.quota import QuotaExhausted, QuotaScope, metered
+from app.services.limits.quota import LedgerUnavailable, QuotaExhausted, QuotaScope, metered
 from app.services.privacy import pii
 
 logger = logging.getLogger(__name__)
@@ -61,7 +61,8 @@ logger = logging.getLogger(__name__)
 SIMILARITY = 0.9  # RAG-141: a question joins a gap at cosine similarity >= 0.9
 MAX_DISTANCE = 1.0 - SIMILARITY
 CLUSTER_EVERY = timedelta(hours=1)  # Spec 07: hourly
-BATCH = 100  # answers per institution per pass
+BATCH = 100  # answers per bot per call
+BATCHES_PER_PASS = 10  # per bot: a busy bot's backlog drains instead of starving the oldest
 INSTITUTIONS_PER_PASS = 200
 MAX_GAPS_LISTED = 100
 QUESTIONS_PER_GAP = 3
@@ -187,68 +188,70 @@ class GapClusterer:
             if institution is None:
                 return 0
             bots = list((await s.execute(pending_bots(institution_id, now))).scalars())
-            batches = {bot_id: (await s.execute(pending_answers(institution_id, now, self._batch, bot_id=bot_id))).all() for bot_id in bots}
             settings = {
                 b.id: dict(b.settings or {})
                 for b in (await s.execute(select(Bot.id, Bot.settings).where(Bot.id.in_(bots)))).all()
             } if bots else {}
-        # The provider is called with no transaction open (async rule); masked again first (SEC-030).
         student_format = parse_student_format(institution.student_number_format)
         added = 0
-        for bot_id, rows in batches.items():
+        for bot_id in bots:
             scope = QuotaScope(
                 institution_id=str(institution_id),
                 bot_id=str(bot_id),
                 institution_monthly=int(institution.monthly_token_budget or 0),
                 bot_settings=settings.get(bot_id, {}),
             )
-            usable = {row.answer_id for row in rows if row.question_id is not None and (row.question or "").strip()}
-            texts = {row.answer_id: _masked(row.question, student_format) for row in rows if row.answer_id in usable}
-            with metered(scope):
-                vectors, rejected = await self._embed(institution_id, bot_id, texts)
-            unusable = {row.answer_id for row in rows if row.answer_id not in usable} | rejected
-            if vectors or unusable:
-                added += await self._store(institution_id, rows, vectors, unusable)
+            for _ in range(BATCHES_PER_PASS):
+                async with tenant_session(self._db, institution_id) as s:
+                    rows = (await s.execute(pending_answers(institution_id, now, self._batch, bot_id=bot_id))).all()
+                # The provider is called with no transaction open (async rule); masked again first (SEC-030).
+                usable = {row.answer_id for row in rows if row.question_id is not None and (row.question or "").strip()}
+                texts = {row.answer_id: _masked(row.question, student_format) for row in rows if row.answer_id in usable}
+                with metered(scope):
+                    vectors, rejected = await self._embed(institution_id, bot_id, texts)
+                unusable = {row.answer_id for row in rows if row.answer_id not in usable} | rejected
+                if vectors or unusable:
+                    added += await self._store(institution_id, rows, vectors, unusable, now)
+                # Go on only while every answer was handled and more may wait; one held back
+                # (budget, outage) would only be read again.
+                if len(rows) < self._batch or len(vectors) + len(unusable) < len(rows):
+                    break
         return added
 
     async def _embed(
         self, institution_id: uuid.UUID, bot_id: uuid.UUID, texts: dict[uuid.UUID, str]
     ) -> tuple[dict[uuid.UUID, Sequence[float]], set[uuid.UUID]]:
-        """Vectors, and the answers whose question the provider rejects for good. The batch goes in
-        one call; a budget too small for it, or a rejected question in it, sends the questions
-        one by one. A refused budget, a rate limit or an outage ends the bot's turn: no burst on
-        a provider that is already throttling."""
+        """Vectors, and the answers whose question the provider rejects. The batch goes in one call;
+        a budget too small for it, or a rejected question in it, sends the questions one by one. A
+        refused budget, a rate limit or an outage ends the bot's turn: no burst on a provider that
+        is already throttling. A question counts as rejected only when another one of the same
+        call went through: if all are refused, the fault is the provider's or the configuration's
+        (an unknown model is a bad request too), and they all wait."""
         if not texts:
             return {}, set()
         ids = list(texts)
         try:
             embedded = await self._embedding.embed([texts[i] for i in ids], EmbeddingTask.QUERY)
             return dict(zip(ids, embedded, strict=True)), set()
-        except QuotaExhausted:
-            if len(ids) == 1:
-                logger.warning("knowledge_gap_budget_exhausted institution_id=%s bot_id=%s", institution_id, bot_id)
+        except (QuotaExhausted, ProviderError) as error:
+            if len(ids) == 1 or not (_budget(error) or _rejected(error)):
+                logger.warning("knowledge_gap_embedding_failed institution_id=%s bot_id=%s kind=%s", institution_id, bot_id, _kind(error))
                 return {}, set()
-        except ProviderError as error:
-            if error.kind != ProviderErrorKind.BAD_REQUEST:
-                logger.warning("knowledge_gap_embedding_failed institution_id=%s bot_id=%s kind=%s", institution_id, bot_id, error.kind.value)
-                return {}, set()
-            if len(ids) == 1:
-                return {}, {ids[0]}
         vectors: dict[uuid.UUID, Sequence[float]] = {}
-        rejected: set[uuid.UUID] = set()
+        refused: set[uuid.UUID] = set()
         for answer_id in ids:
             try:
                 vectors[answer_id] = (await self._embedding.embed([texts[answer_id]], EmbeddingTask.QUERY))[0]
-            except QuotaExhausted:
-                logger.warning("knowledge_gap_budget_exhausted institution_id=%s bot_id=%s", institution_id, bot_id)
-                break
-            except ProviderError as error:
-                if error.kind == ProviderErrorKind.BAD_REQUEST:
-                    rejected.add(answer_id)
+            except (QuotaExhausted, ProviderError) as error:
+                if _rejected(error):
+                    refused.add(answer_id)
                     continue
-                logger.warning("knowledge_gap_embedding_failed institution_id=%s bot_id=%s kind=%s", institution_id, bot_id, error.kind.value)
+                logger.warning("knowledge_gap_embedding_failed institution_id=%s bot_id=%s kind=%s", institution_id, bot_id, _kind(error))
                 break
-        return vectors, rejected
+        if refused and not vectors:
+            logger.warning("knowledge_gap_all_rejected institution_id=%s bot_id=%s", institution_id, bot_id)
+            return {}, set()
+        return vectors, refused
 
     async def _store(
         self,
@@ -256,6 +259,7 @@ class GapClusterer:
         rows: Sequence[Any],
         vectors: dict[uuid.UUID, Sequence[float]],
         unusable: set[uuid.UUID],
+        now: datetime,
     ) -> int:
         """Places each answer in its own savepoint: an answer whose conversation went meanwhile is
         dropped alone, never the batch (whose embeddings are already paid for)."""
@@ -273,7 +277,7 @@ class GapClusterer:
                         if vector is None:
                             await self._mark(s, institution_id, row)
                         else:
-                            added += await self._place(s, institution_id, row, [float(x) for x in vector], model)
+                            added += await self._place(s, institution_id, row, [float(x) for x in vector], model, now)
                 except IntegrityError:
                     logger.info("knowledge_gap_answer_gone institution_id=%s", institution_id)
             # A gap opened for an answer another pass had already placed has no member: it goes.
@@ -300,14 +304,16 @@ class GapClusterer:
             .on_conflict_do_nothing(index_elements=["answer_message_id"])
         )
 
-    async def _place(self, s, institution_id: uuid.UUID, row: Any, values: list[float], model: str) -> int:
-        # Single link: the open gap holding the nearest member. The gap is locked: the trigger that
-        # drops an emptied gap waits for this pass and then sees the member placed here.
-        distance = KnowledgeGapMember.embedding.cosine_distance(values)
+    async def _place(self, s, institution_id: uuid.UUID, row: Any, values: list[float], model: str, now: datetime) -> int:
+        # Single link: the open gap holding the nearest member of a live conversation (an expired
+        # one attracts nothing). The gap is locked: the trigger that drops an emptied gap waits for
+        # this pass and then sees the member placed here.
+        live = _live_members(institution_id, now).subquery()
+        distance = live.c.embedding.cosine_distance(values)
         nearest = (
             await s.execute(
                 select(KnowledgeGap.id, distance.label("distance"))
-                .join(KnowledgeGapMember, KnowledgeGapMember.gap_id == KnowledgeGap.id)
+                .join(live, live.c.gap_id == KnowledgeGap.id)
                 .where(
                     KnowledgeGap.institution_id == institution_id,
                     KnowledgeGap.bot_id == row.bot_id,
@@ -564,6 +570,21 @@ class GapBrowser:
             ctx, gap.bot_public_id, title=title, body_markdown=body_markdown, pinned=False, ip_hash=ip_hash, within=close
         )
         return GapResolution(gap_public_id, note)
+
+
+def _budget(error: BaseException) -> bool:
+    """A refused budget (not an unreachable ledger, which is an outage)."""
+    if isinstance(error, QuotaExhausted):
+        return True
+    return isinstance(error, ProviderError) and error.kind == ProviderErrorKind.QUOTA and not isinstance(error, LedgerUnavailable)
+
+
+def _rejected(error: BaseException) -> bool:
+    return isinstance(error, ProviderError) and error.kind == ProviderErrorKind.BAD_REQUEST
+
+
+def _kind(error: BaseException) -> str:
+    return error.kind.value if isinstance(error, ProviderError) else "quota"
 
 
 def _distinct(questions: list[str]) -> list[str]:
