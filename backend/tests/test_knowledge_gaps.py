@@ -78,6 +78,8 @@ class Scripted(EmbeddingProvider):
             raise QuotaExhausted(Budget("bot", "k", 0, datetime(2099, 1, 1, tzinfo=UTC), 0))
         if any("BROKEN" in t for t in texts):  # the provider rejects the whole call
             raise ProviderError(ProviderErrorKind.BAD_REQUEST, self.name, "rejected")
+        if any("THROTTLED" in t for t in texts):
+            raise ProviderError(ProviderErrorKind.RATE_LIMITED, self.name, "slow down")
         self.sent.extend(texts)
         return [self.vectors.get(t) or self._fake.vector(t) for t in texts]
 
@@ -132,13 +134,13 @@ async def test_refused_and_thumbs_down_answers_cluster_and_nothing_else_does(pan
     await exchange(superuser_conn, iid, bot, clock, "Kütüphane kaçta açılır?", refusal=None, rating="up")
     await exchange(superuser_conn, iid, bot, clock, "Kütüphane kaçta açılır?", refusal=None)
     embedding = Scripted()
-    added = await clusterer(panel_app, clock, embedding).run_once()
+    added = await clusterer(panel_app, clock, embedding).cluster(iid)
     assert added == 5
     assert [(g["status"], g["n"]) for g in await gaps(superuser_conn, iid)] == [("open", 5)]
     assert set(embedding.sent) == {"Yaz okulu ücreti ne kadar?"}
     # A second pass finds nothing new: members are kept per answer.
-    assert await clusterer(panel_app, clock).run_once() == 0
-    assert await superuser_conn.fetchval("SELECT count(*) FROM knowledge_gap_backlog(1000)") == 0
+    assert await clusterer(panel_app, clock).cluster(iid) == 0
+    assert await superuser_conn.fetchval("SELECT count(*) FROM knowledge_gap_backlog(1000) WHERE institution_id = $1", iid) == 0
 
 
 async def test_a_question_joins_a_gap_at_cosine_point_nine_and_starts_one_below(panel_app, http, clock, superuser_conn) -> None:
@@ -146,7 +148,7 @@ async def test_a_question_joins_a_gap_at_cosine_point_nine_and_starts_one_below(
     vectors = {"anchor": l2_normalize(axis(0)), "close": tilted(0, 1, 0.91), "far": tilted(0, 2, 0.89)}
     for question in ("anchor", "close", "far"):
         await exchange(superuser_conn, iid, bot, clock, question)
-    assert await clusterer(panel_app, clock, Scripted(vectors)).run_once() == 3
+    assert await clusterer(panel_app, clock, Scripted(vectors)).cluster(iid) == 3
     assert sorted(g["n"] for g in await gaps(superuser_conn, iid)) == [1, 2]
 
 
@@ -158,7 +160,7 @@ async def test_gaps_never_mix_bots_or_institutions(panel_app, http, clock, super
     neighbour_bot = await bot_row(superuser_conn, await new_bot(http, other_pid, other_owner))
     for b, i in ((bot, iid), (other_bot, iid), (neighbour_bot, other_iid)):
         await exchange(superuser_conn, i, b, clock, "Yaz okulu ücreti ne kadar?")
-    assert await clusterer(panel_app, clock).run_once() == 3
+    await clusterer(panel_app, clock).run_once()
     mine = await gaps(superuser_conn, iid)
     assert len(mine) == 2 and {g["n"] for g in mine} == {1}
     assert len(await gaps(superuser_conn, other_iid)) == 1
@@ -170,7 +172,7 @@ async def test_questions_are_masked_with_the_current_format_before_they_are_embe
     await exchange(superuser_conn, iid, bot, clock, f"Öğrenci no {STUDENT} transkript nerede?")
     await superuser_conn.execute("UPDATE institutions SET student_number_format = '20######' WHERE id = $1", iid)
     embedding = Scripted()
-    await clusterer(panel_app, clock, embedding).run_once()
+    await clusterer(panel_app, clock, embedding).cluster(iid)
     assert embedding.sent and all(STUDENT not in t for t in embedding.sent)
     assert "[OGRENCI_NO]" in embedding.sent[0]
 
@@ -178,16 +180,16 @@ async def test_questions_are_masked_with_the_current_format_before_they_are_embe
 async def test_an_exhausted_budget_embeds_nothing_and_the_answers_wait(panel_app, http, clock, superuser_conn) -> None:
     iid, _, _, _, _, bot = await editor_setup(panel_app, http, clock, superuser_conn, "owner")
     await exchange(superuser_conn, iid, bot, clock, "Yaz okulu ücreti ne kadar?")
-    assert await clusterer(panel_app, clock, Scripted(exhausted=True)).run_once() == 0
+    assert await clusterer(panel_app, clock, Scripted(exhausted=True)).cluster(iid) == 0
     assert await gaps(superuser_conn, iid) == []
-    assert await clusterer(panel_app, clock).run_once() == 1
+    assert await clusterer(panel_app, clock).cluster(iid) == 1
 
 
 async def test_expired_conversations_are_not_clustered_and_take_their_gaps_with_them(panel_app, http, clock, superuser_conn) -> None:
     iid, _, _, _, _, bot = await editor_setup(panel_app, http, clock, superuser_conn, "owner")
     await exchange(superuser_conn, iid, bot, clock, "Eski soru", left=timedelta(minutes=-1))
     kept = await exchange(superuser_conn, iid, bot, clock, "Yeni soru")
-    assert await clusterer(panel_app, clock).run_once() == 1
+    assert await clusterer(panel_app, clock).cluster(iid) == 1
     assert [g["n"] for g in await gaps(superuser_conn, iid)] == [1]
     # The conversation goes (the retention purge, or the asker's own deletion): its members go,
     # and the gap with its last member, at once, with no pass needed.
@@ -198,12 +200,12 @@ async def test_expired_conversations_are_not_clustered_and_take_their_gaps_with_
 async def test_a_resolved_gap_takes_no_new_questions(panel_app, http, clock, superuser_conn) -> None:
     iid, _, _, _, _, bot = await editor_setup(panel_app, http, clock, superuser_conn, "owner")
     await exchange(superuser_conn, iid, bot, clock, "Yaz okulu ücreti ne kadar?")
-    await clusterer(panel_app, clock).run_once()
+    await clusterer(panel_app, clock).cluster(iid)
     await superuser_conn.execute(
         "UPDATE knowledge_gaps SET status = 'resolved', resolved_at = now(), resolved_by = 'usr_x' WHERE institution_id = $1", iid
     )
     await exchange(superuser_conn, iid, bot, clock, "Yaz okulu ücreti ne kadar?")
-    await clusterer(panel_app, clock).run_once()
+    await clusterer(panel_app, clock).cluster(iid)
     assert sorted((g["status"], g["n"]) for g in await gaps(superuser_conn, iid)) == [("open", 1), ("resolved", 1)]
 
 
@@ -229,7 +231,7 @@ def path(pid: str, rest: str = "") -> str:
 async def test_editors_and_owners_see_and_close_gaps_viewers_do_not(panel_app, http, clock, superuser_conn, role) -> None:
     iid, pid, _, caller, _, bot = await editor_setup(panel_app, http, clock, superuser_conn, role)
     await exchange(superuser_conn, iid, bot, clock, "Yaz okulu ücreti ne kadar?")
-    await clusterer(panel_app, clock).run_once()
+    await clusterer(panel_app, clock).cluster(iid)
     gap = (await gaps(superuser_conn, iid))[0]["public_id"]
     listed = await req(http, "GET", path(pid), caller)
     resolved = await req(http, "POST", path(pid, f"/{gap}/resolve"), caller, {"title": "Yaz okulu ücreti", "body_markdown": "Ücret 500 TL."})
@@ -248,7 +250,7 @@ async def test_another_institution_is_404_and_no_session_is_401(panel_app, http,
     other_owner = await join(panel_app, http, clock, superuser_conn, other_iid, "owner")
     other_bot = await bot_row(superuser_conn, await new_bot(http, other_pid, other_owner))
     await exchange(superuser_conn, other_iid, other_bot, clock, "Komşu sorusu")
-    await clusterer(panel_app, clock).run_once()
+    await clusterer(panel_app, clock).cluster(other_iid)
     theirs = (await gaps(superuser_conn, other_iid))[0]["public_id"]
     assert_problem(await req(http, "GET", path(other_pid), editor), 404)
     # Their gap through my institution: not mine, so not found, and nothing written.
@@ -269,7 +271,7 @@ async def test_the_list_is_masked_counted_ordered_and_filtered(panel_app, http, 
         last = await exchange(superuser_conn, iid, bot, clock, f"Öğrenci no {STUDENT} transkript nerede?")
     await exchange(superuser_conn, iid, bot, clock, "Yaz okulu ücreti?", age=timedelta(minutes=5))
     await exchange(superuser_conn, iid, other_bot, clock, "Kitap iadesi?")
-    await clusterer(panel_app, clock).run_once()
+    await clusterer(panel_app, clock).cluster(iid)
     # Expired after it was clustered (not purged yet): no longer counted or shown.
     await superuser_conn.execute("UPDATE conversations SET expires_at = $2 WHERE id = $1", last.id, clock.now - timedelta(seconds=1))
     await superuser_conn.execute("UPDATE institutions SET student_number_format = '20######' WHERE id = $1", iid)
@@ -292,7 +294,7 @@ async def test_the_list_is_masked_counted_ordered_and_filtered(panel_app, http, 
 async def test_resolving_writes_a_note_closes_the_gap_and_is_audited(panel_app, http, clock, superuser_conn) -> None:
     iid, pid, _, editor, bot_public, bot = await editor_setup(panel_app, http, clock, superuser_conn)
     await exchange(superuser_conn, iid, bot, clock, "Yaz okulu ücreti ne kadar?")
-    await clusterer(panel_app, clock).run_once()
+    await clusterer(panel_app, clock).cluster(iid)
     gap = (await gaps(superuser_conn, iid))[0]["public_id"]
     objects = len(store(panel_app))
     response = await req(
@@ -325,7 +327,7 @@ async def test_resolving_writes_a_note_closes_the_gap_and_is_audited(panel_app, 
 async def test_a_note_the_sources_refuse_leaves_the_gap_open(panel_app, http, clock, superuser_conn) -> None:
     iid, pid, _, editor, _, bot = await editor_setup(panel_app, http, clock, superuser_conn)
     await exchange(superuser_conn, iid, bot, clock, "Yaz okulu ücreti ne kadar?")
-    await clusterer(panel_app, clock).run_once()
+    await clusterer(panel_app, clock).cluster(iid)
     gap = (await gaps(superuser_conn, iid))[0]["public_id"]
     for body in ({"title": "", "body_markdown": "y"}, {"title": "x"}, {"title": "x", "body_markdown": "y", "pinned": True},
                  {"title": "x" * 301, "body_markdown": "y"}):
@@ -341,7 +343,7 @@ async def test_a_gap_keeps_living_while_one_of_its_conversations_does(panel_app,
     iid, _, _, _, _, bot = await editor_setup(panel_app, http, clock, superuser_conn, "owner")
     first = await exchange(superuser_conn, iid, bot, clock, "Yaz okulu ücreti ne kadar?")
     await exchange(superuser_conn, iid, bot, clock, "Yaz okulu ücreti ne kadar?")
-    await clusterer(panel_app, clock).run_once()
+    await clusterer(panel_app, clock).cluster(iid)
     await superuser_conn.execute("DELETE FROM conversations WHERE id = $1", first.id)
     assert [g["n"] for g in await gaps(superuser_conn, iid)] == [1]
 
@@ -352,7 +354,7 @@ async def test_a_bot_out_of_budget_does_not_hold_back_the_others(panel_app, http
     for _ in range(3):
         await exchange(superuser_conn, iid, bot, clock, "BUDGET yaz okulu?")
     await exchange(superuser_conn, iid, other_bot, clock, "Kitap iadesi?")
-    assert await clusterer(panel_app, clock, batch=2).run_once() == 1
+    assert await clusterer(panel_app, clock, batch=2).cluster(iid) == 1
     assert [g["bot"] for g in await gaps(superuser_conn, iid)] == [await superuser_conn.fetchval("SELECT public_id FROM bots WHERE id = $1", other_bot)]
 
 
@@ -361,7 +363,7 @@ async def test_old_answers_that_cannot_be_embedded_never_hold_back_newer_ones(pa
     for _ in range(2):
         await exchange(superuser_conn, iid, bot, clock, "BROKEN soru", age=timedelta(days=3))
     await exchange(superuser_conn, iid, bot, clock, "Yaz okulu ücreti?", age=timedelta(minutes=1))
-    assert await clusterer(panel_app, clock, batch=1).run_once() == 1
+    assert await clusterer(panel_app, clock, batch=1).cluster(iid) == 1
     assert [g["n"] for g in await gaps(superuser_conn, iid)] == [1]
 
 
@@ -381,7 +383,8 @@ async def test_one_worker_runs_a_pass_and_the_others_skip_it(panel_app, http, cl
     assert await clusterer(panel_app, clock, idle, redis=redis_client).run_once() == 0
     assert idle.calls == 0
     gate.set()
-    assert await running == 1
+    await running
+    assert [g["n"] for g in await gaps(superuser_conn, iid)] == [1]
     assert await redis_client.get(PASS_LOCK) is None  # released for the next hour
 
 
@@ -407,7 +410,7 @@ async def test_the_backlog_skips_expired_conversations_and_lists_the_most_recent
 async def test_two_editors_closing_one_gap_write_one_note(panel_app, http, clock, superuser_conn, monkeypatch) -> None:
     iid, pid, owner, editor, _, bot = await editor_setup(panel_app, http, clock, superuser_conn)
     await exchange(superuser_conn, iid, bot, clock, "Yaz okulu ücreti ne kadar?")
-    await clusterer(panel_app, clock).run_once()
+    await clusterer(panel_app, clock).cluster(iid)
     gap = (await gaps(superuser_conn, iid))[0]["public_id"]
     sources = panel_app.state.sources
     real = sources.create_note
@@ -432,7 +435,7 @@ async def test_a_question_the_provider_rejects_holds_back_only_itself(panel_app,
     await exchange(superuser_conn, iid, bot, clock, "Yaz okulu ücreti?", age=timedelta(minutes=3))
     await exchange(superuser_conn, iid, bot, clock, "BROKEN soru", age=timedelta(minutes=2))
     await exchange(superuser_conn, iid, bot, clock, "Kayıt yenileme ne zaman?", age=timedelta(minutes=1))
-    assert await clusterer(panel_app, clock).run_once() == 2
+    assert await clusterer(panel_app, clock).cluster(iid) == 2
     assert sorted(g["n"] for g in await gaps(superuser_conn, iid)) == [1, 1]
 
 
@@ -440,14 +443,14 @@ async def test_a_budget_too_small_for_the_batch_still_takes_questions_one_by_one
     iid, _, _, _, _, bot = await editor_setup(panel_app, http, clock, superuser_conn, "owner")
     for question in ("Yaz okulu ücreti?", "Kayıt yenileme ne zaman?", "Burs başvurusu?"):
         await exchange(superuser_conn, iid, bot, clock, question)
-    assert await clusterer(panel_app, clock, Scripted(budget_per_call=1)).run_once() == 3
+    assert await clusterer(panel_app, clock, Scripted(budget_per_call=1)).cluster(iid) == 3
 
 
 async def test_a_resolve_cut_off_after_the_note_keeps_the_gap_closed(panel_app, http, clock, superuser_conn, monkeypatch) -> None:
     """The note may already be written: reopening the gap would let a retry write a second one."""
     iid, pid, _, editor, _, bot = await editor_setup(panel_app, http, clock, superuser_conn)
     await exchange(superuser_conn, iid, bot, clock, "Yaz okulu ücreti ne kadar?")
-    await clusterer(panel_app, clock).run_once()
+    await clusterer(panel_app, clock).cluster(iid)
     gap = (await gaps(superuser_conn, iid))[0]["public_id"]
     sources = panel_app.state.sources
     real = sources.create_note
@@ -467,3 +470,86 @@ async def test_a_resolve_cut_off_after_the_note_keeps_the_gap_closed(panel_app, 
     again = await req(http, "POST", path(pid, f"/{gap}/resolve"), editor, {"title": "İkinci", "body_markdown": "İkinci not."})
     assert_problem(again, 409)
     assert await superuser_conn.fetchval("SELECT count(*) FROM documents WHERE institution_id = $1 AND content_type = 'note'", iid) == 1
+
+
+async def marked(conn, iid: uuid.UUID) -> int:
+    return await conn.fetchval("SELECT count(*) FROM knowledge_gap_members WHERE institution_id = $1 AND gap_id IS NULL", iid)
+
+
+async def test_answers_that_can_never_be_clustered_are_marked_and_not_taken_up_again(panel_app, http, clock, superuser_conn) -> None:
+    iid, _, _, _, _, bot = await editor_setup(panel_app, http, clock, superuser_conn, "owner")
+    await exchange(superuser_conn, iid, bot, clock, "BROKEN soru")
+    await exchange(superuser_conn, iid, bot, clock, "   ")
+    lone = await conversation(superuser_conn, iid, bot, clock.now)  # a refusal with no question before it
+    await message(superuser_conn, iid, bot, lone, "assistant", "Bilgi bulamadım.", refusal="low_relevance")
+    embedding = Scripted()
+    assert await clusterer(panel_app, clock, embedding).cluster(iid) == 0
+    assert await marked(superuser_conn, iid) == 3
+    assert await gaps(superuser_conn, iid) == []
+    assert "   " not in embedding.sent
+    assert await superuser_conn.fetchval("SELECT count(*) FROM knowledge_gap_backlog(1000) WHERE institution_id = $1", iid) == 0
+    again = Scripted()
+    assert await clusterer(panel_app, clock, again).cluster(iid) == 0
+    assert again.calls == 0
+
+
+async def test_a_throttled_provider_gets_no_burst_and_the_answers_wait(panel_app, http, clock, superuser_conn) -> None:
+    iid, _, _, _, _, bot = await editor_setup(panel_app, http, clock, superuser_conn, "owner")
+    for n in range(5):
+        await exchange(superuser_conn, iid, bot, clock, f"THROTTLED soru {n}")
+    embedding = Scripted()
+    assert await clusterer(panel_app, clock, embedding).cluster(iid) == 0
+    assert embedding.calls == 1
+    assert await marked(superuser_conn, iid) == 0  # not given up: tried again next pass
+    assert await superuser_conn.fetchval("SELECT count(*) FROM knowledge_gap_backlog(1000) WHERE institution_id = $1", iid) == 1
+
+
+async def test_a_conversation_deleted_mid_pass_loses_only_its_own_answer(panel_app, http, clock, superuser_conn, monkeypatch) -> None:
+    iid, _, _, _, _, bot = await editor_setup(panel_app, http, clock, superuser_conn, "owner")
+    gone = await exchange(superuser_conn, iid, bot, clock, "Silinecek soru", age=timedelta(minutes=3))
+    await exchange(superuser_conn, iid, bot, clock, "Yaz okulu ücreti?", age=timedelta(minutes=2))
+    await exchange(superuser_conn, iid, bot, clock, "Kayıt yenileme?", age=timedelta(minutes=1))
+    worker = clusterer(panel_app, clock)
+    real = worker._embed
+
+    async def then_deleted(*args, **kwargs):
+        result = await real(*args, **kwargs)
+        await superuser_conn.execute("DELETE FROM conversations WHERE id = $1", gone.id)  # the asker deletes it
+        return result
+
+    monkeypatch.setattr(worker, "_embed", then_deleted)
+    assert await worker.cluster(iid) == 2
+    assert sorted(g["n"] for g in await gaps(superuser_conn, iid)) == [1, 1]
+
+
+async def test_a_resolve_failing_before_the_note_gives_the_gap_back(panel_app, http, clock, superuser_conn, monkeypatch) -> None:
+    """Redis or storage down before anything was written: the gap is open again and can be closed."""
+    iid, pid, _, editor, _, bot = await editor_setup(panel_app, http, clock, superuser_conn)
+    await exchange(superuser_conn, iid, bot, clock, "Yaz okulu ücreti ne kadar?")
+    await clusterer(panel_app, clock).cluster(iid)
+    gap = (await gaps(superuser_conn, iid))[0]["public_id"]
+    sources = panel_app.state.sources
+    real = sources.create_note
+
+    async def redis_down(*args, **kwargs):
+        raise ConnectionError("redis went away")
+
+    monkeypatch.setattr(sources, "create_note", redis_down)
+    try:
+        response = await req(http, "POST", path(pid, f"/{gap}/resolve"), editor, {"title": "Birinci", "body_markdown": "Birinci not."})
+        assert response.status_code >= 500
+    except ConnectionError:
+        pass
+    monkeypatch.setattr(sources, "create_note", real)
+    assert (await gaps(superuser_conn, iid))[0]["status"] == "open"
+    again = await req(http, "POST", path(pid, f"/{gap}/resolve"), editor, {"title": "İkinci", "body_markdown": "İkinci not."})
+    assert again.status_code == 201, again.text
+
+
+async def test_no_other_definer_function_reads_messages(superuser_conn) -> None:
+    """The owner may read refused answers of every tenant for the backlog: nothing else may use that."""
+    readers = await superuser_conn.fetch(
+        "SELECT proname FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace"
+        " WHERE n.nspname = 'public' AND p.prosecdef AND p.prosrc ~* '\\mmessages\\M'"
+    )
+    assert [r["proname"] for r in readers] == ["knowledge_gap_backlog"]

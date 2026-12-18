@@ -329,7 +329,8 @@ class KnowledgeGap(Base):
 
 
 class KnowledgeGapMember(Base):
-    """One unanswered answer in a gap, with the question before it (migration 022)."""
+    """One unanswered answer in a gap, with the question before it; without a gap, an answer looked at
+    that cannot be clustered (migration 022)."""
 
     __tablename__ = "knowledge_gap_members"
     __table_args__ = (
@@ -351,12 +352,14 @@ class KnowledgeGapMember(Base):
             ondelete="CASCADE",
             name="fk_knowledge_gap_members_gap",
         ),
+        CheckConstraint("gap_id IS NULL OR question_message_id IS NOT NULL", name="placed"),
         Index("ix_knowledge_gap_members_gap_id", "gap_id"),
     )
 
     answer_message_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True)
-    question_message_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True))
-    gap_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True))
+    # Both None: looked at, cannot be clustered (no question, an empty one, rejected by the provider).
+    question_message_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))
+    gap_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))
     institution_id: Mapped[uuid.UUID] = _institution_fk()
     bot_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))

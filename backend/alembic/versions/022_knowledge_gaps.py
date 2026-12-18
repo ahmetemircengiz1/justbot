@@ -6,7 +6,9 @@ hourly worker pass embeds those questions and clusters them per bot: a question 
 gap whose anchor embedding is at least 0.9 cosine-similar, or starts a new one.
 
 No question text is copied here. `knowledge_gap_members` points at the answer and at the question
-message before it; the panel reads the masked text from `messages`. A deleted conversation takes
+message before it; the panel reads the masked text from `messages`. A member without a gap marks
+an answer looked at that cannot be clustered (no question before it, an empty one, one the
+provider rejects), so no pass picks it up again. A deleted conversation takes
 its members with it (cascade), and a trigger deletes a gap as its last member goes, so a gap
 never outlives the conversations it came from (SEC-132). `knowledge_gaps` keeps only the anchor
 embedding (derived from masked text), the status and, once resolved, the note document.
@@ -58,8 +60,8 @@ CREATE INDEX IF NOT EXISTS ix_knowledge_gaps_bot_id_status ON knowledge_gaps (bo
 
 CREATE TABLE IF NOT EXISTS knowledge_gap_members (
     answer_message_id uuid NOT NULL,
-    question_message_id uuid NOT NULL,
-    gap_id uuid NOT NULL,
+    question_message_id uuid,
+    gap_id uuid,
     institution_id uuid NOT NULL,
     bot_id uuid NOT NULL,
     created_at timestamptz NOT NULL,
@@ -71,7 +73,8 @@ CREATE TABLE IF NOT EXISTS knowledge_gap_members (
     CONSTRAINT fk_knowledge_gap_members_question FOREIGN KEY (question_message_id, institution_id, bot_id)
         REFERENCES messages (id, institution_id, bot_id) ON DELETE CASCADE,
     CONSTRAINT fk_knowledge_gap_members_gap FOREIGN KEY (gap_id, institution_id, bot_id)
-        REFERENCES knowledge_gaps (id, institution_id, bot_id) ON DELETE CASCADE
+        REFERENCES knowledge_gaps (id, institution_id, bot_id) ON DELETE CASCADE,
+    CONSTRAINT ck_knowledge_gap_members_placed CHECK (gap_id IS NULL OR question_message_id IS NOT NULL)
 );
 CREATE INDEX IF NOT EXISTS ix_knowledge_gap_members_gap_id ON knowledge_gap_members (gap_id);
 

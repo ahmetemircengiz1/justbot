@@ -30,6 +30,7 @@ from typing import Any
 from redis.asyncio import Redis
 from sqlalchemy import and_, delete, distinct, exists, func, or_, select, text, true, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import aliased
 
 from app.clock import Clock
@@ -45,7 +46,7 @@ from app.models.chat import (
     KnowledgeGapMember,
     Message,
 )
-from app.providers.base import ProviderError
+from app.providers.base import ProviderError, ProviderErrorKind
 from app.providers.embedding import EmbeddingProvider, EmbeddingTask
 from app.services.audit.chain import record as audit_record
 from app.services.chat.service import parse_student_format
@@ -115,7 +116,7 @@ def pending_answers(institution_id: uuid.UUID, now: datetime, limit: int | None 
             Conversation,
             and_(Conversation.id == answer.conversation_id, Conversation.institution_id == answer.institution_id),
         )
-        .join(question, true())
+        .outerjoin(question, true())  # none before it: still listed, then marked as looked at
         .outerjoin(Feedback, and_(Feedback.message_id == answer.id, Feedback.institution_id == answer.institution_id))
         .where(
             answer.institution_id == institution_id,
@@ -200,43 +201,63 @@ class GapClusterer:
                 institution_monthly=int(institution.monthly_token_budget or 0),
                 bot_settings=settings.get(bot_id, {}),
             )
-            texts = {row.answer_id: _masked(row.question, student_format) for row in rows if row.question.strip()}
+            usable = {row.answer_id for row in rows if row.question_id is not None and (row.question or "").strip()}
+            texts = {row.answer_id: _masked(row.question, student_format) for row in rows if row.answer_id in usable}
             with metered(scope):
-                vectors = await self._embed(institution_id, bot_id, texts)
-            if vectors:
-                added += await self._store(institution_id, rows, vectors)
+                vectors, rejected = await self._embed(institution_id, bot_id, texts)
+            unusable = {row.answer_id for row in rows if row.answer_id not in usable} | rejected
+            if vectors or unusable:
+                added += await self._store(institution_id, rows, vectors, unusable)
         return added
 
     async def _embed(
         self, institution_id: uuid.UUID, bot_id: uuid.UUID, texts: dict[uuid.UUID, str]
-    ) -> dict[uuid.UUID, Sequence[float]]:
-        """The batch in one call; if it fails, one by one, so a question the provider rejects (or
-        a budget too small for the whole batch) holds back only itself. A refused budget ends
-        the bot's turn: the rest waits for the next pass."""
+    ) -> tuple[dict[uuid.UUID, Sequence[float]], set[uuid.UUID]]:
+        """Vectors, and the answers whose question the provider rejects for good. The batch goes in
+        one call; a budget too small for it, or a rejected question in it, sends the questions
+        one by one. A refused budget, a rate limit or an outage ends the bot's turn: no burst on
+        a provider that is already throttling."""
         if not texts:
-            return {}
+            return {}, set()
         ids = list(texts)
         try:
             embedded = await self._embedding.embed([texts[i] for i in ids], EmbeddingTask.QUERY)
-            return dict(zip(ids, embedded, strict=True))
-        except (QuotaExhausted, ProviderError):
+            return dict(zip(ids, embedded, strict=True)), set()
+        except QuotaExhausted:
             if len(ids) == 1:
-                logger.warning("knowledge_gap_embedding_failed institution_id=%s bot_id=%s", institution_id, bot_id)
-                return {}
+                logger.warning("knowledge_gap_budget_exhausted institution_id=%s bot_id=%s", institution_id, bot_id)
+                return {}, set()
+        except ProviderError as error:
+            if error.kind != ProviderErrorKind.BAD_REQUEST:
+                logger.warning("knowledge_gap_embedding_failed institution_id=%s bot_id=%s kind=%s", institution_id, bot_id, error.kind.value)
+                return {}, set()
+            if len(ids) == 1:
+                return {}, {ids[0]}
         vectors: dict[uuid.UUID, Sequence[float]] = {}
+        rejected: set[uuid.UUID] = set()
         for answer_id in ids:
             try:
                 vectors[answer_id] = (await self._embedding.embed([texts[answer_id]], EmbeddingTask.QUERY))[0]
             except QuotaExhausted:
                 logger.warning("knowledge_gap_budget_exhausted institution_id=%s bot_id=%s", institution_id, bot_id)
                 break
-            except ProviderError:
-                logger.warning("knowledge_gap_embedding_failed institution_id=%s bot_id=%s", institution_id, bot_id)
-        return vectors
+            except ProviderError as error:
+                if error.kind == ProviderErrorKind.BAD_REQUEST:
+                    rejected.add(answer_id)
+                    continue
+                logger.warning("knowledge_gap_embedding_failed institution_id=%s bot_id=%s kind=%s", institution_id, bot_id, error.kind.value)
+                break
+        return vectors, rejected
 
     async def _store(
-        self, institution_id: uuid.UUID, rows: Sequence[Any], vectors: dict[uuid.UUID, Sequence[float]]
+        self,
+        institution_id: uuid.UUID,
+        rows: Sequence[Any],
+        vectors: dict[uuid.UUID, Sequence[float]],
+        unusable: set[uuid.UUID],
     ) -> int:
+        """Places each answer in its own savepoint: an answer whose conversation went meanwhile is
+        dropped alone, never the batch (whose embeddings are already paid for)."""
         model = self._embedding.model_id
         added = 0
         async with tenant_session(self._db, institution_id) as s:
@@ -244,50 +265,16 @@ class GapClusterer:
             await s.execute(text("SELECT pg_advisory_xact_lock(hashtext(:key))"), {"key": f"knowledge_gaps:{institution_id}"})
             for row in rows:
                 vector = vectors.get(row.answer_id)
-                if vector is None:
-                    continue
-                values = [float(x) for x in vector]
-                distance = KnowledgeGap.embedding.cosine_distance(values)
-                nearest = (
-                    await s.execute(
-                        select(KnowledgeGap.id, distance.label("distance"))
-                        .where(
-                            KnowledgeGap.institution_id == institution_id,
-                            KnowledgeGap.bot_id == row.bot_id,
-                            KnowledgeGap.status == "open",
-                            KnowledgeGap.embedding_model == model,
-                        )
-                        .order_by(distance, KnowledgeGap.id)
-                        .limit(1)
-                    )
-                ).one_or_none()
-                if nearest is not None and nearest.distance <= MAX_DISTANCE:
-                    gap_id = nearest.id
-                else:
-                    gap_id = uuid7()
-                    await s.execute(
-                        pg_insert(KnowledgeGap).values(
-                            id=gap_id,
-                            public_id=public_id("gap"),
-                            institution_id=institution_id,
-                            bot_id=row.bot_id,
-                            embedding_model=model,
-                            embedding=values,
-                        )
-                    )
-                inserted = await s.execute(
-                    pg_insert(KnowledgeGapMember)
-                    .values(
-                        answer_message_id=row.answer_id,
-                        question_message_id=row.question_id,
-                        gap_id=gap_id,
-                        institution_id=institution_id,
-                        bot_id=row.bot_id,
-                        created_at=row.created_at,
-                    )
-                    .on_conflict_do_nothing(index_elements=["answer_message_id"])
-                )
-                added += inserted.rowcount or 0
+                if vector is None and row.answer_id not in unusable:
+                    continue  # waits for the next pass (budget, outage)
+                try:
+                    async with s.begin_nested():
+                        if vector is None:
+                            await self._mark(s, institution_id, row)
+                        else:
+                            added += await self._place(s, institution_id, row, [float(x) for x in vector], model)
+                except IntegrityError:
+                    logger.info("knowledge_gap_answer_gone institution_id=%s", institution_id)
             # A gap opened for an answer another pass had already placed has no member: it goes.
             await s.execute(
                 delete(KnowledgeGap).where(
@@ -296,6 +283,66 @@ class GapClusterer:
                 )
             )
         return added
+
+    async def _mark(self, s, institution_id: uuid.UUID, row: Any) -> None:
+        """Looked at, cannot be clustered: no pass picks it up again."""
+        await s.execute(
+            pg_insert(KnowledgeGapMember)
+            .values(
+                answer_message_id=row.answer_id,
+                question_message_id=None,
+                gap_id=None,
+                institution_id=institution_id,
+                bot_id=row.bot_id,
+                created_at=row.created_at,
+            )
+            .on_conflict_do_nothing(index_elements=["answer_message_id"])
+        )
+
+    async def _place(self, s, institution_id: uuid.UUID, row: Any, values: list[float], model: str) -> int:
+        distance = KnowledgeGap.embedding.cosine_distance(values)
+        # The chosen gap is locked: its last member cannot go (and take the gap) under this one.
+        nearest = (
+            await s.execute(
+                select(KnowledgeGap.id, distance.label("distance"))
+                .where(
+                    KnowledgeGap.institution_id == institution_id,
+                    KnowledgeGap.bot_id == row.bot_id,
+                    KnowledgeGap.status == "open",
+                    KnowledgeGap.embedding_model == model,
+                )
+                .order_by(distance, KnowledgeGap.id)
+                .limit(1)
+                .with_for_update(of=KnowledgeGap)
+            )
+        ).one_or_none()
+        if nearest is not None and nearest.distance <= MAX_DISTANCE:
+            gap_id = nearest.id
+        else:
+            gap_id = uuid7()
+            await s.execute(
+                pg_insert(KnowledgeGap).values(
+                    id=gap_id,
+                    public_id=public_id("gap"),
+                    institution_id=institution_id,
+                    bot_id=row.bot_id,
+                    embedding_model=model,
+                    embedding=values,
+                )
+            )
+        inserted = await s.execute(
+            pg_insert(KnowledgeGapMember)
+            .values(
+                answer_message_id=row.answer_id,
+                question_message_id=row.question_id,
+                gap_id=gap_id,
+                institution_id=institution_id,
+                bot_id=row.bot_id,
+                created_at=row.created_at,
+            )
+            .on_conflict_do_nothing(index_elements=["answer_message_id"])
+        )
+        return inserted.rowcount or 0
 
 
 async def cluster_loop(clusterer: GapClusterer, *, every: timedelta = CLUSTER_EVERY) -> None:
@@ -461,15 +508,16 @@ class GapBrowser:
         self, ctx: TenantPrincipal, gap_public_id: str, *, title: str, body_markdown: str, ip_hash: str | None
     ) -> GapResolution:
         """Claims the gap, writes the note on its bot (every check of a note applies), then links
-        the note. A gap is claimed once: a second editor gets 409 before any note is written, and a
-        note the sources refuse gives the gap back."""
+        the note. A gap is claimed once: a second editor gets 409 before any note is written. A
+        failure gives the gap back unless a note may have been written (then a retry could write
+        a second one)."""
         if not is_public_id(gap_public_id, "gap"):
             raise _not_found()
         stamp = self._clock()
         async with tenant_session(self._db, ctx.institution_id, user_id=ctx.user_id) as s:
             gap = (
                 await s.execute(
-                    select(KnowledgeGap.id, Bot.public_id.label("bot_public_id"))
+                    select(KnowledgeGap.id, KnowledgeGap.bot_id, Bot.public_id.label("bot_public_id"))
                     .join(Bot, and_(Bot.id == KnowledgeGap.bot_id, Bot.institution_id == KnowledgeGap.institution_id))
                     .where(KnowledgeGap.public_id == gap_public_id, KnowledgeGap.institution_id == ctx.institution_id)
                 )
@@ -488,6 +536,7 @@ class GapBrowser:
                     .returning(KnowledgeGap.id)
                 )
             ).scalar_one_or_none()
+            notes_before = await _note_count(s, ctx.institution_id, gap.bot_id)
         if claimed is None:
             raise ProblemError(409, "gap_resolved")
         try:
@@ -499,9 +548,10 @@ class GapBrowser:
             await asyncio.shield(self._give_back(ctx, gap.id, stamp))
             raise
         except BaseException:
-            # Cut off (cancelled, failed) maybe after the note was written: the gap stays closed,
-            # so a retry cannot write a second note. Its note link is then missing.
-            logger.warning("knowledge_gap_resolve_interrupted institution_id=%s", ctx.institution_id)
+            # Failed elsewhere (Redis, storage, the database, a cancel): give it back only when no
+            # note came of it. Unsure (another note meanwhile, the check failing too): it stays
+            # closed without its note link, and a retry cannot write a second note.
+            await asyncio.shield(self._give_back_if_unwritten(ctx, gap.id, gap.bot_id, stamp, notes_before))
             raise
         async with tenant_session(self._db, ctx.institution_id, user_id=ctx.user_id) as s:
             document_id = (
@@ -532,6 +582,19 @@ class GapBrowser:
                 )
         return GapResolution(gap_public_id, note)
 
+    async def _give_back_if_unwritten(
+        self, ctx: TenantPrincipal, gap_id: uuid.UUID, bot_id: uuid.UUID, stamp: datetime, notes_before: int
+    ) -> None:
+        try:
+            async with tenant_session(self._db, ctx.institution_id, user_id=ctx.user_id) as s:
+                written = await _note_count(s, ctx.institution_id, bot_id) != notes_before
+        except Exception:  # noqa: BLE001 - unsure is "written": the safe side
+            written = True
+        if written:
+            logger.warning("knowledge_gap_resolve_interrupted institution_id=%s", ctx.institution_id)
+            return
+        await self._give_back(ctx, gap_id, stamp)
+
     async def _give_back(self, ctx: TenantPrincipal, gap_id: uuid.UUID, stamp: datetime) -> None:
         """Reopens a gap this request claimed and wrote no note for."""
         async with tenant_session(self._db, ctx.institution_id, user_id=ctx.user_id) as s:
@@ -547,6 +610,18 @@ class GapBrowser:
                 )
                 .values(status="open", resolved_by=None, resolved_at=None)
             )
+
+
+async def _note_count(s, institution_id: uuid.UUID, bot_id: uuid.UUID) -> int:
+    return int(
+        (
+            await s.execute(
+                select(func.count())
+                .select_from(Document)
+                .where(Document.institution_id == institution_id, Document.bot_id == bot_id, Document.content_type == "note")
+            )
+        ).scalar_one()
+    )
 
 
 def _distinct(questions: list[str]) -> list[str]:

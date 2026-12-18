@@ -94,3 +94,18 @@ Beş önemli bulgu vardı; hepsi düzeltildi. Her biri için bir regresyon testi
    - **Düzeltme:** toplu çağrı başarısız olursa sorular tek tek embed edilir. Reddedilen soru yalnız kendini bekletir; bütçe reddi botun o geçişteki sırasını bitirir. Boş sorular gönderilmez.
 2. **Not yazıldıktan sonraki iptal kümeyi yeniden açıyordu.** Bu, ikinci bir nota yol açabiliyordu.
    - **Düzeltme:** küme yalnız `ProblemError` ile geri verilir; diğer her hata kümeyi kapalı bırakır.
+
+## Ek inceleme 3 (code review, medium)
+
+Dört önemli bulgu ve bir nit vardı; hepsi düzeltildi. Regresyon testleri eklendi; mutantlar 7/7 öldü.
+
+1. **Not yazılmadan önceki hatalar kümeyi kalıcı olarak kapatıyordu** (Redis, depolama, veritabanı).
+   - **Düzeltme:** beklenmeyen bir hatadan sonra botun not sayısı, sahiplenme anındaki sayıyla karşılaştırılır. Sayı değişmemişse küme geri verilir. Emin olunamıyorsa (başka bir not eklenmişse ya da kontrol de başarısız olduysa) küme kapalı kalır; ikinci not riski bu tarafta değil.
+2. **Toplu çağrı hata alınca tek tek gönderim, kısıtlanan sağlayıcıya ani yük bindiriyordu.**
+   - **Düzeltme:** tek tek gönderim yalnız bütçe reddinde ve BAD_REQUEST'te yapılır. Hız sınırı, kesinti ve zaman aşımı botun sırasını bitirir.
+3. **Hiç kümelenemeyecek cevaplar sonsuza dek bekliyordu:** önünde soru olmayan, sorusu boş olan ya da sağlayıcının hep reddettiği cevaplar backlog'u ve 100'lük grubu tıkıyordu.
+   - **Düzeltme:** bunlar kümesiz bir üye olarak "bakıldı" diye işaretlenir. Hem bekleyen sorgu hem backlog aynı `NOT EXISTS` koşulunu kullandığı için ikisi de artık onları görmez.
+4. **Geçiş sırasında silinen bir konuşma bütün grubu geri aldırıyordu;** ödenmiş embedding'ler boşa gidiyordu.
+   - **Düzeltme:** her cevap kendi savepoint'inde yerleştirilir. Seçilen küme `FOR UPDATE` ile kilitlenir; son üyesinin silinmesi, kümeyi bu üyenin altından götüremez.
+5. **Nit: owner politikası bütün kiracıların ret almış mesajlarını owner'a açıyor.**
+   - **Düzeltme:** `messages` okuyan tek definer fonksiyonun `knowledge_gap_backlog` olduğu bir testle kilitlendi. Yeni bir definer fonksiyon `messages` okursa test kırmızıya döner.
