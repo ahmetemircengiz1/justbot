@@ -152,15 +152,15 @@ def test_an_english_answer_is_read_in_english() -> None:
     )
     assert faithful(answer)
     assert key_fact_accuracy([answer]) == 1.0
-    # A slash date in an English answer may be month first: 01/05/2027 is January 5.
-    us = item(
+    # Numbers follow the answer's convention: in English "1,500" is fifteen hundred.
+    fee = item(
         question_lang="en",
         answer_lang="en",
-        answer="Pay by 01/05/2027 [S1].",
-        sentences=[Sentence("Pay by 01/05/2027 [S1].", (1,))],
-        cited=[CitedSource(B, "Son ödeme 5 Ocak 2027")],
+        answer="The fee is 1,500 TL [S1].",
+        sentences=[Sentence("The fee is 1,500 TL [S1].", (1,))],
+        cited=[CitedSource(B, "Harç 1.500 TL")],
     )
-    assert faithful(us)
+    assert faithful(fee)
 
 
 def test_each_sentence_is_held_to_its_own_sources() -> None:
