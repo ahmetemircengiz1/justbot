@@ -2143,3 +2143,11 @@ def test_states_reads_both_as_answer_text(text: str, needle: str, lang: str, sta
     from app.services.rag.grounding import states
 
     assert states(text, needle, lang) is stated
+
+
+def test_fact_words_are_the_readers_month_and_number_names() -> None:
+    from app.services.rag.grounding import fact_words
+
+    words = fact_words()
+    assert {"mart", "march", "may", "iki", "two", "milyon"} <= words
+    assert "harç" not in words

@@ -365,6 +365,11 @@ def test_what_a_run_must_measure_comes_from_its_purpose() -> None:
         ("Bir belge gerekir.", "bir belge", True),
         ("Son gün 05.01.2027'dir [S1].", "5 Ocak", True),  # a dated month is a fact
         ("Program July ayında.", "July", True),  # no date in Turkish: a word
+        ("Staj 2 yarıyıl sürer [S1].", "iki yarıyıl", True),  # a number word is a fact
+        ("Harç ücreti 1.500 TL'dir [S1].", "Harç 1500 TL", True),  # words between
+        ("Harç 2000. Ceza harç 1500 TL.", "harç 2000 TL", False),  # a number's dot ends a sentence
+        ("Harç [S1] ödenmez.", "harç ödenmez", True),  # a citation is no word
+        ("Harç iade edilir, ceza ödenmez.", "harç ödenmez", False),  # a phrase without facts stands together
         ("Program Haziran ayında.", "July", False),
     ],
 )
@@ -372,7 +377,16 @@ def test_a_needle_is_stated_within_one_sentence(answer: str, needle: str, found:
     assert contains(answer, needle, "en" if needle.startswith("students") else "tr") is found
 
 
+def test_an_english_needle_dated_in_march_or_may() -> None:
+    assert contains("The deadline is 05.03.2027 [S1].", "5 March 2027", "en")  # a dotted date is day first
+    assert not contains("The deadline is 05.04.2027 [S1].", "5 March 2027", "en")
+    assert contains("The deadline is March 5, 2027 [S1].", "5 March 2027", "en")
+    assert contains("Apply by May 5, 2027.", "5 May 2027", "en")
+    assert not contains("Apply by June 5, 2027.", "5 May 2027", "en")
+
+
 def test_a_timed_run_must_record_its_latency() -> None:
+    assert "ttft_p95_ms" in required_for([], security=False, latency=True)
     items = [item(), item(tier="j3")]
     needed = required_for(items, security=False, latency=True)
     assert {"ttft_p95_ms", "ttft_p95_decontextualized_ms"} <= needed

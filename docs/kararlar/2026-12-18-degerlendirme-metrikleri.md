@@ -77,3 +77,17 @@ Dört önemli bulgu vardı; hepsi düzeltildi. Mutantların hepsi (25/25) öldü
    - **Düzeltme:** kelime karşılaştırmasından yalnız ay adları atılır, o da iğne olgu okuyucusunca tarihlendiyse ("july" Türkçe iğnede kelimedir; deep profil bunu buldu). Başka anlamı olan "may" listede yok. Sayı adları kelime olarak kalır: "iki yarıyıl", "2 yarıyıl"da bulunmaz; altın set rakam kullanır.
 3. **Süre kaydetmeyen bir koşu gecikme kapısını geçiyordu.**
    - **Düzeltme:** `required_for(..., latency=True)` canlı koşuda her sınıf için TTFT p95'i zorunlu kılar.
+
+## Ek inceleme 4 (code review, medium)
+
+Altı önemli bulgu vardı. Beşi düzeltildi; biri spec gereği olduğu gibi bırakıldı ve kullanıcıya soruldu. Mutantların hepsi (27/27) öldü.
+
+1. **Sayı adları ve "March/May" olgu olarak karşılaştırılmıyordu.** "iki yarıyıl" iğnesi "2 yarıyıl" cevabında bulunmuyordu; "5 March" da "05.03.2027"de.
+   - **Düzeltme:** olgu okuyucusunun ay ve sayı adları, tabloları `fact_words()` ile paylaşılarak, olgulu iğnede kelime karşılaştırmasından çıkar. Ölçüt olgu karşılaştırmasıdır.
+2. **Araya giren kelimeler eşleşmeyi bozuyordu.** "Harç 1500 TL", "Harç ücreti 1.500 TL'dir"de bulunmuyordu; atıf kimlikleri de kelime sayılıyordu.
+   - **Düzeltme:** olgulu bir iğnenin kelimeleri cümlede sırayla geçer, araya başka kelime girebilir. Olgusuz iğne ise bir ifadedir, kelimeleri yan yana durmalıdır ("harç ödenmez", "harç iade edilir, ceza ödenmez"de bulunmaz). Köşeli atıflar kelime değildir.
+3. **Rakamla biten cümle sonrakiyle birleşiyordu.**
+   - **Düzeltme:** rakamdan sonraki nokta, ardından harf geliyorsa ve sayı satırın başında değilse cümleyi bitirir. Önceki bilinen sınır böylece kalktı; satır başı sıra sayısı ("2. Öğretim") bölünmez.
+4. **Boş bir zamanlı koşu gecikme kapısını geçiyordu.**
+   - **Düzeltme:** madde yoksa da `ttft_p95_ms` zorunludur.
+5. **Kullanıcıya bot seçtiren yönlendirici yönlendirme doğruluğunu şişirebiliyordu.** Bu bulgu **bırakıldı, açık konu.** Spec 06 §3 yönlendirme doğruluğunu otomatik yönlendirmeler üzerinden tanımlar ve `choose_bot`'u ayrı raporlatır; tanımı değiştirmek ya da `choose_bot_rate`'e eşik koymak spec değişikliğidir. Metrik ayrı raporlanıyor. Bir eşik (örneğin `choose_bot_rate ≤ x`) kullanıcının kararına bırakıldı.

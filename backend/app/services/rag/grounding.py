@@ -902,6 +902,12 @@ def facts_grounded(
     return pool.holds(_answer_facts(sentence, lang, at_line_start=at_line_start, markers=markers))
 
 
+def fact_words() -> frozenset[str]:
+    """The words the fact reader may read as facts: month and number names of both languages,
+    as written in its tables (Turkish letters included; fold them to compare)."""
+    return frozenset({*_MONTHS, *_TR_NUMBER_WORDS, *_EN_NUMBER_WORDS})
+
+
 def states(text: str, needle: str, lang: str) -> bool:
     """Whether every date, time and number of `needle` is one of `text`, both read as answer text
     in `lang` (a key fact against an answer, Spec 06 section 3). Citation ids in the text are no

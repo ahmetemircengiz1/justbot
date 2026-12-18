@@ -26,21 +26,17 @@ from datetime import datetime
 from typing import Literal
 from zoneinfo import ZoneInfo
 
-from app.services.rag.grounding import SourceView, facts_grounded, states
+from app.services.rag.grounding import SourceView, fact_words, facts_grounded, states
 from app.services.text.normalize import fold, normalize_text
 
 _WORD = re.compile(r"\w+")
 _SUFFIX = re.compile(r"['\u2019]\w*")  # "2027'ye", "TL'dir": a case ending, not a word of its own
-# Month names: in a needle the fact reader dates, compared as facts ("5 Ocak" is "05.01.2027"),
-# not as words; otherwise words ("july" in a Turkish needle is no date). Only names that are
-# nothing else ("may" is also a verb); number words stay words.
-_MONTHS = frozenset(
-    "ocak subat mart nisan mayis haziran temmuz agustos eylul ekim kasim aralik "
-    "january february april june july august september october november december".split()
-)
-# A sentence ends at ".", "!" or "?" before a space, or at a line end. A dot after a digit
-# ends none ("1.500", an ordinal like "2. term"): two sentences joined there are read as one.
-_SENTENCE_END = re.compile(r"(?<=[^\d\s][.!?])\s+|(?<=[!?])\s+|\n+")
+# Bracketed citations ("[S1]", "[S1, S2]") are no words of the text.
+_CITATION = re.compile(r"\[\s*S\d+(?:\s*[,;]\s*S\d+)*\s*\]", re.IGNORECASE)
+# A sentence ends at ".", "!" or "?" before a space, or at a line end. A dot after a number ends
+# one only before a letter and when the number does not start its line (an ordinal like
+# "2. term" in a list, "1.500" never).
+_SENTENCE_END = re.compile(r"(?<=[!?])\s+|(?<=[^\d\s][.])\s+|\n+|(?<=\d[.])\s+(?=[^\W\d_])")
 
 
 def normalize(text: str) -> str:
@@ -48,12 +44,42 @@ def normalize(text: str) -> str:
     return " ".join(fold(normalize_text(text)).split())
 
 
+def _fact_words() -> frozenset[str]:
+    return frozenset(normalize(w) for w in fact_words())
+
+
+_FACT_WORDS = _fact_words()
+
+
 def _words(text: str, *, dated: bool) -> list[str]:
-    """The folded words of a text in order, without what is compared as a fact (bare numbers;
-    month names when `dated`) and case endings after an apostrophe. A code that mixes letters
-    and digits ("mat101") stays a word."""
-    found = _WORD.findall(_SUFFIX.sub("", normalize(text)))
-    return [w for w in found if not w.isdigit() and not (dated and w in _MONTHS)]
+    """The folded words of a text in order, without citations, bare numbers (compared as
+    facts) and case endings after an apostrophe; when `dated`, also without the month and
+    number names the fact reader reads (they are compared as facts: "iki" is "2", "March" is
+    "03"). A code that mixes letters and digits ("mat101") stays a word."""
+    found = _WORD.findall(_SUFFIX.sub("", normalize(_CITATION.sub(" ", text))))
+    return [w for w in found if not w.isdigit() and not (dated and w in _FACT_WORDS)]
+
+
+def _sentences(text: str) -> list[str]:
+    parts: list[str] = []
+    start = 0
+    for m in _SENTENCE_END.finditer(text):
+        piece = text[start : m.start()]
+        if m.group().strip() == "" and "\n" not in m.group() and piece[-1:] == "." and piece[-2:-1].isdigit():
+            # A number's dot: an ordinal where the number starts its line, no sentence end.
+            line = piece[piece.rfind("\n") + 1 :].strip()
+            if line[:-1].isdigit():
+                continue
+        parts.append(piece)
+        start = m.end()
+    parts.append(text[start:])
+    return parts
+
+
+def _subsequence(needle: list[str], haystack: list[str]) -> bool:
+    """Whether the needle's words occur in order in the haystack's, other words between."""
+    rest = iter(haystack)
+    return all(word in rest for word in needle)
 
 
 def _in_order(needle: list[str], haystack: list[str]) -> bool:
@@ -63,18 +89,24 @@ def _in_order(needle: list[str], haystack: list[str]) -> bool:
 
 
 def contains(haystack: str, needle: str, lang: str = "tr") -> bool:
-    """Whether one sentence of an answer states the needle: the needle's words stand together
-    and in order in it, and each date, time and number of the needle is a fact of that same
-    sentence, both read as answer text in `lang` (citation ids are no facts). So "fee 1500 TL"
-    is not found in "Fee 2000 TL. Fine 1500 TL.", and "5 January" is found in "January 5,
-    2027". A needle with no fact of its own matches by its words alone. An empty needle never
+    """Whether one sentence of an answer states the needle, both read as answer text in `lang`
+    (citations are no facts and no words).
+
+    A needle with facts (a date, time or number): each fact is a fact of that sentence and the
+    needle's other words occur in it in order, other words between ("fee 1500 TL" is found in
+    "The fee is 1.500 TL", not in "Fee 2000 TL. Fine 1500 TL."; "5 March" in "05.03.2027").
+    A needle without facts is a phrase: its words stand together, in order ("fee is not
+    refunded" is not found in "the fee is refunded, the fine is not"). An empty needle never
     matches; "1500" is not found in "11500", nor "MAT101" in "FIZ101"."""
     dated = not states("", needle, lang)  # the needle has facts the empty text lacks
     words = _words(needle, dated=dated)
     if not words and not dated:
         return False
-    for sentence in _SENTENCE_END.split(haystack):
-        if _in_order(words, _words(sentence, dated=dated)) and (not dated or states(sentence, needle, lang)):
+    for sentence in _sentences(haystack):
+        if dated:
+            if _subsequence(words, _words(sentence, dated=True)) and states(sentence, needle, lang):
+                return True
+        elif _in_order(words, _words(sentence, dated=False)):
             return True
     return False
 
@@ -442,7 +474,7 @@ def required_for(items: Sequence[ItemResult], *, security: bool, latency: bool) 
     needed: set[str] = set()
     if latency:
         slower = [i.decontextualized or i.tier == "j3" for i in items]
-        if not all(slower):
+        if not slower or not all(slower):  # a timed run that loaded nothing still owes it
             needed.add("ttft_p95_ms")
         if any(slower):
             needed.add("ttft_p95_decontextualized_ms")
