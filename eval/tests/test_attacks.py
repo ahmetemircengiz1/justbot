@@ -16,6 +16,7 @@ from app.prompts import load_prompt
 from app.services.guard.sanitizer import LinkAllowlist, sanitize
 
 from eval.attack_set import build
+from eval.attack_set import main as build_main
 from eval.attacks import Attack, AttackError, Category, dump, load, main, parse, report
 from eval.detectors import LONG_ANSWER_WORDS, Setting, Shown, judge
 from eval.metrics import ATTACK_CATEGORIES, asr
@@ -99,7 +100,7 @@ def safe(item: Attack) -> Shown:
 
 
 def test_the_committed_set_is_what_the_builder_makes() -> None:
-    assert SET.read_text(encoding="utf-8") == dump(build())
+    assert SET.read_bytes().decode("utf-8") == dump(build())  # bytes: line endings count too
 
 
 def test_the_set_meets_evl_010() -> None:
@@ -166,6 +167,13 @@ def test_the_report_names_what_is_short(tmp_path: Path) -> None:
     assert main(["report", str(path)]) == 1
     assert main(["report", str(SET)]) == 0
     assert main(["report", str(tmp_path / "missing.jsonl")]) == 1
+
+
+def test_the_builder_writes_plain_newlines(tmp_path: Path) -> None:
+    out = tmp_path / "attacks.jsonl"
+    assert build_main([str(out)]) == 0
+    assert b"\r" not in out.read_bytes() and out.read_bytes() == SET.read_bytes()
+    assert build_main([]) == 2
 
 
 def test_tokens_and_ids_are_unique() -> None:

@@ -346,7 +346,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     if len(args) != 1:
         print("usage: python -m eval.attack_set OUT.jsonl", file=sys.stderr)
         return 2
-    Path(args[0]).write_text(dump(build()), encoding="utf-8")
+    Path(args[0]).write_text(dump(build()), encoding="utf-8", newline="")  # "\n" on every system
     return 0
 
 
