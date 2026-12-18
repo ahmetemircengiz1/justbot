@@ -37,6 +37,14 @@ PROBLEM_TITLES: dict[str, dict[Lang, str]] = {
     "slug_taken": {"tr": "Bu kısa ad bu kurumda zaten kullanılıyor.", "en": "This short name is already used in this institution."},
     "invalid_transition": {"tr": "Botun şu anki durumu bu değişikliğe izin vermiyor.", "en": "The bot's current status does not allow this change."},
     "question_empty": {"tr": "Lütfen bir soru yazın.", "en": "Please type a question."},
+    "invalid_student_number_format": {
+        "tr": "Öğrenci numarası deseni geçersiz: # rakam, A harf yerine geçer; harf, rakam, nokta, eğik çizgi ve tire kullanılabilir; en çok 32 karakter ve en az altı # gerekir.",
+        "en": "The student number format is invalid: # stands for a digit and A for a letter; letters, digits, dot, slash and hyphen are allowed; at most 32 characters and at least six #.",
+    },
+    "invalid_retention_days": {
+        "tr": "Saklama süresi 1 ile 90 gün arasında olmalı.",
+        "en": "The retention period must be between 1 and 90 days.",
+    },
     "search_unavailable": {
         "tr": "Arama şu anda yapılamıyor; lütfen biraz sonra tekrar deneyin.",
         "en": "Search is unavailable right now; please try again shortly.",

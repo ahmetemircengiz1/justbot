@@ -5,7 +5,7 @@ from __future__ import annotations
 import uuid
 from datetime import datetime
 
-from sqlalchemy import BigInteger, CheckConstraint, DateTime, String, Text, func, text
+from sqlalchemy import BigInteger, CheckConstraint, DateTime, SmallInteger, String, Text, func, text
 from sqlalchemy.dialects.postgresql import ARRAY, UUID
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -25,6 +25,7 @@ class Institution(Base):
             "AND length(student_number_format) - length(replace(student_number_format, '#', '')) >= 6)",
             name="student_number_format",
         ),
+        CheckConstraint("conversation_retention_days BETWEEN 1 AND 90", name="conversation_retention_days"),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True)
@@ -37,5 +38,7 @@ class Institution(Base):
     monthly_token_budget: Mapped[int] = mapped_column(BigInteger, server_default=text("0"))
     # SEC-030: masked as [OGRENCI_NO]; a template compiled by services/privacy/pii.py.
     student_number_format: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # SEC-132: masked conversations are deleted this many days after they start (at most 90).
+    conversation_retention_days: Mapped[int] = mapped_column(SmallInteger, server_default=text("90"))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())

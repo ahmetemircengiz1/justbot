@@ -33,6 +33,7 @@ from app.models.chat import REFUSAL_REASONS, Conversation, Message
 from app.services.content.bots import BotSettings
 from app.services.guard import input_guard
 from app.services.guard.cooldown import GuardCooldown
+from app.services.identity.settings import retention
 from app.services.limits.quota import QuotaScope, metered
 from app.services.limits.tiers import (
     Allowance,
@@ -96,6 +97,8 @@ class Question:
     ip: str
     question_allowance: tuple[int, timedelta]  # spent once the conversation lock is held
     cooling: bool = False  # refused by the cooldown: nothing is spent or stored
+    # SEC-132: a new conversation's lifetime, the institution's retention period (at most 90 days).
+    retention: timedelta = CONVERSATION_LIFETIME
 
 
 @dataclass
@@ -290,6 +293,7 @@ class ChatService:
             bot_public_id=bot.public_id,
             bot_settings=settings,
             institution_monthly=institution.monthly_token_budget,
+            retention=retention(institution.conversation_retention_days),
             conversation_id=conversation.id if conversation is not None else None,
             conversation_public_id=conversation.public_id if conversation is not None else public_id("cnv"),
             language=lang,
@@ -339,7 +343,10 @@ class ChatService:
             institution = (
                 await s.execute(
                     select(
-                        Institution.name, Institution.student_number_format, Institution.monthly_token_budget
+                        Institution.name,
+                        Institution.student_number_format,
+                        Institution.monthly_token_budget,
+                        Institution.conversation_retention_days,
                     ).where(Institution.id == claims.institution_id)
                 )
             ).one_or_none()
@@ -614,7 +621,7 @@ class ChatService:
                         language=q.language,
                         started_at=now,
                         last_activity_at=now,
-                        expires_at=now + CONVERSATION_LIFETIME,
+                        expires_at=now + q.retention,
                     )
                 )
             await s.execute(

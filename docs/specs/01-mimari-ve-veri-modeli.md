@@ -119,7 +119,7 @@ Kimlikler: iç birincil anahtar `uuid` (v7); dışa görünen kimlikler önekli 
 
 | Tablo | Ana alanlar |
 |---|---|
-| `institutions` | id, public_id, name, slug, status (`pending/active/suspended`), allowed_email_domains[], plan, monthly_token_budget, created_at |
+| `institutions` | id, public_id, name, slug, status (`pending/active/suspended`), allowed_email_domains[], plan, monthly_token_budget, student_number_format (şablon, SEC-030), conversation_retention_days (1–90, varsayılan 90; SEC-132), created_at |
 | `users` | id, email (citext, unique), password_hash (Argon2id), email_verified_at, totp_secret_enc, totp_enabled_at, status, failed_login_count, locked_until (giriş kilidi Redis'te tutulur, bu iki sütun yazılmaz: `docs/kararlar/2026-12-07-giris-kilidi-redis.md`) |
 | `memberships` | user_id, institution_id, role (`owner/editor/viewer`), created_at — unique(user, institution) |
 | `invites` | institution_id, email, role, token_hash, expires_at (72 sa), used_at, invited_by |
