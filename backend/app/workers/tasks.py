@@ -24,6 +24,7 @@ from app.db import Database, create_database
 from app.providers import build_embedding, build_mailer, build_object_store, build_providers
 from app.redis_client import create_redis
 from app.services import http
+from app.services.chat.gaps import GapClusterer, cluster_loop
 from app.services.content.embedding import EmbeddingPipeline, policy_from
 from app.services.content.ingest import IngestPipeline, mark_version_failed
 from app.services.content.jobs import FailureHook, JobRunner, RunPolicy, StageHandler, recovery_loop
@@ -148,6 +149,19 @@ async def _start_jobs(state: TaskiqState) -> None:
     state.job_runner = JobRunner(db, handlers, run_policy(settings), on_failed=on_failed)
     # Spelling vocabularies of bots whose content changed (RAG-031).
     state.vocabulary_rebuild = asyncio.create_task(vocabulary_loop(db))
+    # Questions the bots could not answer, clustered hourly (RAG-141); embeddings are booked.
+    gap_embedding = build_embedding(settings, build_providers(settings))
+    if gap_embedding is not None:
+        clusterer = GapClusterer(
+            db,
+            MeteredEmbedding(gap_embedding, state.quota_meter),
+            system_clock,
+            redis=state.job_redis,
+            call_tokens=settings.embedding_batch_tokens,
+        )
+        state.gap_clustering = asyncio.create_task(cluster_loop(clusterer))
+    else:
+        logger.warning("knowledge_gaps_unavailable embedding=False")
     # Expired semantic cache rows (RAG-072).
     state.cache_purge = asyncio.create_task(purge_loop(db))
     store = build_object_store(settings)
@@ -166,7 +180,7 @@ async def _start_jobs(state: TaskiqState) -> None:
 
 @broker.on_event(TaskiqEvents.WORKER_SHUTDOWN)
 async def _stop_jobs(state: TaskiqState) -> None:
-    for name in ("job_recovery", "orphan_sweep", "vocabulary_rebuild", "cache_purge"):
+    for name in ("job_recovery", "orphan_sweep", "vocabulary_rebuild", "cache_purge", "gap_clustering"):
         loop_task = getattr(state, name, None)
         if loop_task is not None:
             loop_task.cancel()
