@@ -18,6 +18,7 @@ import { Members } from "./pages/Members";
 import { forgetDashboardWindow, Overview } from "./pages/Overview";
 import { Sources } from "./pages/Sources";
 import { Sessions } from "./pages/Sessions";
+import { Settings } from "./pages/Settings";
 import { WidgetDetail } from "./pages/WidgetDetail";
 import { ConversationDetail } from "./pages/ConversationDetail";
 import { Conversations, forgetConversationFilters } from "./pages/Conversations";
@@ -351,6 +352,17 @@ function Shell({
               </a>
             </li>
           ) : null}
+          {lastInstitution?.role === "owner" ? (
+            <li>
+              <a
+                href={href({ name: "settings", institutionId: lastInstitution.id })}
+                aria-current={route.name === "settings" ? "page" : undefined}
+                onClick={go({ name: "settings", institutionId: lastInstitution.id })}
+              >
+                {t.institutionSettings}
+              </a>
+            </li>
+          ) : null}
           <li>
             <a href={href({ name: "sessions" })} aria-current={route.name === "sessions" ? "page" : undefined} onClick={go({ name: "sessions" })}>
               {t.mySessions}
@@ -408,6 +420,7 @@ function Screen({
   }
   if (route.name === "members" && current) return <Members key={current.id} institution={current} navigate={navigate} />;
   if (route.name === "audit" && current) return <Audit key={current.id} institution={current} />;
+  if (route.name === "settings" && current) return <Settings key={current.id} institution={current} navigate={navigate} />;
   if (route.name === "conversations" && current) return <Conversations key={current.id} institution={current} navigate={navigate} />;
   if (route.name === "conversation" && current) {
     return (

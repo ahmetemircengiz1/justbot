@@ -38,3 +38,18 @@
 ## Sonuçlar
 
 - Saldırı içeriklerinin kurum onayıyla dışa aktarımı (SEC-013) bu PR'da yok. Engellenen sorular bugün yalnız loglanıyor, saklanmıyor; bu iş için maskeli yeni bir tablo ve onay anahtarı gerekiyor. Kullanıcıya soruldu (ertelendi).
+
+## Panel ekranı
+
+- **Adres:** `/admin/i/{id}/settings`. Menü bağlantısını yalnız Owner görür. Owner olmayan biri adresi açarsa ekran durumu söyler ve sunucuya istek atmaz.
+- **Maskeleme ve saklama formu:**
+  - Desen sunucunun kuralıyla aynı biçimde denetlenir; geçerliyse örnek bir numara gösterilir.
+  - Sunucuya yalnız değişen alan gönderilir. Desen boş bırakılırsa `null` gider ve desen kaldırılır.
+  - Saklama süresi kısaltılırken "geri alınamaz" uyarısı çıkar. Kayıttan sonra kaç konuşmanın öne çekildiği söylenir.
+  - Kaydetmek için doğrulama kodu yeniden istenir.
+- **Aydınlatma metni:** bağlantı widget başına tanımlanır. Bu ekran yalnız Widget'lar sayfasını gösterir.
+- **Destek erişimi:**
+  - İzin listesi: etkin, süresi dolmuş, kaldırılmış.
+  - Yeni izin: personel e-postası, kapsam, 1–72 saat, 10–1000 karakter gerekçe; doğrulama kodu yeniden istenir.
+  - İzni kaldırma: yalnız etkin izinlerde.
+- **Durum mesajı:** kayıttan sonra form saklanan değerlerle yeniden kurulur, mesaj da bu yüzden kayboluyordu. Mesaj artık üst bileşende tutuluyor. Bu sorunu testler yakaladı.
