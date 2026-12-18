@@ -30,7 +30,7 @@ from typing import Any
 from redis.asyncio import Redis
 from sqlalchemy import and_, delete, distinct, exists, func, or_, select, text, true, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
@@ -62,6 +62,7 @@ SIMILARITY = 0.9  # RAG-141: a question joins a gap at cosine similarity >= 0.9
 MAX_DISTANCE = 1.0 - SIMILARITY
 CLUSTER_EVERY = timedelta(hours=1)  # Spec 07: hourly
 BATCH = 100  # answers per bot per call
+PLACE_LOCK_TIMEOUT_MS = 200  # under deadlock_timeout (1 s): the pass, not the asker, gives way
 BATCHES_PER_PASS = 10  # per bot: a busy bot's backlog drains instead of starving the oldest
 INSTITUTIONS_PER_PASS = 200
 MAX_GAPS_LISTED = 100
@@ -261,32 +262,32 @@ class GapClusterer:
         unusable: set[uuid.UUID],
         now: datetime,
     ) -> int:
-        """Places each answer in its own savepoint: an answer whose conversation went meanwhile is
-        dropped alone, never the batch (whose embeddings are already paid for)."""
+        """Places each answer in its own short transaction, holding at most one gap lock. It waits
+        for a lock no longer than `PLACE_LOCK_TIMEOUT`, well under Postgres's deadlock check (1 s):
+        against an asker deleting their conversation (messages, then the gap) the pass always
+        gives way, and the answer waits for the next pass. Any database error drops that answer
+        alone, never the batch (whose embeddings are already paid for)."""
         model = self._embedding.model_id
         added = 0
-        async with tenant_session(self._db, institution_id) as s:
-            # One clustering pass per institution at a time (several workers may run the loop).
-            await s.execute(text("SELECT pg_advisory_xact_lock(hashtext(:key))"), {"key": f"knowledge_gaps:{institution_id}"})
-            for row in rows:
-                vector = vectors.get(row.answer_id)
-                if vector is None and row.answer_id not in unusable:
-                    continue  # waits for the next pass (budget, outage)
-                try:
-                    async with s.begin_nested():
-                        if vector is None:
-                            await self._mark(s, institution_id, row)
-                        else:
-                            added += await self._place(s, institution_id, row, [float(x) for x in vector], model, now)
-                except IntegrityError:
-                    logger.info("knowledge_gap_answer_gone institution_id=%s", institution_id)
-            # A gap opened for an answer another pass had already placed has no member: it goes.
-            await s.execute(
-                delete(KnowledgeGap).where(
-                    KnowledgeGap.institution_id == institution_id,
-                    ~exists().where(KnowledgeGapMember.gap_id == KnowledgeGap.id),
-                )
-            )
+        for row in rows:
+            vector = vectors.get(row.answer_id)
+            if vector is None and row.answer_id not in unusable:
+                continue  # waits for the next pass (budget, outage)
+            try:
+                async with tenant_session(self._db, institution_id) as s:
+                    # One clustering pass per institution at a time (several workers may run the loop).
+                    await s.execute(
+                        text("SELECT pg_advisory_xact_lock(hashtext(:key))"), {"key": f"knowledge_gaps:{institution_id}"}
+                    )
+                    await s.execute(
+                        text("SELECT set_config('lock_timeout', :ms, true)"), {"ms": f"{PLACE_LOCK_TIMEOUT_MS}ms"}
+                    )
+                    if vector is None:
+                        await self._mark(s, institution_id, row)
+                    else:
+                        added += await self._place(s, institution_id, row, [float(x) for x in vector], model, now)
+            except DBAPIError as error:
+                logger.info("knowledge_gap_place_skipped institution_id=%s error=%s", institution_id, type(error.orig).__name__)
         return added
 
     async def _mark(self, s, institution_id: uuid.UUID, row: Any) -> None:
@@ -351,6 +352,9 @@ class GapClusterer:
             )
             .on_conflict_do_nothing(index_elements=["answer_message_id"])
         )
+        if not inserted.rowcount and (nearest is None or nearest.distance > MAX_DISTANCE):
+            # Placed by another pass meanwhile: the gap opened for it stays empty, so it goes.
+            await s.execute(delete(KnowledgeGap).where(KnowledgeGap.id == gap_id, KnowledgeGap.institution_id == institution_id))
         return inserted.rowcount or 0
 
 

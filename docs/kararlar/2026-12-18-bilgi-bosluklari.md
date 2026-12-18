@@ -132,3 +132,11 @@ Dört önemli bulgu vardı. Yamalamak yerine tasarım iki yerde değişti. Regre
    - **Düzeltme:** bir geçişte bot başına en çok 10 grup (1000 cevap) işlenir. Geri tutulan (bütçe, kesinti) bir cevap varsa botun sırası biter; aynı satırlar yeniden okunmaz.
 4. **Önceden var olan: süresi dolan konuşmalar silinmiyor.** Bu ayrı bir iş (saklama süresi temizliği) ve kullanıcıya soruldu.
    - **Bu PR'daki önlem:** süresi dolmuş üyeler yeni soruları çekmez; eşleşme yalnız canlı konuşmaların üyelerine yapılır.
+
+## Ek inceleme 6 (code review, medium)
+
+Bir önemli bulgu vardı: kümeleme geçişi ile konuşmasını silen kullanıcı kilitlenebiliyordu. Geçiş bütün grubu tek transaction'da yerleştirip birden çok küme kilidini tutuyordu; silme ise önce mesajları, sonra kümeyi kilitliyor.
+
+- **Düzeltme:** her cevap kendi kısa transaction'ında yerleştirilir ve en çok bir küme kilidi tutulur. Geçiş bir kilidi en çok 200 ms bekler (`lock_timeout`). Bu süre Postgres'in kilitlenme denetiminden (1 sn) kısa olduğu için hep geçiş geri çekilir: kullanıcının silmesi asla başarısız olmaz, o cevap da bir sonraki geçişi bekler. Herhangi bir veritabanı hatası yalnız o cevabı etkiler.
+- Mesaj satırlarını önce kilitlemek (`FOR KEY SHARE`) düşünüldü ama reddedildi: uygulama rolünün `messages` üzerinde UPDATE yetkisi yok ve bu kilit o yetkiyi gerektiriyor. Rol yetkisini genişletmek yerine zaman aşımı seçildi.
+- Mutantlar 3/3 öldü.

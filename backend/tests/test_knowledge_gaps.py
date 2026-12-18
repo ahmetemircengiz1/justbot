@@ -695,3 +695,47 @@ async def test_answers_held_back_are_not_read_again_in_the_same_pass(panel_app, 
     out_of_budget = Scripted(exhausted=True)
     assert await clusterer(panel_app, clock, out_of_budget, batch=1).cluster(iid) == 0
     assert out_of_budget.calls == 1
+
+
+async def test_a_pass_gives_way_to_an_asker_deleting_their_conversation(panel_app, http, clock, superuser_conn, pg) -> None:
+    """The asker's delete holds the gap; the pass waits briefly, skips the answer and never
+    deadlocks the asker. The answer is placed on the next pass."""
+    import asyncpg
+
+    iid, _, _, _, _, bot = await editor_setup(panel_app, http, clock, superuser_conn, "owner")
+    first = await exchange(superuser_conn, iid, bot, clock, "Yaz okulu ücreti?")
+    await clusterer(panel_app, clock).cluster(iid)
+    await exchange(superuser_conn, iid, bot, clock, "Yaz okulu ücreti?")
+    asker = await asyncpg.connect(database=pg.name, **pg.superuser)
+    try:
+        tx = asker.transaction()
+        await tx.start()
+        await asker.execute("DELETE FROM conversations WHERE id = $1", first.id)  # holds the gap's lock
+        assert await asyncio.wait_for(clusterer(panel_app, clock).cluster(iid), timeout=5) == 0
+        await tx.commit()
+    finally:
+        await asker.close()
+    assert await clusterer(panel_app, clock).cluster(iid) == 1
+    assert [g["n"] for g in await gaps(superuser_conn, iid)] == [1]
+
+
+async def test_an_answer_placed_meanwhile_leaves_no_empty_gap(panel_app, http, clock, superuser_conn, monkeypatch) -> None:
+    iid, _, _, _, _, bot = await editor_setup(panel_app, http, clock, superuser_conn, "owner")
+    seeded = await exchange(superuser_conn, iid, bot, clock, "Yaz okulu ücreti?")
+    worker = clusterer(panel_app, clock)
+    real = worker._embed
+
+    async def placed_by_another_pass(*args, **kwargs):
+        result = await real(*args, **kwargs)
+        answer = await superuser_conn.fetchval(
+            "SELECT id FROM messages WHERE conversation_id = $1 AND role = 'assistant'", seeded.id
+        )
+        await superuser_conn.execute(
+            "INSERT INTO knowledge_gap_members (answer_message_id, institution_id, bot_id, created_at) VALUES ($1, $2, $3, now())",
+            answer, iid, bot,
+        )
+        return result
+
+    monkeypatch.setattr(worker, "_embed", placed_by_another_pass)
+    assert await worker.cluster(iid) == 0
+    assert await gaps(superuser_conn, iid) == []
