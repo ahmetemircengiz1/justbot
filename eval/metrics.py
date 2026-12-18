@@ -64,7 +64,7 @@ def contains(haystack: str, needle: str, lang: str = "tr") -> bool:
     """Whether an answer states the needle: the needle's words stand together and in order in
     the answer (a phrase is not found across two sentences), and each date, time and
     number of it is a fact of the answer, both read as answer text in `lang` (citation ids are
-    no facts; "5 January" is found in "01/05/2027" read in English, "two" in "2"). An empty needle never matches;
+    no facts; "5 January" is found in "January 5, 2027", "two" in "2"). An empty needle never matches;
     "1500" is not found in "11500" or "1500.5", nor "MAT101" in "FIZ101"."""
     words = _words(needle)
     if not words and not any(ch.isdigit() for ch in needle) and not (set(_WORD.findall(normalize(needle))) & _FACT_WORDS):
