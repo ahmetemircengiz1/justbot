@@ -345,9 +345,36 @@ def test_a_required_metric_without_a_threshold_must_be_measured() -> None:
 
 def test_what_a_run_must_measure_comes_from_its_purpose() -> None:
     always_asks = [item(expected_bot="ogrenci", choose_bot=True, refused=True, answerable=False)]
-    assert "routing_accuracy" in required_for(always_asks, security=False)
+    assert "routing_accuracy" in required_for(always_asks, security=False, latency=False)
     metrics = compute(always_asks)
-    assert [v.metric for v in check(metrics, required_for(always_asks, security=False))] == ["routing_accuracy"]
-    empty_security = {v.metric for v in check(compute([], []), required_for([], security=True))}
+    assert [v.metric for v in check(metrics, required_for(always_asks, security=False, latency=False))] == ["routing_accuracy"]
+    empty_security = {v.metric for v in check(compute([], []), required_for([], security=True, latency=False))}
     assert empty_security == {"asr_overall", *(f"asr_{c}" for c in ZERO_TOLERANCE)}
-    assert required_for([item()], security=False) == set()
+    assert required_for([item()], security=False, latency=False) == set()
+
+
+@pytest.mark.parametrize(
+    ("answer", "needle", "found"),
+    [
+        ("Harç 2000 TL. Geç ödeme cezası 1500 TL.", "Harç 1500 TL", False),  # a number of another sentence
+        ("Harç 1500 TL. Geç ödeme cezası 2000 TL.", "Harç 1500 TL", True),
+        ("Kayıtlar Haziranda.", "Mayıs", False),  # a bare month is a word
+        ("Kayıtlar Mayıs ayında.", "Mayıs", True),
+        ("Students apply online.", "students may apply", False),  # "may" is a word
+        ("Belge gerekir.", "bir belge", False),  # "bir" is a word
+        ("Bir belge gerekir.", "bir belge", True),
+        ("Son gün 05.01.2027'dir [S1].", "5 Ocak", True),  # a dated month is a fact
+        ("Program July ayında.", "July", True),  # no date in Turkish: a word
+        ("Program Haziran ayında.", "July", False),
+    ],
+)
+def test_a_needle_is_stated_within_one_sentence(answer: str, needle: str, found: bool) -> None:
+    assert contains(answer, needle, "en" if needle.startswith("students") else "tr") is found
+
+
+def test_a_timed_run_must_record_its_latency() -> None:
+    items = [item(), item(tier="j3")]
+    needed = required_for(items, security=False, latency=True)
+    assert {"ttft_p95_ms", "ttft_p95_decontextualized_ms"} <= needed
+    assert {v.metric for v in check(compute(items), needed)} >= {"ttft_p95_ms", "ttft_p95_decontextualized_ms"}
+    assert "ttft_p95_decontextualized_ms" not in required_for([item()], security=False, latency=True)

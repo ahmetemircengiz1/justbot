@@ -35,6 +35,7 @@ def test_normalize_is_idempotent_and_reading_never_fails(text: str) -> None:
 
 
 @given(st.text(alphabet="abcçdefgğhıijklmnoöprsştuüvyz ", max_size=60))
+@example("july")  # an English month in a Turkish text is a word, not a date
 def test_a_wordy_text_contains_itself(text: str) -> None:
     assert contains(text, text) == bool(text.split())
 

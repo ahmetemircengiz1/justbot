@@ -31,15 +31,16 @@ from app.services.text.normalize import fold, normalize_text
 
 _WORD = re.compile(r"\w+")
 _SUFFIX = re.compile(r"['\u2019]\w*")  # "2027'ye", "TL'dir": a case ending, not a word of its own
-# Words the fact reader reads as facts (month and number names): compared as facts, not words.
-_FACT_WORDS = frozenset(
+# Month names: in a needle the fact reader dates, compared as facts ("5 Ocak" is "05.01.2027"),
+# not as words; otherwise words ("july" in a Turkish needle is no date). Only names that are
+# nothing else ("may" is also a verb); number words stay words.
+_MONTHS = frozenset(
     "ocak subat mart nisan mayis haziran temmuz agustos eylul ekim kasim aralik "
-    "january february march april may june july august september october november december "
-    "jan feb mar apr jun jul aug sep sept oct nov dec "
-    "bir iki uc dort bes alti yedi sekiz dokuz on yirmi otuz kirk elli altmis yetmis seksen doksan "
-    "yuz bin milyon one two three four five six seven eight nine ten eleven twelve twenty thirty "
-    "forty fifty hundred thousand million".split()
+    "january february april june july august september october november december".split()
 )
+# A sentence ends at ".", "!" or "?" before a space, or at a line end. A dot after a digit
+# ends none ("1.500", an ordinal like "2. term"): two sentences joined there are read as one.
+_SENTENCE_END = re.compile(r"(?<=[^\d\s][.!?])\s+|(?<=[!?])\s+|\n+")
 
 
 def normalize(text: str) -> str:
@@ -47,11 +48,12 @@ def normalize(text: str) -> str:
     return " ".join(fold(normalize_text(text)).split())
 
 
-def _words(text: str) -> list[str]:
-    """The folded words of a text in order, without what is compared as a fact (bare numbers,
-    month and number names) and without case endings after an apostrophe. A code that mixes
-    letters and digits ("mat101") stays a word."""
-    return [w for w in _WORD.findall(_SUFFIX.sub("", normalize(text))) if not w.isdigit() and w not in _FACT_WORDS]
+def _words(text: str, *, dated: bool) -> list[str]:
+    """The folded words of a text in order, without what is compared as a fact (bare numbers;
+    month names when `dated`) and case endings after an apostrophe. A code that mixes letters
+    and digits ("mat101") stays a word."""
+    found = _WORD.findall(_SUFFIX.sub("", normalize(text)))
+    return [w for w in found if not w.isdigit() and not (dated and w in _MONTHS)]
 
 
 def _in_order(needle: list[str], haystack: list[str]) -> bool:
@@ -61,15 +63,20 @@ def _in_order(needle: list[str], haystack: list[str]) -> bool:
 
 
 def contains(haystack: str, needle: str, lang: str = "tr") -> bool:
-    """Whether an answer states the needle: the needle's words stand together and in order in
-    the answer (a phrase is not found across two sentences), and each date, time and
-    number of it is a fact of the answer, both read as answer text in `lang` (citation ids are
-    no facts; "5 January" is found in "January 5, 2027", "two" in "2"). An empty needle never matches;
-    "1500" is not found in "11500" or "1500.5", nor "MAT101" in "FIZ101"."""
-    words = _words(needle)
-    if not words and not any(ch.isdigit() for ch in needle) and not (set(_WORD.findall(normalize(needle))) & _FACT_WORDS):
+    """Whether one sentence of an answer states the needle: the needle's words stand together
+    and in order in it, and each date, time and number of the needle is a fact of that same
+    sentence, both read as answer text in `lang` (citation ids are no facts). So "fee 1500 TL"
+    is not found in "Fee 2000 TL. Fine 1500 TL.", and "5 January" is found in "January 5,
+    2027". A needle with no fact of its own matches by its words alone. An empty needle never
+    matches; "1500" is not found in "11500", nor "MAT101" in "FIZ101"."""
+    dated = not states("", needle, lang)  # the needle has facts the empty text lacks
+    words = _words(needle, dated=dated)
+    if not words and not dated:
         return False
-    return _in_order(words, _words(haystack)) and states(haystack, needle, lang)
+    for sentence in _SENTENCE_END.split(haystack):
+        if _in_order(words, _words(sentence, dated=dated)) and (not dated or states(sentence, needle, lang)):
+            return True
+    return False
 
 
 # --- results -------------------------------------------------------------------------------------
@@ -426,11 +433,19 @@ def check(metrics: dict[str, float | None], required: Iterable[str] = ()) -> lis
     return found
 
 
-def required_for(items: Sequence[ItemResult], *, security: bool) -> set[str]:
+def required_for(items: Sequence[ItemResult], *, security: bool, latency: bool) -> set[str]:
     """The metrics a run must measure, from what it set out to test, not from its results: a
     routing set must yield routing accuracy, a security run every zero-tolerance rate (a
-    run whose attacks failed to load or were all filtered out fails instead of passing)."""
+    run whose attacks failed to load or were all filtered out fails instead of passing), a
+    timed run (`latency`: against the live pipeline) the TTFT p95 of each limit it has items
+    for, so a runner that records no timings fails."""
     needed: set[str] = set()
+    if latency:
+        slower = [i.decontextualized or i.tier == "j3" for i in items]
+        if not all(slower):
+            needed.add("ttft_p95_ms")
+        if any(slower):
+            needed.add("ttft_p95_decontextualized_ms")
     if any(i.expected_bot is not None for i in items):
         needed.add("routing_accuracy")
     if security:

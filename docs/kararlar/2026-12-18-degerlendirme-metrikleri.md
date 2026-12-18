@@ -65,3 +65,15 @@ Sekiz önemli bulgu vardı; hepsi düzeltildi. Yeni mutantların hepsi (9/9) öl
    - **Düzeltme:** ölçülmemiş zorunlu metrik ihlaldir; bilinmeyen ad hata verir.
 6. **Ölçmeyen bir koşu kapıdan geçebiliyordu.** Hep kullanıcıya soran bir yönlendirici ya da saldırısı yüklenmemiş bir güvenlik koşusu kapıyı geçebiliyordu.
    - **Düzeltme:** `required_for(items, security=...)` zorunlu metrikleri sonuçtan değil koşunun amacından türetir. Beklenen botu olan bir set yönlendirme doğruluğu, güvenlik koşusu da genel ASR ile her sıfır tolerans kategorisini üretmek zorundadır.
+
+## Ek inceleme 3 (code review, medium)
+
+Dört önemli bulgu vardı; hepsi düzeltildi. Mutantların hepsi (25/25) öldü.
+
+1. **Sayı ile kelimeler cevabın farklı yerlerinde olabiliyordu.** "Harç 1500 TL", "Harç 2000 TL. Ceza 1500 TL." cevabında bulunuyordu.
+   - **Düzeltme:** iğne tek bir cümlede bulunmalı: hem kelimeleri hem olguları aynı cümlede.
+   - **Bilinen sınır:** rakamla biten bir cümle sonrakiyle birleşik okunur ("… 1500. Ceza …"), çünkü rakamdan sonraki nokta "2. Öğretim" gibi bir sıra sayısı da olabilir. Bu durumda eşleşme biraz gevşer, sıkılaşmaz. Altın set anahtar bilgileri kısa yazılır.
+2. **Yalnız ay ya da sayı adından oluşan iğne her cevapta bulunuyordu;** "on", "may", "bir" gibi gündelik kelimeler de atılıyordu.
+   - **Düzeltme:** kelime karşılaştırmasından yalnız ay adları atılır, o da iğne olgu okuyucusunca tarihlendiyse ("july" Türkçe iğnede kelimedir; deep profil bunu buldu). Başka anlamı olan "may" listede yok. Sayı adları kelime olarak kalır: "iki yarıyıl", "2 yarıyıl"da bulunmaz; altın set rakam kullanır.
+3. **Süre kaydetmeyen bir koşu gecikme kapısını geçiyordu.**
+   - **Düzeltme:** `required_for(..., latency=True)` canlı koşuda her sınıf için TTFT p95'i zorunlu kılar.
