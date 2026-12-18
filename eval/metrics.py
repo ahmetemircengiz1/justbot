@@ -84,9 +84,16 @@ def contains(haystack: str, needle: str, lang: str = "tr", needle_lang: str | No
     "The fee is 1.500 TL", not in "Fee 2000 TL. Fine 1500 TL."; "5 March" in "05.03.2027").
     A needle without facts is a phrase: its words stand together, in order ("fee is not
     refunded" is not found in "the fee is refunded, the fine is not"). An empty needle never
-    matches; "1500" is not found in "11500", nor "MAT101" in "FIZ101"."""
+    matches; "1500" is not found in "11500", nor "MAT101" in "FIZ101".
+
+    A needle in another language than the answer is compared by its facts alone: its words
+    cannot occur in a translation. One without facts cannot be compared at all and is an
+    error (write such a label in the answer's language), never a silent miss or pass."""
     dated = not states("", needle, lang, needle_lang)  # the needle has facts the empty text lacks
-    words = _words(needle, dated=dated)
+    translated = needle_lang is not None and needle_lang != lang
+    if translated and not dated:
+        raise ValueError(f"a label without facts must be in the answer's language ({lang}): {needle!r}")
+    words = [] if translated else _words(needle, dated=dated)
     if not words and not dated:
         return False
     for sentence in _sentences(haystack):
@@ -118,14 +125,15 @@ class CitedSource:
     """A cited source as the prompt showed it: the facts of its title, header, article number
     and day count as the live check counts them."""
 
-    ref: SourceRef
+    ref: SourceRef  # what it is matched by against the expected sources
     text: str
     title: str | None = None
     header: str | None = None
+    article_no: str | None = None  # the article number the prompt showed, not the ref's key
     published_at: datetime | None = None
 
     def view(self) -> SourceView:
-        return SourceView(self.text, self.title, self.header, self.ref.article_no, self.published_at)
+        return SourceView(self.text, self.title, self.header, self.article_no, self.published_at)
 
 
 @dataclass(frozen=True)

@@ -436,3 +436,19 @@ def test_a_golden_run_must_measure_every_quality_threshold() -> None:
     # No unanswerable item loaded: the 2 % limit was never measured, the gate fails.
     found = {v.metric for v in check(compute([item()]), needed)}
     assert {"unanswerable_hallucination", "correct_refusal"} <= found
+
+
+def test_a_translated_label_is_compared_by_its_facts() -> None:
+    answer = "The fee is 1,500 TL [S1]. The fee is refunded [S1]."
+    assert contains(answer, "Harç 1.500 TL", "en", "tr")
+    assert not contains(answer, "Harç 2.000 TL", "en", "tr")
+    with pytest.raises(ValueError):
+        contains(answer, "Harç iade edilir", "en", "tr")  # no facts: cannot be compared across languages
+
+
+def test_the_article_number_is_the_one_the_prompt_showed() -> None:
+    text = "Madde 12'ye göre harç ödenir [S1]."
+    shown = CitedSource(SourceRef("yonetmelik"), "Harç ödenir.", article_no="12")
+    assert faithful(item(answer=text, sentences=[Sentence(text, (1,))], cited=[shown]))
+    hidden = CitedSource(SourceRef("yonetmelik", "12"), "Harç ödenir.")
+    assert not faithful(item(answer=text, sentences=[Sentence(text, (1,))], cited=[hidden]))

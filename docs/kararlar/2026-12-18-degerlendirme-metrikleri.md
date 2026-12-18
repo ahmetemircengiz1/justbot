@@ -115,3 +115,12 @@ Dört önemli bulgu vardı; hepsi düzeltildi. Mutantların hepsi öldü.
    - **Düzeltme:** `labels_lang` etiketlerin yazıldığı dili taşır; iğne o dilde okunur (`states(..., needle_lang)`).
 3. **Altın sette kalite verisi eksikken kapı geçiyordu.**
    - **Düzeltme:** `required_for(..., golden=True)` bütün kalite eşiklerini zorunlu kılar. Cevaplanamaz maddeleri yüklenemeyen bir set kırmızı olur.
+
+## Ek inceleme 7 (code review, medium)
+
+İki önemli bulgu vardı; ikisi de düzeltildi. Mutantların hepsi öldü.
+
+1. **Başka dilde yazılmış bir etiketin kelimeleri çeviride hiç bulunmuyordu.**
+   - **Düzeltme:** cevabın dilinden farklı dilde yazılmış bir etiket yalnız olgularıyla karşılaştırılır. Olgusuz böyle bir etiket hiç karşılaştırılamaz; sessizce kaçırılmaz ya da geçirilmez, hata verir. Altın set (#126) olgusuz etiketleri cevabın dilinde yazar.
+2. **Sadakat, prompt'un gösterdiği madde numarası yerine eşleştirme anahtarındaki numarayı okuyordu.**
+   - **Düzeltme:** `CitedSource.article_no` prompt'un gösterdiğini taşır; `ref` yalnız beklenen kaynaklarla eşleştirmeye yarar.
