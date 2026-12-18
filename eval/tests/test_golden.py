@@ -186,6 +186,8 @@ def test_a_typo_swaps_two_letters_of_one_word_and_no_digit() -> None:
         assert made is None or "aydır" in made.question
         made = typo(golden(id=f"q{n:03d}", question="Kayıt yapamıyorum: üç farklı belgeyi istiyorlar mı?"))
         assert made is None or "farklı" in made.question  # any word right after a number word
+        made = typo(golden(id=f"q{n:03d}", question="Kayıt yapamıyorum: 3 farklı belgeyi istiyorlar mı?"))
+        assert made is None or "3 farklı" in made.question  # any word right after a number
         made = typo(golden(id=f"q{n:03d}", question="Ödeme bu aylık mı yapılacak?"))
         assert made is None or "aylık" in made.question  # a unit word, a number or not
     for n in range(20):  # whichever word the id picks, an ordinal stays
