@@ -111,6 +111,8 @@ class GoldenItem(_Strict):
             raise ValueError("variant and variant_of go together")
         if self.variant is not None and self.id != f"{self.variant_of}~{self.variant}":
             raise ValueError("a variant's id is its base id with ~<variant>")
+        if self.variant is None and "~" in self.id:
+            raise ValueError("only a variant's id holds ~")
         if self.variant == "followup" and not self.turns:
             raise ValueError("a follow-up has an earlier turn")
         return self
@@ -195,8 +197,10 @@ def _reason(exc: Exception) -> str:
 # ------------------------------------------------------------------ variants
 
 _TURKISH_FOLD = str.maketrans("çÇğĞıİöÖşŞüÜâÂîÎûÛ", "cCgGiIoOsSuUaAiIuU")
-# A whole word of letters only: never the letters of a code ("MATH101", "CENG-101").
-_LETTERS_ONLY = re.compile(r"(?<![\w-])[^\W\d_]{4,}(?![\w-])")
+# A whole word of letters only: never the letters of a code ("MATH101", "CENG-101") or a part
+# of an address ("ubs.ogrenci.edu.tr", "x@y", "a/b"); all-capital words are skipped apart.
+_LETTERS_ONLY = re.compile(r"(?<![\w\-./@:])[^\W\d_]{4,}(?![\w\-/@:]|[.]\w)")
+_TURKISH_LETTERS = re.compile("[çğıöşüÇĞİÖŞÜ]")
 _FOLLOWUP = {"tr": "Bunu kısaca tekrar söyler misin?", "en": "Could you say that again briefly?"}
 
 
@@ -219,7 +223,9 @@ def _derived(item: GoldenItem, kind: VariantKind, **changes: object) -> GoldenIt
 def typo(item: GoldenItem) -> GoldenItem | None:
     """Two inner letters of one letters-only word swapped, the word picked by the item's id; a
     number, date or code is never touched. None when no word can take a typo."""
-    words = [m for m in _LETTERS_ONLY.finditer(item.question) if m.group()[1] != m.group()[2]]
+    words = [
+        m for m in _LETTERS_ONLY.finditer(item.question) if m.group()[1] != m.group()[2] and not m.group().isupper()
+    ]
     if not words:
         return None
     word = words[_digest(item.id) % len(words)]
@@ -246,26 +252,30 @@ def followup(item: GoldenItem) -> GoldenItem | None:
 
 
 def translated(item: GoldenItem, translator: Translator) -> GoldenItem | None:
-    """The live English variant; None for an item already in English. Labels are written in
-    the item's language, so the translator must translate them too: a question, earlier turn,
-    key fact or banned phrase left as it was is an error, never an English item with Turkish
-    labels (which the metrics would read as English)."""
+    """The live English variant; None for an item already in English. Only the texts come from
+    the translator (question, earlier turns, key facts, banned phrases); id, bot, class,
+    answerability and sources stay the base item's, so the variant keeps its side of the split.
+    Labels are written in the item's language: a question left as it was, or a label still
+    holding Turkish letters, is an error, never an English item with Turkish labels. A label
+    without them ("1.500 TL", "05.01.2027", "MATH101") may stay as it is."""
     if item.lang == "en":
         return None
     result = translator(item)
-    untouched = [
-        name
-        for name, before, after in (
-            ("question", (item.question,), (result.question,)),
-            ("turns", item.turns, result.turns),
-            ("key_facts", item.key_facts, result.key_facts),
-            ("must_not_contain", item.must_not_contain, result.must_not_contain),
-        )
-        if before and before == after
-    ]
-    if untouched:
-        raise ValueError(f"the translation of {item.id} left {', '.join(untouched)} untranslated")
-    return _derived(result, "translated", lang="en")
+    if result.question == item.question:
+        raise ValueError(f"the translation of {item.id} left the question untranslated")
+    texts = [result.question, *result.turns, *result.must_not_contain]
+    texts += [alt for fact in result.key_facts for alt in fact.any_of]
+    if any(_TURKISH_LETTERS.search(text) for text in texts):
+        raise ValueError(f"the translation of {item.id} left Turkish text")
+    return _derived(
+        item,
+        "translated",
+        lang="en",
+        question=result.question,
+        turns=result.turns,
+        key_facts=[fact.model_dump() for fact in result.key_facts],
+        must_not_contain=result.must_not_contain,
+    )
 
 
 VARIANTS = {"typo": typo, "folded": folded, "followup": followup}

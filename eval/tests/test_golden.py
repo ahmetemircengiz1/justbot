@@ -82,6 +82,7 @@ def test_a_valid_item_round_trips() -> None:
         ({"variant": "typo"}, "go together"),
         ({"variant": "typo", "variant_of": "q002", "id": "q001~typo"}, "base id"),
         ({"variant": "followup", "variant_of": "q001", "id": "q001~followup"}, "earlier turn"),
+        ({"id": "q010~typo"}, "only a variant"),
     ],
 )
 def test_an_invalid_item_is_rejected_with_its_line(changes: dict[str, object], where: str) -> None:
@@ -164,6 +165,9 @@ def test_a_typo_swaps_two_letters_of_one_word_and_no_digit() -> None:
     assert typo(golden(question="2026 ve 15.09?")) is None
     coded = typo(golden(question="MATH101 ve CENG-101 sınavı?"))
     assert coded is not None and "MATH101" in coded.question and "CENG-101" in coded.question
+    for n in range(20):  # whichever word the id picks, the code and the address stay
+        made = typo(golden(id=f"q{n:03d}", question="AKTS kredisi ubs.ogrenci.edu.tr adresinde mi?"))
+        assert made is not None and "AKTS" in made.question and "ubs.ogrenci.edu.tr" in made.question
 
 
 def test_a_variant_is_not_marked_reviewed() -> None:
@@ -184,20 +188,31 @@ def test_a_followup_asks_again_after_the_question() -> None:
     assert followup(made) is None
 
 
+def english(item: GoldenItem, **changes: object) -> GoldenItem:
+    data = item.model_dump() | {"question": "How do I get a student certificate?", "key_facts": [{"any_of": ["via e-Government"]}]}
+    return GoldenItem.model_validate(data | changes)
+
+
 def test_translation_is_a_hook_for_a_live_model() -> None:
-    def fake(item: GoldenItem) -> GoldenItem:
-        data = item.model_dump() | {"question": "How do I get a student certificate?"}
-        return GoldenItem.model_validate(data | {"key_facts": [{"any_of": ["via e-Government"]}]})
-
-    made = translated(golden(), fake)
+    made = translated(golden(), english)
     assert made is not None and made.lang == "en" and made.id == "q001~translated"
-    assert translated(golden(lang="en", question="x?"), fake) is None
+    assert made.key_facts[0].any_of == ("via e-Government",)
+    assert translated(golden(lang="en", question="x?"), english) is None
 
-    def lazy(item: GoldenItem) -> GoldenItem:
-        return item.model_copy(update={"question": "How do I get a student certificate?"})
 
-    with pytest.raises(ValueError, match="key_facts"):
-        translated(golden(), lazy)  # Turkish labels on an English item
+def test_a_translation_may_keep_numbers_but_not_turkish() -> None:
+    fee = golden(key_facts=[{"any_of": ["1.500 TL"]}])
+    made = translated(fee, lambda i: english(i, key_facts=[{"any_of": ["1.500 TL"]}]))
+    assert made is not None and made.key_facts[0].any_of == ("1.500 TL",)
+    with pytest.raises(ValueError, match="Turkish"):
+        translated(golden(), lambda i: english(i, key_facts=[{"any_of": ["e-Devlet üzerinden"]}]))
+    with pytest.raises(ValueError, match="question"):
+        translated(golden(), lambda i: english(i, question=i.question))
+
+
+def test_a_translation_keeps_the_base_identity() -> None:
+    made = translated(golden(), lambda i: english(i, id="q999", bot="kutuphane", answerable=True))
+    assert made is not None and made.id == "q001~translated" and made.bot == golden().bot and made.root == "q001"
 
 
 def test_expanding_twice_adds_nothing_and_keeps_bases_first() -> None:

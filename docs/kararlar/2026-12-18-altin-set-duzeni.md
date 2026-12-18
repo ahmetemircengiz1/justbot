@@ -53,3 +53,16 @@ Beş önemli bulgu vardı; hepsi düzeltildi. Mutantların hepsi öldü; kalan i
    - **Düzeltme:** `--locked` bir `locked` klasöründe, `--dev` ise dışında olmalıdır.
 5. **BOM'lu UTF-8 dosya ilk satırda reddediliyordu.**
    - **Düzeltme:** dosyalar `utf-8-sig` ile okunur.
+
+## Ek inceleme 2 (code review, medium)
+
+Dört önemli bulgu vardı; hepsi düzeltildi. Mutantların hepsi öldü.
+
+1. **Çeviri kontrolü fazla katıydı:** iki dilde aynı yazılan etiketleri ("1.500 TL", "05.01.2027", "MATH101") çevrilmemiş sayıyordu.
+   - **Düzeltme:** soru değişmiş olmalı. Çevrilmemiş sayılan yalnız Türkçe harf taşıyan metindir; harfsiz ya da harf içermeyen etiket olduğu gibi kalabilir.
+2. **Çeviri varyantının kimliğini çevirmen belirliyordu:** id, bot, sınıf, cevaplanabilirlik ve kaynaklar çevirmenden geliyordu.
+   - **Düzeltme:** varyant taban maddeden kurulur; çevirmenden yalnız metinler alınır. Böylece ayrımdaki tarafı değişmez.
+3. **Varyant olmayan bir maddenin id'si "~" taşıyabiliyordu.**
+   - **Düzeltme:** "~" yalnız varyant id'sinde bulunabilir.
+4. **Yazım hatası tümü büyük harfli kısaltmalara ("AKTS") ve adres parçalarına ("ubs.ogrenci.edu.tr") dokunabiliyordu.**
+   - **Düzeltme:** bu ikisine dokunulmaz.
