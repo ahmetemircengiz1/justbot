@@ -251,7 +251,7 @@ _FACT_WORDS = _DATE_WORDS | frozenset(
     "first second third fifth eighth ninth twelfth twentieth thirtieth fortieth fiftieth sixtieth seventieth "
     "eightieth ninetieth hundredth thousandth day week month year hour minute time student credit page course "
     "semester term percent dollar lira point seat place gun hafta yil saat dakika kez defa kere kisi ogrenci kredi "
-    "akts ders donem yariyil sayfa adet madde puan ay kat tl".split()
+    "akts ders donem yariyil sayfa adet madde puan ay kat tl dord yarim bucuk".split()  # dord: "dorduncu"
 )
 _AFTER_NUMBER = re.compile(r"(?<![\w-])\d[\d.,:]*['\u2019]?\w*\s+$")  # a number, not a code's digits
 _FOLLOWUP = {"tr": "Bunu kısaca tekrar söyler misin?", "en": "Could you say that again briefly?"}
@@ -366,6 +366,13 @@ def translated(item: GoldenItem, translator: Translator) -> GoldenItem | None:
     names |= {m.group() for text in labels for m in _WORD.finditer(text) if _named(text, m)}
     for text in texts:
         if any(_TURKISH_LETTERS.search(w) and w not in names for w in _WORD.findall(text)):
+            raise ValueError(f"the translation of {item.id} left Turkish text")
+    # Turkish written without its letters ("kayit ne zaman bitiyor"): a text whose plain words
+    # (lowercase, 3 letters or more, no number or unit) are mostly the base item's own words.
+    base_words = {fold(w) for text in (item.question, *item.turns, *labels) for w in _WORD.findall(text)}
+    for text in texts:
+        plain = [fold(w) for w in _WORD.findall(text) if w.islower() and len(w) >= 3 and not _is_date_word(w)]
+        if plain and sum(w in base_words for w in plain) * 2 > len(plain):
             raise ValueError(f"the translation of {item.id} left Turkish text")
     # Every date, time and number stays: the same facts, read in each text's own language. A
     # translated key-fact alternative matches one of its base fact's alternatives.

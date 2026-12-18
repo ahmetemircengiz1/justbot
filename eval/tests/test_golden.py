@@ -178,6 +178,9 @@ def test_a_typo_swaps_two_letters_of_one_word_and_no_digit() -> None:
     for n in range(20):  # a code before its number and a suffix after an apostrophe stay
         made = typo(golden(id=f"q{n:03d}", question="Math 101 dersinin 3'üncü yarıyıl kredisi kaçtır?"))
         assert made is None or ("Math 101" in made.question and "3'üncü" in made.question)
+    for n in range(20):  # a softened ordinal and a half stay
+        made = typo(golden(id=f"q{n:03d}", question="Dördüncü sınıf yarım dönem staj başvurusu?"))
+        assert made is None or ("Dördüncü" in made.question and "yarım" in made.question)
     for n in range(20):  # a unit after a number word stays
         made = typo(golden(id=f"q{n:03d}", question="Üç aydır kayıt yapamıyorum, neden?"))
         assert made is None or "aydır" in made.question
@@ -243,6 +246,14 @@ def test_a_translation_may_keep_numbers_but_not_turkish() -> None:
     applying = golden(question="Ne zaman biter?", key_facts=[{"any_of": ["Başvuru 5 Ocak'ta biter"]}])
     with pytest.raises(ValueError, match="Turkish"):  # a label's first word is no name either
         translated(applying, lambda i: english(i, question="When does Başvuru end?", key_facts=[{"any_of": ["ends on January 5"]}]))
+    unaccented = golden(noisy=True, question="kayit ne zaman bitiyor", key_facts=[{"any_of": ["ders kaydi"]}])
+    with pytest.raises(ValueError, match="Turkish"):  # Turkish without its letters
+        translated(unaccented, lambda i: english(i, question="kayit ne zaman bitiyor?", key_facts=[{"any_of": ["course registration"]}]))
+    with pytest.raises(ValueError, match="Turkish"):  # mostly Turkish, one English word mixed in
+        translated(unaccented, lambda i: english(i, question="kayit ne zaman ends?", key_facts=[{"any_of": ["course registration"]}]))
+    with pytest.raises(ValueError, match="Turkish"):
+        translated(unaccented, lambda i: english(i, question="When does registration end?", key_facts=[{"any_of": ["ders kaydi"]}]))
+    assert translated(unaccented, lambda i: english(i, question="When does registration end?", key_facts=[{"any_of": ["course registration"]}]))
     monthly = golden(question="Ne zaman biter?", key_facts=[{"any_of": ["Başvuru Ocak'ta biter"]}])
     with pytest.raises(ValueError, match="Turkish"):  # a capitalized month after it makes no name
         translated(monthly, lambda i: english(i, question="When does Başvuru end?", key_facts=[{"any_of": ["ends in January"]}]))

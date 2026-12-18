@@ -153,3 +153,13 @@ Beş önemli bulgu vardı; hepsi düzeltildi. Mutantların hepsi öldü.
    - **Düzeltme:** etiketlere de sorudaki kural uygulanır. Cümleyi açan bir kelime, ancak ardından tarih kelimesi olmayan büyük harfli bir kelime geliyorsa ad sayılır ("Davutpaşa Kampüsü", "Öğrenci İşleri").
    - İnceleme 7'deki üçüncü işaret kaldırıldı: İngilizce metnin cümle ortasında büyük yazdığı kelime, bir adı unutulmuş bir Türkçe kelimeden ("When does Başvuru end?") ayıramıyordu.
    - **Bilinen sınır:** yalnız cümle başında geçen tek kelimelik bir ad ("Davutpaşa kampüsünde…") çevrilmemiş sayılır ve çeviri reddedilir. Yanlış bir ret, çeviri yeniden denenerek ya da elle düzeltilerek giderilir. İngilizce sete Türkçe metin sızması ise ölçümü bozar; güvenli taraf seçildi.
+
+## Ek inceleme 9 (code review, medium)
+
+İki önemli bulgu vardı; ikisi de düzeltildi. Mutantların hepsi öldü.
+
+1. **Yumuşamış sıra sayısı ("dördüncü") ve "yarım" yazım hatası alabiliyordu.**
+   - **Düzeltme:** "dörd", "yarım" ve "buçuk" da korunur.
+2. **Türkçe harfsiz yazılmış Türkçe metin ("kayit ne zaman bitiyor") çeviri diye geçebiliyordu.**
+   - **Düzeltme:** bir metnin düz kelimelerinin (küçük harfli, en az 3 harfli, sayı ya da birim olmayan) yarısından fazlası, katlanmış hâliyle taban maddenin kelimesiyse metin çevrilmemiş sayılır.
+   - **Bilinen sınır:** iki dilde aynı yazılan kelimeler ("online form") yanlış bir ret doğurabilir; çeviri yeniden denenir ya da elle düzeltilir.
