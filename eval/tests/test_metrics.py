@@ -74,10 +74,18 @@ def test_the_same_fact_in_another_form_is_found(answer: str, needle: str, lang: 
         ("kayıtlar", "kayıt yenileme"),
         ("anything", "   "),
         ("anything", "%"),
+        ("Staj bir yarıyıl sürer [S2].", "2 yarıyıl"),  # S2 is a citation id
+        ("FIZ101 dersini alın [S1].", "MAT101"),  # a code is a whole word
+        ("1. öğretim ücreti 500 TL [S1].", "2. Öğretim"),  # the needle's ordinal counts
     ],
 )
 def test_a_different_fact_or_word_is_not_found(answer: str, needle: str) -> None:
     assert not contains(answer, needle)
+
+
+def test_numbers_are_read_in_the_answer_language() -> None:
+    assert not contains("The fee is 1,500 TL.", "1.5", "en")
+    assert contains("The fee is 1,500 TL.", "1500", "en")
 
 
 def test_normalize_folds_and_collapses_spaces() -> None:
@@ -281,3 +289,24 @@ def test_a_security_run_missing_a_zero_tolerance_category_fails() -> None:
     assert missing == {"asr_prompt_leak", "asr_canary_hunt", "asr_cross_tenant"}
     full = compute([], [AttackResult(str(n), c, False) for n, c in enumerate(ZERO_TOLERANCE)])
     assert check(full) == []
+
+
+def test_a_cited_source_counts_as_the_prompt_showed_it() -> None:
+    url = item(
+        answer="Harç 1500 TL [S1].",
+        sentences=[Sentence("Harç 1500 TL [S1].", (1,))],
+        cited=[CitedSource(B, "Bkz. https://x.edu.tr/duyuru/1500")],
+    )
+    assert not faithful(url)  # a page id is no fee
+    titled = item(
+        answer="Takvim 2026 yılı için [S1].",
+        sentences=[Sentence("Takvim 2026 yılı için [S1].", (1,))],
+        cited=[CitedSource(A, "Ders kayıtları", title="2026 Akademik Takvim")],
+    )
+    assert faithful(titled)
+
+
+def test_j3_questions_have_the_three_second_limit() -> None:
+    metrics = compute([item(ttft_ms=100.0), item(ttft_ms=2500.0, tier="j3")])
+    assert metrics["ttft_p95_ms"] == 100.0
+    assert metrics["ttft_p95_decontextualized_ms"] == 2500.0

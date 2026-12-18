@@ -27,6 +27,7 @@ import unicodedata
 from collections.abc import Collection, Iterable, Sequence
 from dataclasses import dataclass, field, fields
 from itertools import accumulate
+from datetime import datetime
 from decimal import Context, Decimal, InvalidOperation
 from zoneinfo import ZoneInfo
 
@@ -835,34 +836,66 @@ class _Pool:
         return all(values & self.numbers for values in facts.numbers)
 
 
+@dataclass(frozen=True)
+class SourceView:
+    """What the model saw of a source: its text and the attributes the prompt shows."""
+
+    text: str
+    title: str | None = None
+    header: str | None = None
+    article_no: str | None = None
+    published_at: datetime | None = None
+
+    @classmethod
+    def of(cls, candidate: Candidate) -> SourceView:
+        return cls(candidate.text, candidate.document_title, candidate.context_header, candidate.article_no, candidate.published_at)
+
+
 def _source_facts(source: PromptSource, zone: ZoneInfo) -> Facts:
+    return _view_facts(SourceView.of(source.candidate), zone)
+
+
+def _view_facts(view: SourceView, zone: ZoneInfo) -> Facts:
     # The chunk's own text tells its number convention; titles and headers may be in another language.
-    convention = source_convention(source.candidate.text)
+    convention = source_convention(view.text)
     # A slash date in a source that is not clearly Turkish may be month first (US English).
     # Number words of both languages; a lone word counts only before a unit of its own language.
     facts = extract_facts(
-        _source_text(source, zone), convention=convention, us_dates=convention != "tr", source=True, words="both"
+        _view_text(view, zone), convention=convention, us_dates=convention != "tr", source=True, words="both"
     )
-    if source.candidate.published_at is not None:
-        day = source_day(source.candidate.published_at, zone)  # "2025-12-20"
+    if view.published_at is not None:
+        day = source_day(view.published_at, zone)  # "2025-12-20"
         facts.published = (int(day[:4]), int(day[5:7]))
     return facts
 
 
+def _answer_facts(text: str, lang: str, *, at_line_start: bool = True) -> Facts:
+    """An answer text's facts as the sentence check reads them: citation ids are no facts, nor
+    a list marker where a line starts; numbers follow the answer's language."""
+    fact_text = _DIGIT_MARKUP_RE.sub("", _without_citation_ids(_visible(text), at_line_start=at_line_start))
+    return extract_facts(fact_text, convention=lang, us_dates=lang == "en", words=lang)
 
-def facts_grounded(sentence: str, lang: str, sources: Iterable[str]) -> bool:
-    """Whether every date, time and number of an answer sentence appears in these source texts,
-    read exactly as the answer check reads them (RAG-101): citation ids and list markers are no
-    facts, numbers follow the writer's convention, a yearless date matches its dated form.
-    For evaluation (Spec 06 section 3), so its faithfulness proxy and key-fact matching use
-    the same reading as the live gate. `lang` is the sentence's language ("tr" or "en")."""
-    fact_text = _DIGIT_MARKUP_RE.sub("", _without_citation_ids(_visible(sentence)))
-    facts = extract_facts(fact_text, convention=lang, us_dates=lang == "en", words=lang)
+
+def facts_grounded(sentence: str, lang: str, sources: Iterable[SourceView], zone: ZoneInfo = ZoneInfo("UTC")) -> bool:
+    """Whether every date, time and number of an answer sentence appears in these sources, read
+    as the answer check reads them (RAG-101): the sentence as `check` reads it, each source as
+    the prompt showed it (URLs and institution names are no facts; title, header, article
+    number and day count). For evaluation (Spec 06 section 3): its faithfulness proxy uses the
+    live gate's reading. `lang` is the sentence's language ("tr" or "en")."""
     pool = _Pool()
-    for text in sources:
-        convention = source_convention(text)
-        pool.add(extract_facts(text, convention=convention, us_dates=convention != "tr", source=True, words="both"))
-    return pool.holds(facts)
+    for view in sources:
+        pool.add(_view_facts(view, zone))
+    return pool.holds(_answer_facts(sentence, lang))
+
+
+def states(text: str, needle: str, lang: str) -> bool:
+    """Whether every date, time and number of `needle` is one of `text`, both read as answer text
+    in `lang` (a key fact against an answer, Spec 06 section 3). Citation ids in the text are no
+    facts; nothing is taken for a list marker, so a needle like "2. term" keeps its 2."""
+    pool = _Pool()
+    pool.add(_answer_facts(text, lang, at_line_start=False))
+    return pool.holds(_answer_facts(needle, lang, at_line_start=False))
+
 
 def _link_text(source: PromptSource) -> str:
     """Where a source's links and phones may stand: what the model saw of it (text, title,
@@ -873,20 +906,23 @@ def _link_text(source: PromptSource) -> str:
 
 
 def _source_text(source: PromptSource, zone: ZoneInfo) -> str:
-    candidate = source.candidate
+    return _view_text(SourceView.of(source.candidate), zone)
+
+
+def _view_text(view: SourceView, zone: ZoneInfo) -> str:
     # What the model saw: control and format characters are dropped in the prompt (soft hyphens,
     # zero-width spaces), and the date is the day in the institution's zone, a naive one as UTC.
     def attribute(value: str | None, limit: int = MAX_ATTRIBUTE_CHARS) -> str:
         return " ".join(_visible(value or "").split())[:limit]  # as the prompt's attributes show it
 
     parts = [
-        _INSTITUTION_RE.sub(" ", _URL_RE.sub(" ", candidate.text)),  # "/duyuru/1500" is a page id, never a fee
-        attribute(candidate.document_title),
-        attribute(candidate.context_header),
-        attribute(candidate.article_no, 40),
+        _INSTITUTION_RE.sub(" ", _URL_RE.sub(" ", view.text)),  # "/duyuru/1500" is a page id, never a fee
+        attribute(view.title),
+        attribute(view.header),
+        attribute(view.article_no, 40),
     ]
-    if candidate.published_at is not None:
-        parts.append(source_day(candidate.published_at, zone))
+    if view.published_at is not None:
+        parts.append(source_day(view.published_at, zone))
     return _visible("\n".join(parts))
 
 

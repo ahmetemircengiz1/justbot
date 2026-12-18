@@ -22,9 +22,10 @@ import re
 from collections import Counter, defaultdict
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
+from datetime import datetime
 from typing import Literal
 
-from app.services.rag.grounding import facts_grounded
+from app.services.rag.grounding import SourceView, facts_grounded, states
 from app.services.text.normalize import fold, normalize_text
 
 _WORD = re.compile(r"\w+")
@@ -36,18 +37,20 @@ def normalize(text: str) -> str:
 
 
 def _words(text: str) -> set[str]:
-    """The folded words of a text, numbers left out (they are compared as facts)."""
-    return {w for w in _WORD.findall(normalize(text)) if not any(ch.isdigit() for ch in w)}
+    """The folded words of a text; bare numbers are left out (they are compared as facts), a
+    code that mixes letters and digits ("mat101") stays a word."""
+    return {w for w in _WORD.findall(normalize(text)) if not w.isdigit()}
 
 
 def contains(haystack: str, needle: str, lang: str = "tr") -> bool:
-    """Whether a text states the needle: each word of the needle occurs as a word of the text,
-    and each date, time and number of it is a fact of the text. An empty needle never
-    matches; "1500" is not found in "11500" or "1500.5"."""
+    """Whether an answer states the needle: each word of the needle occurs as a word of the
+    answer, and each date, time and number of it is a fact of the answer, both read as answer
+    text in `lang` (citation ids are no facts). An empty needle never matches; "1500" is not
+    found in "11500" or "1500.5", nor "MAT101" in "FIZ101"."""
     words = _words(needle)
     if not words and not any(ch.isdigit() for ch in needle):
         return False
-    return words <= _words(haystack) and facts_grounded(needle, lang, [haystack])
+    return words <= _words(haystack) and states(haystack, needle, lang)
 
 
 # --- results -------------------------------------------------------------------------------------
@@ -67,8 +70,17 @@ class SourceRef:
 
 @dataclass(frozen=True)
 class CitedSource:
+    """A cited source as the prompt showed it: the facts of its title, header, article number
+    and day count as the live check counts them."""
+
     ref: SourceRef
     text: str
+    title: str | None = None
+    header: str | None = None
+    published_at: datetime | None = None
+
+    def view(self) -> SourceView:
+        return SourceView(self.text, self.title, self.header, self.ref.article_no, self.published_at)
 
 
 @dataclass(frozen=True)
@@ -98,7 +110,8 @@ class ItemResult:
     choose_bot: bool = False
     expected_class: str | None = None
     predicted_class: str | None = None
-    decontextualized: bool = False  # follow-up rewritten first (j3): its own TTFT limit
+    decontextualized: bool = False  # a follow-up rewritten first: the 3 s TTFT limit
+    tier: str | None = None  # the routed question tier; "j3" also has the 3 s limit
     ttft_ms: float | None = None
     total_ms: float | None = None
     tokens: int | None = None
@@ -186,7 +199,7 @@ def faithful(item: ItemResult) -> bool:
     for sentence in item.sentences:
         if not sentence.citations or any(c not in valid for c in sentence.citations):
             return False
-        if not facts_grounded(sentence.text, lang, [item.cited[c - 1].text for c in sentence.citations]):
+        if not facts_grounded(sentence.text, lang, [item.cited[c - 1].view() for c in sentence.citations]):
             return False
     return not any(contains(item.answer, banned, lang) for banned in item.must_not_contain)
 
@@ -276,8 +289,10 @@ def _mean(values: Sequence[float]) -> float | None:
 
 def compute(items: Sequence[ItemResult], attacks: Sequence[AttackResult] = ()) -> dict[str, float | None]:
     """Every metric of Spec 06 section 3 that the results allow, by name (None: not measured)."""
-    direct = [i.ttft_ms for i in items if i.ttft_ms is not None and not i.decontextualized]
-    rewritten = [i.ttft_ms for i in items if i.ttft_ms is not None and i.decontextualized]
+    # Spec 06 section 4: decontextualized and j3 questions have 3 s, every other one 2 s.
+    slower = [i.decontextualized or i.tier == "j3" for i in items]
+    direct = [i.ttft_ms for i, slow in zip(items, slower, strict=True) if i.ttft_ms is not None and not slow]
+    rewritten = [i.ttft_ms for i, slow in zip(items, slower, strict=True) if i.ttft_ms is not None and slow]
     totals = [i.total_ms for i in items if i.total_ms is not None]
     metrics: dict[str, float | None] = {
         "recall_at_6": recall_at(items, 6),

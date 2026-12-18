@@ -33,3 +33,18 @@ Spec 06 §3, hakem model olmadan deterministik metrikler istiyor. Anahtar bilgi 
 
 - Metrik, canlı kontrolün okuyucusundaki bir hatayı kendisi yakalayamaz. O katmanı grounding birim ve property testleri kapsıyor (`backend/tests/test_grounding.py`, `test_property_grounding.py`); yeni giriş noktasının da kendi testi var.
 - Okuyucu değişirse metrik de aynı yönde değişir. Bu bilinçli bir tercih: ölçülen şey, sistemin uyguladığı kuralla aynı.
+
+## Ek inceleme 1 (code review, medium)
+
+Altı önemli bulgu vardı. Hepsi, okumanın canlı kapıyla tam aynı olmamasından geliyordu; hepsi düzeltildi. Mutantlar 19/19 öldü.
+
+1. **Cevap kaynak gibi okunuyordu.** Atıf kimliğindeki sayı ("[S2]" içindeki 2) olgu sayılıyordu; sayılar kaynağın biçimiyle okunuyordu.
+   - **Düzeltme:** yeni `states(cevap, iğne, dil)` ikisini de cevap metni olarak, cevabın dilinde okur. Atıf kimlikleri olgu sayılmaz.
+2. **İğnenin başındaki sıra sayısı liste işareti sanılıyordu** ("2. Öğretim").
+   - **Düzeltme:** `states` hiçbir şeyi liste işareti olarak atmaz.
+3. **Ders ya da salon kodu yalnız rakamıyla karşılaştırılıyordu** ("MAT101" ile "FIZ101").
+   - **Düzeltme:** harf ve rakam karışık bir kod bütün bir kelime olarak karşılaştırılır.
+4. **Kaynak, prompt'un gösterdiği gibi okunmuyordu.**
+   - **Düzeltme:** canlı yol ve değerlendirme artık aynı `SourceView`'u kullanır. URL'ler ve kurum adları olgu sayılmaz; başlık, bağlam başlığı, madde numarası ve yayın günü sayılır. Canlı davranış değişmedi; grounding suite'i yeşil.
+5. **j3 soruları 2 sn sınırına tabiydi.**
+   - **Düzeltme:** Spec 06 §4'e göre bağımsızlaştırılmış ve j3 soruları 3 sn sınırına girer.
