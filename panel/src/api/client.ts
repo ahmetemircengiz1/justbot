@@ -133,6 +133,17 @@ export class Api {
     }
   }
 
+  /** A file made on request (an export): POST, so it carries the CSRF header and is never set off
+   * by a prefetch or a plain link. */
+  async postBlob(path: string, body: unknown, signal?: AbortSignal): Promise<Download> {
+    const response = await this.answered("POST", path, body, signal);
+    try {
+      return { blob: await response.blob(), filename: dispositionName(response.headers.get("Content-Disposition")) };
+    } catch {
+      throw new ApiError(0, "network_error");
+    }
+  }
+
   private async call<T>(
     method: "GET" | "POST" | "PATCH",
     path: string,
