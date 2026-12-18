@@ -33,6 +33,7 @@ from app.models.chat import REFUSAL_REASONS, Conversation, Message
 from app.services.content.bots import BotSettings
 from app.services.guard import input_guard
 from app.services.guard.cooldown import GuardCooldown
+from app.services.identity.settings import retention
 from app.services.limits.quota import QuotaScope, metered
 from app.services.limits.tiers import (
     Allowance,
@@ -602,6 +603,16 @@ class ChatService:
                 if still is None:
                     raise ProblemError(404, "not_found")
             if q.conversation_id is None:
+                # SEC-132: the institution's period, read under a share lock in this transaction. A
+                # shorter period saved meanwhile (settings take the row FOR UPDATE, then cap the
+                # rows that exist) is either seen here or waits for this row and caps it.
+                days = (
+                    await s.execute(
+                        select(Institution.conversation_retention_days)
+                        .where(Institution.id == q.claims.institution_id)
+                        .with_for_update(read=True)
+                    )
+                ).scalar_one()
                 await s.execute(
                     insert(Conversation).values(
                         id=conversation_id,
@@ -614,7 +625,7 @@ class ChatService:
                         language=q.language,
                         started_at=now,
                         last_activity_at=now,
-                        expires_at=now + CONVERSATION_LIFETIME,
+                        expires_at=now + retention(days),
                     )
                 )
             await s.execute(

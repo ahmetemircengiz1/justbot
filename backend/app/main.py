@@ -38,6 +38,7 @@ from app.routers import (
     panel_mfa,
     panel_sessions,
     panel_sources,
+    panel_settings,
     panel_support,
     platform_institutions,
     platform_support,
@@ -94,6 +95,7 @@ from app.services.chat.dashboard import DashboardService, Prices
 from app.services.content.documents import DocumentService
 from app.services.content.review import ReviewService
 from app.services.content.sources import SourceService, UploadLimits
+from app.services.identity.settings import SettingsService
 from app.services.identity.support import SupportService
 
 
@@ -221,6 +223,7 @@ def create_app(settings: Settings | None = None, providers: Providers | None = N
     app.include_router(panel_mfa.router)
     app.include_router(panel_invites.router)
     app.include_router(panel_members.router)
+    app.include_router(panel_settings.router)
     app.include_router(panel_support.router)
     app.include_router(panel_audit.router)
     app.include_router(panel_bots.router)
@@ -432,6 +435,7 @@ def _build_auth(app: FastAPI, settings: Settings, resources: AsyncExitStack) -> 
     )
     list_cursors = CursorCodec(derive_key(secret, LIST_CURSOR_PURPOSE))
     app.state.members = MemberService(app.state.db, list_cursors, clock)
+    app.state.institution_settings = SettingsService(app.state.db, clock)
     app.state.audit = AuditLogService(app.state.db, list_cursors, clock)
     app.state.bots = BotService(app.state.db, list_cursors, clock, app.state.object_store)
     widget_secret = resolve_secret(settings, "widget_token_secret")
