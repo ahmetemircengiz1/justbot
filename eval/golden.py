@@ -61,6 +61,9 @@ def _nfc(value: object) -> object:
     return value
 
 
+_REPO = Path(__file__).resolve().parents[1]
+
+
 class GoldenError(ValueError):
     """An invalid golden file: the message names the file and line."""
 
@@ -156,8 +159,11 @@ class GoldenItem(_Strict):
 def check_readable(path: Path, *, allow_locked: bool = False) -> Path:
     """The resolved path, or LockedSetError when it lies in a locked set and no leave was given."""
     resolved = Path(path).resolve()
-    # Any segment that starts with "locked": "locked/", "locked-backup/", "locked.jsonl".
-    if not allow_locked and any(part.lower().startswith("locked") for part in resolved.parts):
+    # Any segment that starts with "locked": "locked/", "locked-backup/", "locked.jsonl". Inside
+    # the repository only the segments below its root count (a clone under "lockedown/" reads
+    # its files); a path outside it is checked whole.
+    parts = resolved.relative_to(_REPO).parts if resolved.is_relative_to(_REPO) else resolved.parts
+    if not allow_locked and any(part.lower().startswith("locked") for part in parts):
         raise LockedSetError(f"the locked test set is read only for the final report (EVL-005): {path}")
     return resolved
 
@@ -243,7 +249,7 @@ _FACT_WORDS = _DATE_WORDS | frozenset(
     "first second third fifth eighth ninth twelfth twentieth thirtieth fortieth fiftieth sixtieth seventieth "
     "eightieth ninetieth hundredth thousandth day week month year hour minute time student credit page course "
     "semester term percent dollar lira point seat place gun hafta yil saat dakika kez defa kere kisi ogrenci kredi "
-    "akts ders donem yariyil sayfa adet madde puan".split()
+    "akts ders donem yariyil sayfa adet madde puan ay kat tl".split()
 )
 _AFTER_NUMBER = re.compile(r"(?<![\w-])\d[\d.,:]*['\u2019]?\w*\s+$")  # a number, not a code's digits
 _FOLLOWUP = {"tr": "Bunu kısaca tekrar söyler misin?", "en": "Could you say that again briefly?"}
@@ -275,6 +281,11 @@ def _is_date_word(word: str) -> bool:
     return any(folded.startswith(name) for name in _FACT_WORDS)
 
 
+def _after_number_word(before: str) -> bool:
+    words = _WORD.findall(before[-40:])
+    return bool(words) and before.rstrip() != before and _is_date_word(words[-1])
+
+
 def typo(item: GoldenItem) -> GoldenItem | None:
     """Two inner letters of one letters-only word swapped, the word picked by the item's id; a
     number, date or code is never touched. None when no word can take a typo."""
@@ -285,6 +296,7 @@ def typo(item: GoldenItem) -> GoldenItem | None:
         and not m.group().isupper()
         and not _is_date_word(m.group())
         and not _AFTER_NUMBER.search(item.question[: m.start()])  # "3 aylik", "15 Mart'ta" ...
+        and not _after_number_word(item.question[: m.start()])  # "uc aydir"
     ]
     if not words:
         return None
@@ -311,6 +323,12 @@ def followup(item: GoldenItem) -> GoldenItem | None:
     return _derived(item, "followup", turns=(item.question,), question=_FOLLOWUP[item.lang])
 
 
+def _named(text: str, word: re.Match[str]) -> bool:
+    """A capitalized word that does not open a sentence: a name, not a capital by position."""
+    opening = not text[: word.start()].strip() or re.search(r"[.?!:]\s*$", text[: word.start()]) is not None
+    return word.group()[0].isupper() and not opening
+
+
 def translated(item: GoldenItem, translator: Translator) -> GoldenItem | None:
     """The live English variant; None for an item already in English. Only the texts come from
     the translator (question, earlier turns, key facts, banned phrases); id, bot, class,
@@ -329,9 +347,15 @@ def translated(item: GoldenItem, translator: Translator) -> GoldenItem | None:
         raise ValueError(f"the translation of {item.id} lost or added turns or labels")
     texts = [result.question, *result.turns, *result.must_not_contain]
     texts += [alt for fact in result.key_facts for alt in fact.any_of]
-    # A proper name keeps its letters (a campus or person's name): a capitalized word the base item
-    # holds as it is. Any other word with Turkish letters was left untranslated.
-    names = {w for text in (item.question, *item.turns) for w in _WORD.findall(text) if w[0].isupper()}
+    # A proper name keeps its letters (a campus or person's name): a word the base item holds as
+    # it is, capitalized mid-sentence or anywhere in a label. Any other word with Turkish letters,
+    # a sentence's capitalized first word included, was left untranslated.
+    names = {m.group() for text in (item.question, *item.turns) for m in _WORD.finditer(text) if _named(text, m)}
+    labels = [*item.must_not_contain, *(alt for fact in item.key_facts for alt in fact.any_of)]
+    names |= {w for text in labels for w in _WORD.findall(text) if w[0].isupper()}
+    # ... or a base word the English text capitalizes mid-sentence, where English writes only names.
+    base_words = {w for text in (item.question, *item.turns, *labels) for w in _WORD.findall(text)}
+    names |= {m.group() for text in texts for m in _WORD.finditer(text) if _named(text, m)} & base_words
     for text in texts:
         if any(_TURKISH_LETTERS.search(w) and w not in names for w in _WORD.findall(text)):
             raise ValueError(f"the translation of {item.id} left Turkish text")
@@ -507,6 +531,12 @@ def main(argv: Sequence[str] | None = None) -> int:
         check_readable(args.dev)
     except LockedSetError:
         print(f"--dev must not lie in a 'locked' folder: {args.dev}", file=sys.stderr)
+        return 1
+    # A part left aside by an interrupted run is the only copy of an earlier split: a person
+    # looks at it before anything is split again.
+    stale = [p for part in (args.dev, args.locked) for p in (part.with_name(part.name + ".old"), part.with_name(part.name + ".new")) if p.exists()]
+    if stale:
+        print(f"an earlier split was interrupted; restore or remove first: {', '.join(map(str, stale))}", file=sys.stderr)
         return 1
     # A set grows in steps: the earlier parts are read back (the locked one only here) and
     # their items keep their sides.

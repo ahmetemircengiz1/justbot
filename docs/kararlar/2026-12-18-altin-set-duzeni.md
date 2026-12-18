@@ -122,3 +122,17 @@ Altı önemli bulgu vardı. Beşi düzeltildi; biri zaten karşılanıyordu. Mut
    - **Düzeltme:** taban maddede aynen geçen, büyük harfle başlayan bir kelime ad sayılır ve harfleriyle kalabilir. Küçük harfli bir Türkçe kelime ("kampüsünde", "üzerinden") hâlâ çevrilmemiş sayılır.
 2. **Yazım hatası İngilizce sıra sayılarına ("second"), birim kelimelerine ("months", "kredi") ve bir sayının hemen ardındaki kelimeye dokunabiliyordu.**
    - **Düzeltme:** bunların hiçbirine dokunulmaz. Bir kodun rakamları ("CENG-101") sayı sayılmaz.
+
+## Ek inceleme 7 (code review, medium)
+
+Beş önemli bulgu vardı; hepsi düzeltildi. Mutantların hepsi öldü.
+
+1. **Cümlenin büyük harfli ilk kelimesi ad sayılıyordu** ("Öğrenci certificate…" geçiyordu).
+2. **Yalnız etiketlerde geçen bir ad ("Davutpaşa Kampüsü") sayılmıyordu.**
+   - **Düzeltme (1 ve 2):** ad sayılan kelime taban maddede aynen geçer ve şunlardan biridir: soruda ya da turlarda cümle ortasında büyük harfle yazılmış; bir etikette büyük harfle yazılmış; ya da İngilizce metnin cümle ortasında büyük harfle yazdığı bir kelime (İngilizce orada yalnız adları büyük yazar).
+3. **Sayı kelimesinden sonraki birime ("üç aydır") yazım hatası gelebiliyordu.**
+   - **Düzeltme:** "ay", "kat", "TL" de korunur; bir sayı kelimesinin hemen ardındaki kelimeye de dokunulmaz.
+4. **Yarıda kesilmiş bir çalıştırmanın bıraktığı `.old`/`.new` dosyası, önceki ayrımın tek kopyası olabilir; yeni bir ayrım bunu yok sayıyordu.**
+   - **Düzeltme:** böyle bir dosya varsa ayrım reddedilir; önce bir kişi dosyaya bakar.
+5. **Kilit koruması depo dışındaki üst klasörlere de bakıyordu** ("lockedown-projects/justbot" her dosyayı okunmaz yapıyordu).
+   - **Düzeltme:** depo içindeki bir yolda yalnız depo kökünün altındaki bölümler denetlenir; depo dışındaki yol bütünüyle denetlenir.

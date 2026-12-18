@@ -175,6 +175,13 @@ def test_a_typo_swaps_two_letters_of_one_word_and_no_digit() -> None:
     for n in range(30):  # whichever word the id picks, ordinals, units and a word after a number stay
         made = typo(golden(id=f"q{n:03d}", lang="en", question="When is the second exam week, 3 months later or 2 aylik?"))
         assert made is None or all(w in made.question for w in ("second", "week", "months", "aylik"))
+    for n in range(20):  # a unit after a number word stays
+        made = typo(golden(id=f"q{n:03d}", question="Üç aydır kayıt yapamıyorum, neden?"))
+        assert made is None or "aydır" in made.question
+        made = typo(golden(id=f"q{n:03d}", question="Kayıt yapamıyorum: üç farklı belgeyi istiyorlar mı?"))
+        assert made is None or "farklı" in made.question  # any word right after a number word
+        made = typo(golden(id=f"q{n:03d}", question="Ödeme bu aylık mı yapılacak?"))
+        assert made is None or "aylık" in made.question  # a unit word, a number or not
     for n in range(20):  # whichever word the id picks, an ordinal stays
         made = typo(golden(id=f"q{n:03d}", question="Üçüncü hafta onuncu sınavı?"))
         assert made is None or ("Üçüncü" in made.question and "onuncu" in made.question)
@@ -225,6 +232,12 @@ def test_a_translation_may_keep_numbers_but_not_turkish() -> None:
     campus = golden(question="Davutpaşa kampüsünde kütüphane kaçta açılır?")
     named = translated(campus, lambda i: english(i, question="When does the library on Davutpaşa campus open?"))
     assert named is not None  # a proper name keeps its letters
+    with pytest.raises(ValueError, match="Turkish"):  # capitalized mid-sentence but not from the base
+        translated(golden(), lambda i: english(i, question="How do I get the Öğrencinin certificate?"))
+    with pytest.raises(ValueError, match="Turkish"):  # a sentence's first word is no name
+        translated(golden(), lambda i: english(i, question="Öğrenci certificate how to get?"))
+    library = golden(question="Kütüphane nerede?", key_facts=[{"any_of": ["Davutpaşa Kampüsü"]}])
+    assert translated(library, lambda i: english(i, question="Where is the library?", key_facts=[{"any_of": ["Davutpaşa Campus"]}]))
     with pytest.raises(ValueError, match="Turkish"):  # a lowercase word from the base is no name
         translated(campus, lambda i: english(i, question="When does the library on campus open, kampüsünde?"))
     with pytest.raises(ValueError, match="question"):
@@ -359,6 +372,31 @@ def test_a_failed_write_leaves_the_parts_as_they_were(tmp_path: Path, monkeypatc
     assert list(tmp_path.rglob("*.new")) == []
     monkeypatch.undo()
     assert main(["split", str(source), "--dev", str(dev), "--locked", str(locked)]) == 0  # nothing stuck
+
+
+def test_an_interrupted_split_is_not_split_over(tmp_path: Path) -> None:
+    source = tmp_path / "all.jsonl"
+    source.write_text(lines(raw())[0], encoding="utf-8")
+    dev, locked = tmp_path / "dev.jsonl", tmp_path / "locked" / "test.jsonl"
+    (tmp_path / "dev.jsonl.old").write_text("", encoding="utf-8")
+    assert main(["split", str(source), "--dev", str(dev), "--locked", str(locked)]) == 1
+    assert not dev.exists()
+    (tmp_path / "dev.jsonl.old").unlink()
+    locked.parent.mkdir()
+    (locked.parent / "test.jsonl.new").write_text("", encoding="utf-8")
+    assert main(["split", str(source), "--dev", str(dev), "--locked", str(locked)]) == 1
+
+
+def test_a_clone_under_a_locked_named_folder_reads_its_files(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    import eval.golden as module
+
+    clone = tmp_path / "lockedown-projects" / "justbot"
+    monkeypatch.setattr(module, "_REPO", clone.resolve())
+    assert check_readable(clone / "eval" / "golden" / "dev.jsonl")
+    with pytest.raises(LockedSetError):
+        check_readable(clone / "eval" / "golden" / "locked" / "test.jsonl")
+    with pytest.raises(LockedSetError):  # outside the repository the whole path counts
+        check_readable(tmp_path / "lockedown-projects" / "x.jsonl")
 
 
 def test_unreadable_input_is_named(tmp_path: Path) -> None:
