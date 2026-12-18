@@ -171,3 +171,14 @@ Bir önemli bulgu vardı; düzeltildi.
 1. **İki dilde aynı yazılan tek kelimelik etiketler ("online", "pdf") çevrilmemiş sayılıyordu** (inceleme 9'da yazılan sınır).
    - **Düzeltme:** çoğunluk testi en az iki düz kelimeli metne uygulanır; tek kelimelik metin yalnız Türkçe harflerle denetlenir.
    - **Bilinen sınır:** Türkçe harfsiz, tek kelimelik, çevrilmemiş bir etiket ("kaydi") geçer. Bu yalnız o etiketin denetimini zayıflatır: yasak ifade İngilizce cevapta zaten görünmez, eşik metriği yanlışlıkla geçmez.
+
+## Ek inceleme 11 ve özet
+
+On birinci turda önemli bulgu çıkmadı.
+
+| Tur | Önemli | Düzeltildi | Zaten karşılanıyordu |
+|---|---|---|---|
+| 1–10 | 39 | 38 | 1 (inceleme 5, madde 2) |
+| 11 | 0 | – | – |
+
+Ayrıca bir küçük bulgu (inceleme 3) düzeltildi. Bilinen sınırlar inceleme 8, 9 ve 10'da yazılıdır.
