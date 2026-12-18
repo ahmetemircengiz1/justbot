@@ -513,3 +513,88 @@ export const dashboardSchema = z.object({
   budget: z.object({ period: z.string().max(7), used: count, reserved: count, limit: count }).nullable(),
 });
 export type Dashboard = z.infer<typeof dashboardSchema>;
+
+// --- members, invites, audit log (#113) ---
+
+export const memberSchema = z.object({
+  id: z.string().max(40),
+  email: z.string(),
+  role: roleSchema,
+  joined_at: z.string(),
+  totp_enabled: z.boolean(),
+  is_me: z.boolean(),
+});
+export type Member = z.infer<typeof memberSchema>;
+export const membersSchema = z.object({ items: z.array(memberSchema), next_cursor: z.string().nullable() });
+
+export const inviteSchema = z.object({ id: z.string().max(40), email: z.string(), role: roleSchema, expires_at: z.string() });
+export type Invite = z.infer<typeof inviteSchema>;
+export const invitesSchema = z.object({ items: z.array(inviteSchema), next_cursor: z.string().nullable() });
+
+// The server normalizes and checks the address (services/identity/invites.py); this only stops
+// what can never be one.
+export const inviteFormSchema = z.object({
+  email: z.string().trim().min(1, "emailRequired").max(254, "tooLong").regex(/^[^\s@]+@[^\s@]+$/, "emailFormat"),
+  role: roleSchema,
+});
+
+export const auditEntrySchema = z.object({
+  chain_index: z.number().int(),
+  created_at: z.string(),
+  actor_type: z.enum(["user", "staff", "system", "api_key"]),
+  actor_id: z.string().nullable(),
+  action: z.string(),
+  target: z.string().nullable(),
+  metadata: z.record(z.string(), z.unknown()),
+});
+export type AuditEntry = z.infer<typeof auditEntrySchema>;
+export const auditPageSchema = z.object({ items: z.array(auditEntrySchema), next_cursor: z.string().nullable() });
+
+/** The audit log's action categories (services/audit: the part before the dot). */
+export const AUDIT_CATEGORIES = ["member", "invite", "bot", "document", "widget", "support", "audit", "institution"] as const;
+export type AuditCategory = (typeof AUDIT_CATEGORIES)[number];
+
+/** Filters as the screen holds them: days are the date inputs' YYYY-MM-DD, in local time. */
+export interface AuditFilters {
+  category: AuditCategory | "";
+  actor: string;
+  since: string;
+  until: string;
+}
+
+const DAY = /^(\d{4})-(\d{2})-(\d{2})$/;
+
+/** The instant a local day starts, `offset` days after the given one; null for a malformed day. */
+export function localDayStart(day: string, offset = 0): string | null {
+  const match = DAY.exec(day);
+  if (!match) return null;
+  const [year, month, date] = [Number(match[1]), Number(match[2]), Number(match[3])];
+  // A day that rolls over (2026-02-31) or a two-digit year (read as 19xx) is not one the input sends.
+  const day0 = new Date(year, month - 1, date);
+  if (day0.getFullYear() !== year || day0.getMonth() !== month - 1 || day0.getDate() !== date) return null;
+  return new Date(year, month - 1, date + offset).toISOString();
+}
+
+/** The server's filter fields: `until` is exclusive, so the last chosen day is kept whole. */
+export function auditFilterFields(filters: AuditFilters): { action?: string; actor?: string; since?: string; until?: string } {
+  const out: { action?: string; actor?: string; since?: string; until?: string } = {};
+  if (filters.category) out.action = filters.category;
+  if (filters.actor) out.actor = filters.actor;
+  const since = filters.since ? localDayStart(filters.since) : null;
+  const until = filters.until ? localDayStart(filters.until, 1) : null;
+  if (since) out.since = since;
+  if (until) out.until = until;
+  return out;
+}
+
+/** True when both days are set and the range runs backwards (the server would refuse it). */
+export function auditRangeReversed(filters: AuditFilters): boolean {
+  return Boolean(filters.since && filters.until && filters.since > filters.until);
+}
+
+export function auditQuery(filters: AuditFilters, cursor: string | null, limit: number): string {
+  const params = new URLSearchParams({ limit: String(limit) });
+  for (const [key, value] of Object.entries(auditFilterFields(filters))) params.set(key, value);
+  if (cursor) params.set("cursor", cursor);
+  return params.toString();
+}

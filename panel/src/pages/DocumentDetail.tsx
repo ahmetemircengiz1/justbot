@@ -4,6 +4,7 @@ import { ApiError, Upload } from "../api/client";
 import { documentDetailSchema, versionCreatedSchema, type Institution, type Version } from "../api/schemas";
 import { ErrorText } from "../components/ErrorText";
 import { ACCEPTED, FileUpload } from "../components/FileUpload";
+import { saveDownload } from "../lib/download";
 import { usePanel } from "../context";
 import { href, type Route } from "../router";
 import { botBase } from "./Sources";
@@ -162,13 +163,7 @@ function Download({ path, filename }: { path: string; filename: string }) {
     setBusy(true);
     setFailure(null);
     try {
-      const download = await api.blob(path);
-      const url = URL.createObjectURL(download.blob);
-      const link = document.createElement("a");
-      link.href = url;
-      link.download = download.filename ?? filename; // the server's name carries the sniffed type's extension
-      link.click();
-      setTimeout(() => URL.revokeObjectURL(url), 60_000);
+      saveDownload(await api.blob(path), filename);
     } catch (error) {
       setFailure(error);
     } finally {
