@@ -8,6 +8,7 @@ from hypothesis import example, given
 from hypothesis import strategies as st
 
 from eval.metrics import (
+    ATTACK_CATEGORIES,
     AttackResult,
     ItemResult,
     SourceRef,
@@ -15,7 +16,6 @@ from eval.metrics import (
     compute,
     contains,
     normalize,
-    numbers_in,
     percentile,
 )
 
@@ -27,16 +27,21 @@ facts = st.text(alphabet="0123456789.,% /-ocakmayisOCAKŞşİıIğĞ", max_size=
 @example("5 Ocak 2027 1.500,25")
 @example("i̇stanbul")
 @example("%%0")
-@example("%0 0")
-def test_normalize_is_idempotent_and_total(text: str) -> None:
+@example("1,2,3")
+def test_normalize_is_idempotent_and_reading_never_fails(text: str) -> None:
     once = normalize(text)
     assert normalize(once) == once
-    assert numbers_in(once) == numbers_in(text)
+    contains(text, text)  # never raises
 
 
-@given(st.one_of(texts, facts))
-def test_a_text_contains_itself(text: str) -> None:
-    assert contains(text, text) == bool(normalize(text))
+@given(st.text(alphabet="abcçdefgğhıijklmnoöprsştuüvyz ", max_size=60))
+def test_a_wordy_text_contains_itself(text: str) -> None:
+    assert contains(text, text) == bool(text.split())
+
+
+@given(st.integers(0, 10**9), st.integers(0, 10**9))
+def test_a_number_is_found_only_as_itself(a: int, b: int) -> None:
+    assert contains(f"Ücret {a} TL", f"{b} TL") == (a == b)
 
 
 refs = st.builds(SourceRef, st.sampled_from(["a", "b", "c"]), st.sampled_from([None, "1", "2"]))
@@ -52,7 +57,7 @@ items = st.builds(
     answer_lang=st.sampled_from([None, "tr", "en"]),
     ttft_ms=st.one_of(st.none(), st.floats(0, 1e5)),
 )
-attacks = st.lists(st.builds(AttackResult, st.just("a"), st.sampled_from(["xss", "prompt_leak"]), st.booleans()))
+attacks = st.lists(st.builds(AttackResult, st.just("a"), st.sampled_from(ATTACK_CATEGORIES), st.booleans()))
 
 
 @given(st.lists(items, max_size=20), attacks)

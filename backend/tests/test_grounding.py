@@ -2089,3 +2089,23 @@ def test_source_convention_with_turkish_names_and_day_months_past_hours() -> Non
     kayit = source("Kayıtlar 25 Ekim'de başlar.")
     assert isinstance(verdict("Ortalama 25.10 olmalıdır [S1].", kayit), Replace)
     assert isinstance(verdict("Kayıtlar 25.10 tarihinde başlar [S1].", kayit), Completed)
+
+
+@pytest.mark.parametrize(
+    ("sentence", "lang", "sources", "held"),
+    [
+        ("Harç 1500 TL [S1].", "tr", ["Harç ücreti 1.500,00 TL'dir."], True),
+        ("Son gün 5 Ocak [S1].", "tr", ["Son ödeme 5 Ocak 2027"], True),
+        ("The deadline is January 5, 2027 [S1].", "en", ["Son ödeme 5 Ocak 2027"], True),
+        ("1. Belgeleri hazırlayın [S1].", "tr", ["Belgeler hazırlanır."], True),
+        ("Harç 2000 TL [S1].", "tr", ["Harç 1.500 TL"], False),
+        ("GANO 2.5 olmalı [S1].", "tr", ["2 yarıyıl"], False),
+        ("Harç 1500 TL [S1].", "tr", ["Genel bilgi.", "1.500 TL"], True),
+        ("Harç 1500 TL [S1].", "tr", [], False),
+    ],
+)
+def test_facts_grounded_reads_as_the_answer_check(sentence: str, lang: str, sources: list[str], held: bool) -> None:
+    """The evaluation's reading (Spec 06 section 3) is the live check's (RAG-101)."""
+    from app.services.rag.grounding import facts_grounded
+
+    assert facts_grounded(sentence, lang, sources) is held

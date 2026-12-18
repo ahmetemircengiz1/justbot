@@ -849,6 +849,21 @@ def _source_facts(source: PromptSource, zone: ZoneInfo) -> Facts:
     return facts
 
 
+
+def facts_grounded(sentence: str, lang: str, sources: Iterable[str]) -> bool:
+    """Whether every date, time and number of an answer sentence appears in these source texts,
+    read exactly as the answer check reads them (RAG-101): citation ids and list markers are no
+    facts, numbers follow the writer's convention, a yearless date matches its dated form.
+    For evaluation (Spec 06 section 3), so its faithfulness proxy and key-fact matching use
+    the same reading as the live gate. `lang` is the sentence's language ("tr" or "en")."""
+    fact_text = _DIGIT_MARKUP_RE.sub("", _without_citation_ids(_visible(sentence)))
+    facts = extract_facts(fact_text, convention=lang, us_dates=lang == "en", words=lang)
+    pool = _Pool()
+    for text in sources:
+        convention = source_convention(text)
+        pool.add(extract_facts(text, convention=convention, us_dates=convention != "tr", source=True, words="both"))
+    return pool.holds(facts)
+
 def _link_text(source: PromptSource) -> str:
     """Where a source's links and phones may stand: what the model saw of it (text, title,
     header, article number), as `_source_text` reads it for facts."""
