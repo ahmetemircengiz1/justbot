@@ -75,6 +75,7 @@ _BACKLOG = text("SELECT institution_id FROM knowledge_gap_backlog(:limit)")
 PASS_LOCK = "knowledge_gaps:pass"
 PASS_LOCK_TTL = timedelta(minutes=50)
 _RELEASE = "if redis.call('get', KEYS[1]) == ARGV[1] then return redis.call('del', KEYS[1]) else return 0 end"
+_RENEW = "if redis.call('get', KEYS[1]) == ARGV[1] then return redis.call('pexpire', KEYS[1], ARGV[2]) else return 0 end"
 
 
 def _not_found() -> ProblemError:
@@ -141,13 +142,22 @@ def pending_bots(institution_id: uuid.UUID, now: datetime):
 
 class GapClusterer:
     def __init__(
-        self, db: Database, embedding: EmbeddingProvider, clock: Clock, *, redis: Redis | None = None, batch: int = BATCH
+        self,
+        db: Database,
+        embedding: EmbeddingProvider,
+        clock: Clock,
+        *,
+        redis: Redis | None = None,
+        batch: int = BATCH,
+        lock_ttl: timedelta = PASS_LOCK_TTL,
     ) -> None:
         self._db = db
         self._embedding = embedding
         self._clock = clock
         self._redis = redis
         self._batch = batch
+        self._lock_ttl = lock_ttl
+        self._lost = asyncio.Event()  # set when the pass lock is lost; never without Redis
 
     async def run_once(self, *, institutions: int = INSTITUTIONS_PER_PASS) -> int:
         """One pass over the institutions with answers not clustered yet; returns members added.
@@ -155,13 +165,33 @@ class GapClusterer:
         if self._redis is None:
             return await self._pass(institutions)
         token = secrets.token_hex(16)
-        ttl = int(PASS_LOCK_TTL.total_seconds() * 1000)
+        ttl = int(self._lock_ttl.total_seconds() * 1000)
         if not await self._redis.set(PASS_LOCK, token, nx=True, px=ttl):
             return 0
+        self._lost = asyncio.Event()
+        keeper = asyncio.create_task(self._keep(token, ttl))
         try:
             return await self._pass(institutions)
         finally:
+            keeper.cancel()
+            await asyncio.gather(keeper, return_exceptions=True)
             await asyncio.shield(self._redis.eval(_RELEASE, 1, PASS_LOCK, token))
+
+    async def _keep(self, token: str, ttl: int) -> None:
+        """Renews the pass lock while the pass runs (a pass may outlast one lock period). Once it
+        is lost (expired, Redis gone), the pass stops after its current batch: another worker
+        may hold it by then."""
+        assert self._redis is not None
+        while True:
+            await asyncio.sleep(ttl / 3000)
+            try:
+                renewed = await self._redis.eval(_RENEW, 1, PASS_LOCK, token, ttl)
+            except Exception:  # noqa: BLE001 - unsure is lost: the safe side
+                renewed = 0
+            if not renewed:
+                logger.warning("knowledge_gap_pass_lock_lost")
+                self._lost.set()
+                return
 
     async def _pass(self, institutions: int) -> int:
         async with unscoped_session(self._db) as s:
@@ -203,6 +233,8 @@ class GapClusterer:
                 bot_settings=settings.get(bot_id, {}),
             )
             for _ in range(BATCHES_PER_PASS):
+                if self._lost.is_set():
+                    return added
                 async with tenant_session(self._db, institution_id) as s:
                     rows = (await s.execute(pending_answers(institution_id, now, self._batch, bot_id=bot_id))).all()
                 # The provider is called with no transaction open (async rule); masked again first (SEC-030).
@@ -211,11 +243,11 @@ class GapClusterer:
                 with metered(scope):
                     vectors, rejected = await self._embed(institution_id, bot_id, texts)
                 unusable = {row.answer_id for row in rows if row.answer_id not in usable} | rejected
-                if vectors or unusable:
-                    added += await self._store(institution_id, rows, vectors, unusable, now)
-                # Go on only while every answer was handled and more may wait; one held back
-                # (budget, outage) would only be read again.
-                if len(rows) < self._batch or len(vectors) + len(unusable) < len(rows):
+                placed, handled = await self._store(institution_id, rows, vectors, unusable, now)
+                added += placed
+                # Go on only while every answer was stored and more may wait; one held back
+                # (budget, outage, a failed write) would only be read, and paid for, again.
+                if len(rows) < self._batch or handled < len(rows):
                     break
         return added
 
@@ -261,14 +293,14 @@ class GapClusterer:
         vectors: dict[uuid.UUID, Sequence[float]],
         unusable: set[uuid.UUID],
         now: datetime,
-    ) -> int:
-        """Places each answer in its own short transaction, holding at most one gap lock. It waits
+    ) -> tuple[int, int]:
+        """Returns (members placed in a gap, answers stored at all). Places each answer in its own short transaction, holding at most one gap lock. It waits
         for a lock no longer than `PLACE_LOCK_TIMEOUT`, well under Postgres's deadlock check (1 s):
         against an asker deleting their conversation (messages, then the gap) the pass always
         gives way, and the answer waits for the next pass. Any database error drops that answer
         alone, never the batch (whose embeddings are already paid for)."""
         model = self._embedding.model_id
-        added = 0
+        added = handled = 0
         for row in rows:
             vector = vectors.get(row.answer_id)
             if vector is None and row.answer_id not in unusable:
@@ -284,11 +316,14 @@ class GapClusterer:
                     )
                     if vector is None:
                         await self._mark(s, institution_id, row)
+                        placed = 0
                     else:
-                        added += await self._place(s, institution_id, row, [float(x) for x in vector], model, now)
+                        placed = await self._place(s, institution_id, row, [float(x) for x in vector], model, now)
+                added += placed
+                handled += 1
             except DBAPIError as error:
                 logger.info("knowledge_gap_place_skipped institution_id=%s error=%s", institution_id, type(error.orig).__name__)
-        return added
+        return added, handled
 
     async def _mark(self, s, institution_id: uuid.UUID, row: Any) -> None:
         """Looked at, cannot be clustered: no pass picks it up again."""

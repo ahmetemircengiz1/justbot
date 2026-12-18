@@ -158,6 +158,9 @@ AS $$
                 OR f.rating = 'down')
            AND EXISTS (SELECT 1 FROM public.conversations c WHERE c.id = m.conversation_id AND c.expires_at > now())
            AND NOT EXISTS (SELECT 1 FROM public.knowledge_gap_members g WHERE g.answer_message_id = m.id)
+           -- Only for the worker's pass, which runs with no tenant: a tenant session (every request)
+           -- learns nothing of other institutions from it.
+           AND nullif(current_setting('app.institution_id', true), '') IS NULL
       ) pending
      GROUP BY pending.institution_id
      ORDER BY max(pending.created_at) DESC, pending.institution_id

@@ -140,3 +140,16 @@ Bir önemli bulgu vardı: kümeleme geçişi ile konuşmasını silen kullanıc�
 - **Düzeltme:** her cevap kendi kısa transaction'ında yerleştirilir ve en çok bir küme kilidi tutulur. Geçiş bir kilidi en çok 200 ms bekler (`lock_timeout`). Bu süre Postgres'in kilitlenme denetiminden (1 sn) kısa olduğu için hep geçiş geri çekilir: kullanıcının silmesi asla başarısız olmaz, o cevap da bir sonraki geçişi bekler. Herhangi bir veritabanı hatası yalnız o cevabı etkiler.
 - Mesaj satırlarını önce kilitlemek (`FOR KEY SHARE`) düşünüldü ama reddedildi: uygulama rolünün `messages` üzerinde UPDATE yetkisi yok ve bu kilit o yetkiyi gerektiriyor. Rol yetkisini genişletmek yerine zaman aşımı seçildi.
 - Mutantlar 3/3 öldü.
+
+## Ek inceleme 7 (code review, medium)
+
+İki önemli bulgu ve bir nit vardı; hepsi düzeltildi. Mutantlar 4/4 öldü. Gereksiz kalan ikinci bir "kilit kaybedildi" denetimi kaldırıldı.
+
+1. **Yazılamayan cevaplar aynı geçişte yeniden embed ediliyordu.**
+   - **Düzeltme:** `_store` gerçekten yazdığı cevap sayısını döndürür. Biri bile yazılamadıysa botun sırası biter.
+2. **Uzun bir geçiş Redis kilidini (50 dk) aşabiliyordu;** ikinci bir worker aynı soruları yeniden faturalayabiliyordu.
+   - **Düzeltme:** geçiş sürerken kilit, sahiplik belirteci denetlenerek periyodik olarak yenilenir. Kilit kaybedilirse geçiş o anki grubun ardından durur; kilit başkasınınsa bırakılmaz.
+3. **Nit: `knowledge_gap_backlog` her uygulama oturumundan çağrılabiliyordu.**
+   - Worker ayrı bir rol değil, uygulama rolüyle bağlanıyor.
+   - **Düzeltme:** fonksiyon, oturumda kiracı tanımlıysa hiçbir şey döndürmez. Her istek bir kiracı oturumunda çalıştığından, bir istek yolu başka kurumlar hakkında bilgi alamaz.
+   - Ayrı bir worker rolü, daha güçlü ama daha büyük bir değişiklik olarak ileriye bırakıldı.

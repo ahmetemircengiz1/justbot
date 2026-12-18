@@ -739,3 +739,64 @@ async def test_an_answer_placed_meanwhile_leaves_no_empty_gap(panel_app, http, c
     monkeypatch.setattr(worker, "_embed", placed_by_another_pass)
     assert await worker.cluster(iid) == 0
     assert await gaps(superuser_conn, iid) == []
+
+
+async def test_a_pass_longer_than_its_lock_keeps_it(panel_app, http, clock, superuser_conn, redis_client) -> None:
+    iid, _, _, _, _, bot = await editor_setup(panel_app, http, clock, superuser_conn, "owner")
+    await exchange(superuser_conn, iid, bot, clock, "Yaz okulu ücreti?")
+    await redis_client.delete(PASS_LOCK)
+    gate = asyncio.Event()
+    busy, idle = Scripted(gate=gate), Scripted()
+    short = timedelta(milliseconds=300)
+    running = asyncio.create_task(clusterer(panel_app, clock, busy, redis=redis_client, lock_ttl=short).run_once())
+    await asyncio.sleep(1.0)  # over three lock periods
+    assert await clusterer(panel_app, clock, idle, redis=redis_client, lock_ttl=short).run_once() == 0
+    assert idle.calls == 0
+    gate.set()
+    await running
+    assert await redis_client.get(PASS_LOCK) is None
+
+
+async def test_a_pass_that_lost_its_lock_stops(panel_app, http, clock, superuser_conn, redis_client) -> None:
+    iid, _, _, _, _, bot = await editor_setup(panel_app, http, clock, superuser_conn, "owner")
+    await exchange(superuser_conn, iid, bot, clock, "Yaz okulu ücreti?")
+    await redis_client.delete(PASS_LOCK)
+    worker = clusterer(panel_app, clock, redis=redis_client, lock_ttl=timedelta(milliseconds=300))
+    real = worker.cluster
+
+    async def lock_taken_meanwhile(institution_id):
+        await redis_client.set(PASS_LOCK, "another worker")
+        await asyncio.sleep(0.3)
+        return await real(institution_id)
+
+    worker.cluster = lock_taken_meanwhile
+    assert await worker.run_once() == 0
+    assert await gaps(superuser_conn, iid) == []
+    assert await redis_client.get(PASS_LOCK) is not None  # not released: it is not ours
+    await redis_client.delete(PASS_LOCK)
+
+
+async def test_answers_whose_write_fails_are_not_embedded_again_in_the_pass(panel_app, http, clock, superuser_conn, monkeypatch) -> None:
+    from sqlalchemy.exc import DBAPIError
+
+    iid, _, _, _, _, bot = await editor_setup(panel_app, http, clock, superuser_conn, "owner")
+    for n in range(3):
+        await exchange(superuser_conn, iid, bot, clock, f"Soru {n}")
+    embedding = Scripted()
+    worker = clusterer(panel_app, clock, embedding, batch=1)
+
+    async def failing(*args, **kwargs):
+        raise DBAPIError("INSERT", {}, RuntimeError("rejected"))
+
+    monkeypatch.setattr(worker, "_place", failing)
+    assert await worker.cluster(iid) == 0
+    assert embedding.calls == 1
+
+
+async def test_the_backlog_tells_a_tenant_session_nothing(panel_app, http, clock, superuser_conn) -> None:
+    iid, _, _, _, _, bot = await editor_setup(panel_app, http, clock, superuser_conn, "owner")
+    await exchange(superuser_conn, iid, bot, clock, "Yaz okulu ücreti?")
+    assert await superuser_conn.fetchval("SELECT count(*) FROM knowledge_gap_backlog(1000) WHERE institution_id = $1", iid) == 1
+    async with superuser_conn.transaction():
+        await superuser_conn.execute("SELECT set_config('app.institution_id', $1, true)", str(uuid.uuid4()))
+        assert await superuser_conn.fetchval("SELECT count(*) FROM knowledge_gap_backlog(1000)") == 0
