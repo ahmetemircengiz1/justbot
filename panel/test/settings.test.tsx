@@ -101,6 +101,8 @@ describe("settings", () => {
     expect(screen.getByText(/Örnek: 20258147/)).toBeTruthy();
     await user.click(screen.getByRole("button", { name: "Kaydet" }));
     const dialog = await screen.findByRole("dialog");
+    // Its code form must not sit inside the settings form: a nested form submits the page.
+    expect(dialog.parentElement?.closest("form")).toBeNull();
     await user.type(within(dialog).getByLabelText(/kod/i), "123456");
     await user.click(within(dialog).getByRole("button", { name: "Doğrula" }));
     expect(await screen.findByText("Ayarlar kaydedildi.")).toBeTruthy();
@@ -190,6 +192,7 @@ describe("support access", () => {
     await user.type(hours, "8");
     await user.click(within(form).getByRole("button", { name: "Erişim ver" }));
     const dialog = await screen.findByRole("dialog");
+    expect(dialog.parentElement?.closest("form")).toBeNull();
     await user.type(within(dialog).getByLabelText(/kod/i), "123456");
     await user.click(within(dialog).getByRole("button", { name: "Doğrula" }));
     expect(await screen.findByText(/destek2@justbot.test için .* erişimi verildi/)).toBeTruthy();

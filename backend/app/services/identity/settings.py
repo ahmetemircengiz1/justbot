@@ -26,7 +26,7 @@ from app.services.privacy import pii
 
 MIN_RETENTION_DAYS: Final = 1
 MAX_RETENTION_DAYS: Final = 90  # SEC-132: the platform's ceiling
-_CAP = text("SELECT cap_conversation_retention(:days)")
+_CAP = text("SELECT cap_conversation_retention()")
 
 
 class _Unset:
@@ -114,7 +114,8 @@ class SettingsService:
                     .values(**values, updated_at=self._clock())
                 )
                 if not isinstance(new_days, _Unset) and new_days < current.conversation_retention_days:
-                    capped = int((await s.execute(_CAP, {"days": new_days})).scalar_one())
+                    # Reads the period just saved (same transaction); never a value of its own.
+                    capped = int((await s.execute(_CAP)).scalar_one())
                 await audit_record(
                     s,
                     institution_id=ctx.institution_id,

@@ -200,18 +200,40 @@ async def test_each_change_is_audited_without_the_format(panel_app, http, clock,
     assert "Q7" not in json.dumps(metadata)
 
 
-async def test_the_cap_function_needs_a_tenant_and_a_valid_period(superuser_conn) -> None:
+async def test_the_cap_function_applies_only_the_stored_period_of_the_current_tenant(superuser_conn, clock) -> None:
+    """It runs as the schema owner, which RLS binds too: the owner policies must let it see the
+    tenant's rows (a definer function without them changes nothing), and only those."""
     iid, _ = await new_institution(superuser_conn)
-    await seed_content(superuser_conn, iid, "Fonksiyon")
-    before = await expiries(superuser_conn, iid)
+    other_iid, _ = await new_institution(superuser_conn)
+    mine = await seed_content(superuser_conn, iid, "Fonksiyon")
+    theirs = await seed_content(superuser_conn, other_iid, "Diger")
+    long = await conversation(superuser_conn, iid, mine.bot, clock.now, age=timedelta(days=2))
+    await conversation(superuser_conn, other_iid, theirs.bot, clock.now, age=timedelta(days=2))
+    await superuser_conn.execute("UPDATE institutions SET conversation_retention_days = 1 WHERE id = ANY($1::uuid[])", [iid, other_iid])
+    before_other = await expiries(superuser_conn, other_iid)
     # No app.institution_id: no tenant, no row.
-    assert await superuser_conn.fetchval("SELECT cap_conversation_retention(1)") == 0
+    assert await superuser_conn.fetchval("SELECT cap_conversation_retention()") == 0
     async with superuser_conn.transaction():
         await superuser_conn.execute("SELECT set_config('app.institution_id', $1, true)", str(iid))
-        assert await superuser_conn.fetchval("SELECT cap_conversation_retention(0)") == 0
-        assert await superuser_conn.fetchval("SELECT cap_conversation_retention(91)") == 0
-    assert await expiries(superuser_conn, iid) == before
-    assert before  # the seed holds a conversation the calls could have touched
+        capped = await superuser_conn.fetchval("SELECT cap_conversation_retention()")
+        again = await superuser_conn.fetchval("SELECT cap_conversation_retention()")
+    after = await expiries(superuser_conn, iid)
+    assert capped >= 1 and again == 0  # it only lowers: a second run finds nothing longer
+    assert after[long.public_id][1] == long.started + timedelta(days=1)
+    assert all(expires <= started + timedelta(days=1) for started, expires in after.values())
+    assert await expiries(superuser_conn, other_iid) == before_other
+
+
+async def test_the_cap_function_takes_no_period_from_its_caller(superuser_conn) -> None:
+    signature = await superuser_conn.fetchval(
+        "SELECT pg_get_function_identity_arguments(oid) FROM pg_proc WHERE proname = 'cap_conversation_retention'"
+    )
+    assert signature == ""
+    granted = await superuser_conn.fetchval(
+        "SELECT has_function_privilege('justbot_app', 'cap_conversation_retention()', 'EXECUTE')"
+    )
+    assert granted is True
+    assert await superuser_conn.fetchval("SELECT has_function_privilege('public', 'cap_conversation_retention()', 'EXECUTE')") is False
 
 
 @pytest.mark.redis
@@ -223,6 +245,29 @@ async def test_a_new_widget_conversation_lives_as_long_as_the_period(panel_app, 
     meta = events(response)[0][1]
     row = await superuser_conn.fetchrow("SELECT started_at, expires_at FROM conversations WHERE public_id = $1", meta["conversation_id"])
     assert row["expires_at"] - row["started_at"] == timedelta(days=7)
+
+
+@pytest.mark.redis
+async def test_a_period_shortened_while_a_question_is_prepared_still_binds_its_new_conversation(
+    panel_app, http, clock, superuser_conn, redis_client, monkeypatch
+) -> None:
+    """The period is read when the conversation is stored, not when the question was checked: a
+    shorter period saved in between applies to it (the cap only sees rows that already exist)."""
+    iid, _, _, token, _ = await chat_setup(panel_app, http, clock, superuser_conn, redis_client)
+    chat = panel_app.state.chat
+    real = chat.prepare
+
+    async def prepare_then_shorten(*args, **kwargs):
+        prepared = await real(*args, **kwargs)
+        await superuser_conn.execute("UPDATE institutions SET conversation_retention_days = 3 WHERE id = $1", iid)
+        return prepared
+
+    monkeypatch.setattr(chat, "prepare", prepare_then_shorten)
+    response = await ask(http, panel_app, token)
+    assert response.status_code == 200, response.text
+    meta = events(response)[0][1]
+    row = await superuser_conn.fetchrow("SELECT started_at, expires_at FROM conversations WHERE public_id = $1", meta["conversation_id"])
+    assert row["expires_at"] - row["started_at"] == timedelta(days=3)
 
 
 # --- the format reaches the guards (SEC-030) ------------------------------------------------------

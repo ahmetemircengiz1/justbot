@@ -15,8 +15,9 @@
 1. **Migration 021:** `institutions.conversation_retention_days smallint NOT NULL DEFAULT 90 CHECK (1..90)`.
    - Yeni konuşmanın `expires_at` değeri `now + gün` olur (`settings.retention`, üstten 90'la sınırlı).
 2. **Süre kısalınca** mevcut konuşmalar da öne çekilir: `expires_at = started_at + gün`.
-   - Uygulama rolünün `conversations.expires_at` üzerinde UPDATE yetkisi yok. Bu yetkiyi açmak yerine `SECURITY DEFINER` bir fonksiyon eklendi: `cap_conversation_retention(gün)`.
-   - Fonksiyon yalnız `app.institution_id` ile seçili kurumun satırlarına dokunur, yalnız 1..90 günü kabul eder ve yalnız **düşürür**.
+   - Uygulama rolünün `conversations.expires_at` üzerinde UPDATE yetkisi yok. Bu yetkiyi açmak yerine `SECURITY DEFINER` bir fonksiyon eklendi: `cap_conversation_retention()`.
+   - Fonksiyon argüman almaz; süreyi seçili kurumun (`app.institution_id`) saklanan ayarından okur. Yalnız o kurumun satırlarına dokunur ve yalnız **düşürür**.
+   - Fonksiyon şema sahibi rolüyle çalışır; RLS (FORCE) bu rolü de bağlar. Bu yüzden `justbot_owner` için yalnız seçili kuruma bakan iki politika eklendi: okuma ve güncelleme.
    - Kiracı ayarlı değilse hiçbir satır değişmez. Süre uzatılınca hiçbir konuşmanın süresi uzamaz.
    - Saklama süresi geçmiş satırları silme işi (purge) ayrı bir iş; liste, gösterge ve sohbet süresi geçmiş konuşmayı zaten göstermiyor.
 3. **Uç:** `GET/PATCH /admin/api/institutions/{id}/settings`.
@@ -53,3 +54,16 @@
   - Yeni izin: personel e-postası, kapsam, 1–72 saat, 10–1000 karakter gerekçe; doğrulama kodu yeniden istenir.
   - İzni kaldırma: yalnız etkin izinlerde.
 - **Durum mesajı:** kayıttan sonra form saklanan değerlerle yeniden kurulur, mesaj da bu yüzden kayboluyordu. Mesaj artık üst bileşende tutuluyor. Bu sorunu testler yakaladı.
+
+## Ek inceleme 1 (code review, medium)
+
+- **Bulgu (önemli, güvenlik):** Fonksiyon `justbot_owner` olarak çalışıyor, ama `conversations` tablosunda bu rol için politika yoktu. Bu yüzden süre kısaltılınca hiçbir konuşma öne çekilmiyordu (SEC-132 ihlali).
+  - Yerel DB testleri bu PR sırasında koşamadı (Docker kapalı); bunu yakalayacak olan onlardı.
+  - **Düzeltme:** seçili kuruma bağlı iki owner politikası eklendi. Fonksiyonu süper kullanıcıyla çağıran test, fonksiyonu yine de owner olarak çalıştırır; bu yüzden politikayı gerçekten sınar.
+- **Bulgu (önemli):** Sohbet, saklama süresini soru hazırlanırken okuyordu. Arada kısaltılan süre, yeni konuşmaya uygulanmıyordu.
+  - **Düzeltme:** süre, konuşmanın eklendiği işlemde `FOR SHARE` ile okunuyor. Ayar değişikliği aynı satırı `FOR UPDATE` ile aldığı için iki işlem sırayla çalışır.
+  - Regresyon testi: süre, hazırlık ile ekleme arasında kısaltılıyor.
+- **Bulgu (nit, güvenlik):** Fonksiyon gün sayısını çağırandan alıyordu; tenant'ı ayarlı herhangi bir oturum daha kısa bir süre uygulayabilirdi.
+  - **Düzeltme:** fonksiyon argümansız oldu ve yalnız saklanan ayarı uygular. Fonksiyon imzası testle kilitlendi.
+- **Sürüşte bulunan:** Panelde doğrulama kodu penceresi ayarlar formunun içindeydi. İç içe form, gerçek tarayıcıda sayfayı yeniden yüklüyordu; jsdom bunu göstermiyor.
+  - **Düzeltme:** pencere formun dışına alındı. Pencere açıkken bir üst öğesinin form olmadığını doğrulayan test eklendi.

@@ -97,8 +97,6 @@ class Question:
     ip: str
     question_allowance: tuple[int, timedelta]  # spent once the conversation lock is held
     cooling: bool = False  # refused by the cooldown: nothing is spent or stored
-    # SEC-132: a new conversation's lifetime, the institution's retention period (at most 90 days).
-    retention: timedelta = CONVERSATION_LIFETIME
 
 
 @dataclass
@@ -293,7 +291,6 @@ class ChatService:
             bot_public_id=bot.public_id,
             bot_settings=settings,
             institution_monthly=institution.monthly_token_budget,
-            retention=retention(institution.conversation_retention_days),
             conversation_id=conversation.id if conversation is not None else None,
             conversation_public_id=conversation.public_id if conversation is not None else public_id("cnv"),
             language=lang,
@@ -343,10 +340,7 @@ class ChatService:
             institution = (
                 await s.execute(
                     select(
-                        Institution.name,
-                        Institution.student_number_format,
-                        Institution.monthly_token_budget,
-                        Institution.conversation_retention_days,
+                        Institution.name, Institution.student_number_format, Institution.monthly_token_budget
                     ).where(Institution.id == claims.institution_id)
                 )
             ).one_or_none()
@@ -609,6 +603,16 @@ class ChatService:
                 if still is None:
                     raise ProblemError(404, "not_found")
             if q.conversation_id is None:
+                # SEC-132: the institution's period, read under a share lock in this transaction. A
+                # shorter period saved meanwhile (settings take the row FOR UPDATE, then cap the
+                # rows that exist) is either seen here or waits for this row and caps it.
+                days = (
+                    await s.execute(
+                        select(Institution.conversation_retention_days)
+                        .where(Institution.id == q.claims.institution_id)
+                        .with_for_update(read=True)
+                    )
+                ).scalar_one()
                 await s.execute(
                     insert(Conversation).values(
                         id=conversation_id,
@@ -621,7 +625,7 @@ class ChatService:
                         language=q.language,
                         started_at=now,
                         last_activity_at=now,
-                        expires_at=now + q.retention,
+                        expires_at=now + retention(days),
                     )
                 )
             await s.execute(

@@ -120,40 +120,44 @@ function SettingsFields({
     }
     save.mutate(patch);
   };
+  // The step-up dialog holds a form of its own: it sits beside this form, never inside it (a
+  // nested form submits the page in a real browser).
   return (
-    <form className="jb-panel-form" onSubmit={submit} noValidate aria-labelledby="jb-settings-form-title">
-      <h2 id="jb-settings-form-title">{t.privacySettings}</h2>
-      <p role="status" className="jb-notice">
-        {notice}
-      </p>
-      <ErrorText error={shown(save.error)} />
-      <Field
-        label={t.studentNumberFormat}
-        name="student_number_format"
-        value={format}
-        onChange={(e) => setFormat(e.target.value)}
-        hint={example ? `${t.studentNumberFormatHint} ${t.formatExample(example)}` : t.studentNumberFormatHint}
-        error={errors.student_number_format}
-        autoComplete="off"
-        spellCheck={false}
-      />
-      <Field
-        label={t.retentionDays}
-        name="conversation_retention_days"
-        type="number"
-        inputMode="numeric"
-        min={1}
-        max={current.max_retention_days}
-        value={days}
-        onChange={(e) => setDays(e.target.value)}
-        hint={shorter ? `${t.retentionHint(current.max_retention_days)} ${t.retentionShorterWarning}` : t.retentionHint(current.max_retention_days)}
-        error={errors.conversation_retention_days}
-      />
-      <button type="submit" className="jb-primary" disabled={save.isPending}>
-        {t.save}
-      </button>
+    <>
+      <form className="jb-panel-form" onSubmit={submit} noValidate aria-labelledby="jb-settings-form-title">
+        <h2 id="jb-settings-form-title">{t.privacySettings}</h2>
+        <p role="status" className="jb-notice">
+          {notice}
+        </p>
+        <ErrorText error={shown(save.error)} />
+        <Field
+          label={t.studentNumberFormat}
+          name="student_number_format"
+          value={format}
+          onChange={(e) => setFormat(e.target.value)}
+          hint={example ? `${t.studentNumberFormatHint} ${t.formatExample(example)}` : t.studentNumberFormatHint}
+          error={errors.student_number_format}
+          autoComplete="off"
+          spellCheck={false}
+        />
+        <Field
+          label={t.retentionDays}
+          name="conversation_retention_days"
+          type="number"
+          inputMode="numeric"
+          min={1}
+          max={current.max_retention_days}
+          value={days}
+          onChange={(e) => setDays(e.target.value)}
+          hint={shorter ? `${t.retentionHint(current.max_retention_days)} ${t.retentionShorterWarning}` : t.retentionHint(current.max_retention_days)}
+          error={errors.conversation_retention_days}
+        />
+        <button type="submit" className="jb-primary" disabled={save.isPending}>
+          {t.save}
+        </button>
+      </form>
       {dialog}
-    </form>
+    </>
   );
 }
 
