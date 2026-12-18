@@ -4,6 +4,7 @@ Kullanıcıya dönük her değişiklik `## Yayımlanmamış` altına tek satır 
 
 ## Yayımlanmamış
 
+- Değerlendirme metrikleri (Spec 06 §3): recall@k, MRR, anahtar bilgi doğruluğu, deterministik sadakat vekili, atıf doğruluğu, doğru/yanlış ret, dil, yönlendirme ve sınıflandırma doğruluğu, kategori başına ASR, gecikme yüzdelikleri ve maliyet; onaylı eşik tablosu tek yerde ve CI'da `eval` işi (#128).
 - Kurum ayarları (yalnız Owner, değişiklik yeniden doğrulamalı): öğrenci numarası deseni (maskeleme ve çıktı muhafızı bir sonraki sorudan itibaren kullanır) ve konuşma saklama süresi (1–90 gün). Süre kısalınca mevcut konuşmalar da öne çekiliyor, uzatılınca hiçbiri uzamıyor (#113).
 - Panelde üyeler ve denetim kaydı (yalnız Owner): üye listesi, yeniden doğrulamalı rol değişikliği, e-posta adresini yazarak çıkarma, davet gönderme (Owner daveti yeniden doğrulamalı) ve iptal; denetim kaydında türe, kişiye ve gün aralığına göre filtre, sayfalama ve yeniden doğrulamalı CSV/JSON Lines dışa aktarım (#113).
 - Panelde gösterge paneli: her üye kurumun son 7 ya da 30 gününü görüyor: soru sayısı, cevaplanan/cevaplanmayan oranı, 👍 oranı, önbellek isabeti, token ve maliyet, aylık token bütçesinin doluluğu, günlük soru grafiği (tablo karşılığıyla) ve en çok atıf alan belgeler (#112).

@@ -87,6 +87,22 @@ jobs:
           REDIS_PORT: "6379"
         run: python -m pytest -q -m "not live"
 
+  eval:
+    name: Eval tests (metrics, sets; fake providers only)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: Install backend dependencies (eval reuses its text helpers)
+        run: python -m pip install -r backend/requirements.txt -r backend/requirements-dev.txt
+      - name: pytest
+        env:
+          HYPOTHESIS_PROFILE: ci
+        run: python -m pytest -q -m "not live" eval/tests
+
   widget:
     name: Hosted chat page and widget.js (vitest, axe, committed build, size budgets)
     runs-on: ubuntu-24.04
