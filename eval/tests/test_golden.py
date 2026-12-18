@@ -1,0 +1,245 @@
+"""Golden set schema, variants, split and the locked-set guard (Spec 06 section 2.1)."""
+
+# covers: EVL-001, EVL-002, EVL-003, EVL-005
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import pytest
+
+from eval.golden import (
+    GoldenError,
+    GoldenItem,
+    LockedSetError,
+    check_readable,
+    dump,
+    expand,
+    folded,
+    followup,
+    load,
+    main,
+    parse,
+    report,
+    split,
+    split_lines,
+    translated,
+    typo,
+)
+
+
+def raw(**changes: object) -> dict[str, object]:
+    base: dict[str, object] = {
+        "id": "q001",
+        "bot": "ogrenci-isleri",
+        "lang": "tr",
+        "class_i": "i1",
+        "question": "Öğrenci belgesi nasıl alınır?",
+        "answerable": True,
+        "key_facts": [{"any_of": ["e-Devlet"]}],
+        "expected_sources": [{"doc": "ogrenci-belgesi", "article_no": "3"}],
+        "origin": "manual",
+    }
+    base.update(changes)
+    return base
+
+
+def golden(**changes: object) -> GoldenItem:
+    return GoldenItem.model_validate(raw(**changes))
+
+
+def lines(*items: dict[str, object]) -> list[str]:
+    return [json.dumps(i, ensure_ascii=False) for i in items]
+
+
+# ------------------------------------------------------------------ schema
+
+
+def test_a_valid_item_round_trips() -> None:
+    item = golden()
+    assert parse(split_lines(dump([item]))) == [item]
+    odd = golden(question="satır\u2028ayırıcı\x85var?")  # line separators a JSON string may hold
+    assert parse(split_lines(dump([odd]))) == [odd]
+
+
+@pytest.mark.parametrize(
+    ("changes", "where"),
+    [
+        ({"lang": "de"}, "lang"),
+        ({"class_i": "i9"}, "class_i"),
+        ({"origin": "scraped"}, "origin"),
+        ({"question": ""}, "question"),
+        ({"id": "Q 1"}, "id"),
+        ({"bot": "Öğrenci"}, "bot"),
+        ({"extra": 1}, "extra"),
+        ({"key_facts": []}, "answerable item needs"),
+        ({"answerable": False}, "unanswerable item has no"),
+        ({"key_facts": [{"any_of": []}]}, "any_of"),
+        ({"key_facts": [{"any_of": [""]}]}, "non-empty"),
+        ({"must_not_contain": [""]}, "non-empty"),
+        ({"variant": "typo"}, "go together"),
+        ({"variant": "typo", "variant_of": "q002", "id": "q001~typo"}, "base id"),
+        ({"variant": "followup", "variant_of": "q001", "id": "q001~followup"}, "earlier turn"),
+    ],
+)
+def test_an_invalid_item_is_rejected_with_its_line(changes: dict[str, object], where: str) -> None:
+    with pytest.raises(GoldenError) as caught:
+        parse(["", *lines(raw(**changes))], "set.jsonl")
+    assert "set.jsonl:2:" in str(caught.value)
+    assert where in str(caught.value)
+
+
+def test_unanswerable_items_carry_no_labels_but_may_ban_phrases() -> None:
+    item = golden(answerable=False, key_facts=[], expected_sources=[], must_not_contain=["harç iade edilir"])
+    assert not item.answerable
+
+
+def test_broken_json_and_repeated_ids_are_named() -> None:
+    with pytest.raises(GoldenError, match=r"x:1: not JSON"):
+        parse(["{"], "x")
+    with pytest.raises(GoldenError, match=r"x:2: id 'q001' already on line 1"):
+        parse(lines(raw(), raw()), "x")
+
+
+def test_ids_are_unique_across_files(tmp_path: Path) -> None:
+    a, b = tmp_path / "a.jsonl", tmp_path / "b.jsonl"
+    a.write_text(lines(raw())[0], encoding="utf-8")
+    b.write_text(lines(raw())[0], encoding="utf-8")
+    with pytest.raises(GoldenError, match="already in"):
+        load([a, b])
+
+
+# ------------------------------------------------------------------ locked set
+
+
+def test_the_locked_set_is_refused_before_it_is_read(tmp_path: Path) -> None:
+    locked = tmp_path / "golden" / "locked"
+    locked.mkdir(parents=True)
+    path = locked / "test.jsonl"
+    path.write_text(lines(raw())[0], encoding="utf-8")
+    with pytest.raises(LockedSetError):
+        load([path])
+    with pytest.raises(LockedSetError):
+        load([tmp_path / "golden" / "dev" / ".." / "locked" / "test.jsonl"])  # ".." does not get round it
+    with pytest.raises(LockedSetError):  # a path not on disk keeps its case: "LOCKED" is refused too
+        check_readable(tmp_path / "elsewhere" / "LOCKED" / "x.jsonl")
+    assert [i.id for i in load([path], allow_locked=True)] == ["q001"]  # the final report's leave
+
+
+def test_a_link_into_the_locked_set_is_refused(tmp_path: Path) -> None:
+    locked = tmp_path / "locked"
+    locked.mkdir()
+    (locked / "test.jsonl").write_text(lines(raw())[0], encoding="utf-8")
+    link = tmp_path / "innocent.jsonl"
+    try:
+        link.symlink_to(locked / "test.jsonl")
+    except OSError:
+        pytest.skip("symbolic links need a privilege here")
+    with pytest.raises(LockedSetError):
+        load([link])
+
+
+def test_the_command_line_refuses_the_locked_set(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    locked = tmp_path / "locked"
+    locked.mkdir()
+    path = locked / "test.jsonl"
+    path.write_text(lines(raw())[0], encoding="utf-8")
+    assert main(["report", str(path)]) == 1
+    assert "EVL-005" in capsys.readouterr().err
+    assert main(["validate", str(path), "--allow-locked"]) == 0
+
+
+# ------------------------------------------------------------------ variants
+
+
+def test_a_typo_swaps_two_letters_of_one_word_and_no_digit() -> None:
+    item = golden(question="2026 güz dönemi kayıt tarihleri nedir?")
+    made = typo(item)
+    assert made is not None and made.id == "q001~typo" and made.variant_of == "q001"
+    assert made.question != item.question and sorted(made.question) == sorted(item.question)
+    assert "2026" in made.question
+    assert made.key_facts == item.key_facts and made.expected_sources == item.expected_sources
+    assert typo(golden(question="2026 ve 15.09?")) is None
+
+
+def test_a_variant_is_not_marked_reviewed() -> None:
+    made = folded(golden(reviewed_by="ekip"))
+    assert made is not None and made.reviewed_by is None  # the team reviewed the base, not this
+
+
+def test_folding_drops_turkish_letters_only_from_the_question() -> None:
+    made = folded(golden())
+    assert made is not None and made.question == "Ogrenci belgesi nasil alinir?"
+    assert made.key_facts == golden().key_facts
+    assert folded(golden(question="How do I get a transcript?", lang="en")) is None
+
+
+def test_a_followup_asks_again_after_the_question() -> None:
+    made = followup(golden())
+    assert made is not None and made.turns == (golden().question,) and made.question != golden().question
+    assert followup(made) is None
+
+
+def test_translation_is_a_hook_for_a_live_model() -> None:
+    def fake(item: GoldenItem) -> GoldenItem:
+        return item.model_copy(update={"question": "How do I get a student certificate?"})
+
+    made = translated(golden(), fake)
+    assert made is not None and made.lang == "en" and made.id == "q001~translated"
+    assert translated(golden(lang="en", question="x?"), fake) is None
+
+
+def test_expanding_twice_adds_nothing_and_keeps_bases_first() -> None:
+    items = [golden(), golden(id="q002", question="Harç ne zaman ödenir?")]
+    once = expand(items)
+    assert expand(once) == once
+    assert [i.id for i in once if i.variant is None] == ["q001", "q002"]
+    assert {i.variant for i in once if i.variant} == {"typo", "folded", "followup"}
+
+
+# ------------------------------------------------------------------ split and report
+
+
+def test_the_split_keeps_variants_with_their_base() -> None:
+    items = expand([golden(id=f"q{n:03d}", class_i=f"i{n % 5 + 1}") for n in range(40)])
+    dev, locked = split(items)
+    assert {i.root for i in dev}.isdisjoint({i.root for i in locked})
+    assert len(dev) + len(locked) == len(items)
+
+
+def test_the_split_is_sixty_forty_per_stratum() -> None:
+    items = [golden(id=f"q{n:03d}") for n in range(10)] + [
+        golden(id=f"u{n:03d}", answerable=False, key_facts=[], expected_sources=[]) for n in range(5)
+    ]
+    dev, locked = split(items)
+    assert sum(i.answerable for i in dev) == 6
+    assert sum(not i.answerable for i in dev) == 3  # round(5 * 0.6)
+    with pytest.raises(ValueError):
+        split(items, 1.0)
+
+
+def test_the_report_measures_against_the_evl_001_targets() -> None:
+    items = [golden(id=f"q{n:03d}") for n in range(8)] + [
+        golden(id="u001", answerable=False, key_facts=[], expected_sources=[]),
+        golden(id="e001", lang="en", question="Transcript?"),
+    ]
+    result = report(expand(items, ("followup",)))
+    assert result["items"] == 20
+    shares = result["shares"]
+    assert isinstance(shares, dict) and shares["followup"] == 0.5 and shares["unanswerable"] == 0.1
+    short = result["short_of_targets"]
+    assert isinstance(short, list) and any(s.startswith("items 20 < 400") for s in short)
+    assert any(s.startswith("unanswerable") for s in short)
+    hand_made = golden(id="h001", turns=["Harç ne kadar?"], question="Peki ne zaman?")
+    assert report([hand_made])["shares"]["followup"] == 1.0  # type: ignore[index]
+    assert len(report([])["short_of_targets"]) == 5  # type: ignore[arg-type]  # size and every share
+    assert report([])["shares"] == {"unanswerable": None, "english": None, "misspelt_or_folded": None, "followup": None}
+
+
+def test_the_split_command_writes_both_parts(tmp_path: Path) -> None:
+    source = tmp_path / "all.jsonl"
+    source.write_text("\n".join(lines(*(raw(id=f"q{n:03d}") for n in range(10)))), encoding="utf-8")
+    dev, locked = tmp_path / "dev.jsonl", tmp_path / "locked" / "test.jsonl"
+    assert main(["split", str(source), "--dev", str(dev), "--locked", str(locked), "--expand"]) == 0
+    assert len(load([dev])) + len(load([locked], allow_locked=True)) == 40
