@@ -256,11 +256,13 @@ async def test_the_list_is_masked_counted_ordered_and_filtered(panel_app, http, 
     iid, pid, owner, editor, bot_public, bot = await editor_setup(panel_app, http, clock, superuser_conn)
     other_public = await new_bot(http, pid, owner, "Kütüphane")
     other_bot = await bot_row(superuser_conn, other_public)
-    for _ in range(3):
-        await exchange(superuser_conn, iid, bot, clock, f"Öğrenci no {STUDENT} transkript nerede?")
+    for _ in range(4):
+        last = await exchange(superuser_conn, iid, bot, clock, f"Öğrenci no {STUDENT} transkript nerede?")
     await exchange(superuser_conn, iid, bot, clock, "Yaz okulu ücreti?", age=timedelta(minutes=5))
     await exchange(superuser_conn, iid, other_bot, clock, "Kitap iadesi?")
     await clusterer(panel_app, clock).run_once()
+    # Expired after it was clustered (not purged yet): no longer counted or shown.
+    await superuser_conn.execute("UPDATE conversations SET expires_at = $2 WHERE id = $1", last.id, clock.now - timedelta(seconds=1))
     await superuser_conn.execute("UPDATE institutions SET student_number_format = '20######' WHERE id = $1", iid)
     items = (await req(http, "GET", path(pid), editor)).json()["items"]
     assert [i["count"] for i in items] == [3, 1, 1]
