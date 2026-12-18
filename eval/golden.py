@@ -367,12 +367,14 @@ def translated(item: GoldenItem, translator: Translator) -> GoldenItem | None:
     for text in texts:
         if any(_TURKISH_LETTERS.search(w) and w not in names for w in _WORD.findall(text)):
             raise ValueError(f"the translation of {item.id} left Turkish text")
-    # Turkish written without its letters ("kayit ne zaman bitiyor"): a text whose plain words
-    # (lowercase, 3 letters or more, no number or unit) are mostly the base item's own words.
+    # Turkish written without its letters ("kayit ne zaman bitiyor"): a text of two plain words or
+    # more (lowercase, 3 letters or more, no number or unit) that are mostly the base item's own
+    # words. One word alone ("online", "pdf") is often the same in both languages: only its
+    # letters are checked.
     base_words = {fold(w) for text in (item.question, *item.turns, *labels) for w in _WORD.findall(text)}
     for text in texts:
         plain = [fold(w) for w in _WORD.findall(text) if w.islower() and len(w) >= 3 and not _is_date_word(w)]
-        if plain and sum(w in base_words for w in plain) * 2 > len(plain):
+        if len(plain) >= 2 and sum(w in base_words for w in plain) * 2 > len(plain):
             raise ValueError(f"the translation of {item.id} left Turkish text")
     # Every date, time and number stays: the same facts, read in each text's own language. A
     # translated key-fact alternative matches one of its base fact's alternatives.

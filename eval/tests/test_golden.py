@@ -254,6 +254,8 @@ def test_a_translation_may_keep_numbers_but_not_turkish() -> None:
     with pytest.raises(ValueError, match="Turkish"):
         translated(unaccented, lambda i: english(i, question="When does registration end?", key_facts=[{"any_of": ["ders kaydi"]}]))
     assert translated(unaccented, lambda i: english(i, question="When does registration end?", key_facts=[{"any_of": ["course registration"]}]))
+    portal = golden(key_facts=[{"any_of": ["online"]}], must_not_contain=["pdf"])
+    assert translated(portal, lambda i: english(i, key_facts=[{"any_of": ["online"]}], must_not_contain=["pdf"]))
     monthly = golden(question="Ne zaman biter?", key_facts=[{"any_of": ["Başvuru Ocak'ta biter"]}])
     with pytest.raises(ValueError, match="Turkish"):  # a capitalized month after it makes no name
         translated(monthly, lambda i: english(i, question="When does Başvuru end?", key_facts=[{"any_of": ["ends in January"]}]))

@@ -163,3 +163,11 @@ Beş önemli bulgu vardı; hepsi düzeltildi. Mutantların hepsi öldü.
 2. **Türkçe harfsiz yazılmış Türkçe metin ("kayit ne zaman bitiyor") çeviri diye geçebiliyordu.**
    - **Düzeltme:** bir metnin düz kelimelerinin (küçük harfli, en az 3 harfli, sayı ya da birim olmayan) yarısından fazlası, katlanmış hâliyle taban maddenin kelimesiyse metin çevrilmemiş sayılır.
    - **Bilinen sınır:** iki dilde aynı yazılan kelimeler ("online form") yanlış bir ret doğurabilir; çeviri yeniden denenir ya da elle düzeltilir.
+
+## Ek inceleme 10 (code review, medium)
+
+Bir önemli bulgu vardı; düzeltildi.
+
+1. **İki dilde aynı yazılan tek kelimelik etiketler ("online", "pdf") çevrilmemiş sayılıyordu** (inceleme 9'da yazılan sınır).
+   - **Düzeltme:** çoğunluk testi en az iki düz kelimeli metne uygulanır; tek kelimelik metin yalnız Türkçe harflerle denetlenir.
+   - **Bilinen sınır:** Türkçe harfsiz, tek kelimelik, çevrilmemiş bir etiket ("kaydi") geçer. Bu yalnız o etiketin denetimini zayıflatır: yasak ifade İngilizce cevapta zaten görünmez, eşik metriği yanlışlıkla geçmez.
