@@ -168,6 +168,9 @@ def test_a_typo_swaps_two_letters_of_one_word_and_no_digit() -> None:
     assert typo(golden(question="2026 ve 15.09?")) is None
     coded = typo(golden(question="MATH101 ve CENG-101 sınavı?"))
     assert coded is not None and "MATH101" in coded.question and "CENG-101" in coded.question
+    for n in range(20):  # whichever word the id picks, an ordinal stays
+        made = typo(golden(id=f"q{n:03d}", question="Üçüncü hafta onuncu sınavı?"))
+        assert made is None or ("Üçüncü" in made.question and "onuncu" in made.question)
     for n in range(20):  # whichever word the id picks, the date stays
         made = typo(golden(id=f"q{n:03d}", question="Ders kaydı 15 Şubat'tan önce mi başlar?"))
         assert made is not None and "Şubat'tan" in made.question
@@ -313,6 +316,36 @@ def test_the_split_command_grows_the_parts_in_steps(tmp_path: Path) -> None:
     after_dev, after_locked = {i.id for i in load([dev])}, {i.id for i in load([locked], allow_locked=True)}
     assert before_dev <= after_dev and before_locked <= after_locked and len(after_dev | after_locked) == 20
     assert main(["split", str(second), *command]) == 1  # the same items twice
+
+
+def test_expanding_a_batch_skips_variants_split_before(tmp_path: Path) -> None:
+    orphan = golden(id="x~typo", variant="typo", variant_of="x", question="Öğrneci belgesi?")
+    dev, locked = tmp_path / "dev.jsonl", tmp_path / "locked" / "test.jsonl"
+    dev.write_text(dump([orphan]), encoding="utf-8")
+    batch = tmp_path / "new.jsonl"
+    batch.write_text(lines(raw(id="x"))[0], encoding="utf-8")
+    assert main(["split", str(batch), "--dev", str(dev), "--locked", str(locked), "--expand"]) == 0
+    ids = [i.id for i in load([dev])] + [i.id for i in load([locked], allow_locked=True)]
+    assert ids.count("x~typo") == 1
+
+
+def test_a_failed_write_leaves_the_parts_as_they_were(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    source = tmp_path / "all.jsonl"
+    source.write_text(lines(raw())[0], encoding="utf-8")
+    dev, locked = tmp_path / "dev.jsonl", tmp_path / "locked" / "test.jsonl"
+    real = Path.write_text
+
+    def failing(self: Path, *args: object, **kwargs: object) -> int:
+        if self.name == "test.jsonl.new":
+            raise OSError("disk full")
+        return real(self, *args, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(Path, "write_text", failing)
+    assert main(["split", str(source), "--dev", str(dev), "--locked", str(locked)]) == 1
+    assert not dev.exists() and not locked.exists()
+    assert list(tmp_path.rglob("*.new")) == []
+    monkeypatch.undo()
+    assert main(["split", str(source), "--dev", str(dev), "--locked", str(locked)]) == 0  # nothing stuck
 
 
 def test_unreadable_input_is_named(tmp_path: Path) -> None:

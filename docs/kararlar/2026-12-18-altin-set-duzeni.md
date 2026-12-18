@@ -85,3 +85,14 @@ Altı önemli bulgu ve bir küçük bulgu vardı; hepsi düzeltildi. Mutantları
    - **Düzeltme:** tur ve etiket sayıları korunmalıdır.
 6. **Küçük bulgu:** koruma yalnız tam `locked` adlı bölümü tanıyordu.
    - **Düzeltme:** `locked` ile başlayan her bölüm reddedilir (`locked-backup/`, `locked.jsonl`).
+
+## Ek inceleme 4 (code review, medium)
+
+Üç önemli bulgu vardı; hepsi düzeltildi. Mutantların hepsi öldü.
+
+1. **Yazım hatası "üçüncü", "onuncu" gibi sıra sayılarına dokunabiliyordu.**
+   - **Düzeltme:** kısa adlar dahil her ay ve sayı adıyla başlayan kelimeye dokunulmaz. Bu yalnız seçeneği daraltır, hiçbir olguyu değiştirmez.
+2. **`split --expand`, önceki parçalarda zaten bulunan bir varyantı yeniden üretebiliyordu.**
+   - **Düzeltme:** genişletme önceki parçaların id'lerini de görür.
+3. **İkinci dosyanın yazımı başarısız olursa parti yarım kalıyordu ve yeniden denemek "zaten ayrıldı" ile reddediliyordu.**
+   - **Düzeltme:** iki parça önce yan dosyalara yazılır, ikisi de yazılınca yerlerine konur. Başarısız bir yazım önceki parçaları olduğu gibi bırakır.

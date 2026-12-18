@@ -22,6 +22,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import os
 import re
 import sys
 from collections import Counter
@@ -236,9 +237,11 @@ def _derived(item: GoldenItem, kind: VariantKind, **changes: object) -> GoldenIt
 
 
 def _is_date_word(word: str) -> bool:
-    """A month, weekday or number name, with any Turkish case ending ("Subat'tan", "Ocakta")."""
+    """A month, weekday or number name, with any Turkish ending ("Subat'tan", "Ocakta",
+    ordinals like "ucuncu", "onuncu"). Short names count too: a word that merely starts like one
+    ("onay") is left alone as well, which only narrows the choice, never changes a fact."""
     folded = fold(word)
-    return any(folded.startswith(name) for name in _DATE_WORDS if len(name) >= 3)
+    return any(folded.startswith(name) for name in _DATE_WORDS)
 
 
 def typo(item: GoldenItem) -> GoldenItem | None:
@@ -308,10 +311,13 @@ def translated(item: GoldenItem, translator: Translator) -> GoldenItem | None:
 VARIANTS = {"typo": typo, "folded": folded, "followup": followup}
 
 
-def expand(items: Sequence[GoldenItem], kinds: Sequence[str] = ("typo", "folded", "followup")) -> list[GoldenItem]:
+def expand(
+    items: Sequence[GoldenItem], kinds: Sequence[str] = ("typo", "folded", "followup"), *, existing: Iterable[str] = ()
+) -> list[GoldenItem]:
     """The items and their deterministic variants of these kinds, each base followed by its
-    variants. Variants are not varied again, and expanding twice adds nothing."""
-    have = {item.id for item in items}
+    variants. Variants are not varied again, expanding twice adds nothing, and no variant is
+    made whose id is in `existing` (items split before)."""
+    have = {item.id for item in items} | set(existing)
     out: list[GoldenItem] = []
     for item in items:
         out.append(item)
@@ -467,15 +473,28 @@ def main(argv: Sequence[str] | None = None) -> int:
         print(f"already split: {', '.join(repeated[:5])}", file=sys.stderr)
         return 1
     if args.expand:
-        items = expand(items)
+        items = expand(items, existing=known)
     dev, locked = split(
         [*dev_before, *locked_before, *items],
         dev_before={i.root for i in dev_before},
         locked_before={i.root for i in locked_before},
     )
-    for path, part in ((args.dev, dev), (args.locked, locked)):
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(dump(part), encoding="utf-8")
+    # Both parts are written aside first and put in place only when both are written: a failed
+    # write leaves the earlier parts as they were, never half a split.
+    staged: list[tuple[Path, Path]] = []
+    try:
+        for path, part in ((args.dev, dev), (args.locked, locked)):
+            path.parent.mkdir(parents=True, exist_ok=True)
+            aside = path.with_name(path.name + ".new")
+            aside.write_text(dump(part), encoding="utf-8")
+            staged.append((aside, path))
+    except OSError as exc:
+        for aside, _ in staged:
+            aside.unlink(missing_ok=True)
+        print(f"split not written: {exc}", file=sys.stderr)
+        return 1
+    for aside, path in staged:
+        os.replace(aside, path)
     print(f"dev {len(dev)}, locked {len(locked)}")
     print(json.dumps(dev_shares(dev, locked), indent=2))
     return 0
