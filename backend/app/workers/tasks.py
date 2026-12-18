@@ -152,7 +152,9 @@ async def _start_jobs(state: TaskiqState) -> None:
     # Questions the bots could not answer, clustered hourly (RAG-141); embeddings are booked.
     gap_embedding = build_embedding(settings, build_providers(settings))
     if gap_embedding is not None:
-        clusterer = GapClusterer(db, MeteredEmbedding(gap_embedding, state.quota_meter), system_clock)
+        clusterer = GapClusterer(
+            db, MeteredEmbedding(gap_embedding, state.quota_meter), system_clock, redis=state.job_redis
+        )
         state.gap_clustering = asyncio.create_task(cluster_loop(clusterer))
     else:
         logger.warning("knowledge_gaps_unavailable embedding=False")

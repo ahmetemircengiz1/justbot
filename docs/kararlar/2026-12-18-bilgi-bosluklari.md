@@ -21,7 +21,7 @@ Bu tasarımın üç sorunu vardı:
    - Test konsolu konuşma saklamadığı için zaten dışarıda kalır.
 2. **Metin kopyalanmaz:**
    - `knowledge_gap_members`, cevap mesajını ve ondan önceki soru mesajını gösterir. Panel soruyu `messages` tablosundan okur ve kurumun güncel desenine göre yeniden maskeler (#111 gibi).
-   - Konuşma silinince üyeler cascade ile gider. Üyesiz kalan boşluğu bir sonraki geçiş siler.
+   - Konuşma silinince üyeler cascade ile gider. Son üyesi giden boşluğu bir tetikleyici hemen siler.
    - Süresi dolmuş ama henüz silinmemiş konuşmanın sorusu ne kümelenir ne gösterilir.
    - `knowledge_gaps` yalnız çapa embedding'ini (maskeli metinden türetilir), durumu ve kapatma bilgisini tutar.
 3. **Sayı ve son görülme saklanmaz;** okurken canlı üyelerden hesaplanır.
@@ -30,16 +30,17 @@ Bu tasarımın üç sorunu vardı:
    - Sorular kurumun güncel desenine göre yeniden maskelenir; ardından embedding alınır (`RETRIEVAL_QUERY`) ve bütçeye yazılır (SEC-063). Bütçe doluysa cevaplar sonraki geçişi bekler.
    - Bir soru, aynı botun **açık** ve aynı embedding modeliyle kurulmuş bir kümesine kosinüs ≥ 0,9 ise katılır; değilse yeni bir kümenin çapası olur.
    - Kapatılmış küme yeni soru almaz. Not eklendikten sonra hâlâ cevaplanamayan bir soru yeni bir açık küme olarak görünür.
-   - Aynı kurum için eşzamanlı geçişler `pg_advisory_xact_lock` ile sıraya girer. Üye birincil anahtarı (cevap mesajı) çift saymayı önler.
+   - Her worker döngüyü çalıştırır, ama bir geçişi Redis'teki `knowledge_gaps:pass` kilidini alan tek worker yapar; böylece aynı soru iki kez embed edilip faturalanmaz. Bunun yanında `_store`, `pg_advisory_xact_lock` ile kurum başına sıraya girer. Üye birincil anahtarı (cevap mesajı) çift saymayı önler.
+   - Bekleyen cevaplar bot başına ve en yeniden eskiye okunur. Bütçesi dolan bot atlanır, diğer botlar devam eder. Embed edilemeyen eski bir cevap, yenileri bekletmez.
 5. **Kiracılar arası tarama:**
-   - `knowledge_gap_backlog(limit)` adlı `SECURITY DEFINER` fonksiyon yalnız kurum kimliklerini döndürür. Her kurum ayrıca kendi tenant oturumunda işlenir.
-   - Fonksiyon owner rolüyle çalışır; owner rolü de FORCE RLS'e bağlıdır. Bu yüzden owner rolüne yalnız gerekeni okuyan üç dar politika verildi: ret almış asistan mesajları, 👎 puanları ve üye kimlikleri.
+   - `knowledge_gap_backlog(limit)` adlı `SECURITY DEFINER` fonksiyon yalnız kurum kimliklerini döndürür; yalnız süresi dolmamış konuşmaları sayar ve kurumları en yeni bekleyen cevaba göre sıralar. Her kurum ayrıca kendi tenant oturumunda işlenir.
+   - Fonksiyon owner rolüyle çalışır; owner rolü de FORCE RLS'e bağlıdır. Bu yüzden owner rolüne yalnız gerekeni okuyan dört dar politika verildi: ret almış ya da 👎 almış asistan mesajları, 👎 puanları, süresi dolmamış konuşmalar ve üye kimlikleri.
    - Fonksiyon, `test_db_identity` izin listesine gerekçesiyle eklendi.
 6. **Kapatma:**
    - Editor+ notu yazar. Not, kaynak servisinin `create_note` yolundan geçer: başlık/gövde denetimi, HTML reddi, kota, hız sınırı, kişisel veri taraması.
    - Not, kümenin botuna eklenir; küme `resolved` olur ve `resolved_document_id` ile nota bağlanır.
    - Denetim kaydı `knowledge_gap.resolved` yazılır; metadata yalnız kimlikleri içerir, metin içermez.
-   - Kapalı kümeye ikinci not 409 `gap_resolved` alır. Not yazılırken başka biri kümeyi kapatırsa not kalır ve cevapta `resolved: false` döner.
+   - Not yazılmadan önce küme koşullu bir UPDATE ile sahiplenilir (`open` → `resolved`). Aynı anda ikinci bir editör 409 `gap_resolved` alır ve not yazılmaz. Kaynaklar notu reddederse ya da istek kesilirse küme yeniden açılır.
 7. **Liste:**
    - Liste sayfalı değildir: en çok 100 küme döner. Açık kümeler en çok sorulandan, kapatılanlar en yeniden sıralanır.
    - Her kümede son üç farklı soru, 300 karaktere kesilerek gösterilir. Kesmeden önce maskelenir.
@@ -67,3 +68,18 @@ Bu tasarımın üç sorunu vardı:
   - Soru metni başlığa önceden doldurulmaz. Böylece son kullanıcı metni, editör bilerek yazmadıkça kurum belgesine girmez.
   - Başarıda liste, botun belge ve iş listeleri tazelenir. 409/404 gelirse liste tazelenir; boşluğu başkası kapatmışsa kaybolur.
 - **Kapatılanlar:** kapatılma zamanı ve notun belge sayfasına bağlantı gösterilir. Not silinmişse "Eklenen not artık yok." yazılır.
+
+## Ek inceleme 1 (code review, medium)
+
+Beş önemli bulgu vardı; hepsi düzeltildi. Her biri için bir regresyon testi eklendi ve mutant denendi (10/10 öldü).
+
+1. **Üyesiz boşluk kalıyordu.** Temizlik yalnız yeni cevabı olan kurumda çalışıyordu; konuşmaları biten bir boşluk embedding'iyle sonsuza dek kalabiliyordu.
+   - **Düzeltme:** `knowledge_gap_members` üzerinde AFTER DELETE tetikleyicisi, son üyesi giden boşluğu hemen siler.
+2. **Takılma.** Bekleyen cevaplar en eskiden 100'lük gruplar hâlinde okunuyordu. Bütçesi biten ya da embed edilemeyen eski cevaplar her saat aynı grubu dolduruyordu.
+   - **Düzeltme:** cevaplar bot başına ve en yeniden okunur; bütçesi biten bot atlanır.
+3. **Backlog adaleti.** Süresi dolmuş konuşmalar sayılıyordu ve sıralama yoktu.
+   - **Düzeltme:** yalnız canlı konuşmalar sayılır; kurumlar en yeni bekleyen cevaba göre sıralanır. 👎 alan ama reddedilmemiş cevap da artık sayılıyor (owner politikası buna göre genişletildi).
+4. **Çok worker, çok fatura.** Her worker aynı soruları embed ediyordu.
+   - **Düzeltme:** Redis geçiş kilidi (SET NX + belirteçli bırakma).
+5. **Eşzamanlı kapatma iki not yazıyordu.**
+   - **Düzeltme:** önce sahiplenme, sonra not; not yazılamazsa küme geri verilir. `resolved` alanı ve "bu arada kapatılmış" mesajı kaldırıldı; artık gerekmiyor.

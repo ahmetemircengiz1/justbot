@@ -45,7 +45,7 @@ function GapList({ institution, navigate }: { institution: Institution; navigate
   const items = list.data?.items ?? [];
   const closed = (result: GapResolved) => {
     setClosing(null);
-    setNotice(result.resolved ? t.gapClosed(result.note.title) : t.gapClosedMeanwhile(result.note.title));
+    setNotice(t.gapClosed(result.note.title));
   };
 
   return (

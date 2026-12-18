@@ -19,6 +19,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import re
+import secrets
 import uuid
 from collections import defaultdict
 from collections.abc import Sequence
@@ -26,7 +27,8 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Any
 
-from sqlalchemy import and_, delete, exists, func, or_, select, text, true, update
+from redis.asyncio import Redis
+from sqlalchemy import and_, delete, distinct, exists, func, or_, select, text, true, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.orm import aliased
 
@@ -65,6 +67,10 @@ QUESTION_CHARS = 300
 STATUSES = ("open", "resolved")
 
 _BACKLOG = text("SELECT institution_id FROM knowledge_gap_backlog(:limit)")
+# One pass at a time across the workers: each runs the loop, one does the (paid) work.
+PASS_LOCK = "knowledge_gaps:pass"
+PASS_LOCK_TTL = timedelta(minutes=50)
+_RELEASE = "if redis.call('get', KEYS[1]) == ARGV[1] then return redis.call('del', KEYS[1]) else return 0 end"
 
 
 def _not_found() -> ProblemError:
@@ -79,9 +85,10 @@ def _masked(value: str, student_format: re.Pattern[str] | None, limit: int | Non
     return "".join(points[:limit]) + "…"
 
 
-def pending_answers(institution_id: uuid.UUID, now: datetime, limit: int):
+def pending_answers(institution_id: uuid.UUID, now: datetime, limit: int | None = None, *, bot_id: uuid.UUID | None = None):
     """Answers of live conversations that mark a gap and are in none yet, each with the question
-    asked just before it, oldest first."""
+    asked just before it, newest first: an old answer that cannot be embedded never holds back
+    the ones after it."""
     answer = aliased(Message)
     asked = aliased(Message)
     question = (
@@ -116,21 +123,43 @@ def pending_answers(institution_id: uuid.UUID, now: datetime, limit: int):
             Conversation.expires_at > now,
             or_(answer.refusal_reason.in_(GAP_REFUSAL_REASONS), Feedback.rating == "down"),
             ~exists().where(KnowledgeGapMember.answer_message_id == answer.id),
+            *([answer.bot_id == bot_id] if bot_id is not None else []),
         )
-        .order_by(answer.created_at, answer.id)
+        .order_by(answer.created_at.desc(), answer.id.desc())
         .limit(limit)
     )
 
 
+def pending_bots(institution_id: uuid.UUID, now: datetime):
+    pending = pending_answers(institution_id, now).subquery()
+    return select(distinct(pending.c.bot_id))
+
+
 class GapClusterer:
-    def __init__(self, db: Database, embedding: EmbeddingProvider, clock: Clock, *, batch: int = BATCH) -> None:
+    def __init__(
+        self, db: Database, embedding: EmbeddingProvider, clock: Clock, *, redis: Redis | None = None, batch: int = BATCH
+    ) -> None:
         self._db = db
         self._embedding = embedding
         self._clock = clock
+        self._redis = redis
         self._batch = batch
 
     async def run_once(self, *, institutions: int = INSTITUTIONS_PER_PASS) -> int:
-        """One pass over the institutions with answers not clustered yet; returns members added."""
+        """One pass over the institutions with answers not clustered yet; returns members added.
+        With Redis, a pass another worker is running is skipped (no question embedded twice)."""
+        if self._redis is None:
+            return await self._pass(institutions)
+        token = secrets.token_hex(16)
+        ttl = int(PASS_LOCK_TTL.total_seconds() * 1000)
+        if not await self._redis.set(PASS_LOCK, token, nx=True, px=ttl):
+            return 0
+        try:
+            return await self._pass(institutions)
+        finally:
+            await asyncio.shield(self._redis.eval(_RELEASE, 1, PASS_LOCK, token))
+
+    async def _pass(self, institutions: int) -> int:
         async with unscoped_session(self._db) as s:
             pending = list((await s.execute(_BACKLOG, {"limit": institutions})).scalars())
         added = 0
@@ -155,42 +184,36 @@ class GapClusterer:
             ).one_or_none()
             if institution is None:
                 return 0
-            rows = (await s.execute(pending_answers(institution_id, now, self._batch))).all()
-            bot_ids = {row.bot_id for row in rows}
+            bots = list((await s.execute(pending_bots(institution_id, now))).scalars())
+            batches = {bot_id: (await s.execute(pending_answers(institution_id, now, self._batch, bot_id=bot_id))).all() for bot_id in bots}
             settings = {
                 b.id: dict(b.settings or {})
-                for b in (await s.execute(select(Bot.id, Bot.settings).where(Bot.id.in_(bot_ids)))).all()
-            } if bot_ids else {}
-        if not rows:
-            return 0
+                for b in (await s.execute(select(Bot.id, Bot.settings).where(Bot.id.in_(bots)))).all()
+            } if bots else {}
         # The provider is called with no transaction open (async rule); masked again first (SEC-030).
         student_format = parse_student_format(institution.student_number_format)
-        by_bot: dict[uuid.UUID, list[Any]] = defaultdict(list)
-        for row in rows:
-            by_bot[row.bot_id].append(row)
-        vectors: dict[uuid.UUID, Sequence[float]] = {}
-        for bot_id, items in by_bot.items():
+        added = 0
+        for bot_id, rows in batches.items():
             scope = QuotaScope(
                 institution_id=str(institution_id),
                 bot_id=str(bot_id),
                 institution_monthly=int(institution.monthly_token_budget or 0),
                 bot_settings=settings.get(bot_id, {}),
             )
-            texts = [_masked(row.question, student_format) for row in items]
+            texts = [_masked(row.question, student_format) for row in rows]
             try:
                 with metered(scope):
                     embedded = await self._embedding.embed(texts, EmbeddingTask.QUERY)
             except QuotaExhausted:
+                # This bot waits for its budget; the institution's other bots go on.
                 logger.warning("knowledge_gap_budget_exhausted institution_id=%s bot_id=%s", institution_id, bot_id)
                 continue
             except ProviderError:
                 logger.warning("knowledge_gap_embedding_failed institution_id=%s bot_id=%s", institution_id, bot_id)
                 continue
-            for row, vector in zip(items, embedded, strict=True):
-                vectors[row.answer_id] = vector
-        if not vectors:
-            return 0
-        return await self._store(institution_id, rows, vectors)
+            vectors = {row.answer_id: vector for row, vector in zip(rows, embedded, strict=True)}
+            added += await self._store(institution_id, rows, vectors)
+        return added
 
     async def _store(
         self, institution_id: uuid.UUID, rows: Sequence[Any], vectors: dict[uuid.UUID, Sequence[float]]
@@ -246,7 +269,7 @@ class GapClusterer:
                     .on_conflict_do_nothing(index_elements=["answer_message_id"])
                 )
                 added += inserted.rowcount or 0
-            # A gap that lost its members (expired conversations, or a duplicate pass) goes.
+            # A gap opened for an answer another pass had already placed has no member: it goes.
             await s.execute(
                 delete(KnowledgeGap).where(
                     KnowledgeGap.institution_id == institution_id,
@@ -290,7 +313,6 @@ class GapView:
 class GapResolution:
     gap_public_id: str
     note: SourceCreated
-    resolved: bool  # False: another editor closed the gap meanwhile (the note is kept either way)
 
 
 def _live_members(institution_id: uuid.UUID, now: datetime):
@@ -419,24 +441,43 @@ class GapBrowser:
     async def resolve(
         self, ctx: TenantPrincipal, gap_public_id: str, *, title: str, body_markdown: str, ip_hash: str | None
     ) -> GapResolution:
-        """Writes the note on the gap's bot (every check of a note applies), then closes the gap."""
+        """Claims the gap, writes the note on its bot (every check of a note applies), then links
+        the note. A gap is claimed once: a second editor gets 409 before any note is written, and a
+        note the sources refuse gives the gap back."""
         if not is_public_id(gap_public_id, "gap"):
             raise _not_found()
+        stamp = self._clock()
         async with tenant_session(self._db, ctx.institution_id, user_id=ctx.user_id) as s:
             gap = (
                 await s.execute(
-                    select(KnowledgeGap.id, KnowledgeGap.status, Bot.public_id.label("bot_public_id"))
+                    select(KnowledgeGap.id, Bot.public_id.label("bot_public_id"))
                     .join(Bot, and_(Bot.id == KnowledgeGap.bot_id, Bot.institution_id == KnowledgeGap.institution_id))
                     .where(KnowledgeGap.public_id == gap_public_id, KnowledgeGap.institution_id == ctx.institution_id)
                 )
             ).one_or_none()
-        if gap is None:
-            raise _not_found()
-        if gap.status != "open":
+            if gap is None:
+                raise _not_found()
+            claimed = (
+                await s.execute(
+                    update(KnowledgeGap)
+                    .where(
+                        KnowledgeGap.id == gap.id,
+                        KnowledgeGap.institution_id == ctx.institution_id,
+                        KnowledgeGap.status == "open",
+                    )
+                    .values(status="resolved", resolved_by=ctx.user_public_id, resolved_at=stamp)
+                    .returning(KnowledgeGap.id)
+                )
+            ).scalar_one_or_none()
+        if claimed is None:
             raise ProblemError(409, "gap_resolved")
-        note = await self._sources.create_note(
-            ctx, gap.bot_public_id, title=title, body_markdown=body_markdown, pinned=False, ip_hash=ip_hash
-        )
+        try:
+            note = await self._sources.create_note(
+                ctx, gap.bot_public_id, title=title, body_markdown=body_markdown, pinned=False, ip_hash=ip_hash
+            )
+        except BaseException:
+            await asyncio.shield(self._give_back(ctx, gap.id, stamp))
+            raise
         async with tenant_session(self._db, ctx.institution_id, user_id=ctx.user_id) as s:
             document_id = (
                 await s.execute(
@@ -445,24 +486,15 @@ class GapBrowser:
                     )
                 )
             ).scalar_one_or_none()
-            closed = (
+            linked = (
                 await s.execute(
                     update(KnowledgeGap)
-                    .where(
-                        KnowledgeGap.id == gap.id,
-                        KnowledgeGap.institution_id == ctx.institution_id,
-                        KnowledgeGap.status == "open",
-                    )
-                    .values(
-                        status="resolved",
-                        resolved_document_id=document_id,
-                        resolved_by=ctx.user_public_id,
-                        resolved_at=self._clock(),
-                    )
+                    .where(KnowledgeGap.id == gap.id, KnowledgeGap.institution_id == ctx.institution_id)
+                    .values(resolved_document_id=document_id)
                     .returning(KnowledgeGap.id)
                 )
             ).scalar_one_or_none()
-            if closed is not None:
+            if linked is not None:  # gone meanwhile with its last conversation: nothing to record
                 await audit_record(
                     s,
                     institution_id=ctx.institution_id,
@@ -473,7 +505,23 @@ class GapBrowser:
                     metadata={"bot": gap.bot_public_id, "document": note.document_public_id},
                     ip_hash=ip_hash,
                 )
-        return GapResolution(gap_public_id, note, closed is not None)
+        return GapResolution(gap_public_id, note)
+
+    async def _give_back(self, ctx: TenantPrincipal, gap_id: uuid.UUID, stamp: datetime) -> None:
+        """Reopens a gap this request claimed and wrote no note for."""
+        async with tenant_session(self._db, ctx.institution_id, user_id=ctx.user_id) as s:
+            await s.execute(
+                update(KnowledgeGap)
+                .where(
+                    KnowledgeGap.id == gap_id,
+                    KnowledgeGap.institution_id == ctx.institution_id,
+                    KnowledgeGap.status == "resolved",
+                    KnowledgeGap.resolved_by == ctx.user_public_id,
+                    KnowledgeGap.resolved_at == stamp,
+                    KnowledgeGap.resolved_document_id.is_(None),
+                )
+                .values(status="open", resolved_by=None, resolved_at=None)
+            )
 
 
 def _distinct(questions: list[str]) -> list[str]:

@@ -54,7 +54,7 @@ function server(role: "owner" | "editor" | "viewer", extra: Parameters<typeof fa
       const target = open.find((g) => g.id === GAP)!;
       open = open.filter((g) => g.id !== GAP);
       closed = [{ ...target, status: "resolved", resolved_at: "2026-12-17T09:00:00Z", resolved_by: "usr_x", note_document_id: NOTE_DOC, note_title: body.title }];
-      return json(201, { gap_id: GAP, resolved: true, note: created(body.title) });
+      return json(201, { gap_id: GAP, note: created(body.title) });
     },
     ...extra,
   });
@@ -173,19 +173,5 @@ describe("closing with a note", () => {
     await user.type(screen.getByLabelText("Not (Markdown)"), "500 TL.");
     await user.click(screen.getByRole("button", { name: "Notu ekle ve kapat" }));
     expect(await screen.findByText("Açık bilgi boşluğu yok.")).toBeTruthy();
-  });
-
-  it("tells the editor when the note was added but the gap had been closed meanwhile", async () => {
-    const user = userEvent.setup();
-    const s = server("editor", {
-      [`POST ${BASE}/knowledge-gaps/${GAP}/resolve`]: () => json(201, { gap_id: GAP, resolved: false, note: created("Yaz okulu") }),
-    });
-    at(s);
-    const first = (await screen.findAllByRole("article"))[0]!;
-    await user.click(within(first).getByRole("button", { name: "Not ekleyerek kapat" }));
-    await user.type(screen.getByLabelText("Başlık"), "Yaz okulu");
-    await user.type(screen.getByLabelText("Not (Markdown)"), "500 TL.");
-    await user.click(screen.getByRole("button", { name: "Notu ekle ve kapat" }));
-    expect(await screen.findByText("“Yaz okulu” notu eklendi; bu boşluk bu arada başka biri tarafından kapatılmış.")).toBeTruthy();
   });
 });

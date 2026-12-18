@@ -558,7 +558,6 @@ const tr = {
     "Not, kümenin botuna kurum notu olarak eklenir ve işlendikten sonra cevaplarda kaynak olarak kullanılır. Soruları nota kopyalamayın; cevabı yazın.",
   resolveAndClose: "Notu ekle ve kapat",
   gapClosed: (title: string) => `“${title}” notu eklendi ve boşluk kapatıldı. Not birkaç dakika içinde cevaplarda kullanılır.`,
-  gapClosedMeanwhile: (title: string) => `“${title}” notu eklendi; bu boşluk bu arada başka biri tarafından kapatılmış.`,
 };
 
 export type Messages = typeof tr;
@@ -1109,7 +1108,6 @@ const en: Messages = {
     "The note is added to the gap's bot as an institution note and, once processed, is used as a source in answers. Do not copy the questions into it; write the answer.",
   resolveAndClose: "Add the note and close",
   gapClosed: (title: string) => `Note “${title}” added and the gap closed. Answers use it within a few minutes.`,
-  gapClosedMeanwhile: (title: string) => `Note “${title}” added; someone else closed this gap meanwhile.`,
 };
 
 export const messages: Record<Lang, Messages> = { tr, en };

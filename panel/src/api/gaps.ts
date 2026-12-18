@@ -22,7 +22,7 @@ export const gapSchema = z.object({
 });
 export type Gap = z.infer<typeof gapSchema>;
 export const gapsSchema = z.object({ items: z.array(gapSchema) });
-export const gapResolvedSchema = z.object({ gap_id: z.string(), resolved: z.boolean(), note: sourceCreatedSchema });
+export const gapResolvedSchema = z.object({ gap_id: z.string(), note: sourceCreatedSchema });
 export type GapResolved = z.infer<typeof gapResolvedSchema>;
 
 /** The list's query string: the status, and the bot only when one is chosen. */

@@ -57,7 +57,6 @@ class ResolveIn(BaseModel):
 
 class ResolvedOut(BaseModel):
     gap_id: str
-    resolved: bool
     note: SourceCreatedOut
 
 
@@ -101,6 +100,5 @@ async def resolve_gap(request: Request, gap_id: GapId, body: ResolveIn, ctx: Edi
     )
     return ResolvedOut(
         gap_id=resolution.gap_public_id,
-        resolved=resolution.resolved,
         note=source_created_out(resolution.note, negotiate_language(request.headers.get("accept-language"))),
     )

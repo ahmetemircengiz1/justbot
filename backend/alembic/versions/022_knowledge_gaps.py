@@ -6,15 +6,16 @@ hourly worker pass embeds those questions and clusters them per bot: a question 
 gap whose anchor embedding is at least 0.9 cosine-similar, or starts a new one.
 
 No question text is copied here. `knowledge_gap_members` points at the answer and at the question
-message before it; the panel reads the masked text from `messages`. A conversation that expires
-takes its members with it (cascade), and a gap left without members is deleted by the next pass,
-so a gap never outlives the conversations it came from (SEC-132). `knowledge_gaps` keeps only the
-anchor embedding (derived from masked text), the status and, once resolved, the note document.
+message before it; the panel reads the masked text from `messages`. A deleted conversation takes
+its members with it (cascade), and a trigger deletes a gap as its last member goes, so a gap
+never outlives the conversations it came from (SEC-132). `knowledge_gaps` keeps only the anchor
+embedding (derived from masked text), the status and, once resolved, the note document.
 
 The worker runs without a tenant: `knowledge_gap_backlog()` names the institutions with answers
-not clustered yet (ids, nothing else); each is then processed in its own tenant session. The
-function runs as the schema owner, which FORCE RLS binds too: three owner read policies let it
-see exactly the rows it needs (refused answers, thumbs-down ratings, member ids).
+of live conversations not clustered yet, the most recent first (ids, nothing else); each is then
+processed in its own tenant session. The function runs as the schema owner, which FORCE RLS
+binds too: four owner read policies let it see exactly the rows it needs (refused answers,
+thumbs-down ratings, live conversations, member ids).
 """
 
 from __future__ import annotations
@@ -74,6 +75,23 @@ CREATE TABLE IF NOT EXISTS knowledge_gap_members (
 );
 CREATE INDEX IF NOT EXISTS ix_knowledge_gap_members_gap_id ON knowledge_gap_members (gap_id);
 
+-- A gap goes with its last member (a deleted conversation, the asker's own deletion). Runs as the
+-- deleting role, under its own RLS: the app role in its tenant, or the maintenance role.
+CREATE OR REPLACE FUNCTION knowledge_gap_drop_empty() RETURNS trigger
+LANGUAGE plpgsql
+SET search_path = pg_catalog, public, pg_temp
+AS $$
+BEGIN
+    DELETE FROM public.knowledge_gaps g
+     WHERE g.id = OLD.gap_id
+       AND NOT EXISTS (SELECT 1 FROM public.knowledge_gap_members m WHERE m.gap_id = OLD.gap_id);
+    RETURN NULL;
+END
+$$;
+DROP TRIGGER IF EXISTS knowledge_gap_members_drop_empty ON knowledge_gap_members;
+CREATE TRIGGER knowledge_gap_members_drop_empty AFTER DELETE ON knowledge_gap_members
+    FOR EACH ROW EXECUTE FUNCTION knowledge_gap_drop_empty();
+
 DO $$
 DECLARE t text;
 BEGIN
@@ -97,13 +115,18 @@ GRANT UPDATE (status, resolved_document_id, resolved_by, resolved_at) ON knowled
 GRANT SELECT, INSERT ON knowledge_gap_members TO justbot_app;
 GRANT SELECT, INSERT, UPDATE, DELETE ON knowledge_gaps, knowledge_gap_members TO justbot_maint;
 
--- What the backlog function below reads, and nothing more: refused answers, thumbs-down ratings
--- and member ids, of every tenant (it returns institution ids only).
+-- What the backlog function below reads, and nothing more: refused answers, thumbs-down ratings,
+-- live conversations and member ids, of every tenant (it returns institution ids only).
 DROP POLICY IF EXISTS messages_owner_gap_backlog ON messages;
 CREATE POLICY messages_owner_gap_backlog ON messages FOR SELECT TO justbot_owner
-    USING (role = 'assistant' AND refusal_reason IN ('low_relevance', 'model_no_answer', 'grounding_failed', 'out_of_scope'));
+    USING (role = 'assistant' AND (
+        refusal_reason IN ('low_relevance', 'model_no_answer', 'grounding_failed', 'out_of_scope')
+        OR EXISTS (SELECT 1 FROM feedback f WHERE f.message_id = messages.id AND f.rating = 'down')
+    ));
 DROP POLICY IF EXISTS feedback_owner_gap_backlog ON feedback;
 CREATE POLICY feedback_owner_gap_backlog ON feedback FOR SELECT TO justbot_owner USING (rating = 'down');
+DROP POLICY IF EXISTS conversations_owner_gap_backlog ON conversations;
+CREATE POLICY conversations_owner_gap_backlog ON conversations FOR SELECT TO justbot_owner USING (expires_at > now());
 DROP POLICY IF EXISTS knowledge_gap_members_owner_backlog ON knowledge_gap_members;
 CREATE POLICY knowledge_gap_members_owner_backlog ON knowledge_gap_members FOR SELECT TO justbot_owner USING (true);
 
@@ -112,19 +135,19 @@ RETURNS TABLE (institution_id uuid)
 LANGUAGE sql STABLE SECURITY DEFINER
 SET search_path = pg_catalog, public, pg_temp
 AS $$
-    SELECT DISTINCT pending.institution_id
+    SELECT pending.institution_id
       FROM (
-        SELECT m.institution_id
+        SELECT m.institution_id, m.created_at
           FROM public.messages m
+          LEFT JOIN public.feedback f ON f.message_id = m.id
          WHERE m.role = 'assistant'
-           AND m.refusal_reason IN ('low_relevance', 'model_no_answer', 'grounding_failed', 'out_of_scope')
+           AND (m.refusal_reason IN ('low_relevance', 'model_no_answer', 'grounding_failed', 'out_of_scope')
+                OR f.rating = 'down')
+           AND EXISTS (SELECT 1 FROM public.conversations c WHERE c.id = m.conversation_id AND c.expires_at > now())
            AND NOT EXISTS (SELECT 1 FROM public.knowledge_gap_members g WHERE g.answer_message_id = m.id)
-        UNION
-        SELECT f.institution_id
-          FROM public.feedback f
-         WHERE f.rating = 'down'
-           AND NOT EXISTS (SELECT 1 FROM public.knowledge_gap_members g WHERE g.answer_message_id = f.message_id)
       ) pending
+     GROUP BY pending.institution_id
+     ORDER BY max(pending.created_at) DESC, pending.institution_id
      LIMIT least(greatest(p_limit, 0), 1000)
 $$;
 REVOKE ALL ON FUNCTION knowledge_gap_backlog(integer) FROM PUBLIC;
@@ -135,8 +158,10 @@ DOWNGRADE = r"""
 DROP FUNCTION IF EXISTS knowledge_gap_backlog(integer);
 DROP POLICY IF EXISTS feedback_owner_gap_backlog ON feedback;
 DROP POLICY IF EXISTS messages_owner_gap_backlog ON messages;
+DROP POLICY IF EXISTS conversations_owner_gap_backlog ON conversations;
 DROP TABLE IF EXISTS knowledge_gap_members;
 DROP TABLE IF EXISTS knowledge_gaps;
+DROP FUNCTION IF EXISTS knowledge_gap_drop_empty();
 """
 
 
