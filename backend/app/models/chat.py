@@ -1,4 +1,4 @@
-"""Chat models: conversations, messages, query traces, feedback, bot vocabulary (Spec 01 §5.3-5.4).
+"""Chat models: conversations, messages, query traces, feedback, bot vocabulary, knowledge gaps (Spec 01 §5.3-5.4).
 
 Mirrors migration 013; RLS, grants and the reasons for the composite foreign
 keys live there (and in 008). Text columns hold masked text only (ARC-031).
@@ -289,3 +289,82 @@ class AnswerCache(Base):
     citations: Mapped[list[Any]] = mapped_column(JSONB, server_default=sql("'[]'::jsonb"))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+GAP_STATUSES = ("open", "resolved")
+# Refusals for want of an answer: these mark a knowledge gap (RAG-141). Guard refusals, search-only
+# replies and interrupted answers do not.
+GAP_REFUSAL_REASONS = ("low_relevance", "model_no_answer", "grounding_failed", "out_of_scope")
+
+
+class KnowledgeGap(Base):
+    """A cluster of questions the bot could not answer (migration 022; RAG-141). No question text:
+    the members point at the messages."""
+
+    __tablename__ = "knowledge_gaps"
+    __table_args__ = (
+        UniqueConstraint("id", "institution_id", "bot_id"),
+        ForeignKeyConstraint(["bot_id", "institution_id"], ["bots.id", "bots.institution_id"], ondelete="CASCADE"),
+        CheckConstraint("public_id ~ '^gap_[0-9A-Za-z]{22}$'", name="public_id"),
+        CheckConstraint(_in("status", GAP_STATUSES), name="status"),
+        CheckConstraint(
+            "(status = 'open' AND resolved_at IS NULL AND resolved_by IS NULL AND resolved_document_id IS NULL)"
+            " OR (status = 'resolved' AND resolved_at IS NOT NULL AND resolved_by IS NOT NULL)",
+            name="resolution",
+        ),
+        Index("ix_knowledge_gaps_bot_id_status", "bot_id", "status"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True)
+    public_id: Mapped[str] = mapped_column(String(40), unique=True)
+    institution_id: Mapped[uuid.UUID] = _institution_fk()
+    bot_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True))
+    embedding_model: Mapped[str] = mapped_column(String(80))
+    status: Mapped[str] = mapped_column(String(10), server_default=sql("'open'"))
+    resolved_document_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))
+    resolved_by: Mapped[str | None] = mapped_column(String(40))
+    resolved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class KnowledgeGapMember(Base):
+    """One unanswered answer in a gap, with the question before it; without a gap, an answer looked at
+    that cannot be clustered (migration 022)."""
+
+    __tablename__ = "knowledge_gap_members"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["answer_message_id", "institution_id", "bot_id"],
+            ["messages.id", "messages.institution_id", "messages.bot_id"],
+            ondelete="CASCADE",
+            name="fk_knowledge_gap_members_answer",
+        ),
+        ForeignKeyConstraint(
+            ["question_message_id", "institution_id", "bot_id"],
+            ["messages.id", "messages.institution_id", "messages.bot_id"],
+            ondelete="CASCADE",
+            name="fk_knowledge_gap_members_question",
+        ),
+        ForeignKeyConstraint(
+            ["gap_id", "institution_id", "bot_id"],
+            ["knowledge_gaps.id", "knowledge_gaps.institution_id", "knowledge_gaps.bot_id"],
+            ondelete="CASCADE",
+            name="fk_knowledge_gap_members_gap",
+        ),
+        CheckConstraint(
+            "(gap_id IS NULL AND embedding IS NULL)"
+            " OR (gap_id IS NOT NULL AND embedding IS NOT NULL AND question_message_id IS NOT NULL)",
+            name="placed",
+        ),
+        Index("ix_knowledge_gap_members_gap_id", "gap_id"),
+    )
+
+    answer_message_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True)
+    # Both None: looked at, cannot be clustered (no question, an empty one, rejected by the provider).
+    question_message_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))
+    gap_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))
+    institution_id: Mapped[uuid.UUID] = _institution_fk()
+    bot_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True))
+    # Its own question's embedding (masked text); goes with the member, so with the conversation.
+    embedding: Mapped[list[float] | None] = mapped_column(Vector(EMBEDDING_DIMENSIONS))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))

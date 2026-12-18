@@ -45,6 +45,10 @@ PROBLEM_TITLES: dict[str, dict[Lang, str]] = {
         "tr": "Saklama süresi 1 ile 90 gün arasında olmalı.",
         "en": "The retention period must be between 1 and 90 days.",
     },
+    "gap_resolved": {
+        "tr": "Bu bilgi boşluğu zaten kapatılmış.",
+        "en": "This knowledge gap is already closed.",
+    },
     "search_unavailable": {
         "tr": "Arama şu anda yapılamıyor; lütfen biraz sonra tekrar deneyin.",
         "en": "Search is unavailable right now; please try again shortly.",
