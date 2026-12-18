@@ -231,11 +231,21 @@ _TURKISH_FOLD = str.maketrans("çÇğĞıİöÖşŞüÜâÂîÎûÛ", "cCgGiIoOs
 # of an address ("ubs.ogrenci.edu.tr", "x@y", "a/b"); all-capital words are skipped apart.
 _LETTERS_ONLY = re.compile(r"(?<![\w\-./@:])[^\W\d_]{4,}(?![\w\-/@:]|[.]\w)")
 _TURKISH_LETTERS = re.compile("[çğıöşüÇĞİÖŞÜ]")
+_WORD = re.compile(r"[^\W\d_]+")
 # Date words stay as written: a misspelt month changes the date the question asks about.
 _DATE_WORDS = frozenset(fold(w) for w in fact_words()) | frozenset(
     "pazartesi sali carsamba persembe cuma cumartesi pazar monday tuesday wednesday thursday friday "
     "saturday sunday".split()
 )
+# English ordinals that start with no number name, and the unit words the fact reader ties to a
+# number ("3 months", "2 kredi"): a typo in them changes the fact as well.
+_FACT_WORDS = _DATE_WORDS | frozenset(
+    "first second third fifth eighth ninth twelfth twentieth thirtieth fortieth fiftieth sixtieth seventieth "
+    "eightieth ninetieth hundredth thousandth day week month year hour minute time student credit page course "
+    "semester term percent dollar lira point seat place gun hafta yil saat dakika kez defa kere kisi ogrenci kredi "
+    "akts ders donem yariyil sayfa adet madde puan".split()
+)
+_AFTER_NUMBER = re.compile(r"(?<![\w-])\d[\d.,:]*['\u2019]?\w*\s+$")  # a number, not a code's digits
 _FOLLOWUP = {"tr": "Bunu kısaca tekrar söyler misin?", "en": "Could you say that again briefly?"}
 
 
@@ -258,11 +268,11 @@ def _derived(item: GoldenItem, kind: VariantKind, **changes: object) -> GoldenIt
 
 
 def _is_date_word(word: str) -> bool:
-    """A month, weekday or number name, with any Turkish ending ("Subat'tan", "Ocakta",
+    """A month, weekday, number or unit name, with any ending ("Subat'tan", "Ocakta",
     ordinals like "ucuncu", "onuncu"). Short names count too: a word that merely starts like one
     ("onay") is left alone as well, which only narrows the choice, never changes a fact."""
     folded = fold(word)
-    return any(folded.startswith(name) for name in _DATE_WORDS)
+    return any(folded.startswith(name) for name in _FACT_WORDS)
 
 
 def typo(item: GoldenItem) -> GoldenItem | None:
@@ -271,7 +281,10 @@ def typo(item: GoldenItem) -> GoldenItem | None:
     words = [
         m
         for m in _LETTERS_ONLY.finditer(item.question)
-        if m.group()[1] != m.group()[2] and not m.group().isupper() and not _is_date_word(m.group())
+        if m.group()[1] != m.group()[2]
+        and not m.group().isupper()
+        and not _is_date_word(m.group())
+        and not _AFTER_NUMBER.search(item.question[: m.start()])  # "3 aylik", "15 Mart'ta" ...
     ]
     if not words:
         return None
@@ -316,8 +329,12 @@ def translated(item: GoldenItem, translator: Translator) -> GoldenItem | None:
         raise ValueError(f"the translation of {item.id} lost or added turns or labels")
     texts = [result.question, *result.turns, *result.must_not_contain]
     texts += [alt for fact in result.key_facts for alt in fact.any_of]
-    if any(_TURKISH_LETTERS.search(text) for text in texts):
-        raise ValueError(f"the translation of {item.id} left Turkish text")
+    # A proper name keeps its letters (a campus or person's name): a capitalized word the base item
+    # holds as it is. Any other word with Turkish letters was left untranslated.
+    names = {w for text in (item.question, *item.turns) for w in _WORD.findall(text) if w[0].isupper()}
+    for text in texts:
+        if any(_TURKISH_LETTERS.search(w) and w not in names for w in _WORD.findall(text)):
+            raise ValueError(f"the translation of {item.id} left Turkish text")
     # Every date, time and number stays: the same facts, read in each text's own language. A
     # translated key-fact alternative matches one of its base fact's alternatives.
     def same(before: str, after: str) -> bool:

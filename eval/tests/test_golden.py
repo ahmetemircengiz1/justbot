@@ -172,6 +172,9 @@ def test_a_typo_swaps_two_letters_of_one_word_and_no_digit() -> None:
     assert typo(golden(question="2026 ve 15.09?")) is None
     coded = typo(golden(question="MATH101 ve CENG-101 sınavı?"))
     assert coded is not None and "MATH101" in coded.question and "CENG-101" in coded.question
+    for n in range(30):  # whichever word the id picks, ordinals, units and a word after a number stay
+        made = typo(golden(id=f"q{n:03d}", lang="en", question="When is the second exam week, 3 months later or 2 aylik?"))
+        assert made is None or all(w in made.question for w in ("second", "week", "months", "aylik"))
     for n in range(20):  # whichever word the id picks, an ordinal stays
         made = typo(golden(id=f"q{n:03d}", question="Üçüncü hafta onuncu sınavı?"))
         assert made is None or ("Üçüncü" in made.question and "onuncu" in made.question)
@@ -219,6 +222,11 @@ def test_a_translation_may_keep_numbers_but_not_turkish() -> None:
     assert made is not None and made.key_facts[0].any_of == ("1.500 TL",)
     with pytest.raises(ValueError, match="Turkish"):
         translated(golden(), lambda i: english(i, key_facts=[{"any_of": ["e-Devlet üzerinden"]}]))
+    campus = golden(question="Davutpaşa kampüsünde kütüphane kaçta açılır?")
+    named = translated(campus, lambda i: english(i, question="When does the library on Davutpaşa campus open?"))
+    assert named is not None  # a proper name keeps its letters
+    with pytest.raises(ValueError, match="Turkish"):  # a lowercase word from the base is no name
+        translated(campus, lambda i: english(i, question="When does the library on campus open, kampüsünde?"))
     with pytest.raises(ValueError, match="question"):
         translated(golden(), lambda i: english(i, question=i.question))
     two_turns = golden(turns=["Harç ne kadar?"], question="Peki ne zaman ödenir?")

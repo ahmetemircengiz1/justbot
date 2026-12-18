@@ -113,3 +113,12 @@ Altı önemli bulgu vardı. Beşi düzeltildi; biri zaten karşılanıyordu. Mut
    - **Düzeltme:** her metin NFC'ye çevrilir.
 6. **`python -m eval.golden` depo kökünden `app` modülünü bulamıyordu.**
    - **Düzeltme:** `eval` paketi backend kökünü yola ekler; komutu depo kökünden çalıştıran bir test eklendi.
+
+## Ek inceleme 6 (code review, medium)
+
+İki önemli bulgu vardı; ikisi de düzeltildi. Mutantların hepsi öldü.
+
+1. **Çeviri denetimi özel adları ("Davutpaşa", "Yıldız") çevrilmemiş Türkçe sayıyordu.**
+   - **Düzeltme:** taban maddede aynen geçen, büyük harfle başlayan bir kelime ad sayılır ve harfleriyle kalabilir. Küçük harfli bir Türkçe kelime ("kampüsünde", "üzerinden") hâlâ çevrilmemiş sayılır.
+2. **Yazım hatası İngilizce sıra sayılarına ("second"), birim kelimelerine ("months", "kredi") ve bir sayının hemen ardındaki kelimeye dokunabiliyordu.**
+   - **Düzeltme:** bunların hiçbirine dokunulmaz. Bir kodun rakamları ("CENG-101") sayı sayılmaz.
