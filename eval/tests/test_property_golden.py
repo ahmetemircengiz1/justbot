@@ -75,12 +75,19 @@ def test_expanding_is_idempotent_and_round_trips(found: list[GoldenItem]) -> Non
 
 
 @given(st.lists(items(), max_size=30).map(unique), st.lists(items(), max_size=10).map(unique))
-def test_the_split_loses_nothing_and_never_moves_an_item(found: list[GoldenItem], extra: list[GoldenItem]) -> None:
+def test_the_split_loses_nothing_keeps_strata_and_never_moves_an_item(
+    found: list[GoldenItem], extra: list[GoldenItem]
+) -> None:
     every = expand(found)
     dev, locked = split(every)
     assert sorted(i.id for i in dev + locked) == sorted(i.id for i in every)
     assert {i.root for i in dev}.isdisjoint({i.root for i in locked})
+    bases = Counter(i.stratum for i in found)
+    in_dev = Counter(i.stratum for i in dev if i.variant is None)
+    for stratum, count in bases.items():
+        assert in_dev[stratum] == round(count * 0.6)
     known = {i.id for i in found}
     grown = expand(found + [e for e in extra if e.id not in known])
-    more_dev, _ = split(grown)
+    more_dev, more_locked = split(grown, dev_before={i.root for i in dev}, locked_before={i.root for i in locked})
     assert {i.id for i in dev} <= {i.id for i in more_dev}
+    assert {i.id for i in locked} <= {i.id for i in more_locked}

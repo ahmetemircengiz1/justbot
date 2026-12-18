@@ -126,6 +126,9 @@ def test_the_locked_set_is_refused_before_it_is_read(tmp_path: Path) -> None:
         load([tmp_path / "golden" / "dev" / ".." / "locked" / "test.jsonl"])  # ".." does not get round it
     with pytest.raises(LockedSetError):  # a path not on disk keeps its case: "LOCKED" is refused too
         check_readable(tmp_path / "elsewhere" / "LOCKED" / "x.jsonl")
+    for copy in ("locked-backup/test.jsonl", "locked.jsonl", "locked_v2/x.jsonl"):
+        with pytest.raises(LockedSetError):
+            check_readable(tmp_path / "golden" / copy)
     assert [i.id for i in load([path], allow_locked=True)] == ["q001"]  # the final report's leave
 
 
@@ -165,6 +168,9 @@ def test_a_typo_swaps_two_letters_of_one_word_and_no_digit() -> None:
     assert typo(golden(question="2026 ve 15.09?")) is None
     coded = typo(golden(question="MATH101 ve CENG-101 sınavı?"))
     assert coded is not None and "MATH101" in coded.question and "CENG-101" in coded.question
+    for n in range(20):  # whichever word the id picks, the date stays
+        made = typo(golden(id=f"q{n:03d}", question="Ders kaydı 15 Şubat'tan önce mi başlar?"))
+        assert made is not None and "Şubat'tan" in made.question
     for n in range(20):  # whichever word the id picks, the code and the address stay
         made = typo(golden(id=f"q{n:03d}", question="AKTS kredisi ubs.ogrenci.edu.tr adresinde mi?"))
         assert made is not None and "AKTS" in made.question and "ubs.ogrenci.edu.tr" in made.question
@@ -208,6 +214,9 @@ def test_a_translation_may_keep_numbers_but_not_turkish() -> None:
         translated(golden(), lambda i: english(i, key_facts=[{"any_of": ["e-Devlet üzerinden"]}]))
     with pytest.raises(ValueError, match="question"):
         translated(golden(), lambda i: english(i, question=i.question))
+    two_turns = golden(turns=["Harç ne kadar?"], question="Peki ne zaman ödenir?")
+    with pytest.raises(ValueError, match="lost or added"):
+        translated(two_turns, lambda i: english(i, turns=[]))
 
 
 def test_a_translation_keeps_the_base_identity() -> None:
@@ -235,19 +244,27 @@ def test_the_split_keeps_variants_with_their_base() -> None:
 
 def test_adding_items_never_moves_one_already_split() -> None:
     first = [golden(id=f"q{n:03d}") for n in range(30)]
-    dev, _ = split(first)
-    more_dev, more_locked = split(first + [golden(id=f"n{n:03d}") for n in range(50)])
+    dev, locked = split(first)
+    grown = first + [golden(id=f"n{n:03d}") for n in range(50)]
+    more_dev, more_locked = split(grown, dev_before={i.id for i in dev}, locked_before={i.id for i in locked})
     assert {i.id for i in dev} <= {i.id for i in more_dev}
-    assert not {i.id for i in dev} & {i.id for i in more_locked}
+    assert {i.id for i in locked} <= {i.id for i in more_locked}
+    assert len(more_dev) == 48  # the stratum comes back to round(80 * 0.6)
+    with pytest.raises(ValueError):
+        split(first, dev_before={"q001"}, locked_before={"q001"})
+    # Locked before, locked for good, even when the stratum's dev share runs short.
+    held_dev, held_locked = split(first, locked_before={i.id for i in first})
+    assert held_dev == [] and len(held_locked) == 30
     with pytest.raises(ValueError):
         split(first, 1.0)
 
 
-def test_a_large_stratum_comes_close_to_sixty_forty() -> None:
-    items = [golden(id=f"q{n:04d}") for n in range(400)]
+def test_a_fresh_split_is_sixty_forty_in_every_stratum() -> None:
+    items = [golden(id=f"q{n:03d}") for n in range(10)] + [
+        golden(id=f"u{n:03d}", answerable=False, key_facts=[], expected_sources=[]) for n in range(3)
+    ]
     dev, locked = split(items)
-    share = dev_shares(dev, locked)["i1/tr/answerable"]
-    assert 0.55 <= share <= 0.65
+    assert dev_shares(dev, locked) == {"i1/tr/answerable": 0.6, "i1/tr/unanswerable": 2 / 3}  # round(1.8) = 2
 
 
 def test_the_report_measures_against_the_evl_001_targets() -> None:
@@ -262,6 +279,7 @@ def test_the_report_measures_against_the_evl_001_targets() -> None:
     short = result["short_of_targets"]
     assert isinstance(short, list) and any(s.startswith("items 20 < 400") for s in short)
     assert any(s.startswith("unanswerable") for s in short)
+    assert report([golden(noisy=True, question="ders kaydi ne zaman")])["shares"]["misspelt_or_folded"] == 1.0  # type: ignore[index]
     hand_made = golden(id="h001", turns=["Harç ne kadar?"], question="Peki ne zaman?")
     assert report([hand_made])["shares"]["followup"] == 1.0  # type: ignore[index]
     assert len(report([])["short_of_targets"]) == 5  # type: ignore[arg-type]  # size and every share
@@ -281,6 +299,33 @@ def test_the_split_command_puts_the_locked_part_under_the_guard(tmp_path: Path) 
     assert main([*loose, "--locked", str(tmp_path / "test.jsonl")]) == 1  # outside a locked folder
     assert main(["split", str(source), "--dev", str(tmp_path / "locked" / "dev.jsonl"), "--locked", str(tmp_path / "locked" / "t.jsonl")]) == 1
     assert not (tmp_path / "test.jsonl").exists()
+
+
+def test_the_split_command_grows_the_parts_in_steps(tmp_path: Path) -> None:
+    first, second = tmp_path / "first.jsonl", tmp_path / "second.jsonl"
+    first.write_text("\n".join(lines(*(raw(id=f"q{n:03d}") for n in range(10)))), encoding="utf-8")
+    second.write_text("\n".join(lines(*(raw(id=f"n{n:03d}") for n in range(10)))), encoding="utf-8")
+    dev, locked = tmp_path / "dev.jsonl", tmp_path / "locked" / "test.jsonl"
+    command = ["--dev", str(dev), "--locked", str(locked)]
+    assert main(["split", str(first), *command]) == 0
+    before_dev, before_locked = {i.id for i in load([dev])}, {i.id for i in load([locked], allow_locked=True)}
+    assert main(["split", str(second), *command]) == 0
+    after_dev, after_locked = {i.id for i in load([dev])}, {i.id for i in load([locked], allow_locked=True)}
+    assert before_dev <= after_dev and before_locked <= after_locked and len(after_dev | after_locked) == 20
+    assert main(["split", str(second), *command]) == 1  # the same items twice
+
+
+def test_unreadable_input_is_named(tmp_path: Path) -> None:
+    with pytest.raises(GoldenError, match="x:1: not readable JSON"):
+        parse(['{"id": ' + "1" * 5000 + "}"], "x")
+    with pytest.raises(GoldenError, match="x:1: not readable JSON"):
+        parse(["[" * 100000 + "]" * 100000], "x")
+    latin = tmp_path / "latin.jsonl"
+    latin.write_bytes(json.dumps(raw(question="Öğrenci?"), ensure_ascii=False).encode("latin-1", "replace") + b"\xff")
+    with pytest.raises(GoldenError, match="cannot read as UTF-8"):
+        load([latin])
+    with pytest.raises(GoldenError, match="cannot read"):
+        load([tmp_path / "missing.jsonl"])
 
 
 def test_the_split_command_writes_both_parts(tmp_path: Path) -> None:

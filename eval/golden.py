@@ -29,6 +29,8 @@ from collections.abc import Iterable, Sequence
 from pathlib import Path
 from typing import Literal, Protocol
 
+from app.services.rag.grounding import fact_words
+from app.services.text.normalize import fold
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
 
 Lang = Literal["tr", "en"]
@@ -92,6 +94,7 @@ class GoldenItem(_Strict):
     origin: Origin
     reviewed_by: str | None = Field(default=None, max_length=100)
     variant_of: str | None = Field(default=None, pattern=_ID)
+    noisy: bool = False  # written misspelt or without Turkish letters by hand (a survey's own wording)
     variant: VariantKind | None = None
 
     @field_validator("turns", "must_not_contain")
@@ -133,7 +136,8 @@ class GoldenItem(_Strict):
 def check_readable(path: Path, *, allow_locked: bool = False) -> Path:
     """The resolved path, or LockedSetError when it lies in a locked set and no leave was given."""
     resolved = Path(path).resolve()
-    if not allow_locked and "locked" in (part.lower() for part in resolved.parts):
+    # Any segment that starts with "locked": "locked/", "locked-backup/", "locked.jsonl".
+    if not allow_locked and any(part.lower().startswith("locked") for part in resolved.parts):
         raise LockedSetError(f"the locked test set is read only for the final report (EVL-005): {path}")
     return resolved
 
@@ -148,7 +152,7 @@ def parse(lines: Iterable[str], name: str = "<input>") -> list[GoldenItem]:
             continue
         try:
             item = GoldenItem.model_validate(json.loads(line))
-        except (json.JSONDecodeError, ValidationError) as exc:
+        except (ValueError, RecursionError) as exc:  # bad JSON, a huge number, deep nesting, schema
             raise GoldenError(f"{name}:{number}: {_reason(exc)}") from None
         if item.id in seen:
             raise GoldenError(f"{name}:{number}: id {item.id!r} already on line {seen[item.id]}")
@@ -165,7 +169,11 @@ def load(paths: Iterable[Path | str], *, allow_locked: bool = False) -> list[Gol
     owner: dict[str, str] = {}
     for path in resolved:
         # "utf-8-sig": a BOM some Windows editors write is no part of the first line.
-        for item in parse(split_lines(path.read_text(encoding="utf-8-sig")), str(path)):
+        try:
+            text = path.read_text(encoding="utf-8-sig")
+        except (OSError, UnicodeDecodeError) as exc:
+            raise GoldenError(f"{path}: cannot read as UTF-8 ({exc.__class__.__name__})") from None
+        for item in parse(split_lines(text), str(path)):
             if item.id in owner:
                 raise GoldenError(f"{path}: id {item.id!r} already in {owner[item.id]}")
             owner[item.id] = str(path)
@@ -186,12 +194,14 @@ def dump(items: Iterable[GoldenItem]) -> str:
     )
 
 
-def _reason(exc: Exception) -> str:
+def _reason(exc: BaseException) -> str:
     if isinstance(exc, ValidationError):
         first = exc.errors()[0]
         where = ".".join(str(part) for part in first["loc"]) or "item"
         return f"{where}: {first['msg']}"
-    return f"not JSON ({exc})"
+    if isinstance(exc, json.JSONDecodeError):
+        return f"not JSON ({exc})"
+    return f"not readable JSON ({exc.__class__.__name__})"
 
 
 # ------------------------------------------------------------------ variants
@@ -201,6 +211,11 @@ _TURKISH_FOLD = str.maketrans("çÇğĞıİöÖşŞüÜâÂîÎûÛ", "cCgGiIoOs
 # of an address ("ubs.ogrenci.edu.tr", "x@y", "a/b"); all-capital words are skipped apart.
 _LETTERS_ONLY = re.compile(r"(?<![\w\-./@:])[^\W\d_]{4,}(?![\w\-/@:]|[.]\w)")
 _TURKISH_LETTERS = re.compile("[çğıöşüÇĞİÖŞÜ]")
+# Date words stay as written: a misspelt month changes the date the question asks about.
+_DATE_WORDS = frozenset(fold(w) for w in fact_words()) | frozenset(
+    "pazartesi sali carsamba persembe cuma cumartesi pazar monday tuesday wednesday thursday friday "
+    "saturday sunday".split()
+)
 _FOLLOWUP = {"tr": "Bunu kısaca tekrar söyler misin?", "en": "Could you say that again briefly?"}
 
 
@@ -220,11 +235,19 @@ def _derived(item: GoldenItem, kind: VariantKind, **changes: object) -> GoldenIt
     return GoldenItem.model_validate(data)
 
 
+def _is_date_word(word: str) -> bool:
+    """A month, weekday or number name, with any Turkish case ending ("Subat'tan", "Ocakta")."""
+    folded = fold(word)
+    return any(folded.startswith(name) for name in _DATE_WORDS if len(name) >= 3)
+
+
 def typo(item: GoldenItem) -> GoldenItem | None:
     """Two inner letters of one letters-only word swapped, the word picked by the item's id; a
     number, date or code is never touched. None when no word can take a typo."""
     words = [
-        m for m in _LETTERS_ONLY.finditer(item.question) if m.group()[1] != m.group()[2] and not m.group().isupper()
+        m
+        for m in _LETTERS_ONLY.finditer(item.question)
+        if m.group()[1] != m.group()[2] and not m.group().isupper() and not _is_date_word(m.group())
     ]
     if not words:
         return None
@@ -263,6 +286,10 @@ def translated(item: GoldenItem, translator: Translator) -> GoldenItem | None:
     result = translator(item)
     if result.question == item.question:
         raise ValueError(f"the translation of {item.id} left the question untranslated")
+    counts = ((len(item.turns), len(result.turns)), (len(item.key_facts), len(result.key_facts)),
+              (len(item.must_not_contain), len(result.must_not_contain)))
+    if any(before != after for before, after in counts):
+        raise ValueError(f"the translation of {item.id} lost or added turns or labels")
     texts = [result.question, *result.turns, *result.must_not_contain]
     texts += [alt for fact in result.key_facts for alt in fact.any_of]
     if any(_TURKISH_LETTERS.search(text) for text in texts):
@@ -301,22 +328,41 @@ def expand(items: Sequence[GoldenItem], kinds: Sequence[str] = ("typo", "folded"
 # ------------------------------------------------------------------ split
 
 
-def in_dev(root: str, dev_share: float = DEV_SHARE) -> bool:
-    """The side of a hand-made item, fixed by its id alone: adding or removing other items
-    never moves it, so a question used in dev experiments never lands in the locked set."""
-    return _digest(root) / 2**64 < dev_share
+def split(
+    items: Sequence[GoldenItem],
+    dev_share: float = DEV_SHARE,
+    *,
+    dev_before: Iterable[str] = (),
+    locked_before: Iterable[str] = (),
+) -> tuple[list[GoldenItem], list[GoldenItem]]:
+    """The stratified dev / locked split (EVL-005), by question class x language x answerable.
 
-
-def split(items: Sequence[GoldenItem], dev_share: float = DEV_SHARE) -> tuple[list[GoldenItem], list[GoldenItem]]:
-    """The dev / locked split (EVL-005): each hand-made item's side by `in_dev`, its variants
-    beside it, so no question leaks into both. Every item of every stratum (question class x
-    language x answerable) goes to dev with the same chance; `report` shows the shares per
-    stratum. A stable side beats an exact share: a moved item would leak into the test;
-    `dev_shares` shows how close each stratum came."""
+    A hand-made item split before keeps its side (`dev_before`, `locked_before`: their root
+    ids), so a question used in dev experiments never moves into the locked set. The new ones
+    of each stratum, in the order of a hash of their id, fill dev up to the rounded share of
+    the whole stratum, the rest go to the locked set: a fresh split is exact per stratum, a
+    grown one comes as close as the earlier sides allow. A variant goes where its base goes,
+    so no question leaks into both."""
     if not 0.0 < dev_share < 1.0:
         raise ValueError("dev_share is between 0 and 1")
-    dev = [item for item in items if in_dev(item.root, dev_share)]
-    locked = [item for item in items if not in_dev(item.root, dev_share)]
+    kept_dev, kept_locked = set(dev_before), set(locked_before)
+    if kept_dev & kept_locked:
+        raise ValueError("an item cannot have been on both sides")
+    bases: dict[str, GoldenItem] = {}
+    for item in items:
+        if item.root not in bases or item.id == item.root:
+            bases[item.root] = item
+    strata: dict[tuple[str, str, bool], list[str]] = {}
+    for root, base in bases.items():
+        strata.setdefault(base.stratum, []).append(root)
+    dev_roots: set[str] = set()
+    for roots in strata.values():
+        dev_roots.update(r for r in roots if r in kept_dev)
+        fresh = sorted((r for r in roots if r not in kept_dev and r not in kept_locked), key=lambda r: (_digest(r), r))
+        wanted = round(len(roots) * dev_share) - sum(r in kept_dev for r in roots)
+        dev_roots.update(fresh[: max(0, wanted)])
+    dev = [item for item in items if item.root in dev_roots]
+    locked = [item for item in items if item.root not in dev_roots]
     return dev, locked
 
 
@@ -344,7 +390,7 @@ def report(items: Sequence[GoldenItem]) -> dict[str, object]:
     shares = {
         "unanswerable": share(sum(not i.answerable for i in items)),
         "english": share(sum(i.lang == "en" for i in items)),
-        "misspelt_or_folded": share(sum(i.variant in ("typo", "folded") for i in items)),
+        "misspelt_or_folded": share(sum(i.variant in ("typo", "folded") or i.noisy for i in items)),
         "followup": share(sum(bool(i.turns) for i in items)),
     }
     per_bot = Counter(i.bot for i in items)
@@ -407,9 +453,26 @@ def main(argv: Sequence[str] | None = None) -> int:
     except LockedSetError:
         print(f"--dev must not lie in a 'locked' folder: {args.dev}", file=sys.stderr)
         return 1
+    # A set grows in steps: the earlier parts are read back (the locked one only here) and
+    # their items keep their sides.
+    try:
+        dev_before = load([args.dev]) if args.dev.exists() else []
+        locked_before = load([args.locked], allow_locked=True) if args.locked.exists() else []
+    except (GoldenError, LockedSetError) as exc:
+        print(exc, file=sys.stderr)
+        return 1
+    known = {i.id for i in dev_before + locked_before}
+    repeated = sorted(known & {i.id for i in items})
+    if repeated:
+        print(f"already split: {', '.join(repeated[:5])}", file=sys.stderr)
+        return 1
     if args.expand:
         items = expand(items)
-    dev, locked = split(items)
+    dev, locked = split(
+        [*dev_before, *locked_before, *items],
+        dev_before={i.root for i in dev_before},
+        locked_before={i.root for i in locked_before},
+    )
     for path, part in ((args.dev, dev), (args.locked, locked)):
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(dump(part), encoding="utf-8")

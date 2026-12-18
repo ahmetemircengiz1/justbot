@@ -22,17 +22,19 @@ Koşucu (#129), CI gerileme kapısı (#130) ve yayın kapısı (#131) tek bir ma
    - **İngilizce çeviri:** canlı model gerektirdiği için yalnız bir kancadır (`Translator`).
    - Varyant kimliği `taban~tür` biçimindedir; genişletme ikinci kez bir şey eklemez.
    - Varyant `reviewed_by` taşımaz, çünkü ekibin incelediği taban maddedir.
-4. **Ayrım:** her el yapımı maddenin tarafı yalnız kendi id'sinin SHA-256 özetiyle sabitlenir (`özet / 2⁶⁴ < 0,6` ise dev). Rastgelelik yoktur. Madde eklemek ya da çıkarmak başka bir maddenin tarafını değiştirmez. Bir varyant tabanıyla aynı tarafa gider; aynı soru iki tarafa sızmaz.
-   - Her tabakada (soru türü × dil × cevaplanabilirlik) her madde dev'e aynı olasılıkla gider; tabaka payı tam %60 değil, ona yakındır.
-   - `split` komutu her tabakanın payını yazdırır (`dev_shares`).
-   - Kararlılık, payın tam tutmasından önce gelir: dev deneylerinde kullanılmış bir soru sonradan kilitli sete geçerse test sızmış olur.
+4. **Ayrım:** soru türü × dil × cevaplanabilirlik tabakalarında yapılır ve önceki ayrımı hatırlar.
+   - Daha önce ayrılmış bir el yapımı madde tarafını korur. `split` komutu mevcut dev ve kilitli dosyaları okur; kilitli dosyayı açabilen tek yer burasıdır. Yeni maddeleri bunlara ekler.
+   - Her tabakanın yeni maddeleri, id'lerinin SHA-256 özeti sırasıyla, dev'i bütün tabakanın %60'ına (yuvarlanmış) kadar doldurur; kalanı kilitli sete gider.
+   - Taze bir ayrım her tabakada tam paydır. Büyüyen bir ayrım, önceki tarafların izin verdiği kadar bu paya yaklaşır.
+   - Bir varyant tabanıyla aynı tarafa gider; aynı soru iki tarafa sızmaz. Aynı maddeyi ikinci kez ayırmak reddedilir.
 5. **Dağılım raporu:** `python -m eval.golden report …` EVL-001 hedeflerine göre eksikleri listeler (≥ 400 madde, %20 cevaplanamaz, %15 İngilizce, %15 yazım hatalı ya da katlanmış, %10 takip, birden çok bot varsa bot başına ≥ 30).
 
 ## Alternatifler
 
 - **Kilitli seti ayrı bir depoda ya da şifreli tutmak:** reddedildi. İki kişilik ekipte işletme yükü fazla; yol düzeyindeki koruma ve testi yeterli.
 - **Rastgele tohumla ayrım:** reddedildi. Tohum değişirse set değişir.
-- **Tabaka içinde özete göre sıralayıp ilk %60'ı almak:** ilk sürüm buydu, reddedildi. Payı tam tutturur, ama yeni bir madde sıranın başına girince mevcut bir dev maddesini kilitli sete itebilir (inceleme 1).
+- **Her maddenin tarafını yalnız kendi özetiyle sabitlemek (`özet / 2⁶⁴ < 0,6`):** inceleme 1'den sonra denendi, reddedildi. Kararlıdır, ama tabakalı değildir: küçük bir tabaka tümüyle dev'e ya da kilitli sete düşebilir (inceleme 3). Hafızalı ayrım hem kararlıdır hem tabakalıdır.
+- **Hafızasız, tabaka içinde özet sırasıyla ilk %60:** ilk sürüm buydu, reddedildi. Yeni bir madde sıranın başına girince mevcut bir dev maddesini kilitli sete itebiliyordu (inceleme 1).
 
 ## Sonuçlar
 
@@ -44,7 +46,7 @@ Koşucu (#129), CI gerileme kapısı (#130) ve yayın kapısı (#131) tek bir ma
 Beş önemli bulgu vardı; hepsi düzeltildi. Mutantların hepsi öldü; kalan ikisi eşdeğerdir.
 
 1. **Ayrım kararsızdı:** yeni bir madde, mevcut bir dev maddesini kilitli sete itebiliyordu.
-   - **Düzeltme:** taraf, maddenin kendi özetiyle sabitlenir (karar 4).
+   - **Düzeltme:** önce taraf maddenin kendi özetiyle sabitlendi; inceleme 3'te bunun yerine hafızalı ayrım geldi (karar 4).
 2. **Yazım hatası varyantı "MATH101" gibi kodların harflerine dokunabiliyordu.**
    - **Düzeltme:** yalnız bütünüyle harften oluşan kelimeye dokunulur.
 3. **Çeviri varyantı İngilizce maddeye Türkçe etiket bırakabiliyordu.**
@@ -66,3 +68,20 @@ Dört önemli bulgu vardı; hepsi düzeltildi. Mutantların hepsi öldü.
    - **Düzeltme:** "~" yalnız varyant id'sinde bulunabilir.
 4. **Yazım hatası tümü büyük harfli kısaltmalara ("AKTS") ve adres parçalarına ("ubs.ogrenci.edu.tr") dokunabiliyordu.**
    - **Düzeltme:** bu ikisine dokunulmaz.
+
+## Ek inceleme 3 (code review, medium)
+
+Altı önemli bulgu ve bir küçük bulgu vardı; hepsi düzeltildi. Mutantların hepsi öldü.
+
+1. **Ayrım tabakalı değildi;** ayrıca yeni bir parti, kilitli seti yalnız kendi maddeleriyle eziyordu.
+   - **Düzeltme:** hafızalı ayrım (karar 4).
+2. **Yazım hatası ay ya da gün adını bozabiliyordu** ("15 Şubat"); bu, sorudaki tarihi değiştirir.
+   - **Düzeltme:** ay, gün ve sayı adlarına (ekli hâlleri dahil) dokunulmaz.
+3. **Elle yazılmış yazım hatalı ya da Türkçe karaktersiz sorular raporda sayılmıyordu.**
+   - **Düzeltme:** `noisy` alanı eklendi.
+4. **Bazı geçersiz girdiler ham hata yığınıyla çöküyordu:** çok uzun sayı, derin iç içelik, yanlış kodlama, olmayan dosya.
+   - **Düzeltme:** hepsi dosya ve satır adıyla `GoldenError` olur.
+5. **Çeviri önceki turları ya da etiketleri düşürebiliyordu.**
+   - **Düzeltme:** tur ve etiket sayıları korunmalıdır.
+6. **Küçük bulgu:** koruma yalnız tam `locked` adlı bölümü tanıyordu.
+   - **Düzeltme:** `locked` ile başlayan her bölüm reddedilir (`locked-backup/`, `locked.jsonl`).
