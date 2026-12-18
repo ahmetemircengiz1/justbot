@@ -561,3 +561,30 @@ def test_a_label_in_another_language_on_a_right_language_answer_is_an_error() ->
     )
     with pytest.raises(ValueError):
         faithful(mislabelled)
+
+
+def test_a_banned_phrase_is_found_beside_a_negating_word() -> None:
+    text = "Your fee is refunded no later than 5 May [S1]."
+    banned = item(
+        question_lang="en",
+        answer_lang="en",
+        must_not_contain=["fee is refunded"],
+        answer=text,
+        sentences=[Sentence(text, (1,))],
+        cited=[CitedSource(A, "The fee is refunded no later than 5 May.")],
+    )
+    assert not faithful(banned)
+    assert not contains(text, "fee is refunded", "en")  # as a key fact the test stays
+
+
+def test_faithfulness_reads_sentences_in_the_request_language() -> None:
+    text = "The fee is 1,500 TL [S1]."
+    # A Turkish request: the live check reads "1,500" as 1.5, ungrounded by "1.500 TL".
+    turkish = item(
+        question_lang="tr",
+        answer_lang="en",
+        answer=text,
+        sentences=[Sentence(text, (1,))],
+        cited=[CitedSource(B, "Harç 1.500 TL")],
+    )
+    assert not faithful(turkish)

@@ -115,20 +115,22 @@ def _spans(needle: list[str], haystack: list[str], *, together: bool) -> Iterabl
         yield start, at
 
 
-def _states_words(needle: list[str], haystack: list[str], *, together: bool) -> bool:
+def _states_words(needle: list[str], haystack: list[str], *, together: bool, negations: bool = True) -> bool:
     """Whether the needle's words occur in the haystack's (see `_spans`) with no negating word
-    inside the match or right next to it that the needle lacks."""
+    inside the match or right next to it that the needle lacks (when `negations`)."""
     if not needle:
         return True
     own = set(needle)
     for first, last in _spans(needle, haystack, together=together):
         around = haystack[max(0, first - 1) : last + 2]
-        if not (_NEGATING & set(around)) - own:
+        if not negations or not (_NEGATING & set(around)) - own:
             return True
     return False
 
 
-def contains(haystack: str, needle: str, lang: str = "tr", needle_lang: str | None = None) -> bool:
+def contains(
+    haystack: str, needle: str, lang: str = "tr", needle_lang: str | None = None, *, negations: bool = True
+) -> bool:
     """Whether one sentence of an answer states the needle, both read as answer text: the
     answer in `lang`, the needle in the language it was written in, `needle_lang` (default
     `lang`; a Turkish label "1.500 TL" is fifteen hundred in an English answer's check too).
@@ -153,7 +155,7 @@ def contains(haystack: str, needle: str, lang: str = "tr", needle_lang: str | No
     if not words and not dated:
         return False
     for sentence in _sentences(haystack):
-        if not _states_words(words, _words(sentence, drop=names), together=not dated):
+        if not _states_words(words, _words(sentence, drop=names), together=not dated, negations=negations):
             continue
         if not dated or states(sentence, needle, lang, needle_lang):
             return True
@@ -299,7 +301,9 @@ def _label_in(item: ItemResult, label: str, *, unknown: bool) -> bool:
     never passes. In the question's language it is a labelling error and raises."""
     answer_lang = item.answer_lang or item.question_lang
     try:
-        return contains(item.answer, label, answer_lang, item.labels_lang or item.question_lang)
+        # A banned phrase is looked for without the negation test: a "no" near it must not hide
+        # it from the gated faithfulness check (fail closed); a key fact keeps the test.
+        return contains(item.answer, label, answer_lang, item.labels_lang or item.question_lang, negations=not unknown)
     except ValueError:
         if answer_lang == item.question_lang:
             raise
@@ -323,7 +327,8 @@ def faithful(item: ItemResult) -> bool:
     if not item.sentences:
         return False
     valid = range(1, len(item.cited) + 1)
-    lang = item.answer_lang or item.question_lang
+    # The live check reads every sentence in the request's language, whatever the model wrote.
+    lang = item.question_lang
     zone = ZoneInfo(item.timezone)
     for sentence in item.sentences:
         if not sentence.citations or any(c not in valid for c in sentence.citations):

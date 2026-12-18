@@ -181,3 +181,12 @@ Deterministik bir kelime ve olgu eşleştiricisi anlamı tam yakalayamaz: eş an
 - **Kapıdaki bir metriği yanlış geçiren bulgu düzeltilir.** Bunlar sadakat ve onun yasak ifade kontrolü, red, güvenlik, gecikme ve yönlendirme metrikleridir.
 - **Kapısız metriklerin eşleştirme sınırları burada kaydedilir.** Anahtar bilgi doğruluğu raporlanır, eşiği yoktur.
 - **Altın set (#126) bu sınırlara göre yazılır:** anahtar bilgiler kısa ve olgu merkezli olur; yasak ifadeler cevabın dilinde ve kalıp olarak yazılır.
+
+## Ek inceleme 12 (code review, medium)
+
+İki önemli bulgu vardı. Kapsam kuralına göre ikisi de kapıdaki sadakat metriğini yanlış geçiriyordu; ikisi de düzeltildi. Mutantların hepsi öldü.
+
+1. **Yanındaki bir olumsuzluk kelimesi yasak ifadeyi gizliyordu** ("fee is refunded no later than").
+   - **Düzeltme:** yasak ifade olumsuzluk sınaması olmadan aranır; kapı kapalı başarısız olur. Anahtar bilgi sınamayı korur.
+2. **Sadakat cümleleri cevabın algılanan dilinde okuyordu.** Canlı kontrol ise isteğin dilinde okur (`AnswerVerifier(..., lang)`).
+   - **Düzeltme:** sadakat cümleleri isteğin (sorunun) dilinde okur. Türkçe bir istekte İngilizce yazılmış "1,500", canlı kapıda olduğu gibi 1,5 okunur ve tutmaz.
