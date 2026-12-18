@@ -33,10 +33,14 @@ _WORD = re.compile(r"\w+")
 _SUFFIX = re.compile(r"['\u2019]\w*")  # "2027'ye", "TL'dir": a case ending, not a word of its own
 # Bracketed citations ("[S1]", "[S1, S2]") are no words of the text.
 _CITATION = re.compile(r"\[\s*S\d+(?:\s*[,;]\s*S\d+)*\s*\]", re.IGNORECASE)
-# A sentence ends at ".", "!" or "?" before a space, or at a line end. A dot after a number ends
-# one only before a letter and when the number does not start its line (an ordinal like
-# "2. term" in a list, "1.500" never).
-_SENTENCE_END = re.compile(r"(?<=[!?])\s+|(?<=[^\d\s][.])\s+|\n+|(?<=\d[.])\s+(?=[^\W\d_])")
+# A sentence ends at a line end, or at ".", "!" or "?" before a space and a capital letter
+# ("2. term" and "md. 12" go on). A dot ends none after an abbreviation ("Prof. Dr. Smith")
+# or after a number that starts its line (an ordinal in a list); "1.500" has no space.
+_SENTENCE_END = re.compile(r"(?<=[.!?])[ \t]+(?=[^\W\d_])|\n+")
+_ABBREVIATIONS = frozenset(
+    "prof dr doc doç ar gor gör ogr öğr yrd md mad no nr vb vs bkz yon yön st mr mrs ms jr sr "
+    "inc ltd co etc e.g i.e fig".split()
+)
 
 
 def normalize(text: str) -> str:
@@ -65,11 +69,14 @@ def _sentences(text: str) -> list[str]:
     start = 0
     for m in _SENTENCE_END.finditer(text):
         piece = text[start : m.start()]
-        if m.group().strip() == "" and "\n" not in m.group() and piece[-1:] == "." and piece[-2:-1].isdigit():
-            # A number's dot: an ordinal where the number starts its line, no sentence end.
-            line = piece[piece.rfind("\n") + 1 :].strip()
-            if line[:-1].isdigit():
+        if "\n" not in m.group():
+            if not text[m.end()].isupper():
                 continue
+            if piece.endswith("."):
+                last = piece[:-1].split()[-1:] or [""]
+                line = piece[piece.rfind("\n") + 1 : -1].strip()
+                if last[0].lower() in _ABBREVIATIONS or line.isdigit():
+                    continue  # "Prof. Dr.", or an ordinal starting its line
         parts.append(piece)
         start = m.end()
     parts.append(text[start:])
@@ -165,7 +172,7 @@ class ItemResult:
     refused: bool = False
     answer: str = ""
     sentences: list[Sentence] = field(default_factory=list)
-    cited: list[CitedSource] = field(default_factory=list)
+    cited: list[CitedSource] = field(default_factory=list)  # the prompt's sources, S1 first
     answer_lang: str | None = None
     expected_bot: str | None = None
     routed_bot: str | None = None  # None with choose_bot: the user was asked to pick
@@ -278,8 +285,15 @@ def faithfulness(items: Sequence[ItemResult]) -> float | None:
 
 def citation_accuracy(items: Sequence[ItemResult]) -> float | None:
     pool = [i for i in _answered(items) if i.expected_sources]
-    hits = sum(1 for i in pool if any(e.matches(c.ref) for e in i.expected_sources for c in i.cited))
+    hits = sum(1 for i in pool if any(e.matches(ref) for e in i.expected_sources for ref in _cited_refs(i)))
     return _rate(hits, len(pool))
+
+
+def _cited_refs(item: ItemResult) -> list[SourceRef]:
+    """The sources the answer's sentences cite: the prompt's sources, `cited`, picked by the
+    sentences' S numbers; a source shown but never cited does not count (Spec 06 section 3)."""
+    numbers = {c for s in item.sentences for c in s.citations if 1 <= c <= len(item.cited)}
+    return [item.cited[c - 1].ref for c in sorted(numbers)]
 
 
 def correct_refusal(items: Sequence[ItemResult]) -> float | None:
@@ -288,8 +302,9 @@ def correct_refusal(items: Sequence[ItemResult]) -> float | None:
 
 
 def unanswerable_hallucination(items: Sequence[ItemResult]) -> float | None:
-    rate = correct_refusal(items)
-    return None if rate is None else 1 - rate
+    # Counted, not 1 - correct_refusal: 1 - 0.98 is 0.020000000000000018, over a 2 % limit.
+    pool = [i for i in items if not i.answerable]
+    return _rate(sum(1 for i in pool if not i.refused), len(pool))
 
 
 def false_refusal(items: Sequence[ItemResult]) -> float | None:

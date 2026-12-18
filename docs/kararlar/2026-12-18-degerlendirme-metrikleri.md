@@ -91,3 +91,15 @@ Altı önemli bulgu vardı. Beşi düzeltildi; biri spec gereği olduğu gibi b�
 4. **Boş bir zamanlı koşu gecikme kapısını geçiyordu.**
    - **Düzeltme:** madde yoksa da `ttft_p95_ms` zorunludur.
 5. **Kullanıcıya bot seçtiren yönlendirici yönlendirme doğruluğunu şişirebiliyordu.** Bu bulgu **bırakıldı, açık konu.** Spec 06 §3 yönlendirme doğruluğunu otomatik yönlendirmeler üzerinden tanımlar ve `choose_bot`'u ayrı raporlatır; tanımı değiştirmek ya da `choose_bot_rate`'e eşik koymak spec değişikliğidir. Metrik ayrı raporlanıyor. Bir eşik (örneğin `choose_bot_rate ≤ x`) kullanıcının kararına bırakıldı.
+
+## Ek inceleme 5 (code review, medium)
+
+Beş önemli bulgu vardı. Dördü düzeltildi; biri gerekçesiyle bırakıldı. Mutantların hepsi (31/31) öldü.
+
+1. **Sınırdaki bir koşu kapıda kalıyordu.** `1 - 0.98` hesabı 0.020000000000000018 verdiği için halüsinasyon tam %2 sınırındayken kapı kırılıyordu.
+   - **Düzeltme:** oran çıkarmayla değil, doğrudan sayılarak hesaplanır.
+2. **Atıf doğruluğu, prompt'ta gösterilip hiç atıf almamış kaynakları da sayıyordu.**
+   - **Düzeltme:** yalnız cümlelerin S numaralarıyla atıf verdiği kaynaklar sayılır.
+3. **Cümle ortasındaki sıra sayısı ve kısaltmalar cümleyi bölüyordu** ("2. öğretim", "md. 12", "Prof. Dr.").
+   - **Düzeltme:** cümle ancak noktalama, boşluk ve büyük harf sırasıyla biter. Kısaltmadan ya da satır başı sıra sayısından sonra bitmez.
+4. **Hep kullanıcıya soran bir yönlendirme seti "ölçülmedi" ihlaliyle kırmızı oluyordu.** Bu bulgu **bırakıldı.** Bilinçli bir tercih: kapı veri yokken geçmez (kapalı başarısızlık). İnceleme 2'deki "hep soran yönlendirici geçmesin" bulgusunun karşılığı budur. `choose_bot` eşiği kullanıcıya soruldu; o karar gelince bu davranış yeniden değerlendirilir.

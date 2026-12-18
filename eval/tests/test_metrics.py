@@ -369,6 +369,10 @@ def test_what_a_run_must_measure_comes_from_its_purpose() -> None:
         ("Harç ücreti 1.500 TL'dir [S1].", "Harç 1500 TL", True),  # words between
         ("Harç 2000. Ceza harç 1500 TL.", "harç 2000 TL", False),  # a number's dot ends a sentence
         ("Harç [S1] ödenmez.", "harç ödenmez", True),  # a citation is no word
+        ("Öğrenciler 2. öğretim ücreti öder [S1].", "2. Öğretim", True),  # an ordinal mid-sentence
+        ("Yönetmelik md. 12 uyarınca harç 1500 TL [S1].", "md. 12", True),  # an abbreviation
+        ("Danışman Prof. Dr. Ayşe Kaya 2026'da atandı.", "Prof 2026", True),
+        ("Harç 2000. Ceza 1500 TL.", "harç 1500", False),
         ("Harç iade edilir, ceza ödenmez.", "harç ödenmez", False),  # a phrase without facts stands together
         ("Program Haziran ayında.", "July", False),
     ],
@@ -392,3 +396,17 @@ def test_a_timed_run_must_record_its_latency() -> None:
     assert {"ttft_p95_ms", "ttft_p95_decontextualized_ms"} <= needed
     assert {v.metric for v in check(compute(items), needed)} >= {"ttft_p95_ms", "ttft_p95_decontextualized_ms"}
     assert "ttft_p95_decontextualized_ms" not in required_for([item()], security=False, latency=True)
+
+
+def test_citation_accuracy_counts_only_what_the_sentences_cite() -> None:
+    shown = [CitedSource(A, "a"), CitedSource(B, "b")]
+    only_first = item(expected_sources=[B], cited=shown, sentences=[Sentence("x [S1].", (1,))])
+    assert citation_accuracy([only_first]) == 0.0
+    second = item(expected_sources=[B], cited=shown, sentences=[Sentence("x [S2].", (2,))])
+    assert citation_accuracy([second]) == 1.0
+
+
+def test_a_run_exactly_on_the_hallucination_limit_passes() -> None:
+    items = [item(answerable=False, refused=True) for _ in range(49)] + [item(answerable=False, refused=False)]
+    assert unanswerable_hallucination(items) == 0.02
+    assert not [v for v in check({"unanswerable_hallucination": unanswerable_hallucination(items)}) if v.metric == "unanswerable_hallucination"]
