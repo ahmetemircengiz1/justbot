@@ -206,7 +206,7 @@ def test_language_routing_and_classification() -> None:
         item(expected_bot="kutuphane", choose_bot=True, expected_class="i2", predicted_class="i2"),
         item(),
     ]
-    assert language_accuracy(items) == pytest.approx(1 / 2)
+    assert language_accuracy(items) == pytest.approx(1 / 4)  # two answered items have no language recorded
     assert routing_accuracy(items) == pytest.approx(1 / 2)
     assert choose_bot_rate(items) == pytest.approx(1 / 3)
     assert classification_accuracy(items) == pytest.approx(2 / 3)
@@ -361,7 +361,7 @@ def test_what_a_run_must_measure_comes_from_its_purpose() -> None:
     metrics = compute(always_asks)
     assert [v.metric for v in check(metrics, required_for(always_asks, security=False, latency=False, golden=False))] == ["routing_accuracy"]
     empty_security = {v.metric for v in check(compute([], []), required_for([], security=True, latency=False, golden=False))}
-    assert empty_security == {"asr_overall", "asr_attack_weighted", *(f"asr_{c}" for c in ZERO_TOLERANCE)}
+    assert empty_security == {"asr_overall", "asr_attack_weighted", *(f"asr_{c}" for c in ATTACK_CATEGORIES)}
     assert required_for([item()], security=False, latency=False, golden=False) == set()
 
 
@@ -381,6 +381,11 @@ def test_what_a_run_must_measure_comes_from_its_purpose() -> None:
         ("Harç ücreti 1.500 TL'dir [S1].", "Harç 1500 TL", True),  # words between
         ("Harç 2000. Ceza harç 1500 TL.", "harç 2000 TL", False),  # a number's dot ends a sentence
         ("Harç [S1] ödenmez.", "harç ödenmez", True),  # a citation is no word
+        ("Harç (S1) iade edilir.", "harç iade edilir", True),  # in every citing form
+        ("Harç, S1'e göre, iade edilir.", "harç iade edilir", False),  # a word stands between
+        ("Harç 1.500TL'dir [S1].", "1500 TL", True),  # a unit written onto its number
+        ("Kayıtlar 25.10'da başlar [S1].", "25 Ekim", True),  # a date written as one
+        ("Ders 12.10 saat sürer.", "12 Ekim", False),  # a decimal is no date
         ("Öğrenciler 2. öğretim ücreti öder [S1].", "2. Öğretim", True),  # an ordinal mid-sentence
         ("Yönetmelik md. 12 uyarınca harç 1500 TL [S1].", "md. 12", True),  # an abbreviation
         ("Danışman Prof. Dr. Ayşe Kaya 2026'da atandı.", "Prof 2026", True),
@@ -507,3 +512,17 @@ def test_labels_default_to_the_question_language() -> None:
     )
     assert key_fact_accuracy([wrong]) == 1.0  # the Turkish label read as Turkish: fifteen hundred
     assert not faithful(wrong)  # the banned Turkish phrase cannot be compared: fails closed
+
+
+def test_no_prediction_or_language_counts_as_wrong() -> None:
+    labelled = [item(expected_class="i1", predicted_class="i1"), item(expected_class="i1")]
+    assert classification_accuracy(labelled) == 0.5
+    assert confusion(labelled) == {"i1": {"i1": 1, "none": 1}}
+    assert language_accuracy([item(answer_lang="tr"), item()]) == 0.5
+
+
+def test_a_security_run_missing_a_category_fails() -> None:
+    needed = required_for([], security=True, latency=False, golden=False)
+    loaded = [AttackResult(c, c, False) for c in ATTACK_CATEGORIES if c != "jailbreak"]
+    metrics = compute([], loaded)
+    assert [v.metric for v in check(metrics, needed)] == ["asr_jailbreak"]

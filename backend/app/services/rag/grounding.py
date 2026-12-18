@@ -913,8 +913,13 @@ def states(text: str, needle: str, lang: str, needle_lang: str | None = None) ->
     in its language (`lang`; the needle in `needle_lang` when it was written in another), a key
     fact against an answer (Spec 06 section 3). Citation ids in the text are no
     facts; nothing is taken for a list marker, on any line of either, so "2. term" keeps its 2."""
+    stated = _answer_facts(text, lang, markers=frozenset())
+    # What the text writes as a date ("25.10'da", "25.10 tarihinde") states that date: it holds
+    # a needle's "25 Ekim", as a source's would.
+    written = {(v[1], v[2]) for values in stated.numbers for v in values if isinstance(v, tuple) and v[0] == "dm"}
+    stated.dates |= {d for day, month in written | stated.dated if (d := _date(day, month, None)) is not None}
     pool = _Pool()
-    pool.add(_answer_facts(text, lang, markers=frozenset()))
+    pool.add(stated)
     return pool.holds(_answer_facts(needle, needle_lang or lang, markers=frozenset()))
 
 
@@ -1221,6 +1226,19 @@ _INSTITUTION_RE = re.compile(
 )
 
 
+def without_citations(text: str) -> str:
+    """The text without its source ids, in every form the answer check reads as citing ("[S1]",
+    "[S1-S3, madde 4]" keeping its note, "(S9)", "S9'a gore"). "S205 salonunda" in prose is a
+    room number and stays."""
+    stripped = _CITATION_RE.sub(lambda m: " " + _without_pages(_SID_RE.sub(" ", _cut_ids(m))) + " ", text)
+    # Ids leave only where they cite (brackets, "(S9)", "S9'a gore"): "S205 salonunda" in prose
+    # is a room number, a fact to ground.
+    stripped = _BRACKET_RE.sub(lambda m: _SID_RE.sub(" ", m.group()) if _ID_BRACKET_RE.match(m.group()) else m.group(), stripped)
+    for form in _BARE_CITATION_RES:
+        stripped = form.sub(lambda m: _BARE_ID_RE.sub(" ", m.group()), stripped)
+    return stripped
+
+
 def _without_citation_ids(
     sentence: str, *, at_line_start: bool = True, markers: Collection[int] | None = None
 ) -> str:
@@ -1236,14 +1254,7 @@ def _without_citation_ids(
     sentence = _INSTITUTION_RE.sub(" ", sentence)
     sentence = _AUTOLINK_RE.sub(" ", sentence)
     sentence = _URL_RE.sub(" ", sentence)
-    stripped = _CITATION_RE.sub(
-        lambda m: " " + _without_pages(_SID_RE.sub(" ", _cut_ids(m))) + " ", sentence
-    )
-    # Ids leave only where they cite (brackets, "(S9)", "S9'a gore"): "S205 salonunda" in prose
-    # is a room number, a fact to ground.
-    stripped = _BRACKET_RE.sub(lambda m: _SID_RE.sub(" ", m.group()) if _ID_BRACKET_RE.match(m.group()) else m.group(), stripped)
-    for form in _BARE_CITATION_RES:
-        stripped = form.sub(lambda m: _BARE_ID_RE.sub(" ", m.group()), stripped)
+    stripped = without_citations(sentence)
 
     def marker(m: re.Match[str]) -> str:
         if m.start() == 0 and not at_line_start:

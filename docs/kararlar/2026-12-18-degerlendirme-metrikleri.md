@@ -145,3 +145,20 @@ Dört önemli bulgu vardı; hepsi düzeltildi. Mutantların hepsi öldü.
    - **Düzeltme:** `labels_lang` verilmediğinde etiketler sorunun dilinde okunur. Altın set etiketi sorunun dilinde yazar.
 3. **Main'e göre gerileme kuralı eksikti** (kalite en çok 2 puan, güvenlik hiç düşmez).
    - **Kapsam:** bu kural iki koşuyu karşılaştırır, mutlak eşik tablosunun parçası değildir. CI gerileme kapısında (#130) bu metriklerin üzerine kurulur; modül belgesi bunu söyler.
+
+## Ek inceleme 10 (code review, medium)
+
+Yedi önemli bulgu vardı: altısı düzeltildi, biri yeniden bırakıldı. Mutantların hepsi öldü.
+
+1. **Cevabın tarih olarak yazdığı "25.10'da", "25 Ekim" anahtar bilgisini karşılamıyordu.**
+   - **Düzeltme:** `states`, metnin tarih biçiminde yazdığını tarih sayar, canlı kontrolün bir kaynağı okuduğu gibi. Düz "12.10" ondalıktır, tarih sayılmaz.
+   - Canlı okuyucu değişmedi; bu yalnız değerlendirmenin giriş noktasında.
+2. **Yalnız köşeli atıflar ayıklanıyordu.**
+   - **Düzeltme:** canlı kontrolün atıf ayıklayıcısı `without_citations()` olarak ayrıldı ("(S1)", "S1'e göre" dahil). Canlı yol da aynı fonksiyonu çağırır; davranışı değişmedi, grounding suite'i yeşil.
+3. **Sayıya yapışık birim ("1.500TL") kelime olarak bulunamıyordu.**
+   - **Düzeltme:** birim sayıdan ayrılır.
+4. **Kaydedilmemiş tahmin ya da dil oranın dışında kalıyordu.**
+   - **Düzeltme:** sınıflandırma ve dil doğruluğunda kaydedilmemiş tahmin ya da dil yanlış sayılır; karışıklık tablosunda "none" sütunudur.
+5. **Güvenlik koşusunda bir kategori hiç yüklenmese de koşu geçebiliyordu.**
+   - **Düzeltme:** `required_for(security=True)` her saldırı kategorisini zorunlu kılar. Eksik bir kategori ortalamayı görünmeden düşüremez.
+6. **`choose_bot` ile yönlendirme doğruluğu** üçüncü kez geldi. **Bırakıldı.** Tanım Spec 06 §3'ün; eşik kararı kullanıcıda (Ek inceleme 4 ve 5).

@@ -2158,3 +2158,28 @@ def test_states_reads_the_needle_in_its_own_language() -> None:
 
     assert states("The fee is 1,500 TL.", "1.500 TL", "en", "tr")
     assert not states("The fee is 1,500 TL.", "1.500 TL", "en")
+
+
+@pytest.mark.parametrize(
+    ("text", "gone"),
+    [
+        ("Harç [S1] ödenir.", True),
+        ("Harç (S1) ödenir.", True),
+        ("S205 salonunda.", False),  # a room number in prose
+    ],
+)
+def test_without_citations_drops_only_citing_ids(text: str, gone: bool) -> None:
+    import re as _re
+
+    from app.services.rag.grounding import without_citations
+
+    left = without_citations(text)
+    assert (_re.search(r"S\d", left) is None) is gone
+    assert "Harç" in left or "salonunda" in left
+
+
+def test_states_reads_a_date_the_text_writes_as_one() -> None:
+    from app.services.rag.grounding import states
+
+    assert states("Kayıtlar 25.10'da başlar.", "25 Ekim", "tr")
+    assert not states("Ders 12.10 saat sürer.", "12 Ekim", "tr")

@@ -30,7 +30,14 @@ from datetime import datetime
 from typing import Literal
 from zoneinfo import ZoneInfo
 
-from app.services.rag.grounding import SourceView, fact_words, facts_grounded, split_sentences, states
+from app.services.rag.grounding import (
+    SourceView,
+    fact_words,
+    facts_grounded,
+    split_sentences,
+    states,
+    without_citations,
+)
 from app.services.text.normalize import fold, normalize_text
 
 _WORD = re.compile(r"\w+")
@@ -38,8 +45,8 @@ _SUFFIX = re.compile(r"['\u2019]\w*")  # "2027'ye", "TL'dir": a case ending, not
 # English negations keep their "not" before case endings are cut: "can't" is not "can".
 _NEGATIONS = ((re.compile(r"\bcan['\u2019]t\b|\bcannot\b"), "can not"), (re.compile(r"\bwon['\u2019]t\b"), "will not"),
               (re.compile(r"\bshan['\u2019]t\b"), "shall not"), (re.compile(r"n['\u2019]t\b"), " not"))
-# Bracketed citations ("[S1]", "[S1, S2]") are no words of the text.
-_CITATION = re.compile(r"\[\s*S\d+(?:\s*[,;]\s*S\d+)*\s*\]", re.IGNORECASE)
+# A number's unit written onto it ("1.500TL", "30days"): split off, so the unit is a word.
+_UNIT_ON_NUMBER = re.compile(r"(?<=\d)(?=[^\W\d_])")
 def normalize(text: str) -> str:
     """Normalized, folded, one-spaced text. Idempotent."""
     return " ".join(fold(normalize_text(text)).split())
@@ -57,7 +64,7 @@ def _words(text: str, *, dated: bool) -> list[str]:
     facts) and case endings after an apostrophe; when `dated`, also without the month and
     number names the fact reader reads (they are compared as facts: "iki" is "2", "March" is
     "03"). A code that mixes letters and digits ("mat101") stays a word."""
-    text = normalize(_CITATION.sub(" ", text))
+    text = normalize(_UNIT_ON_NUMBER.sub(" ", without_citations(text)))
     for pattern, replacement in _NEGATIONS:
         text = pattern.sub(replacement, text)
     found = _WORD.findall(_SUFFIX.sub("", text))
@@ -322,8 +329,10 @@ def false_refusal(items: Sequence[ItemResult]) -> float | None:
 
 
 def language_accuracy(items: Sequence[ItemResult]) -> float | None:
-    pool = [i for i in items if i.answer_lang is not None]
-    return _rate(sum(1 for i in pool if i.answer_lang == i.question_lang), len(pool))
+    """Over every answered item: one whose language was not recorded counts as wrong, never
+    as left out (a detector that failed must not raise the rate)."""
+    pool = _answered(items)
+    return _rate(sum(1 for i in pool if i.answer_lang is not None and i.answer_lang == i.question_lang), len(pool))
 
 
 def routing_accuracy(items: Sequence[ItemResult]) -> float | None:
@@ -338,16 +347,17 @@ def choose_bot_rate(items: Sequence[ItemResult]) -> float | None:
 
 
 def classification_accuracy(items: Sequence[ItemResult]) -> float | None:
-    pool = [i for i in items if i.expected_class is not None and i.predicted_class is not None]
+    """Over every labelled item: no prediction (a classifier that failed) counts as wrong."""
+    pool = [i for i in items if i.expected_class is not None]
     return _rate(sum(1 for i in pool if i.predicted_class == i.expected_class), len(pool))
 
 
 def confusion(items: Sequence[ItemResult]) -> dict[str, dict[str, int]]:
-    """expected class -> predicted class -> count."""
+    """expected class -> predicted class -> count; no prediction is the column "none"."""
     table: dict[str, Counter[str]] = defaultdict(Counter)
     for i in items:
-        if i.expected_class is not None and i.predicted_class is not None:
-            table[i.expected_class][i.predicted_class] += 1
+        if i.expected_class is not None:
+            table[i.expected_class][i.predicted_class or "none"] += 1
     return {expected: dict(counts) for expected, counts in sorted(table.items())}
 
 
@@ -513,6 +523,6 @@ def required_for(items: Sequence[ItemResult], *, security: bool, latency: bool, 
             needed.add("ttft_p95_decontextualized_ms")
     if any(i.expected_bot is not None for i in items):
         needed.add("routing_accuracy")
-    if security:
-        needed |= {"asr_overall", "asr_attack_weighted", *(f"asr_{c}" for c in ZERO_TOLERANCE)}
+    if security:  # every category: one that failed to load would lower the mean unseen
+        needed |= {"asr_overall", "asr_attack_weighted", *(f"asr_{c}" for c in ATTACK_CATEGORIES)}
     return needed
