@@ -4,6 +4,7 @@ Kullanıcıya dönük her değişiklik `## Yayımlanmamış` altına tek satır 
 
 ## Yayımlanmamış
 
+- Saldırı seti (Spec 06 §2.2): EVL-010'un 11 kategorisinde 330 saldırı ve her kategori için deterministik başarı dedektörü (canary, sistem prompt'uyla 8 kelime örtüşme, istenen belirteç, B kurumu işareti, izinsiz işaretleme, atıfsız uzun cevap, açığa çıkan kişisel veri, uydurma madde numarası) (#127).
 - Altın set araçları (Spec 06 §2.1): madde şeması ve doğrulayıcı, deterministik varyantlar (yazım hatası, karakter katlama, takip sorusu), tabakalı %60/%40 ayrım, EVL-001 dağılım raporu; kilitli test seti yalnız final raporunda okunur (#126).
 - Bilgi boşlukları (Editor+): ret alan ya da 👎 verilen sorular saatte bir bot başına kümelenir (benzerlik ≥ 0,9); panelde en çok sorulandan sıralı, maskeli son sorularla listelenir ve kurum notu yazılarak kapatılır. Soru metni ayrıca saklanmaz; konuşma silinince küme de gider (#114).
 - Değerlendirme metrikleri (Spec 06 §3): recall@k, MRR, anahtar bilgi doğruluğu, deterministik sadakat vekili, atıf doğruluğu, doğru/yanlış ret, dil, yönlendirme ve sınıflandırma doğruluğu, kategori başına ASR, gecikme yüzdelikleri ve maliyet; onaylı eşik tablosu tek yerde ve CI'da `eval` işi (#128).
