@@ -18,6 +18,7 @@ import { Members } from "./pages/Members";
 import { forgetDashboardWindow, Overview } from "./pages/Overview";
 import { Sources } from "./pages/Sources";
 import { Sessions } from "./pages/Sessions";
+import { Gaps } from "./pages/Gaps";
 import { Settings } from "./pages/Settings";
 import { WidgetDetail } from "./pages/WidgetDetail";
 import { ConversationDetail } from "./pages/ConversationDetail";
@@ -330,6 +331,17 @@ function Shell({
               </a>
             </li>
           ) : null}
+          {lastInstitution && lastInstitution.role !== "viewer" ? (
+            <li>
+              <a
+                href={href({ name: "gaps", institutionId: lastInstitution.id })}
+                aria-current={route.name === "gaps" ? "page" : undefined}
+                onClick={go({ name: "gaps", institutionId: lastInstitution.id })}
+              >
+                {t.knowledgeGaps}
+              </a>
+            </li>
+          ) : null}
           {lastInstitution?.role === "owner" ? (
             <li>
               <a
@@ -421,6 +433,7 @@ function Screen({
   if (route.name === "members" && current) return <Members key={current.id} institution={current} navigate={navigate} />;
   if (route.name === "audit" && current) return <Audit key={current.id} institution={current} />;
   if (route.name === "settings" && current) return <Settings key={current.id} institution={current} navigate={navigate} />;
+  if (route.name === "gaps" && current) return <Gaps key={current.id} institution={current} navigate={navigate} />;
   if (route.name === "conversations" && current) return <Conversations key={current.id} institution={current} navigate={navigate} />;
   if (route.name === "conversation" && current) {
     return (

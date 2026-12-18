@@ -551,7 +551,7 @@ export type AuditEntry = z.infer<typeof auditEntrySchema>;
 export const auditPageSchema = z.object({ items: z.array(auditEntrySchema), next_cursor: z.string().nullable() });
 
 /** The audit log's action categories (services/audit: the part before the dot). */
-export const AUDIT_CATEGORIES = ["member", "invite", "bot", "document", "widget", "support", "audit", "institution"] as const;
+export const AUDIT_CATEGORIES = ["member", "invite", "bot", "document", "widget", "support", "audit", "institution", "knowledge_gap"] as const;
 export type AuditCategory = (typeof AUDIT_CATEGORIES)[number];
 
 /** Filters as the screen holds them: days are the date inputs' YYYY-MM-DD, in local time. */

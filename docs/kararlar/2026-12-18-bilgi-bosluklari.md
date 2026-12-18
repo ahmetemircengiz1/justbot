@@ -56,3 +56,14 @@ Bu tasarımın üç sorunu vardı:
 - Spec 01 ve Spec 05 güncellendi; yeni hata kodu `gap_resolved`.
 - Saatlik tarama, bekleyen cevabı olmayan kurumlara dokunmaz. Süresi dolmuş ama silinmemiş konuşmalar backlog'da kalabilir; bunlar ucuz bir boş sorgu üretir. Saklama süresi dolan konuşmaları silecek iş henüz yok; ayrı bir iş olarak kullanıcıya soruldu.
 - 👎 sonradan 👍'e çevrilirse üye kalır. Nadir bir durum; kabul edildi.
+
+## Panel ekranı
+
+- **Görünürlük:** `/admin/i/{id}/gaps` yalnız Owner ve Editor için menüde. Viewer açarsa bilgi metni görür ve istek gitmez. Asıl denetim sunucudadır (API-060).
+- **Liste:** bot ve durum (Açık/Kapatılan) filtresi var. Her küme bir kart: son sorular düz metin (HTML işlenmez), bot, soru sayısı, son görülme.
+- **Kapatma:**
+  - "Not ekleyerek kapat" kartın içinde formu açar: başlık + Markdown not + önizleme.
+  - Notu, Kaynaklar ekranındaki not formuyla aynı denetimler süzer (`noteFormSchema`, `noteProblem`). Sabitleme seçeneği yok; uç da kabul etmez.
+  - Soru metni başlığa önceden doldurulmaz. Böylece son kullanıcı metni, editör bilerek yazmadıkça kurum belgesine girmez.
+  - Başarıda liste, botun belge ve iş listeleri tazelenir. 409/404 gelirse liste tazelenir; boşluğu başkası kapatmışsa kaybolur.
+- **Kapatılanlar:** kapatılma zamanı ve notun belge sayfasına bağlantı gösterilir. Not silinmişse "Eklenen not artık yok." yazılır.

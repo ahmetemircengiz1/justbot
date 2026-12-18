@@ -161,3 +161,7 @@ button:disabled { cursor: not-allowed; opacity: 0.6; }
 .jb-chart details { margin-top: 0.5rem; }
 @media (forced-colors: active) { .jb-bar { fill: CanvasText; } }
 .jb-audit-meta { max-width: 28rem; overflow-wrap: anywhere; font-size: 0.875rem; }
+.jb-gaps { list-style: none; padding: 0; display: grid; gap: 1rem; }
+.jb-gap { border: 1px solid var(--jb-line); background: var(--jb-card); border-radius: 0.5rem; padding: 1rem; overflow-wrap: anywhere; }
+.jb-gap h2 { font-size: 1.05rem; margin: 0 0 0.5rem; }
+.jb-gap-meta { font-size: 0.875rem; }
