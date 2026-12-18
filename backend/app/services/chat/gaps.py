@@ -53,6 +53,7 @@ from app.services.audit.chain import record as audit_record
 from app.services.chat.service import parse_student_format
 from app.services.content.sources import SourceCreated, SourceService
 from app.services.identity.members import TenantPrincipal
+from app.services.content.chunking import count_tokens
 from app.services.limits.quota import LedgerUnavailable, QuotaExhausted, QuotaScope, metered
 from app.services.privacy import pii
 
@@ -61,7 +62,9 @@ logger = logging.getLogger(__name__)
 SIMILARITY = 0.9  # RAG-141: a question joins a gap at cosine similarity >= 0.9
 MAX_DISTANCE = 1.0 - SIMILARITY
 CLUSTER_EVERY = timedelta(hours=1)  # Spec 07: hourly
-BATCH = 100  # answers per bot per call
+BATCH = 100  # answers per bot per read, and at most per call
+CALL_TOKENS = 20_000  # per call, as `embedding_batch_tokens` for ingestion
+PROBE_TEXT = "probe"  # fixed, no user data: tells a rejected question from a broken provider
 PLACE_LOCK_TIMEOUT_MS = 200  # under deadlock_timeout (1 s): the pass, not the asker, gives way
 BATCHES_PER_PASS = 10  # per bot: a busy bot's backlog drains instead of starving the oldest
 INSTITUTIONS_PER_PASS = 200
@@ -149,8 +152,10 @@ class GapClusterer:
         *,
         redis: Redis | None = None,
         batch: int = BATCH,
+        call_tokens: int = CALL_TOKENS,
         lock_ttl: timedelta = PASS_LOCK_TTL,
     ) -> None:
+        self._call_tokens = call_tokens
         self._db = db
         self._embedding = embedding
         self._clock = clock
@@ -254,22 +259,54 @@ class GapClusterer:
     async def _embed(
         self, institution_id: uuid.UUID, bot_id: uuid.UUID, texts: dict[uuid.UUID, str]
     ) -> tuple[dict[uuid.UUID, Sequence[float]], set[uuid.UUID]]:
-        """Vectors, and the answers whose question the provider rejects. The batch goes in one call;
-        a budget too small for it, or a rejected question in it, sends the questions one by one. A
+        """Vectors, and the answers whose question the provider rejects. The questions go in calls
+        within the provider's per-call limits (count and tokens, as for ingestion). A budget too
+        small for a call, or a rejected question in it, sends that call's questions one by one. A
         refused budget, a rate limit or an outage ends the bot's turn: no burst on a provider that
-        is already throttling. A question counts as rejected only when another one of the same
-        call went through: if all are refused, the fault is the provider's or the configuration's
-        (an unknown model is a bad request too), and they all wait."""
-        if not texts:
+        is already throttling. A question counts as rejected only if the provider is shown to
+        work (another question, or a fixed probe text, goes through): an unknown model is a bad
+        request too, and then every question waits."""
+        vectors: dict[uuid.UUID, Sequence[float]] = {}
+        refused: set[uuid.UUID] = set()
+        for chunk in self._calls(texts):
+            got, bad, stop = await self._embed_call(institution_id, bot_id, chunk, texts)
+            vectors |= got
+            refused |= bad
+            if stop:
+                break
+        if refused and not vectors and not await self._provider_works():
+            logger.warning("knowledge_gap_all_rejected institution_id=%s bot_id=%s", institution_id, bot_id)
             return {}, set()
-        ids = list(texts)
+        return vectors, refused
+
+    def _calls(self, texts: dict[uuid.UUID, str]) -> list[list[uuid.UUID]]:
+        calls: list[list[uuid.UUID]] = []
+        current: list[uuid.UUID] = []
+        tokens = 0
+        for answer_id, question in texts.items():
+            cost = max(1, count_tokens(question))
+            if current and (len(current) >= self._batch or tokens + cost > self._call_tokens):
+                calls.append(current)
+                current, tokens = [], 0
+            current.append(answer_id)
+            tokens += cost
+        if current:
+            calls.append(current)
+        return calls
+
+    async def _embed_call(
+        self, institution_id: uuid.UUID, bot_id: uuid.UUID, ids: list[uuid.UUID], texts: dict[uuid.UUID, str]
+    ) -> tuple[dict[uuid.UUID, Sequence[float]], set[uuid.UUID], bool]:
+        """(vectors, rejected, stop the bot's turn)."""
         try:
             embedded = await self._embedding.embed([texts[i] for i in ids], EmbeddingTask.QUERY)
-            return dict(zip(ids, embedded, strict=True)), set()
+            return dict(zip(ids, embedded, strict=True)), set(), False
         except (QuotaExhausted, ProviderError) as error:
+            if len(ids) == 1 and _rejected(error):
+                return {}, set(ids), False
             if len(ids) == 1 or not (_budget(error) or _rejected(error)):
                 logger.warning("knowledge_gap_embedding_failed institution_id=%s bot_id=%s kind=%s", institution_id, bot_id, _kind(error))
-                return {}, set()
+                return {}, set(), True
         vectors: dict[uuid.UUID, Sequence[float]] = {}
         refused: set[uuid.UUID] = set()
         for answer_id in ids:
@@ -280,11 +317,16 @@ class GapClusterer:
                     refused.add(answer_id)
                     continue
                 logger.warning("knowledge_gap_embedding_failed institution_id=%s bot_id=%s kind=%s", institution_id, bot_id, _kind(error))
-                break
-        if refused and not vectors:
-            logger.warning("knowledge_gap_all_rejected institution_id=%s bot_id=%s", institution_id, bot_id)
-            return {}, set()
-        return vectors, refused
+                return vectors, refused, True
+        return vectors, refused, False
+
+    async def _provider_works(self) -> bool:
+        """One call with a fixed text (no user data): does the provider embed at all?"""
+        try:
+            await self._embedding.embed([PROBE_TEXT], EmbeddingTask.QUERY)
+        except (QuotaExhausted, ProviderError):
+            return False
+        return True
 
     async def _store(
         self,
@@ -430,7 +472,7 @@ class GapResolution:
 
 
 def _live_members(institution_id: uuid.UUID, now: datetime):
-    """Members whose conversation has not expired, with the gap they belong to."""
+    """Members whose conversation has not expired and whose answer is still unanswered."""
     answer = aliased(Message)
     return (
         select(KnowledgeGapMember)
@@ -442,7 +484,15 @@ def _live_members(institution_id: uuid.UUID, now: datetime):
             Conversation,
             and_(Conversation.id == answer.conversation_id, Conversation.institution_id == answer.institution_id),
         )
-        .where(KnowledgeGapMember.institution_id == institution_id, Conversation.expires_at > now)
+        .where(
+            KnowledgeGapMember.institution_id == institution_id,
+            Conversation.expires_at > now,
+            # Still unanswered: refused, or rated down now (a thumbs-down taken back leaves it).
+            or_(
+                answer.refusal_reason.in_(GAP_REFUSAL_REASONS),
+                exists().where(Feedback.message_id == answer.id, Feedback.rating == "down"),
+            ),
+        )
     )
 
 

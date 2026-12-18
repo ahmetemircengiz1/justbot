@@ -153,7 +153,11 @@ async def _start_jobs(state: TaskiqState) -> None:
     gap_embedding = build_embedding(settings, build_providers(settings))
     if gap_embedding is not None:
         clusterer = GapClusterer(
-            db, MeteredEmbedding(gap_embedding, state.quota_meter), system_clock, redis=state.job_redis
+            db,
+            MeteredEmbedding(gap_embedding, state.quota_meter),
+            system_clock,
+            redis=state.job_redis,
+            call_tokens=settings.embedding_batch_tokens,
         )
         state.gap_clustering = asyncio.create_task(cluster_loop(clusterer))
     else:

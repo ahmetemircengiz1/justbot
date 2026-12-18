@@ -18,6 +18,7 @@ from app.providers.base import ProviderError, ProviderErrorKind
 from app.providers.embedding import EMBEDDING_DIM, EmbeddingProvider, EmbeddingTask, Vector, l2_normalize
 from app.providers.fakes import FakeEmbedding
 from app.services.chat.gaps import PASS_LOCK, GapClusterer
+from app.services.content.chunking import count_tokens
 from tests.test_conversations import Seeded, conversation, message
 from tests.test_members import join, new_institution, req
 from tests.test_panel_sessions import (  # noqa: F401  (fixtures)
@@ -57,8 +58,10 @@ class Scripted(EmbeddingProvider):
 
     def __init__(
         self, vectors: dict[str, Vector] | None = None, *, exhausted: bool = False, gate: asyncio.Event | None = None,
-        budget_per_call: int | None = None, retired: bool = False,
+        budget_per_call: int | None = None, retired: bool = False, max_call_tokens: int | None = None,
     ) -> None:
+        self.max_call_tokens = max_call_tokens
+        self.refused_for_size = 0
         self.retired = retired
         self.vectors = vectors or {}
         self.exhausted = exhausted
@@ -73,6 +76,9 @@ class Scripted(EmbeddingProvider):
         self.calls += 1
         if self.gate is not None:
             await self.gate.wait()
+        if self.max_call_tokens is not None and sum(count_tokens(t) for t in texts) > self.max_call_tokens:
+            self.refused_for_size += 1
+            raise ProviderError(ProviderErrorKind.BAD_REQUEST, self.name, "request too large")
         too_many = self.budget_per_call is not None and len(texts) > self.budget_per_call
         if self.exhausted or too_many or any("BUDGET" in t for t in texts):
             # As the metered provider reports it (QuotaMeter.reserve turns QuotaExhausted into this).
@@ -664,11 +670,16 @@ async def test_a_provider_refusing_every_question_marks_none_of_them(panel_app, 
     assert await clusterer(panel_app, clock).cluster(iid) == 2  # fixed configuration: all still there
 
 
-async def test_a_lone_rejected_question_waits_rather_than_being_marked(panel_app, http, clock, superuser_conn) -> None:
+async def test_a_lone_rejected_question_is_marked_once_a_probe_shows_the_provider_works(panel_app, http, clock, superuser_conn) -> None:
     iid, _, _, _, _, bot = await editor_setup(panel_app, http, clock, superuser_conn, "owner")
     await exchange(superuser_conn, iid, bot, clock, "BROKEN soru")
-    assert await clusterer(panel_app, clock).cluster(iid) == 0
-    assert await marked(superuser_conn, iid) == 0
+    embedding = Scripted()
+    assert await clusterer(panel_app, clock, embedding).cluster(iid) == 0
+    assert await marked(superuser_conn, iid) == 1
+    assert embedding.sent == ["probe"]  # nothing of the user's beyond the rejected call
+    again = Scripted()
+    await clusterer(panel_app, clock, again).cluster(iid)
+    assert again.calls == 0
 
 
 async def test_a_busy_bot_drains_its_backlog_in_one_pass(panel_app, http, clock, superuser_conn) -> None:
@@ -800,3 +811,25 @@ async def test_the_backlog_tells_a_tenant_session_nothing(panel_app, http, clock
     async with superuser_conn.transaction():
         await superuser_conn.execute("SELECT set_config('app.institution_id', $1, true)", str(uuid.uuid4()))
         assert await superuser_conn.fetchval("SELECT count(*) FROM knowledge_gap_backlog(1000)") == 0
+
+
+async def test_a_thumbs_down_taken_back_leaves_its_gap(panel_app, http, clock, superuser_conn) -> None:
+    iid, pid, _, editor, _, bot = await editor_setup(panel_app, http, clock, superuser_conn)
+    await exchange(superuser_conn, iid, bot, clock, "Yaz okulu ücreti ne kadar?", refusal=None, rating="down")
+    await clusterer(panel_app, clock).cluster(iid)
+    assert len((await req(http, "GET", path(pid), editor)).json()["items"]) == 1
+    await superuser_conn.execute("UPDATE feedback SET rating = 'up', reason_code = NULL WHERE institution_id = $1", iid)
+    assert (await req(http, "GET", path(pid), editor)).json()["items"] == []
+    # Nor does it draw the same question into its gap any more.
+    await exchange(superuser_conn, iid, bot, clock, "Yaz okulu ücreti ne kadar?")
+    await clusterer(panel_app, clock).cluster(iid)
+    assert sorted(g["n"] for g in await gaps(superuser_conn, iid)) == [1, 1]
+
+
+async def test_questions_go_in_calls_within_the_token_limit(panel_app, http, clock, superuser_conn) -> None:
+    iid, _, _, _, _, bot = await editor_setup(panel_app, http, clock, superuser_conn, "owner")
+    for n in range(4):
+        await exchange(superuser_conn, iid, bot, clock, f"Yaz okulu ücreti ne kadar acaba {n}?")
+    embedding = Scripted(max_call_tokens=25)
+    assert await clusterer(panel_app, clock, embedding, call_tokens=25).cluster(iid) == 4
+    assert embedding.calls == 2 and embedding.refused_for_size == 0

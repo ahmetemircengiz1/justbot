@@ -153,3 +153,14 @@ Bir önemli bulgu vardı: kümeleme geçişi ile konuşmasını silen kullanıc�
    - Worker ayrı bir rol değil, uygulama rolüyle bağlanıyor.
    - **Düzeltme:** fonksiyon, oturumda kiracı tanımlıysa hiçbir şey döndürmez. Her istek bir kiracı oturumunda çalıştığından, bir istek yolu başka kurumlar hakkında bilgi alamaz.
    - Ayrı bir worker rolü, daha güçlü ama daha büyük bir değişiklik olarak ileriye bırakıldı.
+
+## Ek inceleme 8 (code review, medium)
+
+Üç önemli bulgu vardı; hepsi düzeltildi. Mutantlar 5/5 öldü.
+
+1. **Geri alınan 👎 cevabı kümesinde tutuyordu.**
+   - **Düzeltme:** liste ve eşleşme yalnız hâlâ cevapsız olan üyeleri sayar: reddedilmiş ya da şu an 👎 almış. Geri alınan oy, cevabı kümeden düşürür.
+2. **Tek başına reddedilen soru her saat yeniden gönderiliyordu.**
+   - **Düzeltme:** sağlayıcının çalıştığı başka bir soruyla ya da sabit bir deneme metniyle ("probe"; kullanıcı verisi içermez) kanıtlanırsa soru reddedilmiş sayılır ve işaretlenir. Deneme de başarısız olursa hata yapılandırmada sayılır ve sorular bekler.
+3. **Çağrı başına token sınırı yoktu.**
+   - **Düzeltme:** sorular, ingest'teki sınırlarla (`embedding_batch_tokens`, en çok 100 metin) çağrılara bölünür. Büyük bir grup artık tek tek gönderime düşmez.
