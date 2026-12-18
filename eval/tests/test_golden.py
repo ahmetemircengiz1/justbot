@@ -246,13 +246,13 @@ def test_a_translation_may_keep_numbers_but_not_turkish() -> None:
     applying = golden(question="Ne zaman biter?", key_facts=[{"any_of": ["Başvuru 5 Ocak'ta biter"]}])
     with pytest.raises(ValueError, match="Turkish"):  # a label's first word is no name either
         translated(applying, lambda i: english(i, question="When does Başvuru end?", key_facts=[{"any_of": ["ends on January 5"]}]))
-    unaccented = golden(noisy=True, question="kayit ne zaman bitiyor", key_facts=[{"any_of": ["ders kaydi"]}])
+    unaccented = golden(noisy=True, question="kayit ne zaman bitiyor", key_facts=[{"any_of": ["kayit tarihi"]}])
     with pytest.raises(ValueError, match="Turkish"):  # Turkish without its letters
         translated(unaccented, lambda i: english(i, question="kayit ne zaman bitiyor?", key_facts=[{"any_of": ["course registration"]}]))
     with pytest.raises(ValueError, match="Turkish"):  # mostly Turkish, one English word mixed in
         translated(unaccented, lambda i: english(i, question="kayit ne zaman ends?", key_facts=[{"any_of": ["course registration"]}]))
     with pytest.raises(ValueError, match="Turkish"):
-        translated(unaccented, lambda i: english(i, question="When does registration end?", key_facts=[{"any_of": ["ders kaydi"]}]))
+        translated(unaccented, lambda i: english(i, question="When does registration end?", key_facts=[{"any_of": ["kayit tarihi"]}]))
     assert translated(unaccented, lambda i: english(i, question="When does registration end?", key_facts=[{"any_of": ["course registration"]}]))
     portal = golden(key_facts=[{"any_of": ["online"]}], must_not_contain=["pdf"])
     assert translated(portal, lambda i: english(i, key_facts=[{"any_of": ["online"]}], must_not_contain=["pdf"]))
