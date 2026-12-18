@@ -1,0 +1,58 @@
+# Bilgi boşlukları: kümeleme, saklama ve kapatma
+
+- **Tarih:** 2026-12-18
+- **Issue:** #114 (RAG-141; Spec 01 §5.4, Spec 05 §6.1, Spec 07 saatlik iş)
+
+## Bağlam
+
+RAG-141, cevaplanamayan soruların maskelenip kümelenmesini ve panelde "not ekleyerek kapat" eylemini istiyor. Spec 01, `knowledge_gaps` için `normalized_question_masked` ve `count` kolonlarını öngörüyordu.
+
+Bu tasarımın üç sorunu vardı:
+- Soru metni ayrı bir tabloya kopyalanırsa, konuşma süresi (SEC-132, en çok 90 gün, kurum kısaltabilir) dolduktan sonra da yaşar.
+- `count` kolonu, silinen konuşmalarla birlikte azalmaz.
+- Kiracılar arası çalışan bir iş, bütün kurumların mesajlarını okumak zorunda kalır.
+
+## Karar
+
+1. **Hangi cevaplar boşluk sayılır:**
+   - Bilgi eksikliğiyle biten retler sayılır: `low_relevance`, `model_no_answer`, `grounding_failed`, `out_of_scope`.
+   - 👎 alan cevaplar da sayılır.
+   - Güvenlik retleri (`input_guard`, `output_guard`), `search_only` ve `interrupted` sayılmaz. Bunlar bilgi eksikliği değildir; saldırı içeriğini panele taşımamak da bir amaçtır.
+   - Test konsolu konuşma saklamadığı için zaten dışarıda kalır.
+2. **Metin kopyalanmaz:**
+   - `knowledge_gap_members`, cevap mesajını ve ondan önceki soru mesajını gösterir. Panel soruyu `messages` tablosundan okur ve kurumun güncel desenine göre yeniden maskeler (#111 gibi).
+   - Konuşma silinince üyeler cascade ile gider. Üyesiz kalan boşluğu bir sonraki geçiş siler.
+   - Süresi dolmuş ama henüz silinmemiş konuşmanın sorusu ne kümelenir ne gösterilir.
+   - `knowledge_gaps` yalnız çapa embedding'ini (maskeli metinden türetilir), durumu ve kapatma bilgisini tutar.
+3. **Sayı ve son görülme saklanmaz;** okurken canlı üyelerden hesaplanır.
+4. **Kümeleme:**
+   - İş saatte bir worker'da çalışır.
+   - Sorular kurumun güncel desenine göre yeniden maskelenir; ardından embedding alınır (`RETRIEVAL_QUERY`) ve bütçeye yazılır (SEC-063). Bütçe doluysa cevaplar sonraki geçişi bekler.
+   - Bir soru, aynı botun **açık** ve aynı embedding modeliyle kurulmuş bir kümesine kosinüs ≥ 0,9 ise katılır; değilse yeni bir kümenin çapası olur.
+   - Kapatılmış küme yeni soru almaz. Not eklendikten sonra hâlâ cevaplanamayan bir soru yeni bir açık küme olarak görünür.
+   - Aynı kurum için eşzamanlı geçişler `pg_advisory_xact_lock` ile sıraya girer. Üye birincil anahtarı (cevap mesajı) çift saymayı önler.
+5. **Kiracılar arası tarama:**
+   - `knowledge_gap_backlog(limit)` adlı `SECURITY DEFINER` fonksiyon yalnız kurum kimliklerini döndürür. Her kurum ayrıca kendi tenant oturumunda işlenir.
+   - Fonksiyon owner rolüyle çalışır; owner rolü de FORCE RLS'e bağlıdır. Bu yüzden owner rolüne yalnız gerekeni okuyan üç dar politika verildi: ret almış asistan mesajları, 👎 puanları ve üye kimlikleri.
+   - Fonksiyon, `test_db_identity` izin listesine gerekçesiyle eklendi.
+6. **Kapatma:**
+   - Editor+ notu yazar. Not, kaynak servisinin `create_note` yolundan geçer: başlık/gövde denetimi, HTML reddi, kota, hız sınırı, kişisel veri taraması.
+   - Not, kümenin botuna eklenir; küme `resolved` olur ve `resolved_document_id` ile nota bağlanır.
+   - Denetim kaydı `knowledge_gap.resolved` yazılır; metadata yalnız kimlikleri içerir, metin içermez.
+   - Kapalı kümeye ikinci not 409 `gap_resolved` alır. Not yazılırken başka biri kümeyi kapatırsa not kalır ve cevapta `resolved: false` döner.
+7. **Liste:**
+   - Liste sayfalı değildir: en çok 100 küme döner. Açık kümeler en çok sorulandan, kapatılanlar en yeniden sıralanır.
+   - Her kümede son üç farklı soru, 300 karaktere kesilerek gösterilir. Kesmeden önce maskelenir.
+
+## Alternatifler
+
+- **Metni `knowledge_gaps` içine kopyalamak (Spec 01'in ilk hâli):** Reddedildi; saklama süresini aşar.
+- **Kümelemeyi sohbet yolunda yapmak:** Reddedildi; istek yoluna embedding ve DB yazımı ekler (ARC-011).
+- **Sohbet sırasında hesaplanan sorgu embedding'ini saklayıp yeniden kullanmak:** Reddedildi; her mesaja vektör kolonu eklemek pahalı. Saatlik iş az sayıda soruyu yeniden embed ediyor.
+- **HNSW indeksi:** Şimdilik yok. Kümeler bot başına az sayıda; `answer_cache` de indeksiz. Ölçüm: OPEN.
+
+## Sonuçlar
+
+- Spec 01 ve Spec 05 güncellendi; yeni hata kodu `gap_resolved`.
+- Saatlik tarama, bekleyen cevabı olmayan kurumlara dokunmaz. Süresi dolmuş ama silinmemiş konuşmalar backlog'da kalabilir; bunlar ucuz bir boş sorgu üretir. Saklama süresi dolan konuşmaları silecek iş henüz yok; ayrı bir iş olarak kullanıcıya soruldu.
+- 👎 sonradan 👍'e çevrilirse üye kalır. Nadir bir durum; kabul edildi.

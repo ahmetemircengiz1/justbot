@@ -1,0 +1,326 @@
+# covers: RAG-141, SEC-002, SEC-030, SEC-031, SEC-049, SEC-063, SEC-132, ARC-031
+"""Knowledge gaps (#114): unanswered questions clustered per bot, listed for editors and closed
+by writing an institution note. Clustering runs with the app role, so RLS and the backlog
+function are exercised for real."""
+
+from __future__ import annotations
+
+import math
+import uuid
+from collections.abc import Sequence
+from datetime import UTC, datetime, timedelta
+
+import pytest
+
+from app.providers.embedding import EMBEDDING_DIM, EmbeddingProvider, EmbeddingTask, Vector, l2_normalize
+from app.providers.fakes import FakeEmbedding
+from app.services.chat.gaps import GapClusterer
+from app.services.limits.quota import Budget, QuotaExhausted
+from tests.test_conversations import Seeded, conversation, message
+from tests.test_members import join, new_institution, req
+from tests.test_panel_sessions import (  # noqa: F401  (fixtures)
+    CSRF,
+    assert_problem,
+    clock,
+    cookies,
+    http,
+    panel_app,
+)
+from tests.test_sources import new_bot, store
+
+pytestmark = [pytest.mark.db, pytest.mark.redis]
+
+STUDENT = "20211234"
+
+
+def axis(i: int) -> list[float]:
+    values = [0.0] * EMBEDDING_DIM
+    values[i] = 1.0
+    return values
+
+
+def tilted(base: int, other: int, cosine: float) -> Vector:
+    """A unit vector at `cosine` to `axis(base)`."""
+    values = [0.0] * EMBEDDING_DIM
+    values[base] = cosine
+    values[other] = math.sqrt(1 - cosine * cosine)
+    return l2_normalize(values)
+
+
+class Scripted(EmbeddingProvider):
+    """Vectors chosen per text (others fall back to the fake); records what it was sent."""
+
+    name = "scripted"
+    model_id = "fake-embedding-1"
+
+    def __init__(self, vectors: dict[str, Vector] | None = None, *, exhausted: bool = False) -> None:
+        self.vectors = vectors or {}
+        self.exhausted = exhausted
+        self.sent: list[str] = []
+        self._fake = FakeEmbedding()
+
+    async def embed(self, texts: Sequence[str], task: EmbeddingTask) -> list[Vector]:
+        assert task == EmbeddingTask.QUERY
+        if self.exhausted:
+            raise QuotaExhausted(Budget("institution", "k", 0, datetime(2099, 1, 1, tzinfo=UTC), 0))
+        self.sent.extend(texts)
+        return [self.vectors.get(t) or self._fake.vector(t) for t in texts]
+
+
+async def bot_row(conn, bot_public: str) -> uuid.UUID:
+    return await conn.fetchval("SELECT id FROM bots WHERE public_id = $1", bot_public)
+
+
+async def exchange(
+    conn, iid: uuid.UUID, bot: uuid.UUID, clock, question: str, *, refusal: str | None = "low_relevance",
+    rating: str | None = None, left: timedelta = timedelta(days=90), age: timedelta = timedelta(hours=1),
+) -> Seeded:
+    c = await conversation(conn, iid, bot, clock.now, age=age, left=left)
+    await message(conn, iid, bot, c, "user", question)
+    await message(conn, iid, bot, c, "assistant", "Bu konuda belgelerde bilgi bulamadım.", refusal=refusal, rating=rating)
+    return c
+
+
+async def gaps(conn, iid: uuid.UUID) -> list[dict]:
+    rows = await conn.fetch(
+        "SELECT g.public_id, g.status, b.public_id AS bot, count(m.*) AS n FROM knowledge_gaps g"
+        " JOIN bots b ON b.id = g.bot_id LEFT JOIN knowledge_gap_members m ON m.gap_id = g.id"
+        " WHERE g.institution_id = $1 GROUP BY g.public_id, g.status, b.public_id ORDER BY n DESC, g.public_id",
+        iid,
+    )
+    return [dict(r) for r in rows]
+
+
+async def editor_setup(panel_app, http, clock, superuser_conn, role: str = "editor"):
+    iid, pid = await new_institution(superuser_conn)
+    owner = await join(panel_app, http, clock, superuser_conn, iid, "owner")
+    caller = owner if role == "owner" else await join(panel_app, http, clock, superuser_conn, iid, role)
+    bot_public = await new_bot(http, pid, owner)
+    return iid, pid, owner, caller, bot_public, await bot_row(superuser_conn, bot_public)
+
+
+def clusterer(panel_app, clock, embedding: EmbeddingProvider | None = None) -> GapClusterer:
+    return GapClusterer(panel_app.state.db, embedding or Scripted(), clock)
+
+
+# --- clustering -------------------------------------------------------------------------------------
+
+
+async def test_refused_and_thumbs_down_answers_cluster_and_nothing_else_does(panel_app, http, clock, superuser_conn) -> None:
+    iid, _, _, _, _, bot = await editor_setup(panel_app, http, clock, superuser_conn, "owner")
+    for refusal in ("low_relevance", "model_no_answer", "grounding_failed", "out_of_scope"):
+        await exchange(superuser_conn, iid, bot, clock, "Yaz okulu ücreti ne kadar?", refusal=refusal)
+    await exchange(superuser_conn, iid, bot, clock, "Yaz okulu ücreti ne kadar?", refusal=None, rating="down")
+    # None of these is a gap: guard refusals, search-only replies, interrupted answers, liked or plain answers.
+    for refusal in ("input_guard", "output_guard", "search_only", "interrupted"):
+        await exchange(superuser_conn, iid, bot, clock, "Kütüphane kaçta açılır?", refusal=refusal)
+    await exchange(superuser_conn, iid, bot, clock, "Kütüphane kaçta açılır?", refusal=None, rating="up")
+    await exchange(superuser_conn, iid, bot, clock, "Kütüphane kaçta açılır?", refusal=None)
+    embedding = Scripted()
+    added = await clusterer(panel_app, clock, embedding).run_once()
+    assert added == 5
+    assert [(g["status"], g["n"]) for g in await gaps(superuser_conn, iid)] == [("open", 5)]
+    assert set(embedding.sent) == {"Yaz okulu ücreti ne kadar?"}
+    # A second pass finds nothing new: members are kept per answer.
+    assert await clusterer(panel_app, clock).run_once() == 0
+    assert await superuser_conn.fetchval("SELECT count(*) FROM knowledge_gap_backlog(1000)") == 0
+
+
+async def test_a_question_joins_a_gap_at_cosine_point_nine_and_starts_one_below(panel_app, http, clock, superuser_conn) -> None:
+    iid, _, _, _, _, bot = await editor_setup(panel_app, http, clock, superuser_conn, "owner")
+    vectors = {"anchor": l2_normalize(axis(0)), "close": tilted(0, 1, 0.91), "far": tilted(0, 2, 0.89)}
+    for question in ("anchor", "close", "far"):
+        await exchange(superuser_conn, iid, bot, clock, question)
+    assert await clusterer(panel_app, clock, Scripted(vectors)).run_once() == 3
+    assert sorted(g["n"] for g in await gaps(superuser_conn, iid)) == [1, 2]
+
+
+async def test_gaps_never_mix_bots_or_institutions(panel_app, http, clock, superuser_conn) -> None:
+    iid, pid, owner, _, _, bot = await editor_setup(panel_app, http, clock, superuser_conn, "owner")
+    other_bot = await bot_row(superuser_conn, await new_bot(http, pid, owner, "Kütüphane"))
+    other_iid, other_pid = await new_institution(superuser_conn)
+    other_owner = await join(panel_app, http, clock, superuser_conn, other_iid, "owner")
+    neighbour_bot = await bot_row(superuser_conn, await new_bot(http, other_pid, other_owner))
+    for b, i in ((bot, iid), (other_bot, iid), (neighbour_bot, other_iid)):
+        await exchange(superuser_conn, i, b, clock, "Yaz okulu ücreti ne kadar?")
+    assert await clusterer(panel_app, clock).run_once() == 3
+    mine = await gaps(superuser_conn, iid)
+    assert len(mine) == 2 and {g["n"] for g in mine} == {1}
+    assert len(await gaps(superuser_conn, other_iid)) == 1
+
+
+async def test_questions_are_masked_with_the_current_format_before_they_are_embedded(panel_app, http, clock, superuser_conn) -> None:
+    iid, _, _, _, _, bot = await editor_setup(panel_app, http, clock, superuser_conn, "owner")
+    # Stored before the institution set its format: the number is still in the row.
+    await exchange(superuser_conn, iid, bot, clock, f"Öğrenci no {STUDENT} transkript nerede?")
+    await superuser_conn.execute("UPDATE institutions SET student_number_format = '20######' WHERE id = $1", iid)
+    embedding = Scripted()
+    await clusterer(panel_app, clock, embedding).run_once()
+    assert embedding.sent and all(STUDENT not in t for t in embedding.sent)
+    assert "[OGRENCI_NO]" in embedding.sent[0]
+
+
+async def test_an_exhausted_budget_embeds_nothing_and_the_answers_wait(panel_app, http, clock, superuser_conn) -> None:
+    iid, _, _, _, _, bot = await editor_setup(panel_app, http, clock, superuser_conn, "owner")
+    await exchange(superuser_conn, iid, bot, clock, "Yaz okulu ücreti ne kadar?")
+    assert await clusterer(panel_app, clock, Scripted(exhausted=True)).run_once() == 0
+    assert await gaps(superuser_conn, iid) == []
+    assert await clusterer(panel_app, clock).run_once() == 1
+
+
+async def test_expired_conversations_are_not_clustered_and_take_their_gaps_with_them(panel_app, http, clock, superuser_conn) -> None:
+    iid, _, _, _, _, bot = await editor_setup(panel_app, http, clock, superuser_conn, "owner")
+    await exchange(superuser_conn, iid, bot, clock, "Eski soru", left=timedelta(minutes=-1))
+    kept = await exchange(superuser_conn, iid, bot, clock, "Yeni soru")
+    assert await clusterer(panel_app, clock).run_once() == 1
+    assert [g["n"] for g in await gaps(superuser_conn, iid)] == [1]
+    # The conversation goes (the retention purge, or the asker's own deletion): so do its members,
+    # and the next pass deletes the gap left without any.
+    await superuser_conn.execute("DELETE FROM conversations WHERE id = $1", kept.id)
+    await exchange(superuser_conn, iid, bot, clock, "Başka soru")
+    await clusterer(panel_app, clock).run_once()
+    assert [g["n"] for g in await gaps(superuser_conn, iid)] == [1]
+    assert await superuser_conn.fetchval(
+        "SELECT count(*) FROM knowledge_gaps g WHERE institution_id = $1 AND NOT EXISTS"
+        " (SELECT 1 FROM knowledge_gap_members m WHERE m.gap_id = g.id)", iid,
+    ) == 0
+
+
+async def test_a_resolved_gap_takes_no_new_questions(panel_app, http, clock, superuser_conn) -> None:
+    iid, _, _, _, _, bot = await editor_setup(panel_app, http, clock, superuser_conn, "owner")
+    await exchange(superuser_conn, iid, bot, clock, "Yaz okulu ücreti ne kadar?")
+    await clusterer(panel_app, clock).run_once()
+    await superuser_conn.execute(
+        "UPDATE knowledge_gaps SET status = 'resolved', resolved_at = now(), resolved_by = 'usr_x' WHERE institution_id = $1", iid
+    )
+    await exchange(superuser_conn, iid, bot, clock, "Yaz okulu ücreti ne kadar?")
+    await clusterer(panel_app, clock).run_once()
+    assert sorted((g["status"], g["n"]) for g in await gaps(superuser_conn, iid)) == [("open", 1), ("resolved", 1)]
+
+
+async def test_the_backlog_function_names_institutions_only(superuser_conn) -> None:
+    signature = await superuser_conn.fetchrow(
+        "SELECT pg_get_function_identity_arguments(oid) AS args, pg_get_function_result(oid) AS result"
+        " FROM pg_proc WHERE proname = 'knowledge_gap_backlog'"
+    )
+    assert signature["args"] == "p_limit integer"
+    assert signature["result"] == "TABLE(institution_id uuid)"
+    assert await superuser_conn.fetchval("SELECT has_function_privilege('justbot_app', 'knowledge_gap_backlog(integer)', 'EXECUTE')")
+    assert not await superuser_conn.fetchval("SELECT has_function_privilege('public', 'knowledge_gap_backlog(integer)', 'EXECUTE')")
+
+
+# --- the panel --------------------------------------------------------------------------------------
+
+
+def path(pid: str, rest: str = "") -> str:
+    return f"/{pid}/knowledge-gaps{rest}"
+
+
+@pytest.mark.parametrize("role", ["owner", "editor", "viewer"])
+async def test_editors_and_owners_see_and_close_gaps_viewers_do_not(panel_app, http, clock, superuser_conn, role) -> None:
+    iid, pid, _, caller, _, bot = await editor_setup(panel_app, http, clock, superuser_conn, role)
+    await exchange(superuser_conn, iid, bot, clock, "Yaz okulu ücreti ne kadar?")
+    await clusterer(panel_app, clock).run_once()
+    gap = (await gaps(superuser_conn, iid))[0]["public_id"]
+    listed = await req(http, "GET", path(pid), caller)
+    resolved = await req(http, "POST", path(pid, f"/{gap}/resolve"), caller, {"title": "Yaz okulu ücreti", "body_markdown": "Ücret 500 TL."})
+    if role == "viewer":
+        assert_problem(listed, 403)
+        assert_problem(resolved, 403)
+        assert (await gaps(superuser_conn, iid))[0]["status"] == "open"
+    else:
+        assert listed.status_code == 200 and [g["id"] for g in listed.json()["items"]] == [gap]
+        assert resolved.status_code == 201, resolved.text
+
+
+async def test_another_institution_is_404_and_no_session_is_401(panel_app, http, clock, superuser_conn) -> None:
+    iid, pid, _, editor, _, bot = await editor_setup(panel_app, http, clock, superuser_conn)
+    other_iid, other_pid = await new_institution(superuser_conn)
+    other_owner = await join(panel_app, http, clock, superuser_conn, other_iid, "owner")
+    other_bot = await bot_row(superuser_conn, await new_bot(http, other_pid, other_owner))
+    await exchange(superuser_conn, other_iid, other_bot, clock, "Komşu sorusu")
+    await clusterer(panel_app, clock).run_once()
+    theirs = (await gaps(superuser_conn, other_iid))[0]["public_id"]
+    assert_problem(await req(http, "GET", path(other_pid), editor), 404)
+    # Their gap through my institution: not mine, so not found, and nothing written.
+    response = await req(http, "POST", path(pid, f"/{theirs}/resolve"), editor, {"title": "x", "body_markdown": "y"})
+    assert_problem(response, 404)
+    assert (await gaps(superuser_conn, other_iid))[0]["status"] == "open"
+    for bad in ("gap_x", "not-a-gap", "bot_" + "A" * 22):
+        assert_problem(await req(http, "POST", path(pid, f"/{bad}/resolve"), editor, {"title": "x", "body_markdown": "y"}), 404)
+    http.cookies.clear()
+    assert_problem(await http.get(f"/admin/api/institutions/{pid}/knowledge-gaps"), 401)
+
+
+async def test_the_list_is_masked_counted_ordered_and_filtered(panel_app, http, clock, superuser_conn) -> None:
+    iid, pid, owner, editor, bot_public, bot = await editor_setup(panel_app, http, clock, superuser_conn)
+    other_public = await new_bot(http, pid, owner, "Kütüphane")
+    other_bot = await bot_row(superuser_conn, other_public)
+    for _ in range(3):
+        await exchange(superuser_conn, iid, bot, clock, f"Öğrenci no {STUDENT} transkript nerede?")
+    await exchange(superuser_conn, iid, bot, clock, "Yaz okulu ücreti?", age=timedelta(minutes=5))
+    await exchange(superuser_conn, iid, other_bot, clock, "Kitap iadesi?")
+    await clusterer(panel_app, clock).run_once()
+    await superuser_conn.execute("UPDATE institutions SET student_number_format = '20######' WHERE id = $1", iid)
+    items = (await req(http, "GET", path(pid), editor)).json()["items"]
+    assert [i["count"] for i in items] == [3, 1, 1]
+    top = items[0]
+    assert top["bot_id"] == bot_public and top["status"] == "open"
+    # Masked again on the way out (the row predates the format); repeats are listed once.
+    assert top["questions"] == ["Öğrenci no [OGRENCI_NO] transkript nerede?"]
+    assert top["first_seen_at"] <= top["last_seen_at"]
+    assert all(i["resolved_at"] is None and i["note_document_id"] is None for i in items)
+    only = (await req(http, "GET", path(pid, f"?bot_id={other_public}"), editor)).json()["items"]
+    assert [i["questions"] for i in only] == [["Kitap iadesi?"]]
+    assert (await req(http, "GET", path(pid, "?status=resolved"), editor)).json()["items"] == []
+    assert_problem(await req(http, "GET", path(pid, "?status=all"), editor), 422)
+    assert_problem(await req(http, "GET", path(pid, "?bot_id=not-a-bot"), editor), 400)
+    assert len((await req(http, "GET", path(pid, "?limit=1"), editor)).json()["items"]) == 1
+
+
+async def test_resolving_writes_a_note_closes_the_gap_and_is_audited(panel_app, http, clock, superuser_conn) -> None:
+    iid, pid, _, editor, bot_public, bot = await editor_setup(panel_app, http, clock, superuser_conn)
+    await exchange(superuser_conn, iid, bot, clock, "Yaz okulu ücreti ne kadar?")
+    await clusterer(panel_app, clock).run_once()
+    gap = (await gaps(superuser_conn, iid))[0]["public_id"]
+    objects = len(store(panel_app))
+    response = await req(
+        http, "POST", path(pid, f"/{gap}/resolve"), editor,
+        {"title": "Yaz okulu ücreti", "body_markdown": "Yaz okulu ücreti ders başına **500 TL**'dir."},
+    )
+    assert response.status_code == 201, response.text
+    body = response.json()
+    assert body["gap_id"] == gap and body["resolved"] is True
+    assert body["note"]["kind"] == "note" and body["note"]["title"] == "Yaz okulu ücreti"
+    document = body["note"]["document"]["id"]
+    assert len(store(panel_app)) == objects + 1
+    assert await superuser_conn.fetchval("SELECT b.public_id FROM documents d JOIN bots b ON b.id = d.bot_id WHERE d.public_id = $1", document) == bot_public
+    resolved = (await req(http, "GET", path(pid, "?status=resolved"), editor)).json()["items"]
+    assert [(i["id"], i["note_document_id"], i["note_title"], i["resolved_by"]) for i in resolved] == [
+        (gap, document, "Yaz okulu ücreti", editor.public_id)
+    ]
+    assert (await req(http, "GET", path(pid), editor)).json()["items"] == []
+    audit = await superuser_conn.fetchrow(
+        "SELECT actor_id, target, metadata FROM audit_log WHERE institution_id = $1 AND action = 'knowledge_gap.resolved'", iid
+    )
+    assert audit["actor_id"] == editor.public_id and audit["target"] == gap
+    assert "Yaz okulu" not in audit["metadata"]  # ids only, no text
+    again = await req(http, "POST", path(pid, f"/{gap}/resolve"), editor, {"title": "x", "body_markdown": "y"})
+    assert_problem(again, 409)
+    assert again.json()["code"] == "gap_resolved"
+    assert len(store(panel_app)) == objects + 1
+
+
+async def test_a_note_the_sources_refuse_leaves_the_gap_open(panel_app, http, clock, superuser_conn) -> None:
+    iid, pid, _, editor, _, bot = await editor_setup(panel_app, http, clock, superuser_conn)
+    await exchange(superuser_conn, iid, bot, clock, "Yaz okulu ücreti ne kadar?")
+    await clusterer(panel_app, clock).run_once()
+    gap = (await gaps(superuser_conn, iid))[0]["public_id"]
+    for body in ({"title": "", "body_markdown": "y"}, {"title": "x"}, {"title": "x", "body_markdown": "y", "pinned": True},
+                 {"title": "x" * 301, "body_markdown": "y"}):
+        assert_problem(await req(http, "POST", path(pid, f"/{gap}/resolve"), editor, body), 422)
+    # Raw HTML is refused by the note checks themselves.
+    refused = await req(http, "POST", path(pid, f"/{gap}/resolve"), editor, {"title": "x", "body_markdown": "<script>alert(1)</script>"})
+    assert refused.status_code in (400, 422), refused.text
+    assert (await gaps(superuser_conn, iid))[0]["status"] == "open"
+    assert await superuser_conn.fetchval("SELECT count(*) FROM audit_log WHERE institution_id = $1 AND action = 'knowledge_gap.resolved'", iid) == 0

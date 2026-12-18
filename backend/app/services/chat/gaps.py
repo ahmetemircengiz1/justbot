@@ -1,0 +1,490 @@
+"""Knowledge gaps (RAG-141, issue #114): questions the bot could not answer, clustered per bot.
+
+An answer marks its question as a gap when it ended in a refusal for want of an answer
+(`GAP_REFUSAL_REASONS`) or got a thumbs-down. `GapClusterer` runs hourly in the worker: it embeds
+those questions (masked again with the institution's current format, booked on its budget) and
+puts each in the open gap of its bot whose anchor embedding is at least `SIMILARITY` cosine-close,
+or starts a new gap with it as the anchor.
+
+No text is copied: a member points at the answer and at the question before it, and the panel
+reads the masked question from `messages`, masked again on the way out. Members of an expired
+conversation are not shown and go with it; a gap left without members is deleted.
+
+`GapBrowser` lists them for the panel (Editor+); resolving a gap writes an institution note on its
+bot (the sources service, with all its checks) and closes the gap, audited.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import re
+import uuid
+from collections import defaultdict
+from collections.abc import Sequence
+from dataclasses import dataclass
+from datetime import datetime, timedelta
+from typing import Any
+
+from sqlalchemy import and_, delete, exists, func, or_, select, text, true, update
+from sqlalchemy.dialects.postgresql import insert as pg_insert
+from sqlalchemy.orm import aliased
+
+from app.clock import Clock
+from app.db import Database, tenant_session, unscoped_session
+from app.errors import ProblemError
+from app.ids import is_public_id, public_id, uuid7
+from app.models import Bot, Document, Institution
+from app.models.chat import (
+    GAP_REFUSAL_REASONS,
+    Conversation,
+    Feedback,
+    KnowledgeGap,
+    KnowledgeGapMember,
+    Message,
+)
+from app.providers.base import ProviderError
+from app.providers.embedding import EmbeddingProvider, EmbeddingTask
+from app.services.audit.chain import record as audit_record
+from app.services.chat.service import parse_student_format
+from app.services.content.sources import SourceCreated, SourceService
+from app.services.identity.members import TenantPrincipal
+from app.services.limits.quota import QuotaExhausted, QuotaScope, metered
+from app.services.privacy import pii
+
+logger = logging.getLogger(__name__)
+
+SIMILARITY = 0.9  # RAG-141: a question joins a gap at cosine similarity >= 0.9
+MAX_DISTANCE = 1.0 - SIMILARITY
+CLUSTER_EVERY = timedelta(hours=1)  # Spec 07: hourly
+BATCH = 100  # answers per institution per pass
+INSTITUTIONS_PER_PASS = 200
+MAX_GAPS_LISTED = 100
+QUESTIONS_PER_GAP = 3
+QUESTION_CHARS = 300
+STATUSES = ("open", "resolved")
+
+_BACKLOG = text("SELECT institution_id FROM knowledge_gap_backlog(:limit)")
+
+
+def _not_found() -> ProblemError:
+    return ProblemError(404, "not_found")
+
+
+def _masked(value: str, student_format: re.Pattern[str] | None, limit: int | None = None) -> str:
+    # Masked whole, then cut: a cut first could leave half an address the masker misses.
+    points = list(pii.mask(value, student_format=student_format).text)
+    if limit is None or len(points) <= limit:
+        return "".join(points)
+    return "".join(points[:limit]) + "…"
+
+
+def pending_answers(institution_id: uuid.UUID, now: datetime, limit: int):
+    """Answers of live conversations that mark a gap and are in none yet, each with the question
+    asked just before it, oldest first."""
+    answer = aliased(Message)
+    asked = aliased(Message)
+    question = (
+        select(asked.id, asked.text_masked)
+        .where(
+            asked.conversation_id == answer.conversation_id,
+            asked.institution_id == answer.institution_id,
+            asked.role == "user",
+            asked.created_at <= answer.created_at,
+        )
+        .order_by(asked.created_at.desc(), asked.id.desc())
+        .limit(1)
+        .lateral("question")
+    )
+    return (
+        select(
+            answer.id.label("answer_id"),
+            answer.bot_id,
+            answer.created_at,
+            question.c.id.label("question_id"),
+            question.c.text_masked.label("question"),
+        )
+        .join(
+            Conversation,
+            and_(Conversation.id == answer.conversation_id, Conversation.institution_id == answer.institution_id),
+        )
+        .join(question, true())
+        .outerjoin(Feedback, and_(Feedback.message_id == answer.id, Feedback.institution_id == answer.institution_id))
+        .where(
+            answer.institution_id == institution_id,
+            answer.role == "assistant",
+            Conversation.expires_at > now,
+            or_(answer.refusal_reason.in_(GAP_REFUSAL_REASONS), Feedback.rating == "down"),
+            ~exists().where(KnowledgeGapMember.answer_message_id == answer.id),
+        )
+        .order_by(answer.created_at, answer.id)
+        .limit(limit)
+    )
+
+
+class GapClusterer:
+    def __init__(self, db: Database, embedding: EmbeddingProvider, clock: Clock, *, batch: int = BATCH) -> None:
+        self._db = db
+        self._embedding = embedding
+        self._clock = clock
+        self._batch = batch
+
+    async def run_once(self, *, institutions: int = INSTITUTIONS_PER_PASS) -> int:
+        """One pass over the institutions with answers not clustered yet; returns members added."""
+        async with unscoped_session(self._db) as s:
+            pending = list((await s.execute(_BACKLOG, {"limit": institutions})).scalars())
+        added = 0
+        for institution_id in pending:
+            try:
+                added += await self.cluster(institution_id)
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                logger.exception("knowledge_gap_cluster_failed institution_id=%s", institution_id)
+        return added
+
+    async def cluster(self, institution_id: uuid.UUID) -> int:
+        now = self._clock()
+        async with tenant_session(self._db, institution_id) as s:
+            institution = (
+                await s.execute(
+                    select(Institution.student_number_format, Institution.monthly_token_budget).where(
+                        Institution.id == institution_id
+                    )
+                )
+            ).one_or_none()
+            if institution is None:
+                return 0
+            rows = (await s.execute(pending_answers(institution_id, now, self._batch))).all()
+            bot_ids = {row.bot_id for row in rows}
+            settings = {
+                b.id: dict(b.settings or {})
+                for b in (await s.execute(select(Bot.id, Bot.settings).where(Bot.id.in_(bot_ids)))).all()
+            } if bot_ids else {}
+        if not rows:
+            return 0
+        # The provider is called with no transaction open (async rule); masked again first (SEC-030).
+        student_format = parse_student_format(institution.student_number_format)
+        by_bot: dict[uuid.UUID, list[Any]] = defaultdict(list)
+        for row in rows:
+            by_bot[row.bot_id].append(row)
+        vectors: dict[uuid.UUID, Sequence[float]] = {}
+        for bot_id, items in by_bot.items():
+            scope = QuotaScope(
+                institution_id=str(institution_id),
+                bot_id=str(bot_id),
+                institution_monthly=int(institution.monthly_token_budget or 0),
+                bot_settings=settings.get(bot_id, {}),
+            )
+            texts = [_masked(row.question, student_format) for row in items]
+            try:
+                with metered(scope):
+                    embedded = await self._embedding.embed(texts, EmbeddingTask.QUERY)
+            except QuotaExhausted:
+                logger.warning("knowledge_gap_budget_exhausted institution_id=%s bot_id=%s", institution_id, bot_id)
+                continue
+            except ProviderError:
+                logger.warning("knowledge_gap_embedding_failed institution_id=%s bot_id=%s", institution_id, bot_id)
+                continue
+            for row, vector in zip(items, embedded, strict=True):
+                vectors[row.answer_id] = vector
+        if not vectors:
+            return 0
+        return await self._store(institution_id, rows, vectors)
+
+    async def _store(
+        self, institution_id: uuid.UUID, rows: Sequence[Any], vectors: dict[uuid.UUID, Sequence[float]]
+    ) -> int:
+        model = self._embedding.model_id
+        added = 0
+        async with tenant_session(self._db, institution_id) as s:
+            # One clustering pass per institution at a time (several workers may run the loop).
+            await s.execute(text("SELECT pg_advisory_xact_lock(hashtext(:key))"), {"key": f"knowledge_gaps:{institution_id}"})
+            for row in rows:
+                vector = vectors.get(row.answer_id)
+                if vector is None:
+                    continue
+                values = [float(x) for x in vector]
+                distance = KnowledgeGap.embedding.cosine_distance(values)
+                nearest = (
+                    await s.execute(
+                        select(KnowledgeGap.id, distance.label("distance"))
+                        .where(
+                            KnowledgeGap.institution_id == institution_id,
+                            KnowledgeGap.bot_id == row.bot_id,
+                            KnowledgeGap.status == "open",
+                            KnowledgeGap.embedding_model == model,
+                        )
+                        .order_by(distance, KnowledgeGap.id)
+                        .limit(1)
+                    )
+                ).one_or_none()
+                if nearest is not None and nearest.distance <= MAX_DISTANCE:
+                    gap_id = nearest.id
+                else:
+                    gap_id = uuid7()
+                    await s.execute(
+                        pg_insert(KnowledgeGap).values(
+                            id=gap_id,
+                            public_id=public_id("gap"),
+                            institution_id=institution_id,
+                            bot_id=row.bot_id,
+                            embedding_model=model,
+                            embedding=values,
+                        )
+                    )
+                inserted = await s.execute(
+                    pg_insert(KnowledgeGapMember)
+                    .values(
+                        answer_message_id=row.answer_id,
+                        question_message_id=row.question_id,
+                        gap_id=gap_id,
+                        institution_id=institution_id,
+                        bot_id=row.bot_id,
+                        created_at=row.created_at,
+                    )
+                    .on_conflict_do_nothing(index_elements=["answer_message_id"])
+                )
+                added += inserted.rowcount or 0
+            # A gap that lost its members (expired conversations, or a duplicate pass) goes.
+            await s.execute(
+                delete(KnowledgeGap).where(
+                    KnowledgeGap.institution_id == institution_id,
+                    ~exists().where(KnowledgeGapMember.gap_id == KnowledgeGap.id),
+                )
+            )
+        return added
+
+
+async def cluster_loop(clusterer: GapClusterer, *, every: timedelta = CLUSTER_EVERY) -> None:
+    while True:
+        try:
+            await clusterer.run_once()
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            logger.exception("knowledge_gap_loop_failed")
+        await asyncio.sleep(every.total_seconds())
+
+
+# --- the panel ---------------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class GapView:
+    public_id: str
+    bot_public_id: str
+    bot_name: str
+    status: str
+    count: int
+    first_seen_at: datetime
+    last_seen_at: datetime
+    questions: list[str]
+    resolved_at: datetime | None
+    resolved_by: str | None
+    note_document_public_id: str | None
+    note_title: str | None
+
+
+@dataclass(frozen=True)
+class GapResolution:
+    gap_public_id: str
+    note: SourceCreated
+    resolved: bool  # False: another editor closed the gap meanwhile (the note is kept either way)
+
+
+def _live_members(institution_id: uuid.UUID, now: datetime):
+    """Members whose conversation has not expired, with the gap they belong to."""
+    answer = aliased(Message)
+    return (
+        select(KnowledgeGapMember)
+        .join(
+            answer,
+            and_(answer.id == KnowledgeGapMember.answer_message_id, answer.institution_id == KnowledgeGapMember.institution_id),
+        )
+        .join(
+            Conversation,
+            and_(Conversation.id == answer.conversation_id, Conversation.institution_id == answer.institution_id),
+        )
+        .where(KnowledgeGapMember.institution_id == institution_id, Conversation.expires_at > now)
+    )
+
+
+class GapBrowser:
+    def __init__(self, db: Database, sources: SourceService, clock: Clock) -> None:
+        self._db = db
+        self._sources = sources
+        self._clock = clock
+
+    async def list(
+        self, ctx: TenantPrincipal, *, status: str = "open", bot_public_id: str | None = None, limit: int = 50
+    ) -> list[GapView]:
+        if status not in STATUSES:
+            raise ProblemError(400, "invalid_request")
+        if bot_public_id is not None and not is_public_id(bot_public_id, "bot"):
+            raise ProblemError(400, "invalid_request")
+        now = self._clock()
+        live = _live_members(ctx.institution_id, now).subquery()
+        counts = (
+            select(
+                live.c.gap_id,
+                func.count().label("n"),
+                func.min(live.c.created_at).label("first_seen"),
+                func.max(live.c.created_at).label("last_seen"),
+            )
+            .group_by(live.c.gap_id)
+            .subquery()
+        )
+        query = (
+            select(
+                KnowledgeGap.id,
+                KnowledgeGap.public_id,
+                KnowledgeGap.status,
+                KnowledgeGap.resolved_at,
+                KnowledgeGap.resolved_by,
+                Bot.public_id.label("bot_public_id"),
+                Bot.name.label("bot_name"),
+                counts.c.n,
+                counts.c.first_seen,
+                counts.c.last_seen,
+                Document.public_id.label("note_public_id"),
+                Document.title.label("note_title"),
+            )
+            .join(counts, counts.c.gap_id == KnowledgeGap.id)
+            .join(Bot, and_(Bot.id == KnowledgeGap.bot_id, Bot.institution_id == KnowledgeGap.institution_id))
+            .outerjoin(
+                Document,
+                and_(Document.id == KnowledgeGap.resolved_document_id, Document.institution_id == KnowledgeGap.institution_id),
+            )
+            .where(KnowledgeGap.institution_id == ctx.institution_id, KnowledgeGap.status == status)
+        )
+        if bot_public_id is not None:
+            query = query.where(Bot.public_id == bot_public_id)
+        if status == "open":
+            query = query.order_by(counts.c.n.desc(), counts.c.last_seen.desc(), KnowledgeGap.id)
+        else:
+            query = query.order_by(KnowledgeGap.resolved_at.desc(), KnowledgeGap.id)
+        query = query.limit(max(1, min(limit, MAX_GAPS_LISTED)))
+        async with tenant_session(self._db, ctx.institution_id, user_id=ctx.user_id) as s:
+            student_format = parse_student_format(
+                (
+                    await s.execute(select(Institution.student_number_format).where(Institution.id == ctx.institution_id))
+                ).scalar_one_or_none()
+            )
+            rows = (await s.execute(query)).all()
+            questions = await self._questions(s, ctx.institution_id, now, [row.id for row in rows])
+        return [
+            GapView(
+                public_id=row.public_id,
+                bot_public_id=row.bot_public_id,
+                bot_name=row.bot_name,
+                status=row.status,
+                count=int(row.n),
+                first_seen_at=row.first_seen,
+                last_seen_at=row.last_seen,
+                questions=_distinct([_masked(t, student_format, QUESTION_CHARS) for t in questions.get(row.id, [])]),
+                resolved_at=row.resolved_at,
+                resolved_by=row.resolved_by,
+                note_document_public_id=row.note_public_id,
+                note_title=row.note_title,
+            )
+            for row in rows
+        ]
+
+    async def _questions(self, s, institution_id: uuid.UUID, now: datetime, gap_ids: list[uuid.UUID]) -> dict[uuid.UUID, list[str]]:
+        """The latest questions of each gap (a few more than shown: repeats are dropped)."""
+        if not gap_ids:
+            return {}
+        live = _live_members(institution_id, now).where(KnowledgeGapMember.gap_id.in_(gap_ids)).subquery()
+        asked = aliased(Message)
+        rank = func.row_number().over(
+            partition_by=live.c.gap_id, order_by=(live.c.created_at.desc(), live.c.answer_message_id.desc())
+        )
+        ranked = (
+            select(live.c.gap_id, asked.text_masked, rank.label("rank"))
+            .join(asked, and_(asked.id == live.c.question_message_id, asked.institution_id == live.c.institution_id))
+            .subquery()
+        )
+        found: dict[uuid.UUID, list[str]] = defaultdict(list)
+        for row in (
+            await s.execute(
+                select(ranked.c.gap_id, ranked.c.text_masked)
+                .where(ranked.c.rank <= QUESTIONS_PER_GAP * 3)
+                .order_by(ranked.c.gap_id, ranked.c.rank)
+            )
+        ).all():
+            found[row.gap_id].append(row.text_masked)
+        return found
+
+    async def resolve(
+        self, ctx: TenantPrincipal, gap_public_id: str, *, title: str, body_markdown: str, ip_hash: str | None
+    ) -> GapResolution:
+        """Writes the note on the gap's bot (every check of a note applies), then closes the gap."""
+        if not is_public_id(gap_public_id, "gap"):
+            raise _not_found()
+        async with tenant_session(self._db, ctx.institution_id, user_id=ctx.user_id) as s:
+            gap = (
+                await s.execute(
+                    select(KnowledgeGap.id, KnowledgeGap.status, Bot.public_id.label("bot_public_id"))
+                    .join(Bot, and_(Bot.id == KnowledgeGap.bot_id, Bot.institution_id == KnowledgeGap.institution_id))
+                    .where(KnowledgeGap.public_id == gap_public_id, KnowledgeGap.institution_id == ctx.institution_id)
+                )
+            ).one_or_none()
+        if gap is None:
+            raise _not_found()
+        if gap.status != "open":
+            raise ProblemError(409, "gap_resolved")
+        note = await self._sources.create_note(
+            ctx, gap.bot_public_id, title=title, body_markdown=body_markdown, pinned=False, ip_hash=ip_hash
+        )
+        async with tenant_session(self._db, ctx.institution_id, user_id=ctx.user_id) as s:
+            document_id = (
+                await s.execute(
+                    select(Document.id).where(
+                        Document.public_id == note.document_public_id, Document.institution_id == ctx.institution_id
+                    )
+                )
+            ).scalar_one_or_none()
+            closed = (
+                await s.execute(
+                    update(KnowledgeGap)
+                    .where(
+                        KnowledgeGap.id == gap.id,
+                        KnowledgeGap.institution_id == ctx.institution_id,
+                        KnowledgeGap.status == "open",
+                    )
+                    .values(
+                        status="resolved",
+                        resolved_document_id=document_id,
+                        resolved_by=ctx.user_public_id,
+                        resolved_at=self._clock(),
+                    )
+                    .returning(KnowledgeGap.id)
+                )
+            ).scalar_one_or_none()
+            if closed is not None:
+                await audit_record(
+                    s,
+                    institution_id=ctx.institution_id,
+                    actor_type="user",
+                    actor_id=ctx.user_public_id,
+                    action="knowledge_gap.resolved",
+                    target=gap_public_id,
+                    metadata={"bot": gap.bot_public_id, "document": note.document_public_id},
+                    ip_hash=ip_hash,
+                )
+        return GapResolution(gap_public_id, note, closed is not None)
+
+
+def _distinct(questions: list[str]) -> list[str]:
+    seen: set[str] = set()
+    kept: list[str] = []
+    for q in questions:
+        key = q.casefold()
+        if key in seen:
+            continue
+        seen.add(key)
+        kept.append(q)
+        if len(kept) == QUESTIONS_PER_GAP:
+            break
+    return kept

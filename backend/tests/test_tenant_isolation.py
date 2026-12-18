@@ -59,6 +59,7 @@ PATH_PARAMS = {
     "document_id": "document",
     "widget_id": "widget",
     "conversation_id": "conversation",
+    "gap_id": "gap",
     # Not secret on their own: the foreign bot and document around them make the path foreign.
     "version_no": "version",
     "ordinal": "ordinal",
@@ -163,14 +164,27 @@ async def make_tenant(panel_app, http, clock, superuser_conn, label: str, grant_
     # A second message (the answer, carrying the tag), so the conversation's messages page too.
     cited = f"{tag} canary title"
     # Dated on the app's frozen clock and citing a tagged title, so the dashboard counts it.
+    answer = uuid.uuid4()
     await superuser_conn.execute(
         "INSERT INTO messages (id, public_id, conversation_id, institution_id, bot_id, role, text_masked, citations, created_at)"
-        " SELECT gen_random_uuid(), $2, conversation_id, institution_id, bot_id, 'assistant', $3, $4::jsonb, $5"
+        " SELECT $6, $2, conversation_id, institution_id, bot_id, 'assistant', $3, $4::jsonb, $5"
         " FROM messages WHERE id = $1",
         content.message, public("msg"), f"{tag} canary answer", json.dumps([{"title": cited}]),
-        FrozenClock().now - timedelta(hours=1),
+        FrozenClock().now - timedelta(hours=1), answer,
     )
-    ids = {"conversation": conversation, "widget": widget_ids[0], "institution": pid, "member": viewer.public_id, "invite": invited.json()["id"], "session": session, "bot": content.bot_public, "job": content.job_public, "document": content.document_public, "version": "1", "ordinal": "0"}
+    # A knowledge gap (#114) holding that answer and the tagged question before it.
+    gap_uuid, gap_public = uuid.uuid4(), public("gap")
+    await superuser_conn.execute(
+        "INSERT INTO knowledge_gaps (id, public_id, institution_id, bot_id, embedding_model, embedding)"
+        " VALUES ($1, $2, $3, $4, 'fake-embedding-1', $5::vector)",
+        gap_uuid, gap_public, iid, content.bot, "[" + ",".join(["1"] + ["0"] * 767) + "]",
+    )
+    await superuser_conn.execute(
+        "INSERT INTO knowledge_gap_members (answer_message_id, question_message_id, gap_id, institution_id, bot_id, created_at)"
+        " VALUES ($1, $2, $3, $4, $5, $6)",
+        answer, content.message, gap_uuid, iid, content.bot, FrozenClock().now - timedelta(hours=1),
+    )
+    ids = {"conversation": conversation, "widget": widget_ids[0], "institution": pid, "member": viewer.public_id, "invite": invited.json()["id"], "session": session, "bot": content.bot_public, "job": content.job_public, "document": content.document_public, "version": "1", "ordinal": "0", "gap": gap_public}
     tenant = Tenant(iid, ids, owner)
     for staff in grant_to:
         granted = await req(
@@ -181,7 +195,7 @@ async def make_tenant(panel_app, http, clock, superuser_conn, label: str, grant_
         ids.setdefault("grant", granted.json()["id"])
     tenant.target = f"{tag}-target"
     # Data: what only members (or staff under a grant) may read.
-    tenant.data_markers = {owner.email, viewer.email, invite_email, second_email, tenant.target, ids["member"], ids["invite"], ids["grant"], ids["session"], ids["bot"], ids["job"], ids["document"], ids["conversation"], cited, *widget_ids, f"https://{tag.lower()}-0.edu.tr"}
+    tenant.data_markers = {owner.email, viewer.email, invite_email, second_email, tenant.target, ids["member"], ids["invite"], ids["grant"], ids["session"], ids["bot"], ids["job"], ids["document"], ids["conversation"], ids["gap"], cited, *widget_ids, f"https://{tag.lower()}-0.edu.tr"}
     # Everything, including the name, slug, domains and id that platform staff see in their list.
     tenant.markers = tenant.data_markers | {tag, tag.lower(), pid}
     return tenant

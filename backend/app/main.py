@@ -31,6 +31,7 @@ from app.routers import (
     panel_dashboard,
     panel_widgets,
     panel_documents,
+    panel_gaps,
     panel_jobs,
     panel_review,
     panel_invites,
@@ -91,6 +92,7 @@ from app.services.widgets.sessions import (
 )
 from app.services.content.jobs import JobQueue, JobService
 from app.services.chat.conversations import ConversationBrowser
+from app.services.chat.gaps import GapBrowser
 from app.services.chat.dashboard import DashboardService, Prices
 from app.services.content.documents import DocumentService
 from app.services.content.review import ReviewService
@@ -224,6 +226,7 @@ def create_app(settings: Settings | None = None, providers: Providers | None = N
     app.include_router(panel_invites.router)
     app.include_router(panel_members.router)
     app.include_router(panel_settings.router)
+    app.include_router(panel_gaps.router)
     app.include_router(panel_support.router)
     app.include_router(panel_audit.router)
     app.include_router(panel_bots.router)
@@ -496,6 +499,7 @@ def _build_auth(app: FastAPI, settings: Settings, resources: AsyncExitStack) -> 
         ),
         clock,
     )
+    app.state.gaps = GapBrowser(app.state.db, app.state.sources, clock)
     app.state.support = SupportService(app.state.db, app.state.redis, app.state.mailer, list_cursors, clock)
     app.state.institutions = InstitutionService(
         app.state.db, list_cursors, clock
