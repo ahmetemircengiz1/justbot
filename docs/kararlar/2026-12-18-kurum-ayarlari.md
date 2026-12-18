@@ -67,3 +67,4 @@
   - **Düzeltme:** fonksiyon argümansız oldu ve yalnız saklanan ayarı uygular. Fonksiyon imzası testle kilitlendi.
 - **Sürüşte bulunan:** Panelde doğrulama kodu penceresi ayarlar formunun içindeydi. İç içe form, gerçek tarayıcıda sayfayı yeniden yüklüyordu; jsdom bunu göstermiyor.
   - **Düzeltme:** pencere formun dışına alındı. Pencere açıkken bir üst öğesinin form olmadığını doğrulayan test eklendi.
+- **CI'da bulunan:** `test_db_identity` testi `SECURITY DEFINER` fonksiyonlarını açık bir izin listesiyle kilitliyor; yeni fonksiyon listede değildi. Listeye gerekçesiyle eklendi; kilit amacına uygun çalıştı.
