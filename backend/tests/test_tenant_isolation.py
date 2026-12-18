@@ -175,14 +175,15 @@ async def make_tenant(panel_app, http, clock, superuser_conn, label: str, grant_
     # A knowledge gap (#114) holding that answer and the tagged question before it.
     gap_uuid, gap_public = uuid.uuid4(), public("gap")
     await superuser_conn.execute(
-        "INSERT INTO knowledge_gaps (id, public_id, institution_id, bot_id, embedding_model, embedding)"
-        " VALUES ($1, $2, $3, $4, 'fake-embedding-1', $5::vector)",
-        gap_uuid, gap_public, iid, content.bot, "[" + ",".join(["1"] + ["0"] * 767) + "]",
+        "INSERT INTO knowledge_gaps (id, public_id, institution_id, bot_id, embedding_model)"
+        " VALUES ($1, $2, $3, $4, 'fake-embedding-1')",
+        gap_uuid, gap_public, iid, content.bot,
     )
     await superuser_conn.execute(
-        "INSERT INTO knowledge_gap_members (answer_message_id, question_message_id, gap_id, institution_id, bot_id, created_at)"
-        " VALUES ($1, $2, $3, $4, $5, $6)",
-        answer, content.message, gap_uuid, iid, content.bot, FrozenClock().now - timedelta(hours=1),
+        "INSERT INTO knowledge_gap_members (answer_message_id, question_message_id, gap_id, institution_id, bot_id, embedding,"
+        " created_at) VALUES ($1, $2, $3, $4, $5, $6::vector, $7)",
+        answer, content.message, gap_uuid, iid, content.bot, "[" + ",".join(["1"] + ["0"] * 767) + "]",
+        FrozenClock().now - timedelta(hours=1),
     )
     ids = {"conversation": conversation, "widget": widget_ids[0], "institution": pid, "member": viewer.public_id, "invite": invited.json()["id"], "session": session, "bot": content.bot_public, "job": content.job_public, "document": content.document_public, "version": "1", "ordinal": "0", "gap": gap_public}
     tenant = Tenant(iid, ids, owner)

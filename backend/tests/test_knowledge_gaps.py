@@ -415,17 +415,22 @@ async def test_two_editors_closing_one_gap_write_one_note(panel_app, http, clock
     sources = panel_app.state.sources
     real = sources.create_note
     second: list = []
+    nested: list = []
 
     async def while_writing(*args, **kwargs):
-        # The other editor clicks while this note is being written.
+        # The other editor clicks while this note is being written (once: theirs runs straight).
+        if nested:
+            return await real(*args, **kwargs)
+        nested.append(True)
         second.append(await req(http, "POST", path(pid, f"/{gap}/resolve"), owner, {"title": "İkinci", "body_markdown": "İkinci not."}))
         return await real(*args, **kwargs)
 
     monkeypatch.setattr(sources, "create_note", while_writing)
     first = await req(http, "POST", path(pid, f"/{gap}/resolve"), editor, {"title": "Birinci", "body_markdown": "Birinci not."})
-    assert first.status_code == 201, first.text
-    assert_problem(second[0], 409)
-    assert second[0].json()["code"] == "gap_resolved"
+    # The note that commits first closes the gap; the other is rolled back with its 409.
+    assert second[0].status_code == 201, second[0].text
+    assert_problem(first, 409)
+    assert first.json()["code"] == "gap_resolved"
     notes = await superuser_conn.fetchval("SELECT count(*) FROM documents WHERE institution_id = $1 AND content_type = 'note'", iid)
     assert notes == 1
 
@@ -553,3 +558,93 @@ async def test_no_other_definer_function_reads_messages(superuser_conn) -> None:
         " WHERE n.nspname = 'public' AND p.prosecdef AND p.prosrc ~* '\\mmessages\\M'"
     )
     assert [r["proname"] for r in readers] == ["knowledge_gap_backlog"]
+
+
+def at_angle(degrees: float) -> Vector:
+    """A unit vector in the plane of axes 0 and 1."""
+    r = math.radians(degrees)
+    values = [0.0] * EMBEDDING_DIM
+    values[0], values[1] = math.cos(r), math.sin(r)
+    return l2_normalize(values)
+
+
+async def test_a_deleted_first_question_leaves_nothing_behind_in_its_gap(panel_app, http, clock, superuser_conn) -> None:
+    """The gap holds no embedding of its own: the one that opened it goes with its conversation,
+    and a new question is matched against the members that remain."""
+    iid, _, _, _, _, bot = await editor_setup(panel_app, http, clock, superuser_conn, "owner")
+    vectors = {"ilk": at_angle(0), "ikinci": at_angle(24), "üçüncü": at_angle(46)}
+    first = await exchange(superuser_conn, iid, bot, clock, "ilk", age=timedelta(minutes=3))
+    await exchange(superuser_conn, iid, bot, clock, "ikinci", age=timedelta(minutes=2))
+    assert await clusterer(panel_app, clock, Scripted(vectors)).cluster(iid) == 2
+    assert [g["n"] for g in await gaps(superuser_conn, iid)] == [2]
+    await superuser_conn.execute("DELETE FROM conversations WHERE id = $1", first.id)
+    columns = await superuser_conn.fetch("SELECT column_name FROM information_schema.columns WHERE table_name = 'knowledge_gaps'")
+    assert "embedding" not in {c["column_name"] for c in columns}
+    # cos(46 deg) to the deleted first question is below 0.9; to the second (22 deg apart) above.
+    await exchange(superuser_conn, iid, bot, clock, "üçüncü", age=timedelta(minutes=1))
+    assert await clusterer(panel_app, clock, Scripted(vectors)).cluster(iid) == 1
+    assert [g["n"] for g in await gaps(superuser_conn, iid)] == [2]
+
+
+async def test_an_emptied_gap_waits_for_a_member_placed_meanwhile(panel_app, http, clock, superuser_conn, pg) -> None:
+    """The asker deletes the gap's only conversation while a pass places a new member in it: the
+    trigger waits for the pass's lock and then sees that member, so the gap stays."""
+    import asyncpg
+
+    iid, _, _, _, _, bot = await editor_setup(panel_app, http, clock, superuser_conn, "owner")
+    first = await exchange(superuser_conn, iid, bot, clock, "Yaz okulu ücreti?")
+    await clusterer(panel_app, clock).cluster(iid)
+    gap_id = await superuser_conn.fetchval("SELECT id FROM knowledge_gaps WHERE institution_id = $1", iid)
+    second = await exchange(superuser_conn, iid, bot, clock, "Yaz okulu ücreti ne kadar?", refusal="low_relevance")
+    ids = await superuser_conn.fetch(
+        "SELECT id, role FROM messages WHERE conversation_id = $1 ORDER BY created_at", second.id
+    )
+    vector = "[" + ",".join(str(x) for x in l2_normalize(axis(0))) + "]"
+    placing = await asyncpg.connect(database=pg.name, **pg.superuser)
+    try:
+        tx = placing.transaction()
+        await tx.start()
+        await placing.execute("SELECT 1 FROM knowledge_gaps WHERE id = $1 FOR UPDATE", gap_id)
+        await placing.execute(
+            "INSERT INTO knowledge_gap_members (answer_message_id, question_message_id, gap_id, institution_id, bot_id,"
+            " embedding, created_at) VALUES ($1, $2, $3, $4, $5, $6::vector, now())",
+            ids[1]["id"], ids[0]["id"], gap_id, iid, bot, vector,
+        )
+        deleting = asyncio.create_task(superuser_conn.execute("DELETE FROM conversations WHERE id = $1", first.id))
+        await asyncio.sleep(0.5)
+        assert not deleting.done()  # waits for the pass
+        await tx.commit()
+        await deleting
+    finally:
+        await placing.close()
+    assert [g["n"] for g in await gaps(superuser_conn, iid)] == [1]
+
+
+async def test_a_note_and_its_gap_commit_together(panel_app, http, clock, superuser_conn, monkeypatch) -> None:
+    """Closing the gap runs in the note's own transaction: a failure there leaves neither."""
+    iid, pid, _, editor, _, bot = await editor_setup(panel_app, http, clock, superuser_conn)
+    await exchange(superuser_conn, iid, bot, clock, "Yaz okulu ücreti ne kadar?")
+    await clusterer(panel_app, clock).cluster(iid)
+    gap = (await gaps(superuser_conn, iid))[0]["public_id"]
+    import app.services.chat.gaps as module
+
+    real = module.audit_record
+
+    async def audit_down(*args, **kwargs):
+        raise ConnectionError("database went away")
+
+    monkeypatch.setattr(module, "audit_record", audit_down)
+    try:
+        response = await req(http, "POST", path(pid, f"/{gap}/resolve"), editor, {"title": "Birinci", "body_markdown": "Birinci not."})
+        assert response.status_code >= 500
+    except ConnectionError:
+        pass
+    assert (await gaps(superuser_conn, iid))[0]["status"] == "open"
+    assert await superuser_conn.fetchval("SELECT count(*) FROM documents WHERE institution_id = $1 AND content_type = 'note'", iid) == 0
+    monkeypatch.setattr(module, "audit_record", real)
+    done = await req(http, "POST", path(pid, f"/{gap}/resolve"), editor, {"title": "İkinci", "body_markdown": "İkinci not."})
+    assert done.status_code == 201, done.text
+    row = await superuser_conn.fetchrow(
+        "SELECT g.status, d.public_id FROM knowledge_gaps g JOIN documents d ON d.id = g.resolved_document_id WHERE g.public_id = $1", gap
+    )
+    assert row["status"] == "resolved" and row["public_id"] == done.json()["note"]["document"]["id"]

@@ -29,7 +29,7 @@ import logging
 import re
 import unicodedata
 import uuid
-from collections.abc import AsyncIterable, AsyncIterator
+from collections.abc import AsyncIterable, AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Any
@@ -52,6 +52,9 @@ from app.services.identity.members import TenantPrincipal
 from app.services.limits import SlidingWindowLimiter
 
 logger = logging.getLogger(__name__)
+
+# Runs inside the note's own transaction: (session, document id, document public id).
+NoteHook = Callable[[AsyncSession, uuid.UUID, str], Awaitable[None]]
 
 FILE_TIER, NOTE_TIER = 2, 1
 MAX_FILENAME = 255
@@ -323,8 +326,18 @@ class SourceService:
     # --- notes ------------------------------------------------------------------------------
 
     async def create_note(
-        self, ctx: TenantPrincipal, bot_public_id: str, *, title: str, body_markdown: str, pinned: bool, ip_hash: str | None
+        self,
+        ctx: TenantPrincipal,
+        bot_public_id: str,
+        *,
+        title: str,
+        body_markdown: str,
+        pinned: bool,
+        ip_hash: str | None,
+        within: NoteHook | None = None,
     ) -> SourceCreated:
+        """`within` runs in the transaction that writes the note, with its document id: what it
+        writes commits with the note, and what it raises leaves no note behind."""
         store = self._require_store()
         clean_title = clean_text(title, min_length=1, max_length=MAX_TITLE)
         body = clean_text(body_markdown, min_length=1, max_length=NOTE_MAX_CHARS, multiline=True)
@@ -358,6 +371,7 @@ class SourceService:
             size=stored.size,
             sha256=stored.sha256,
             personal=scan(body),
+            within=within,
             ip_hash=ip_hash,
         )
         await self._enqueue(ctx.institution_id, job_id)
@@ -474,6 +488,7 @@ class SourceService:
         sha256: str,
         personal: list[str],
         ip_hash: str | None,
+        within: NoteHook | None = None,
     ) -> tuple[SourceCreated, uuid.UUID]:
         now = self._clock()
         source_id, document_id, version_id = uuid7(), uuid7(), uuid7()
@@ -549,6 +564,8 @@ class SourceService:
             if personal:
                 metadata["personal_data"] = True
             await BotService._audit(s, ctx, f"source.{kind}_added", source_public, metadata, ip_hash)
+            if within is not None:
+                await within(s, document_id, document_public)
         created = SourceCreated(
             source_public, kind, tier, title, "pending", document_public, content_type, filename, size, pinned,
             job_public, personal, now,

@@ -320,7 +320,6 @@ class KnowledgeGap(Base):
     institution_id: Mapped[uuid.UUID] = _institution_fk()
     bot_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True))
     embedding_model: Mapped[str] = mapped_column(String(80))
-    embedding: Mapped[list[float]] = mapped_column(Vector(EMBEDDING_DIMENSIONS))
     status: Mapped[str] = mapped_column(String(10), server_default=sql("'open'"))
     resolved_document_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))
     resolved_by: Mapped[str | None] = mapped_column(String(40))
@@ -352,7 +351,11 @@ class KnowledgeGapMember(Base):
             ondelete="CASCADE",
             name="fk_knowledge_gap_members_gap",
         ),
-        CheckConstraint("gap_id IS NULL OR question_message_id IS NOT NULL", name="placed"),
+        CheckConstraint(
+            "(gap_id IS NULL AND embedding IS NULL)"
+            " OR (gap_id IS NOT NULL AND embedding IS NOT NULL AND question_message_id IS NOT NULL)",
+            name="placed",
+        ),
         Index("ix_knowledge_gap_members_gap_id", "gap_id"),
     )
 
@@ -362,4 +365,6 @@ class KnowledgeGapMember(Base):
     gap_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))
     institution_id: Mapped[uuid.UUID] = _institution_fk()
     bot_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True))
+    # Its own question's embedding (masked text); goes with the member, so with the conversation.
+    embedding: Mapped[list[float] | None] = mapped_column(Vector(EMBEDDING_DIMENSIONS))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))

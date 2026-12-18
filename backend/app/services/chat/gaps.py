@@ -3,7 +3,7 @@
 An answer marks its question as a gap when it ended in a refusal for want of an answer
 (`GAP_REFUSAL_REASONS`) or got a thumbs-down. `GapClusterer` runs hourly in the worker: it embeds
 those questions (masked again with the institution's current format, booked on its budget) and
-puts each in the open gap of its bot whose anchor embedding is at least `SIMILARITY` cosine-close,
+puts each in the open gap of its bot holding a member at least `SIMILARITY` cosine-close (single link),
 or starts a new gap with it as the anchor.
 
 No text is copied: a member points at the answer and at the question before it, and the panel
@@ -31,6 +31,7 @@ from redis.asyncio import Redis
 from sqlalchemy import and_, delete, distinct, exists, func, or_, select, text, true, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.exc import IntegrityError
+from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
 from app.clock import Clock
@@ -300,11 +301,13 @@ class GapClusterer:
         )
 
     async def _place(self, s, institution_id: uuid.UUID, row: Any, values: list[float], model: str) -> int:
-        distance = KnowledgeGap.embedding.cosine_distance(values)
-        # The chosen gap is locked: its last member cannot go (and take the gap) under this one.
+        # Single link: the open gap holding the nearest member. The gap is locked: the trigger that
+        # drops an emptied gap waits for this pass and then sees the member placed here.
+        distance = KnowledgeGapMember.embedding.cosine_distance(values)
         nearest = (
             await s.execute(
                 select(KnowledgeGap.id, distance.label("distance"))
+                .join(KnowledgeGapMember, KnowledgeGapMember.gap_id == KnowledgeGap.id)
                 .where(
                     KnowledgeGap.institution_id == institution_id,
                     KnowledgeGap.bot_id == row.bot_id,
@@ -327,7 +330,6 @@ class GapClusterer:
                     institution_id=institution_id,
                     bot_id=row.bot_id,
                     embedding_model=model,
-                    embedding=values,
                 )
             )
         inserted = await s.execute(
@@ -338,6 +340,7 @@ class GapClusterer:
                 gap_id=gap_id,
                 institution_id=institution_id,
                 bot_id=row.bot_id,
+                embedding=values,
                 created_at=row.created_at,
             )
             .on_conflict_do_nothing(index_elements=["answer_message_id"])
@@ -507,24 +510,26 @@ class GapBrowser:
     async def resolve(
         self, ctx: TenantPrincipal, gap_public_id: str, *, title: str, body_markdown: str, ip_hash: str | None
     ) -> GapResolution:
-        """Claims the gap, writes the note on its bot (every check of a note applies), then links
-        the note. A gap is claimed once: a second editor gets 409 before any note is written. A
-        failure gives the gap back unless a note may have been written (then a retry could write
-        a second one)."""
+        """Writes the note on the gap's bot (every check of a note applies) and closes the gap in the
+        same transaction, with its audit entry: either all of it commits or none of it. A second
+        editor's close finds the gap closed (409) and takes its own note back with it."""
         if not is_public_id(gap_public_id, "gap"):
             raise _not_found()
-        stamp = self._clock()
         async with tenant_session(self._db, ctx.institution_id, user_id=ctx.user_id) as s:
             gap = (
                 await s.execute(
-                    select(KnowledgeGap.id, KnowledgeGap.bot_id, Bot.public_id.label("bot_public_id"))
+                    select(KnowledgeGap.id, KnowledgeGap.status, Bot.public_id.label("bot_public_id"))
                     .join(Bot, and_(Bot.id == KnowledgeGap.bot_id, Bot.institution_id == KnowledgeGap.institution_id))
                     .where(KnowledgeGap.public_id == gap_public_id, KnowledgeGap.institution_id == ctx.institution_id)
                 )
             ).one_or_none()
-            if gap is None:
-                raise _not_found()
-            claimed = (
+        if gap is None:
+            raise _not_found()
+        if gap.status != "open":
+            raise ProblemError(409, "gap_resolved")
+
+        async def close(s: AsyncSession, document_id: uuid.UUID, document_public_id: str) -> None:
+            closed = (
                 await s.execute(
                     update(KnowledgeGap)
                     .where(
@@ -532,96 +537,33 @@ class GapBrowser:
                         KnowledgeGap.institution_id == ctx.institution_id,
                         KnowledgeGap.status == "open",
                     )
-                    .values(status="resolved", resolved_by=ctx.user_public_id, resolved_at=stamp)
-                    .returning(KnowledgeGap.id)
-                )
-            ).scalar_one_or_none()
-            notes_before = await _note_count(s, ctx.institution_id, gap.bot_id)
-        if claimed is None:
-            raise ProblemError(409, "gap_resolved")
-        try:
-            note = await self._sources.create_note(
-                ctx, gap.bot_public_id, title=title, body_markdown=body_markdown, pinned=False, ip_hash=ip_hash
-            )
-        except ProblemError:
-            # Refused before anything was written (checks, quota, rate, duplicate): give it back.
-            await asyncio.shield(self._give_back(ctx, gap.id, stamp))
-            raise
-        except BaseException:
-            # Failed elsewhere (Redis, storage, the database, a cancel): give it back only when no
-            # note came of it. Unsure (another note meanwhile, the check failing too): it stays
-            # closed without its note link, and a retry cannot write a second note.
-            await asyncio.shield(self._give_back_if_unwritten(ctx, gap.id, gap.bot_id, stamp, notes_before))
-            raise
-        async with tenant_session(self._db, ctx.institution_id, user_id=ctx.user_id) as s:
-            document_id = (
-                await s.execute(
-                    select(Document.id).where(
-                        Document.public_id == note.document_public_id, Document.institution_id == ctx.institution_id
+                    .values(
+                        status="resolved",
+                        resolved_by=ctx.user_public_id,
+                        resolved_at=self._clock(),
+                        resolved_document_id=document_id,
                     )
-                )
-            ).scalar_one_or_none()
-            linked = (
-                await s.execute(
-                    update(KnowledgeGap)
-                    .where(KnowledgeGap.id == gap.id, KnowledgeGap.institution_id == ctx.institution_id)
-                    .values(resolved_document_id=document_id)
                     .returning(KnowledgeGap.id)
                 )
             ).scalar_one_or_none()
-            if linked is not None:  # gone meanwhile with its last conversation: nothing to record
-                await audit_record(
-                    s,
-                    institution_id=ctx.institution_id,
-                    actor_type="user",
-                    actor_id=ctx.user_public_id,
-                    action="knowledge_gap.resolved",
-                    target=gap_public_id,
-                    metadata={"bot": gap.bot_public_id, "document": note.document_public_id},
-                    ip_hash=ip_hash,
-                )
+            if closed is None:
+                still = await s.scalar(select(KnowledgeGap.id).where(KnowledgeGap.id == gap.id))
+                raise ProblemError(409, "gap_resolved") if still is not None else _not_found()
+            await audit_record(
+                s,
+                institution_id=ctx.institution_id,
+                actor_type="user",
+                actor_id=ctx.user_public_id,
+                action="knowledge_gap.resolved",
+                target=gap_public_id,
+                metadata={"bot": gap.bot_public_id, "document": document_public_id},
+                ip_hash=ip_hash,
+            )
+
+        note = await self._sources.create_note(
+            ctx, gap.bot_public_id, title=title, body_markdown=body_markdown, pinned=False, ip_hash=ip_hash, within=close
+        )
         return GapResolution(gap_public_id, note)
-
-    async def _give_back_if_unwritten(
-        self, ctx: TenantPrincipal, gap_id: uuid.UUID, bot_id: uuid.UUID, stamp: datetime, notes_before: int
-    ) -> None:
-        try:
-            async with tenant_session(self._db, ctx.institution_id, user_id=ctx.user_id) as s:
-                written = await _note_count(s, ctx.institution_id, bot_id) != notes_before
-        except Exception:  # noqa: BLE001 - unsure is "written": the safe side
-            written = True
-        if written:
-            logger.warning("knowledge_gap_resolve_interrupted institution_id=%s", ctx.institution_id)
-            return
-        await self._give_back(ctx, gap_id, stamp)
-
-    async def _give_back(self, ctx: TenantPrincipal, gap_id: uuid.UUID, stamp: datetime) -> None:
-        """Reopens a gap this request claimed and wrote no note for."""
-        async with tenant_session(self._db, ctx.institution_id, user_id=ctx.user_id) as s:
-            await s.execute(
-                update(KnowledgeGap)
-                .where(
-                    KnowledgeGap.id == gap_id,
-                    KnowledgeGap.institution_id == ctx.institution_id,
-                    KnowledgeGap.status == "resolved",
-                    KnowledgeGap.resolved_by == ctx.user_public_id,
-                    KnowledgeGap.resolved_at == stamp,
-                    KnowledgeGap.resolved_document_id.is_(None),
-                )
-                .values(status="open", resolved_by=None, resolved_at=None)
-            )
-
-
-async def _note_count(s, institution_id: uuid.UUID, bot_id: uuid.UUID) -> int:
-    return int(
-        (
-            await s.execute(
-                select(func.count())
-                .select_from(Document)
-                .where(Document.institution_id == institution_id, Document.bot_id == bot_id, Document.content_type == "note")
-            )
-        ).scalar_one()
-    )
 
 
 def _distinct(questions: list[str]) -> list[str]:

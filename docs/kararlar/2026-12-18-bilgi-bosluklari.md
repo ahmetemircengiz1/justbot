@@ -23,12 +23,12 @@ Bu tasarımın üç sorunu vardı:
    - `knowledge_gap_members`, cevap mesajını ve ondan önceki soru mesajını gösterir. Panel soruyu `messages` tablosundan okur ve kurumun güncel desenine göre yeniden maskeler (#111 gibi).
    - Konuşma silinince üyeler cascade ile gider. Son üyesi giden boşluğu bir tetikleyici hemen siler.
    - Süresi dolmuş ama henüz silinmemiş konuşmanın sorusu ne kümelenir ne gösterilir.
-   - `knowledge_gaps` yalnız çapa embedding'ini (maskeli metinden türetilir), durumu ve kapatma bilgisini tutar.
+   - Her üye kendi sorusunun embedding'ini (maskeli metinden türetilir) tutar ve onunla birlikte silinir. `knowledge_gaps` yalnız embedding modelini, durumu ve kapatma bilgisini tutar.
 3. **Sayı ve son görülme saklanmaz;** okurken canlı üyelerden hesaplanır.
 4. **Kümeleme:**
    - İş saatte bir worker'da çalışır.
    - Sorular kurumun güncel desenine göre yeniden maskelenir; ardından embedding alınır (`RETRIEVAL_QUERY`) ve bütçeye yazılır (SEC-063). Bütçe doluysa cevaplar sonraki geçişi bekler.
-   - Bir soru, aynı botun **açık** ve aynı embedding modeliyle kurulmuş bir kümesine kosinüs ≥ 0,9 ise katılır; değilse yeni bir kümenin çapası olur.
+   - Bir soru, aynı botun **açık** ve aynı embedding modeliyle kurulmuş bir kümesine bir üyesine kosinüs ≥ 0,9 ise katılır (tek bağlantı); değilse yeni bir küme açar.
    - Kapatılmış küme yeni soru almaz. Not eklendikten sonra hâlâ cevaplanamayan bir soru yeni bir açık küme olarak görünür.
    - Her worker döngüyü çalıştırır, ama bir geçişi Redis'teki `knowledge_gaps:pass` kilidini alan tek worker yapar; böylece aynı soru iki kez embed edilip faturalanmaz. Bunun yanında `_store`, `pg_advisory_xact_lock` ile kurum başına sıraya girer. Üye birincil anahtarı (cevap mesajı) çift saymayı önler.
    - Bekleyen cevaplar bot başına ve en yeniden eskiye okunur. Bütçesi dolan bot atlanır, diğer botlar devam eder. Embed edilemeyen eski bir cevap, yenileri bekletmez.
@@ -40,9 +40,8 @@ Bu tasarımın üç sorunu vardı:
    - Editor+ notu yazar. Not, kaynak servisinin `create_note` yolundan geçer: başlık/gövde denetimi, HTML reddi, kota, hız sınırı, kişisel veri taraması.
    - Not, kümenin botuna eklenir; küme `resolved` olur ve `resolved_document_id` ile nota bağlanır.
    - Denetim kaydı `knowledge_gap.resolved` yazılır; metadata yalnız kimlikleri içerir, metin içermez.
-   - Not yazılmadan önce küme koşullu bir UPDATE ile sahiplenilir (`open` → `resolved`). Aynı anda ikinci bir editör 409 `gap_resolved` alır ve not yazılmaz.
-   - Kaynaklar notu yazmadan reddederse (denetim, kota, hız, kopya; hepsi commit'ten önce `ProblemError`) küme yeniden açılır.
-   - İstek not yazıldıktan sonra kesilebilir (iptal, beklenmeyen hata). Bu durumda küme kapalı kalır, not bağlantısı eksik olur ve liste "Eklenen not artık yok." der. Tekrar deneme ikinci bir not yazamaz.
+   - Not, kümenin kapatılması ve denetim kaydı **tek transaction**'da yazılır (`create_note`'un `within` kancası). Ya hepsi commit olur ya hiçbiri: yarım kalmış bir kapatma ya da bağlantısız bir not olamaz.
+   - Kapatma koşulludur (`open` → `resolved`). Aynı anda ikinci bir editörün kapatması kümeyi kapalı bulur, 409 `gap_resolved` alır ve kendi notu da geri alınır.
 7. **Liste:**
    - Liste sayfalı değildir: en çok 100 küme döner. Açık kümeler en çok sorulandan, kapatılanlar en yeniden sıralanır.
    - Her kümede son üç farklı soru, 300 karaktere kesilerek gösterilir. Kesmeden önce maskelenir.
@@ -109,3 +108,14 @@ Dört önemli bulgu ve bir nit vardı; hepsi düzeltildi. Regresyon testleri ekl
    - **Düzeltme:** her cevap kendi savepoint'inde yerleştirilir. Seçilen küme `FOR UPDATE` ile kilitlenir; son üyesinin silinmesi, kümeyi bu üyenin altından götüremez.
 5. **Nit: owner politikası bütün kiracıların ret almış mesajlarını owner'a açıyor.**
    - **Düzeltme:** `messages` okuyan tek definer fonksiyonun `knowledge_gap_backlog` olduğu bir testle kilitlendi. Yeni bir definer fonksiyon `messages` okursa test kırmızıya döner.
+
+## Ek inceleme 4 (code review, medium)
+
+Dört önemli bulgu vardı. Yamalamak yerine tasarım iki yerde değişti. Regresyon testleri eklendi; mutantlar 3/4 öldü. Kalan mutant (erken 409 kontrolü kaldırıldı) aynı sonucu veriyor: kapatma transaction'ı da 409 döndürüyor. Erken kontrol yalnız gereksiz bayt yazmayı önleyen bir kısayol.
+
+1. **Kümenin çapası silinen sorudan türetilmiş embedding'i saklıyordu (SEC-132).**
+   - **Düzeltme:** embedding üyeye taşındı. Üye silinince sorunun embedding'i de gider. Yeni soru, açık kümenin en yakın üyesiyle karşılaştırılır (tek bağlantı).
+2. **Tetikleyici yarışı:** boşalan kümeyi silen tetikleyici, aynı anda eklenen üyeyi görmüyordu.
+   - **Düzeltme:** tetikleyici önce küme satırını kilitler, sonra üye var mı diye yeni bir snapshot ile bakar.
+3. ve 4. **Not sayısıyla "yazıldı mı" tahmini ve bağlama adımının ayrı transaction'da olması.**
+   - **Düzeltme:** sahiplenme, geri verme ve not sayımı kaldırıldı. Not, kapatma ve denetim kaydı aynı transaction'da.

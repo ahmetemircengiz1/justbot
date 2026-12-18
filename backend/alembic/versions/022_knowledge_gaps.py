@@ -3,15 +3,16 @@
 An answer that ended in a refusal for want of an answer (`low_relevance`, `model_no_answer`,
 `grounding_failed`, `out_of_scope`) or that got a thumbs-down marks its question as a gap. An
 hourly worker pass embeds those questions and clusters them per bot: a question joins the open
-gap whose anchor embedding is at least 0.9 cosine-similar, or starts a new one.
+gap holding a member at least 0.9 cosine-similar to it, or starts a new one.
 
 No question text is copied here. `knowledge_gap_members` points at the answer and at the question
 message before it; the panel reads the masked text from `messages`. A member without a gap marks
 an answer looked at that cannot be clustered (no question before it, an empty one, one the
 provider rejects), so no pass picks it up again. A deleted conversation takes
 its members with it (cascade), and a trigger deletes a gap as its last member goes, so a gap
-never outlives the conversations it came from (SEC-132). `knowledge_gaps` keeps only the anchor
-embedding (derived from masked text), the status and, once resolved, the note document.
+never outlives the conversations it came from (SEC-132). Each member keeps its own question's
+embedding (derived from masked text), so nothing of a deleted question stays behind in its gap;
+`knowledge_gaps` keeps the embedding model, the status and, once resolved, the note document.
 
 The worker runs without a tenant: `knowledge_gap_backlog()` names the institutions with answers
 of live conversations not clustered yet, the most recent first (ids, nothing else); each is then
@@ -36,7 +37,6 @@ CREATE TABLE IF NOT EXISTS knowledge_gaps (
     institution_id uuid NOT NULL,
     bot_id uuid NOT NULL,
     embedding_model varchar(80) NOT NULL,
-    embedding vector(768) NOT NULL,
     status varchar(10) NOT NULL DEFAULT 'open',
     resolved_document_id uuid,
     resolved_by varchar(40),
@@ -64,6 +64,7 @@ CREATE TABLE IF NOT EXISTS knowledge_gap_members (
     gap_id uuid,
     institution_id uuid NOT NULL,
     bot_id uuid NOT NULL,
+    embedding vector(768),
     created_at timestamptz NOT NULL,
     CONSTRAINT pk_knowledge_gap_members PRIMARY KEY (answer_message_id),
     CONSTRAINT fk_knowledge_gap_members_institution_id_institutions FOREIGN KEY (institution_id)
@@ -74,20 +75,29 @@ CREATE TABLE IF NOT EXISTS knowledge_gap_members (
         REFERENCES messages (id, institution_id, bot_id) ON DELETE CASCADE,
     CONSTRAINT fk_knowledge_gap_members_gap FOREIGN KEY (gap_id, institution_id, bot_id)
         REFERENCES knowledge_gaps (id, institution_id, bot_id) ON DELETE CASCADE,
-    CONSTRAINT ck_knowledge_gap_members_placed CHECK (gap_id IS NULL OR question_message_id IS NOT NULL)
+    CONSTRAINT ck_knowledge_gap_members_placed CHECK (
+        (gap_id IS NULL AND embedding IS NULL)
+        OR (gap_id IS NOT NULL AND embedding IS NOT NULL AND question_message_id IS NOT NULL)
+    )
 );
 CREATE INDEX IF NOT EXISTS ix_knowledge_gap_members_gap_id ON knowledge_gap_members (gap_id);
 
 -- A gap goes with its last member (a deleted conversation, the asker's own deletion). Runs as the
--- deleting role, under its own RLS: the app role in its tenant, or the maintenance role.
+-- deleting role, under its own RLS: the app role in its tenant, or the maintenance role. The gap row
+-- is locked first: a clustering pass placing a member holds that lock, and the membership check
+-- after it (a new snapshot, READ COMMITTED) then sees the member it committed.
 CREATE OR REPLACE FUNCTION knowledge_gap_drop_empty() RETURNS trigger
 LANGUAGE plpgsql
 SET search_path = pg_catalog, public, pg_temp
 AS $$
 BEGIN
-    DELETE FROM public.knowledge_gaps g
-     WHERE g.id = OLD.gap_id
-       AND NOT EXISTS (SELECT 1 FROM public.knowledge_gap_members m WHERE m.gap_id = OLD.gap_id);
+    IF OLD.gap_id IS NULL THEN
+        RETURN NULL;
+    END IF;
+    PERFORM 1 FROM public.knowledge_gaps g WHERE g.id = OLD.gap_id FOR UPDATE;
+    IF NOT EXISTS (SELECT 1 FROM public.knowledge_gap_members m WHERE m.gap_id = OLD.gap_id) THEN
+        DELETE FROM public.knowledge_gaps g WHERE g.id = OLD.gap_id;
+    END IF;
     RETURN NULL;
 END
 $$;
