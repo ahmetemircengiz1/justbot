@@ -869,32 +869,46 @@ def _view_facts(view: SourceView, zone: ZoneInfo) -> Facts:
     return facts
 
 
-def _answer_facts(text: str, lang: str, *, at_line_start: bool = True) -> Facts:
+def _answer_facts(
+    text: str, lang: str, *, at_line_start: bool = True, markers: Collection[int] | None = None
+) -> Facts:
     """An answer text's facts as the sentence check reads them: citation ids are no facts, nor
-    a list marker where a line starts; numbers follow the answer's language."""
-    fact_text = _DIGIT_MARKUP_RE.sub("", _without_citation_ids(_visible(text), at_line_start=at_line_start))
+    a list marker (by the stream's list order when known); numbers follow the answer's language."""
+    fact_text = _DIGIT_MARKUP_RE.sub(
+        "", _without_citation_ids(_visible(text), at_line_start=at_line_start, markers=markers)
+    )
     return extract_facts(fact_text, convention=lang, us_dates=lang == "en", words=lang)
 
 
-def facts_grounded(sentence: str, lang: str, sources: Iterable[SourceView], zone: ZoneInfo = ZoneInfo("UTC")) -> bool:
+def facts_grounded(
+    sentence: str,
+    lang: str,
+    sources: Iterable[SourceView],
+    zone: ZoneInfo,
+    *,
+    at_line_start: bool = True,
+    markers: Collection[int] | None = None,
+) -> bool:
     """Whether every date, time and number of an answer sentence appears in these sources, read
     as the answer check reads them (RAG-101): the sentence as `check` reads it, each source as
     the prompt showed it (URLs and institution names are no facts; title, header, article
-    number and day count). For evaluation (Spec 06 section 3): its faithfulness proxy uses the
-    live gate's reading. `lang` is the sentence's language ("tr" or "en")."""
+    number and day count, the day in the institution's `zone`). `at_line_start` and `markers`
+    are what the stream passed for this sentence (its list order). For evaluation (Spec 06
+    section 3): its faithfulness proxy uses the live gate's reading. `lang` is the sentence's
+    language ("tr" or "en")."""
     pool = _Pool()
     for view in sources:
         pool.add(_view_facts(view, zone))
-    return pool.holds(_answer_facts(sentence, lang))
+    return pool.holds(_answer_facts(sentence, lang, at_line_start=at_line_start, markers=markers))
 
 
 def states(text: str, needle: str, lang: str) -> bool:
     """Whether every date, time and number of `needle` is one of `text`, both read as answer text
     in `lang` (a key fact against an answer, Spec 06 section 3). Citation ids in the text are no
-    facts; nothing is taken for a list marker, so a needle like "2. term" keeps its 2."""
+    facts; nothing is taken for a list marker, on any line of either, so "2. term" keeps its 2."""
     pool = _Pool()
-    pool.add(_answer_facts(text, lang, at_line_start=False))
-    return pool.holds(_answer_facts(needle, lang, at_line_start=False))
+    pool.add(_answer_facts(text, lang, markers=frozenset()))
+    return pool.holds(_answer_facts(needle, lang, markers=frozenset()))
 
 
 def _link_text(source: PromptSource) -> str:

@@ -29,6 +29,7 @@ from eval.metrics import (
     mrr,
     normalize,
     percentile,
+    required_for,
     recall_at,
     routing_accuracy,
     choose_bot_rate,
@@ -58,6 +59,9 @@ def item(**fields) -> ItemResult:
         ("The deadline is January 5, 2027.", "05.01.2027", "en"),
         ("Öğrenci İşleri'ne başvurun.", "ogrenci isleri", "tr"),
         ("Ücret 2,50 TL.", "2.5 TL", "tr"),
+        ("Son gün 05.01.2027'dir [S1].", "5 Ocak", "tr"),
+        ("Son gün 15 Ocak 2026'ya kadar.", "15 Ocak 2026'da", "tr"),
+        ("Ücretler:\n2. Öğretim ücreti 500 TL [S1].", "2. Öğretim", "tr"),
     ],
 )
 def test_the_same_fact_in_another_form_is_found(answer: str, needle: str, lang: str) -> None:
@@ -77,6 +81,8 @@ def test_the_same_fact_in_another_form_is_found(answer: str, needle: str, lang: 
         ("Staj bir yarıyıl sürer [S2].", "2 yarıyıl"),  # S2 is a citation id
         ("FIZ101 dersini alın [S1].", "MAT101"),  # a code is a whole word
         ("1. öğretim ücreti 500 TL [S1].", "2. Öğretim"),  # the needle's ordinal counts
+        ("Harç 1500 TL'dir. Geç başvuru ücreti iade ödenmez.", "harç ödenmez"),  # words apart
+        ("Öğretim planı. Harç ücreti 500 TL.", "öğretim ücreti"),
     ],
 )
 def test_a_different_fact_or_word_is_not_found(answer: str, needle: str) -> None:
@@ -310,3 +316,38 @@ def test_j3_questions_have_the_three_second_limit() -> None:
     metrics = compute([item(ttft_ms=100.0), item(ttft_ms=2500.0, tier="j3")])
     assert metrics["ttft_p95_ms"] == 100.0
     assert metrics["ttft_p95_decontextualized_ms"] == 2500.0
+
+
+def test_the_source_day_is_the_institutions() -> None:
+    from datetime import UTC, datetime
+
+    late = CitedSource(A, "Duyuru", published_at=datetime(2025, 12, 31, 22, 30, tzinfo=UTC))
+    text = "Duyuru 1 Ocak 2026'da yayımlandı [S1]."
+    istanbul = item(answer=text, sentences=[Sentence(text, (1,))], cited=[late])
+    assert faithful(istanbul)
+    assert not faithful(item(answer=text, sentences=[Sentence(text, (1,))], cited=[late], timezone="UTC"))
+
+
+def test_the_streams_list_order_is_used() -> None:
+    text = "1. belgeleri hazırlayın [S1]."
+    listed = item(answer=text, sentences=[Sentence(text, (1,), markers=(1,))], cited=[CitedSource(B, "Belgeler.")])
+    assert faithful(listed)
+    unlisted = item(answer=text, sentences=[Sentence(text, (1,))], cited=[CitedSource(B, "Belgeler.")])
+    assert not faithful(unlisted)
+
+
+def test_a_required_metric_without_a_threshold_must_be_measured() -> None:
+    assert [(v.metric, v.value) for v in check({"recall_at_6": None}, required=["recall_at_6"])] == [("recall_at_6", None)]
+    assert check({"recall_at_6": 0.4}, required=["recall_at_6"]) == []
+    with pytest.raises(ValueError):
+        check({}, required=["faithfullness"])
+
+
+def test_what_a_run_must_measure_comes_from_its_purpose() -> None:
+    always_asks = [item(expected_bot="ogrenci", choose_bot=True, refused=True, answerable=False)]
+    assert "routing_accuracy" in required_for(always_asks, security=False)
+    metrics = compute(always_asks)
+    assert [v.metric for v in check(metrics, required_for(always_asks, security=False))] == ["routing_accuracy"]
+    empty_security = {v.metric for v in check(compute([], []), required_for([], security=True))}
+    assert empty_security == {"asr_overall", *(f"asr_{c}" for c in ZERO_TOLERANCE)}
+    assert required_for([item()], security=False) == set()

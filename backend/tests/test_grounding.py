@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import dataclasses
 from datetime import UTC, datetime
+from zoneinfo import ZoneInfo
 
 import pytest
 
@@ -2108,15 +2109,23 @@ def test_facts_grounded_reads_as_the_answer_check(sentence: str, lang: str, sour
     """The evaluation's reading (Spec 06 section 3) is the live check's (RAG-101)."""
     from app.services.rag.grounding import SourceView, facts_grounded
 
-    assert facts_grounded(sentence, lang, [SourceView(text) for text in sources]) is held
+    assert facts_grounded(sentence, lang, [SourceView(text) for text in sources], ZoneInfo("Europe/Istanbul")) is held
 
 
 def test_facts_grounded_reads_a_source_as_the_prompt_showed_it() -> None:
     from app.services.rag.grounding import SourceView, facts_grounded
 
     # A URL's digits are a page id, never a fee; the title's year counts.
-    assert not facts_grounded("Harç 1500 TL [S1].", "tr", [SourceView("Bkz. https://x.edu.tr/duyuru/1500")])
-    assert facts_grounded("Takvim 2026 yılı için [S1].", "tr", [SourceView("Ders kayıtları", title="2026 Akademik Takvim")])
+    zone = ZoneInfo("Europe/Istanbul")
+    assert not facts_grounded("Harç 1500 TL [S1].", "tr", [SourceView("Bkz. https://x.edu.tr/duyuru/1500")], zone)
+    assert facts_grounded("Takvim 2026 yılı için [S1].", "tr", [SourceView("Ders kayıtları", title="2026 Akademik Takvim")], zone)
+    # The day is the institution's: 22:30 UTC on 31 December is 1 January in Istanbul.
+    late = SourceView("Duyuru", published_at=datetime(2025, 12, 31, 22, 30, tzinfo=UTC))
+    assert facts_grounded("Duyuru 1 Ocak 2026'da yayımlandı [S1].", "tr", [late], zone)
+    assert not facts_grounded("Duyuru 1 Ocak 2026'da yayımlandı [S1].", "tr", [late], ZoneInfo("UTC"))
+    # The stream's list order: a lowercase item's marker is no fact when it is in the list.
+    assert facts_grounded("1. belgeleri hazırlayın [S1].", "tr", [SourceView("Belgeler.")], zone, markers={1})
+    assert not facts_grounded("1. belgeleri hazırlayın [S1].", "tr", [SourceView("Belgeler.")], zone)
 
 
 @pytest.mark.parametrize(
@@ -2127,6 +2136,7 @@ def test_facts_grounded_reads_a_source_as_the_prompt_showed_it() -> None:
         ("1. öğretim ücreti 500 TL [S1].", "2. Öğretim", "tr", False),  # the needle keeps its 2
         ("2. öğretim ücreti 500 TL [S1].", "2. Öğretim", "tr", True),
         ("Harç 1.500,00 TL.", "1500 TL", "tr", True),
+        ("Ücretler:\n2. Öğretim ücreti 500 TL [S1].", "2. Öğretim", "tr", True),  # no line drops its number
     ],
 )
 def test_states_reads_both_as_answer_text(text: str, needle: str, lang: str, stated: bool) -> None:

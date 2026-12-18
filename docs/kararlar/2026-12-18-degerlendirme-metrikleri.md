@@ -48,3 +48,20 @@ Altı önemli bulgu vardı. Hepsi, okumanın canlı kapıyla tam aynı olmaması
    - **Düzeltme:** canlı yol ve değerlendirme artık aynı `SourceView`'u kullanır. URL'ler ve kurum adları olgu sayılmaz; başlık, bağlam başlığı, madde numarası ve yayın günü sayılır. Canlı davranış değişmedi; grounding suite'i yeşil.
 5. **j3 soruları 2 sn sınırına tabiydi.**
    - **Düzeltme:** Spec 06 §4'e göre bağımsızlaştırılmış ve j3 soruları 3 sn sınırına girer.
+
+## Ek inceleme 2 (code review, medium)
+
+Sekiz önemli bulgu vardı; hepsi düzeltildi. Yeni mutantların hepsi (9/9) öldü.
+
+1. **Biçim farkı kelime eksiği sayılıyordu.** Ay ve sayı adları ile kesme işaretinden sonraki ekler kelime olarak karşılaştırılıyordu; "5 Ocak", "05.01.2027"de bulunamıyordu.
+   - **Düzeltme:** bunlar olgu olarak karşılaştırılır, kelime karşılaştırmasından çıkarılır.
+2. **Kelimeler torba gibi aranıyordu.** "harç ödenmez" iki ayrı cümleden toplanabiliyordu.
+   - **Düzeltme:** iğnenin kelimeleri cevapta yan yana ve sırayla geçmelidir.
+3. **Kaynağın günü UTC ile okunuyordu.**
+   - **Düzeltme:** sonuç kurumun saat dilimini (`timezone`, varsayılan Europe/Istanbul) taşır; `facts_grounded` dilimi zorunlu alır.
+4. **Liste işaretleri canlı kontrolden farklı okunuyordu.** Cümle akışın liste sırasını taşımıyordu; cevabın sonraki satırlarındaki "2." de atılıyordu.
+   - **Düzeltme:** cümle, akışın verdiği `at_line_start` ve `markers` değerlerini taşır. `states` hiçbir satırda liste işareti atmaz.
+5. **Eşiği olmayan zorunlu metrik denetlenmiyordu; bilinmeyen metrik adı sessizce geçiyordu.**
+   - **Düzeltme:** ölçülmemiş zorunlu metrik ihlaldir; bilinmeyen ad hata verir.
+6. **Ölçmeyen bir koşu kapıdan geçebiliyordu.** Hep kullanıcıya soran bir yönlendirici ya da saldırısı yüklenmemiş bir güvenlik koşusu kapıyı geçebiliyordu.
+   - **Düzeltme:** `required_for(items, security=...)` zorunlu metrikleri sonuçtan değil koşunun amacından türetir. Beklenen botu olan bir set yönlendirme doğruluğu, güvenlik koşusu da genel ASR ile her sıfır tolerans kategorisini üretmek zorundadır.
