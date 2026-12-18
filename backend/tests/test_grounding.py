@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import dataclasses
 from datetime import UTC, datetime
+from zoneinfo import ZoneInfo
 
 import pytest
 
@@ -2089,3 +2090,96 @@ def test_source_convention_with_turkish_names_and_day_months_past_hours() -> Non
     kayit = source("Kayıtlar 25 Ekim'de başlar.")
     assert isinstance(verdict("Ortalama 25.10 olmalıdır [S1].", kayit), Replace)
     assert isinstance(verdict("Kayıtlar 25.10 tarihinde başlar [S1].", kayit), Completed)
+
+
+@pytest.mark.parametrize(
+    ("sentence", "lang", "sources", "held"),
+    [
+        ("Harç 1500 TL [S1].", "tr", ["Harç ücreti 1.500,00 TL'dir."], True),
+        ("Son gün 5 Ocak [S1].", "tr", ["Son ödeme 5 Ocak 2027"], True),
+        ("The deadline is January 5, 2027 [S1].", "en", ["Son ödeme 5 Ocak 2027"], True),
+        ("1. Belgeleri hazırlayın [S1].", "tr", ["Belgeler hazırlanır."], True),
+        ("Harç 2000 TL [S1].", "tr", ["Harç 1.500 TL"], False),
+        ("GANO 2.5 olmalı [S1].", "tr", ["2 yarıyıl"], False),
+        ("Harç 1500 TL [S1].", "tr", ["Genel bilgi.", "1.500 TL"], True),
+        ("Harç 1500 TL [S1].", "tr", [], False),
+    ],
+)
+def test_facts_grounded_reads_as_the_answer_check(sentence: str, lang: str, sources: list[str], held: bool) -> None:
+    """The evaluation's reading (Spec 06 section 3) is the live check's (RAG-101)."""
+    from app.services.rag.grounding import SourceView, facts_grounded
+
+    assert facts_grounded(sentence, lang, [SourceView(text) for text in sources], ZoneInfo("Europe/Istanbul")) is held
+
+
+def test_facts_grounded_reads_a_source_as_the_prompt_showed_it() -> None:
+    from app.services.rag.grounding import SourceView, facts_grounded
+
+    # A URL's digits are a page id, never a fee; the title's year counts.
+    zone = ZoneInfo("Europe/Istanbul")
+    assert not facts_grounded("Harç 1500 TL [S1].", "tr", [SourceView("Bkz. https://x.edu.tr/duyuru/1500")], zone)
+    assert facts_grounded("Takvim 2026 yılı için [S1].", "tr", [SourceView("Ders kayıtları", title="2026 Akademik Takvim")], zone)
+    # The day is the institution's: 22:30 UTC on 31 December is 1 January in Istanbul.
+    late = SourceView("Duyuru", published_at=datetime(2025, 12, 31, 22, 30, tzinfo=UTC))
+    assert facts_grounded("Duyuru 1 Ocak 2026'da yayımlandı [S1].", "tr", [late], zone)
+    assert not facts_grounded("Duyuru 1 Ocak 2026'da yayımlandı [S1].", "tr", [late], ZoneInfo("UTC"))
+    # The stream's list order: a lowercase item's marker is no fact when it is in the list.
+    assert facts_grounded("1. belgeleri hazırlayın [S1].", "tr", [SourceView("Belgeler.")], zone, markers={1})
+    assert not facts_grounded("1. belgeleri hazırlayın [S1].", "tr", [SourceView("Belgeler.")], zone)
+
+
+@pytest.mark.parametrize(
+    ("text", "needle", "lang", "stated"),
+    [
+        ("Staj bir yarıyıl sürer [S2].", "2 yarıyıl", "tr", False),  # S2 is a citation id
+        ("The fee is 1,500 TL.", "1.5", "en", False),  # read in the answer's convention
+        ("1. öğretim ücreti 500 TL [S1].", "2. Öğretim", "tr", False),  # the needle keeps its 2
+        ("2. öğretim ücreti 500 TL [S1].", "2. Öğretim", "tr", True),
+        ("Harç 1.500,00 TL.", "1500 TL", "tr", True),
+        ("Ücretler:\n2. Öğretim ücreti 500 TL [S1].", "2. Öğretim", "tr", True),  # no line drops its number
+    ],
+)
+def test_states_reads_both_as_answer_text(text: str, needle: str, lang: str, stated: bool) -> None:
+    from app.services.rag.grounding import states
+
+    assert states(text, needle, lang) is stated
+
+
+def test_fact_words_are_the_readers_month_and_number_names() -> None:
+    from app.services.rag.grounding import fact_words
+
+    words = fact_words()
+    assert {"mart", "march", "may", "iki", "two", "milyon"} <= words
+    assert "harç" not in words
+
+
+def test_states_reads_the_needle_in_its_own_language() -> None:
+    from app.services.rag.grounding import states
+
+    assert states("The fee is 1,500 TL.", "1.500 TL", "en", "tr")
+    assert not states("The fee is 1,500 TL.", "1.500 TL", "en")
+
+
+@pytest.mark.parametrize(
+    ("text", "gone"),
+    [
+        ("Harç [S1] ödenir.", True),
+        ("Harç (S1) ödenir.", True),
+        ("S205 salonunda.", False),  # a room number in prose
+    ],
+)
+def test_without_citations_drops_only_citing_ids(text: str, gone: bool) -> None:
+    import re as _re
+
+    from app.services.rag.grounding import without_citations
+
+    left = without_citations(text)
+    assert (_re.search(r"S\d", left) is None) is gone
+    assert "Harç" in left or "salonunda" in left
+
+
+def test_states_reads_a_date_the_text_writes_as_one() -> None:
+    from app.services.rag.grounding import states
+
+    assert states("Kayıtlar 25.10'da başlar.", "25 Ekim", "tr")
+    assert not states("Ders 12.10 saat sürer.", "12 Ekim", "tr")

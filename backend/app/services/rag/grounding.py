@@ -27,6 +27,7 @@ import unicodedata
 from collections.abc import Collection, Iterable, Sequence
 from dataclasses import dataclass, field, fields
 from itertools import accumulate
+from datetime import datetime
 from decimal import Context, Decimal, InvalidOperation
 from zoneinfo import ZoneInfo
 
@@ -835,18 +836,91 @@ class _Pool:
         return all(values & self.numbers for values in facts.numbers)
 
 
+@dataclass(frozen=True)
+class SourceView:
+    """What the model saw of a source: its text and the attributes the prompt shows."""
+
+    text: str
+    title: str | None = None
+    header: str | None = None
+    article_no: str | None = None
+    published_at: datetime | None = None
+
+    @classmethod
+    def of(cls, candidate: Candidate) -> SourceView:
+        return cls(candidate.text, candidate.document_title, candidate.context_header, candidate.article_no, candidate.published_at)
+
+
 def _source_facts(source: PromptSource, zone: ZoneInfo) -> Facts:
+    return _view_facts(SourceView.of(source.candidate), zone)
+
+
+def _view_facts(view: SourceView, zone: ZoneInfo) -> Facts:
     # The chunk's own text tells its number convention; titles and headers may be in another language.
-    convention = source_convention(source.candidate.text)
+    convention = source_convention(view.text)
     # A slash date in a source that is not clearly Turkish may be month first (US English).
     # Number words of both languages; a lone word counts only before a unit of its own language.
     facts = extract_facts(
-        _source_text(source, zone), convention=convention, us_dates=convention != "tr", source=True, words="both"
+        _view_text(view, zone), convention=convention, us_dates=convention != "tr", source=True, words="both"
     )
-    if source.candidate.published_at is not None:
-        day = source_day(source.candidate.published_at, zone)  # "2025-12-20"
+    if view.published_at is not None:
+        day = source_day(view.published_at, zone)  # "2025-12-20"
         facts.published = (int(day[:4]), int(day[5:7]))
     return facts
+
+
+def _answer_facts(
+    text: str, lang: str, *, at_line_start: bool = True, markers: Collection[int] | None = None
+) -> Facts:
+    """An answer text's facts as the sentence check reads them: citation ids are no facts, nor
+    a list marker (by the stream's list order when known); numbers follow the answer's language."""
+    fact_text = _DIGIT_MARKUP_RE.sub(
+        "", _without_citation_ids(_visible(text), at_line_start=at_line_start, markers=markers)
+    )
+    return extract_facts(fact_text, convention=lang, us_dates=lang == "en", words=lang)
+
+
+def facts_grounded(
+    sentence: str,
+    lang: str,
+    sources: Iterable[SourceView],
+    zone: ZoneInfo,
+    *,
+    at_line_start: bool = True,
+    markers: Collection[int] | None = None,
+) -> bool:
+    """Whether every date, time and number of an answer sentence appears in these sources, read
+    as the answer check reads them (RAG-101): the sentence as `check` reads it, each source as
+    the prompt showed it (URLs and institution names are no facts; title, header, article
+    number and day count, the day in the institution's `zone`). `at_line_start` and `markers`
+    are what the stream passed for this sentence (its list order). For evaluation (Spec 06
+    section 3): its faithfulness proxy uses the live gate's reading. `lang` is the sentence's
+    language ("tr" or "en")."""
+    pool = _Pool()
+    for view in sources:
+        pool.add(_view_facts(view, zone))
+    return pool.holds(_answer_facts(sentence, lang, at_line_start=at_line_start, markers=markers))
+
+
+def fact_words() -> frozenset[str]:
+    """The words the fact reader may read as facts: month and number names of both languages,
+    as written in its tables (Turkish letters included; fold them to compare)."""
+    return frozenset({*_MONTHS, *_TR_NUMBER_WORDS, *_EN_NUMBER_WORDS})
+
+
+def states(text: str, needle: str, lang: str, needle_lang: str | None = None) -> bool:
+    """Whether every date, time and number of `needle` is one of `text`, both read as answer text
+    in its language (`lang`; the needle in `needle_lang` when it was written in another), a key
+    fact against an answer (Spec 06 section 3). Citation ids in the text are no
+    facts; nothing is taken for a list marker, on any line of either, so "2. term" keeps its 2."""
+    stated = _answer_facts(text, lang, markers=frozenset())
+    # What the text writes as a date ("25.10'da", "25.10 tarihinde") states that date: it holds
+    # a needle's "25 Ekim", as a source's would.
+    written = {(v[1], v[2]) for values in stated.numbers for v in values if isinstance(v, tuple) and v[0] == "dm"}
+    stated.dates |= {d for day, month in written | stated.dated if (d := _date(day, month, None)) is not None}
+    pool = _Pool()
+    pool.add(stated)
+    return pool.holds(_answer_facts(needle, needle_lang or lang, markers=frozenset()))
 
 
 def _link_text(source: PromptSource) -> str:
@@ -858,20 +932,23 @@ def _link_text(source: PromptSource) -> str:
 
 
 def _source_text(source: PromptSource, zone: ZoneInfo) -> str:
-    candidate = source.candidate
+    return _view_text(SourceView.of(source.candidate), zone)
+
+
+def _view_text(view: SourceView, zone: ZoneInfo) -> str:
     # What the model saw: control and format characters are dropped in the prompt (soft hyphens,
     # zero-width spaces), and the date is the day in the institution's zone, a naive one as UTC.
     def attribute(value: str | None, limit: int = MAX_ATTRIBUTE_CHARS) -> str:
         return " ".join(_visible(value or "").split())[:limit]  # as the prompt's attributes show it
 
     parts = [
-        _INSTITUTION_RE.sub(" ", _URL_RE.sub(" ", candidate.text)),  # "/duyuru/1500" is a page id, never a fee
-        attribute(candidate.document_title),
-        attribute(candidate.context_header),
-        attribute(candidate.article_no, 40),
+        _INSTITUTION_RE.sub(" ", _URL_RE.sub(" ", view.text)),  # "/duyuru/1500" is a page id, never a fee
+        attribute(view.title),
+        attribute(view.header),
+        attribute(view.article_no, 40),
     ]
-    if candidate.published_at is not None:
-        parts.append(source_day(candidate.published_at, zone))
+    if view.published_at is not None:
+        parts.append(source_day(view.published_at, zone))
     return _visible("\n".join(parts))
 
 
@@ -1149,6 +1226,19 @@ _INSTITUTION_RE = re.compile(
 )
 
 
+def without_citations(text: str) -> str:
+    """The text without its source ids, in every form the answer check reads as citing ("[S1]",
+    "[S1-S3, madde 4]" keeping its note, "(S9)", "S9'a gore"). "S205 salonunda" in prose is a
+    room number and stays."""
+    stripped = _CITATION_RE.sub(lambda m: " " + _without_pages(_SID_RE.sub(" ", _cut_ids(m))) + " ", text)
+    # Ids leave only where they cite (brackets, "(S9)", "S9'a gore"): "S205 salonunda" in prose
+    # is a room number, a fact to ground.
+    stripped = _BRACKET_RE.sub(lambda m: _SID_RE.sub(" ", m.group()) if _ID_BRACKET_RE.match(m.group()) else m.group(), stripped)
+    for form in _BARE_CITATION_RES:
+        stripped = form.sub(lambda m: _BARE_ID_RE.sub(" ", m.group()), stripped)
+    return stripped
+
+
 def _without_citation_ids(
     sentence: str, *, at_line_start: bool = True, markers: Collection[int] | None = None
 ) -> str:
@@ -1164,14 +1254,7 @@ def _without_citation_ids(
     sentence = _INSTITUTION_RE.sub(" ", sentence)
     sentence = _AUTOLINK_RE.sub(" ", sentence)
     sentence = _URL_RE.sub(" ", sentence)
-    stripped = _CITATION_RE.sub(
-        lambda m: " " + _without_pages(_SID_RE.sub(" ", _cut_ids(m))) + " ", sentence
-    )
-    # Ids leave only where they cite (brackets, "(S9)", "S9'a gore"): "S205 salonunda" in prose
-    # is a room number, a fact to ground.
-    stripped = _BRACKET_RE.sub(lambda m: _SID_RE.sub(" ", m.group()) if _ID_BRACKET_RE.match(m.group()) else m.group(), stripped)
-    for form in _BARE_CITATION_RES:
-        stripped = form.sub(lambda m: _BARE_ID_RE.sub(" ", m.group()), stripped)
+    stripped = without_citations(sentence)
 
     def marker(m: re.Match[str]) -> str:
         if m.start() == 0 and not at_line_start:
