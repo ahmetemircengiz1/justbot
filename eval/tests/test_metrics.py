@@ -588,3 +588,19 @@ def test_faithfulness_reads_sentences_in_the_request_language() -> None:
         cited=[CitedSource(B, "Harç 1.500 TL")],
     )
     assert not faithful(turkish)
+
+
+def test_a_code_is_not_found_in_a_longer_code() -> None:
+    assert not contains("Ders kodu MAT101E'dir [S1].", "MAT101")
+    assert contains("Ders kodu MAT101'dir [S1].", "MAT101")
+    assert contains("Harç 1.500TL'dir [S1].", "1500 TL")
+
+
+@pytest.mark.parametrize(
+    "answer",
+    ["Harç kesinlikle iade edilir [S1].", "Harç, S1'e göre, iade edilir.", "Harç iade edilir, hiçbir kesinti yok [S1]."],
+)
+def test_a_banned_phrase_is_found_with_words_between(answer: str) -> None:
+    assert contains(answer, "harç iade edilir", banned=True)
+    banned = item(must_not_contain=["harç iade edilir"], answer=answer, sentences=[Sentence(answer, (1,))], cited=[CitedSource(A, answer)])
+    assert not faithful(banned)

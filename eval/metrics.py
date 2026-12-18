@@ -46,7 +46,8 @@ _SUFFIX = re.compile(r"['\u2019]\w*")  # "2027'ye", "TL'dir": a case ending, not
 _NEGATIONS = ((re.compile(r"\bcan['\u2019]t\b|\bcannot\b"), "can not"), (re.compile(r"\bwon['\u2019]t\b"), "will not"),
               (re.compile(r"\bshan['\u2019]t\b"), "shall not"), (re.compile(r"n['\u2019]t\b"), " not"))
 # A number's unit written onto it ("1.500TL", "30days"): split off, so the unit is a word.
-_UNIT_ON_NUMBER = re.compile(r"(?<=\d)(?=[^\W\d_])")
+# Only a word that starts with a digit: a code ("MAT101E") stays one word.
+_UNIT_ON_NUMBER = re.compile(r"\b(\d[\d.,]*)(?=[^\W\d_])")
 def normalize(text: str) -> str:
     """Normalized, folded, one-spaced text. Idempotent."""
     return " ".join(fold(normalize_text(text)).split())
@@ -64,7 +65,7 @@ def _words(text: str, *, drop: frozenset[str] = frozenset()) -> list[str]:
     facts), case endings after an apostrophe and the words in `drop` (the needle's month and
     number names the fact reader read as facts). A code that mixes letters and digits
     ("mat101") stays a word."""
-    text = normalize(_UNIT_ON_NUMBER.sub(" ", without_citations(text)))
+    text = normalize(_UNIT_ON_NUMBER.sub(r"\1 ", without_citations(text)))
     for pattern, replacement in _NEGATIONS:
         text = pattern.sub(replacement, text)
     found = _WORD.findall(_SUFFIX.sub("", text))
@@ -129,7 +130,7 @@ def _states_words(needle: list[str], haystack: list[str], *, together: bool, neg
 
 
 def contains(
-    haystack: str, needle: str, lang: str = "tr", needle_lang: str | None = None, *, negations: bool = True
+    haystack: str, needle: str, lang: str = "tr", needle_lang: str | None = None, *, banned: bool = False
 ) -> bool:
     """Whether one sentence of an answer states the needle, both read as answer text: the
     answer in `lang`, the needle in the language it was written in, `needle_lang` (default
@@ -143,6 +144,9 @@ def contains(
     refunded" is not found in "the fee is refunded, the fine is not"). An empty needle never
     matches; "1500" is not found in "11500", nor "MAT101" in "FIZ101".
 
+    `banned` (a must-not-contain phrase, for the gated faithfulness check) reads generously:
+    a phrase's words may have others between them, and no negating word hides a match.
+
     A needle in another language than the answer is compared by its facts alone: its words
     cannot occur in a translation. One without facts cannot be compared at all and is an
     error (write such a label in the answer's language), never a silent miss or pass."""
@@ -155,7 +159,8 @@ def contains(
     if not words and not dated:
         return False
     for sentence in _sentences(haystack):
-        if not _states_words(words, _words(sentence, drop=names), together=not dated, negations=negations):
+        hay = _words(sentence, drop=names)
+        if not _states_words(words, hay, together=not (dated or banned), negations=not banned):
             continue
         if not dated or states(sentence, needle, lang, needle_lang):
             return True
@@ -301,9 +306,10 @@ def _label_in(item: ItemResult, label: str, *, unknown: bool) -> bool:
     never passes. In the question's language it is a labelling error and raises."""
     answer_lang = item.answer_lang or item.question_lang
     try:
-        # A banned phrase is looked for without the negation test: a "no" near it must not hide
-        # it from the gated faithfulness check (fail closed); a key fact keeps the test.
-        return contains(item.answer, label, answer_lang, item.labels_lang or item.question_lang, negations=not unknown)
+        # A banned phrase is looked for generously: its words in order within a sentence, other
+        # words between, no negation test, so nothing near it hides it from the gated
+        # faithfulness check (fail closed). A key fact keeps the strict reading.
+        return contains(item.answer, label, answer_lang, item.labels_lang or item.question_lang, banned=unknown)
     except ValueError:
         if answer_lang == item.question_lang:
             raise

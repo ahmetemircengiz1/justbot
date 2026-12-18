@@ -190,3 +190,13 @@ Deterministik bir kelime ve olgu eşleştiricisi anlamı tam yakalayamaz: eş an
    - **Düzeltme:** yasak ifade olumsuzluk sınaması olmadan aranır; kapı kapalı başarısız olur. Anahtar bilgi sınamayı korur.
 2. **Sadakat cümleleri cevabın algılanan dilinde okuyordu.** Canlı kontrol ise isteğin dilinde okur (`AnswerVerifier(..., lang)`).
    - **Düzeltme:** sadakat cümleleri isteğin (sorunun) dilinde okur. Türkçe bir istekte İngilizce yazılmış "1,500", canlı kapıda olduğu gibi 1,5 okunur ve tutmaz.
+
+## Ek inceleme 13 (code review, medium)
+
+Üç önemli bulgu vardı. Kapsam kuralına göre ikisi düzeltildi, biri sınır olarak kaydedildi. Mutantların hepsi öldü.
+
+1. **Araya giren bir kelime yasak ifadeyi gizliyordu** ("Harç kesinlikle iade edilir"). Kapıdaki bir metriği etkilediği için düzeltildi.
+   - **Düzeltme:** yasak ifade cömert okunur. Kelimeleri cümle içinde sırayla geçmeli, aralarında başka kelime olabilir; olumsuzluk sınaması yoktur.
+2. **Birim ayırma "MAT101E"yi bölüyordu,** böylece "MAT101" daha uzun başka bir kodda bulunuyordu. Bu inceleme 10'da eklenen bir gerilemeydi; düzeltildi.
+   - **Düzeltme:** birim yalnız rakamla başlayan kelimede ayrılır ("1.500TL").
+3. **"Derslik No: 5" içindeki "no" olumsuzluk sanılıyordu.** **Sınır olarak kaydedildi.** Yalnız kapısız anahtar bilgi doğruluğunu etkiler ve sonucu ölçümü düşürür, şişirmez. Altın set anahtar bilgiyi "Derslik 5" yerine olgu merkezli yazar.
