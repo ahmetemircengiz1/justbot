@@ -183,6 +183,46 @@ describe("members", () => {
   });
 });
 
+describe("after a member change", () => {
+  const invitesRead = (s: ReturnType<typeof fakeServer>) => s.calls.filter((c) => c.method === "GET" && c.path.startsWith(`${BASE}/invites`)).length;
+
+  it("the invites list is read again after a removal (the member's invites are revoked with them)", async () => {
+    const user = userEvent.setup();
+    const s = server("owner");
+    at(PAGE, s);
+    await screen.findByText("ayse@yildiz.edu.tr");
+    const before = invitesRead(s);
+    await user.click(screen.getByRole("button", { name: "ali@yildiz.edu.tr üyesini çıkar" }));
+    await user.type(screen.getByLabelText("Onay için e-posta adresi"), "ali@yildiz.edu.tr");
+    await user.click(within(screen.getByRole("form", { name: /kurumdan çıkarılsın mı/ })).getByRole("button", { name: "Çıkar" }));
+    await screen.findByText("ali@yildiz.edu.tr kurumdan çıkarıldı.");
+    await waitFor(() => expect(invitesRead(s)).toBeGreaterThan(before));
+  });
+
+  it("the invites list is read again after a role change (a demoted owner's invites are revoked)", async () => {
+    const user = userEvent.setup();
+    const s = server("owner");
+    at(PAGE, s);
+    await screen.findByText("ayse@yildiz.edu.tr");
+    const before = invitesRead(s);
+    await user.selectOptions(screen.getByLabelText("ali@yildiz.edu.tr için rol"), "viewer");
+    await user.click(screen.getByRole("button", { name: "Kaydet" }));
+    await screen.findByText("ali@yildiz.edu.tr artık İzleyici.");
+    await waitFor(() => expect(invitesRead(s)).toBeGreaterThan(before));
+  });
+
+  it("an earlier role refusal is cleared when a removal starts", async () => {
+    const user = userEvent.setup();
+    const s = server("owner", { [`POST ${BASE}/members/${ME}/role`]: () => problem(409, "last_owner", "Kurumun son sahibi.") });
+    at(PAGE, s);
+    await user.selectOptions(await screen.findByLabelText("sahip@yildiz.edu.tr için rol"), "editor");
+    await user.click(screen.getByRole("button", { name: "Kaydet" }));
+    await screen.findByText("Kurumun son sahibi.");
+    await user.click(screen.getByRole("button", { name: "ali@yildiz.edu.tr üyesini çıkar" }));
+    expect(screen.queryByText("Kurumun son sahibi.")).toBeNull();
+  });
+});
+
 describe("invites", () => {
   it("checks the address before sending, then sends and lists the invite", async () => {
     const user = userEvent.setup();

@@ -31,3 +31,11 @@
 
 - Panel paketi 155.7 KB gzip (bütçe 200).
 - Saldırı içeriklerinin kurum onayıyla dışa aktarımı ve kurum ayarları #113'ün ikinci PR'ında.
+
+## Ek inceleme 1
+
+- **Bulgu (code review, medium):** Sunucu, üye çıkarılınca ya da bir Owner'ın rolü düşürülünce o kişinin gönderdiği davetleri de iptal ediyor (`members.py` içindeki `_drop_invites_of`). Panel ise bu işlemlerden sonra yalnız üye listesini yeniliyordu. Bu yüzden iptal edilmiş davetler listede kalıyor, "İptal et" tıklanınca 404 dönüyordu.
+- **Düzeltme:** Çıkarma ve rol değişikliğinden sonra davet listesi de yenileniyor.
+  - Regresyon testleri: `members.test.tsx` › "after a member change".
+  - İki mutant öldü.
+- **Sürüşte görülen:** Reddedilen bir rol değişikliğinin hata satırı, sonraki çıkarma işleminde de görünmeye devam ediyordu. Artık çıkarma başlarken temizleniyor (test ve mutant var).

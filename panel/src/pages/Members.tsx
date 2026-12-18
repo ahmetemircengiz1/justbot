@@ -75,6 +75,8 @@ function MemberList({ institution, navigate }: { institution: Institution; navig
     onSuccess: async (changed) => {
       setNotice(t.roleChanged(changed.email, t.role[changed.role]));
       await client.invalidateQueries({ queryKey: ["members", institution.id] });
+      // A former owner's invites are revoked with the demotion (services/identity/members.py).
+      await client.invalidateQueries({ queryKey: ["invites", institution.id] });
       // My own role may have changed: the institution list carries it (and the menu reads it).
       if (changed.is_me) await client.invalidateQueries({ queryKey: ["institutions"] });
     },
@@ -129,6 +131,7 @@ function MemberList({ institution, navigate }: { institution: Institution; navig
                       aria-label={t.removeMemberNamed(member.email)}
                       onClick={() => {
                         setNotice(null);
+                        changeRole.reset(); // an earlier refusal is not about this removal
                         setRemoving(member);
                       }}
                     >
@@ -163,6 +166,8 @@ function MemberList({ institution, navigate }: { institution: Institution; navig
             }
             setNotice(t.memberRemoved(member.email));
             await client.invalidateQueries({ queryKey: ["members", institution.id] });
+            // The invites the member sent are revoked with them.
+            await client.invalidateQueries({ queryKey: ["invites", institution.id] });
           }}
         />
       ) : null}
