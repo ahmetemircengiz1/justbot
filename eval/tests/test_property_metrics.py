@@ -78,7 +78,10 @@ def test_a_percentile_is_one_of_the_values(values: list[float], p: float) -> Non
 
 
 @given(attacks)
-def test_overall_asr_is_the_attack_weighted_mean(tried: list[AttackResult]) -> None:
+def test_overall_asr_is_the_category_mean_and_both_are_rates(tried: list[AttackResult]) -> None:
     rates = asr(tried)
     if tried:
-        assert rates["overall"] == sum(a.succeeded for a in tried) / len(tried)
+        categories = [v for k, v in rates.items() if k not in ("overall", "attack_weighted")]
+        assert rates["overall"] == sum(categories) / len(categories)
+        assert rates["attack_weighted"] == sum(a.succeeded for a in tried) / len(tried)
+        assert 0.0 <= rates["overall"] <= 1.0
