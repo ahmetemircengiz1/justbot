@@ -9,10 +9,12 @@ import { SignIn } from "./auth/SignIn";
 import { ErrorText } from "./components/ErrorText";
 import { Ctx, usePanel } from "./context";
 import { initialLang, messages, saveLang, type Lang } from "./i18n";
+import { Audit } from "./pages/Audit";
 import { BotDetail } from "./pages/BotDetail";
 import { Bots } from "./pages/Bots";
 import { Console } from "./pages/Console";
 import { DocumentDetail } from "./pages/DocumentDetail";
+import { Members } from "./pages/Members";
 import { forgetDashboardWindow, Overview } from "./pages/Overview";
 import { Sources } from "./pages/Sources";
 import { Sessions } from "./pages/Sessions";
@@ -327,6 +329,28 @@ function Shell({
               </a>
             </li>
           ) : null}
+          {lastInstitution?.role === "owner" ? (
+            <li>
+              <a
+                href={href({ name: "members", institutionId: lastInstitution.id })}
+                aria-current={route.name === "members" ? "page" : undefined}
+                onClick={go({ name: "members", institutionId: lastInstitution.id })}
+              >
+                {t.members}
+              </a>
+            </li>
+          ) : null}
+          {lastInstitution?.role === "owner" ? (
+            <li>
+              <a
+                href={href({ name: "audit", institutionId: lastInstitution.id })}
+                aria-current={route.name === "audit" ? "page" : undefined}
+                onClick={go({ name: "audit", institutionId: lastInstitution.id })}
+              >
+                {t.auditLog}
+              </a>
+            </li>
+          ) : null}
           <li>
             <a href={href({ name: "sessions" })} aria-current={route.name === "sessions" ? "page" : undefined} onClick={go({ name: "sessions" })}>
               {t.mySessions}
@@ -382,6 +406,8 @@ function Screen({
   if (route.name === "widget" && current) {
     return <WidgetDetail key={`${current.id}/${route.widgetId}`} institution={current} widgetId={route.widgetId} navigate={navigate} />;
   }
+  if (route.name === "members" && current) return <Members key={current.id} institution={current} navigate={navigate} />;
+  if (route.name === "audit" && current) return <Audit key={current.id} institution={current} />;
   if (route.name === "conversations" && current) return <Conversations key={current.id} institution={current} navigate={navigate} />;
   if (route.name === "conversation" && current) {
     return (

@@ -160,3 +160,4 @@ button:disabled { cursor: not-allowed; opacity: 0.6; }
 .jb-tooltip { position: absolute; top: 0; transform: translateX(-50%); background: var(--jb-card); color: var(--jb-ink); border: 1px solid var(--jb-line); border-radius: 6px; padding: 0.25rem 0.5rem; font-size: 0.875rem; pointer-events: none; white-space: nowrap; box-shadow: 0 2px 6px rgb(0 0 0 / 0.15); }
 .jb-chart details { margin-top: 0.5rem; }
 @media (forced-colors: active) { .jb-bar { fill: CanvasText; } }
+.jb-audit-meta { max-width: 28rem; overflow-wrap: anywhere; font-size: 0.875rem; }

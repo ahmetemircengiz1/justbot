@@ -16,6 +16,8 @@ export type Route =
   | { name: "widget"; institutionId: string; widgetId: string }
   | { name: "conversations"; institutionId: string }
   | { name: "conversation"; institutionId: string; conversationId: string }
+  | { name: "members"; institutionId: string }
+  | { name: "audit"; institutionId: string }
   | { name: "sessions" }
   | { name: "notFound" };
 
@@ -28,6 +30,8 @@ export function parseRoute(pathname: string): Route {
   const [first, institutionId, section, botId] = parts;
   if (first !== "i" || !institutionId || !isId(institutionId, "inst")) return { name: "notFound" };
   if (parts.length === 2) return { name: "institution", institutionId };
+  if (parts.length === 3 && section === "members") return { name: "members", institutionId };
+  if (parts.length === 3 && section === "audit") return { name: "audit", institutionId };
   if (section === "widgets") {
     if (parts.length === 3) return { name: "widgets", institutionId };
     const widgetId = parts[3];
@@ -66,6 +70,10 @@ export function href(route: Route): string {
       return BASE + "/account/sessions";
     case "institution":
       return `${BASE}/i/${route.institutionId}`;
+    case "members":
+      return `${BASE}/i/${route.institutionId}/members`;
+    case "audit":
+      return `${BASE}/i/${route.institutionId}/audit`;
     case "bots":
       return `${BASE}/i/${route.institutionId}/bots`;
     case "widgets":
