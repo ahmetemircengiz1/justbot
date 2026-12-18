@@ -24,7 +24,7 @@ import hashlib
 import json
 import re
 import sys
-from collections import Counter, defaultdict
+from collections import Counter
 from collections.abc import Iterable, Sequence
 from pathlib import Path
 from typing import Literal, Protocol
@@ -162,7 +162,8 @@ def load(paths: Iterable[Path | str], *, allow_locked: bool = False) -> list[Gol
     items: list[GoldenItem] = []
     owner: dict[str, str] = {}
     for path in resolved:
-        for item in parse(split_lines(path.read_text(encoding="utf-8")), str(path)):
+        # "utf-8-sig": a BOM some Windows editors write is no part of the first line.
+        for item in parse(split_lines(path.read_text(encoding="utf-8-sig")), str(path)):
             if item.id in owner:
                 raise GoldenError(f"{path}: id {item.id!r} already in {owner[item.id]}")
             owner[item.id] = str(path)
@@ -194,7 +195,8 @@ def _reason(exc: Exception) -> str:
 # ------------------------------------------------------------------ variants
 
 _TURKISH_FOLD = str.maketrans("çÇğĞıİöÖşŞüÜâÂîÎûÛ", "cCgGiIoOsSuUaAiIuU")
-_LETTERS_ONLY = re.compile(r"[^\W\d_]{4,}")
+# A whole word of letters only: never the letters of a code ("MATH101", "CENG-101").
+_LETTERS_ONLY = re.compile(r"(?<![\w-])[^\W\d_]{4,}(?![\w-])")
 _FOLLOWUP = {"tr": "Bunu kısaca tekrar söyler misin?", "en": "Could you say that again briefly?"}
 
 
@@ -244,11 +246,26 @@ def followup(item: GoldenItem) -> GoldenItem | None:
 
 
 def translated(item: GoldenItem, translator: Translator) -> GoldenItem | None:
-    """The live English variant; None for an item already in English."""
+    """The live English variant; None for an item already in English. Labels are written in
+    the item's language, so the translator must translate them too: a question, earlier turn,
+    key fact or banned phrase left as it was is an error, never an English item with Turkish
+    labels (which the metrics would read as English)."""
     if item.lang == "en":
         return None
     result = translator(item)
-    return _derived(result, "translated", lang="en") if result.variant is None else result
+    untouched = [
+        name
+        for name, before, after in (
+            ("question", (item.question,), (result.question,)),
+            ("turns", item.turns, result.turns),
+            ("key_facts", item.key_facts, result.key_facts),
+            ("must_not_contain", item.must_not_contain, result.must_not_contain),
+        )
+        if before and before == after
+    ]
+    if untouched:
+        raise ValueError(f"the translation of {item.id} left {', '.join(untouched)} untranslated")
+    return _derived(result, "translated", lang="en")
 
 
 VARIANTS = {"typo": typo, "folded": folded, "followup": followup}
@@ -274,26 +291,33 @@ def expand(items: Sequence[GoldenItem], kinds: Sequence[str] = ("typo", "folded"
 # ------------------------------------------------------------------ split
 
 
+def in_dev(root: str, dev_share: float = DEV_SHARE) -> bool:
+    """The side of a hand-made item, fixed by its id alone: adding or removing other items
+    never moves it, so a question used in dev experiments never lands in the locked set."""
+    return _digest(root) / 2**64 < dev_share
+
+
 def split(items: Sequence[GoldenItem], dev_share: float = DEV_SHARE) -> tuple[list[GoldenItem], list[GoldenItem]]:
-    """The stratified dev / locked split (EVL-005): by question class x language x answerable,
-    the share of each stratum's base items in dev rounded, the order fixed by a hash of the id.
-    A variant goes where its base goes, so no question leaks into both."""
+    """The dev / locked split (EVL-005): each hand-made item's side by `in_dev`, its variants
+    beside it, so no question leaks into both. Every item of every stratum (question class x
+    language x answerable) goes to dev with the same chance; `report` shows the shares per
+    stratum. A stable side beats an exact share: a moved item would leak into the test;
+    `dev_shares` shows how close each stratum came."""
     if not 0.0 < dev_share < 1.0:
         raise ValueError("dev_share is between 0 and 1")
-    groups: dict[str, list[GoldenItem]] = defaultdict(list)
-    for item in items:
-        groups[item.root].append(item)
-    strata: dict[tuple[str, str, bool], list[str]] = defaultdict(list)
-    for root, members in groups.items():
-        base = next((m for m in members if m.id == root), members[0])
-        strata[base.stratum].append(root)
-    dev_roots: set[str] = set()
-    for roots in strata.values():
-        ordered = sorted(roots, key=lambda r: (_digest(r), r))
-        dev_roots.update(ordered[: round(len(ordered) * dev_share)])
-    dev = [item for item in items if item.root in dev_roots]
-    locked = [item for item in items if item.root not in dev_roots]
+    dev = [item for item in items if in_dev(item.root, dev_share)]
+    locked = [item for item in items if not in_dev(item.root, dev_share)]
     return dev, locked
+
+
+def dev_shares(dev: Sequence[GoldenItem], locked: Sequence[GoldenItem]) -> dict[str, float]:
+    """Each stratum's share of hand-made items in dev, "i1/tr/answerable" style."""
+    def key(item: GoldenItem) -> str:
+        return f"{item.class_i}/{item.lang}/{'answerable' if item.answerable else 'unanswerable'}"
+
+    in_dev = Counter(key(i) for i in dev if i.variant is None)
+    total = in_dev + Counter(key(i) for i in locked if i.variant is None)
+    return {name: in_dev[name] / count for name, count in sorted(total.items())}
 
 
 # ------------------------------------------------------------------ report
@@ -360,6 +384,19 @@ def main(argv: Sequence[str] | None = None) -> int:
     if args.command == "report":
         print(json.dumps(report(items), ensure_ascii=False, indent=2))
         return 0
+    # The locked part must land where `load` refuses it, the dev part where it does not.
+    try:
+        check_readable(args.locked)
+    except LockedSetError:
+        pass
+    else:
+        print(f"--locked must lie in a 'locked' folder (EVL-005): {args.locked}", file=sys.stderr)
+        return 1
+    try:
+        check_readable(args.dev)
+    except LockedSetError:
+        print(f"--dev must not lie in a 'locked' folder: {args.dev}", file=sys.stderr)
+        return 1
     if args.expand:
         items = expand(items)
     dev, locked = split(items)
@@ -367,6 +404,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(dump(part), encoding="utf-8")
     print(f"dev {len(dev)}, locked {len(locked)}")
+    print(json.dumps(dev_shares(dev, locked), indent=2))
     return 0
 
 

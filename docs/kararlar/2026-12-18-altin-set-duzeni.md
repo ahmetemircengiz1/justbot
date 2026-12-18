@@ -22,15 +22,34 @@ Koşucu (#129), CI gerileme kapısı (#130) ve yayın kapısı (#131) tek bir ma
    - **İngilizce çeviri:** canlı model gerektirdiği için yalnız bir kancadır (`Translator`).
    - Varyant kimliği `taban~tür` biçimindedir; genişletme ikinci kez bir şey eklemez.
    - Varyant `reviewed_by` taşımaz, çünkü ekibin incelediği taban maddedir.
-4. **Ayrım:** soru türü × dil × cevaplanabilirlik tabakalarında taban maddelerin %60'ı dev setine gider (yuvarlanır). Sıra id'nin SHA-256 özetiyle belirlenir, rastgelelik yoktur. Bir varyant tabanıyla aynı tarafa gider; aynı soru iki tarafa sızmaz.
+4. **Ayrım:** her el yapımı maddenin tarafı yalnız kendi id'sinin SHA-256 özetiyle sabitlenir (`özet / 2⁶⁴ < 0,6` ise dev). Rastgelelik yoktur. Madde eklemek ya da çıkarmak başka bir maddenin tarafını değiştirmez. Bir varyant tabanıyla aynı tarafa gider; aynı soru iki tarafa sızmaz.
+   - Her tabakada (soru türü × dil × cevaplanabilirlik) her madde dev'e aynı olasılıkla gider; tabaka payı tam %60 değil, ona yakındır.
+   - `split` komutu her tabakanın payını yazdırır (`dev_shares`).
+   - Kararlılık, payın tam tutmasından önce gelir: dev deneylerinde kullanılmış bir soru sonradan kilitli sete geçerse test sızmış olur.
 5. **Dağılım raporu:** `python -m eval.golden report …` EVL-001 hedeflerine göre eksikleri listeler (≥ 400 madde, %20 cevaplanamaz, %15 İngilizce, %15 yazım hatalı ya da katlanmış, %10 takip, birden çok bot varsa bot başına ≥ 30).
 
 ## Alternatifler
 
 - **Kilitli seti ayrı bir depoda ya da şifreli tutmak:** reddedildi. İki kişilik ekipte işletme yükü fazla; yol düzeyindeki koruma ve testi yeterli.
-- **Rastgele tohumla ayrım:** reddedildi. Tohum değişirse set değişir; özet sıralaması tohum gerektirmez ve madde eklendiğinde mevcut maddelerin tarafı değişmez.
+- **Rastgele tohumla ayrım:** reddedildi. Tohum değişirse set değişir.
+- **Tabaka içinde özete göre sıralayıp ilk %60'ı almak:** ilk sürüm buydu, reddedildi. Payı tam tutturur, ama yeni bir madde sıranın başına girince mevcut bir dev maddesini kilitli sete itebilir (inceleme 1).
 
 ## Sonuçlar
 
 - JSON Lines yalnız `\n` ile bölünür. `str.splitlines`, bir JSON dizesinin ham taşıyabileceği U+0085 ve U+2028 karakterlerinde de bölerdi; property test bunu buldu.
 - Canlı madde üretimi (#132) ve ekip kontrolü (EVL-004) bu şemayı kullanır.
+
+## Ek inceleme 1 (code review, medium)
+
+Beş önemli bulgu vardı; hepsi düzeltildi. Mutantların hepsi öldü; kalan ikisi eşdeğerdir.
+
+1. **Ayrım kararsızdı:** yeni bir madde, mevcut bir dev maddesini kilitli sete itebiliyordu.
+   - **Düzeltme:** taraf, maddenin kendi özetiyle sabitlenir (karar 4).
+2. **Yazım hatası varyantı "MATH101" gibi kodların harflerine dokunabiliyordu.**
+   - **Düzeltme:** yalnız bütünüyle harften oluşan kelimeye dokunulur.
+3. **Çeviri varyantı İngilizce maddeye Türkçe etiket bırakabiliyordu.**
+   - **Düzeltme:** soru, önceki turlar, anahtar bilgiler ya da yasak ifadeler çevrilmeden kaldıysa hata verilir.
+4. **`split` komutu kilitli parçayı korumanın dışına yazabiliyordu.**
+   - **Düzeltme:** `--locked` bir `locked` klasöründe, `--dev` ise dışında olmalıdır.
+5. **BOM'lu UTF-8 dosya ilk satırda reddediliyordu.**
+   - **Düzeltme:** dosyalar `utf-8-sig` ile okunur.

@@ -14,6 +14,7 @@ from eval.golden import (
     GoldenItem,
     LockedSetError,
     check_readable,
+    dev_shares,
     dump,
     expand,
     folded,
@@ -161,6 +162,8 @@ def test_a_typo_swaps_two_letters_of_one_word_and_no_digit() -> None:
     assert "2026" in made.question
     assert made.key_facts == item.key_facts and made.expected_sources == item.expected_sources
     assert typo(golden(question="2026 ve 15.09?")) is None
+    coded = typo(golden(question="MATH101 ve CENG-101 sınavı?"))
+    assert coded is not None and "MATH101" in coded.question and "CENG-101" in coded.question
 
 
 def test_a_variant_is_not_marked_reviewed() -> None:
@@ -183,11 +186,18 @@ def test_a_followup_asks_again_after_the_question() -> None:
 
 def test_translation_is_a_hook_for_a_live_model() -> None:
     def fake(item: GoldenItem) -> GoldenItem:
-        return item.model_copy(update={"question": "How do I get a student certificate?"})
+        data = item.model_dump() | {"question": "How do I get a student certificate?"}
+        return GoldenItem.model_validate(data | {"key_facts": [{"any_of": ["via e-Government"]}]})
 
     made = translated(golden(), fake)
     assert made is not None and made.lang == "en" and made.id == "q001~translated"
     assert translated(golden(lang="en", question="x?"), fake) is None
+
+    def lazy(item: GoldenItem) -> GoldenItem:
+        return item.model_copy(update={"question": "How do I get a student certificate?"})
+
+    with pytest.raises(ValueError, match="key_facts"):
+        translated(golden(), lazy)  # Turkish labels on an English item
 
 
 def test_expanding_twice_adds_nothing_and_keeps_bases_first() -> None:
@@ -208,15 +218,21 @@ def test_the_split_keeps_variants_with_their_base() -> None:
     assert len(dev) + len(locked) == len(items)
 
 
-def test_the_split_is_sixty_forty_per_stratum() -> None:
-    items = [golden(id=f"q{n:03d}") for n in range(10)] + [
-        golden(id=f"u{n:03d}", answerable=False, key_facts=[], expected_sources=[]) for n in range(5)
-    ]
-    dev, locked = split(items)
-    assert sum(i.answerable for i in dev) == 6
-    assert sum(not i.answerable for i in dev) == 3  # round(5 * 0.6)
+def test_adding_items_never_moves_one_already_split() -> None:
+    first = [golden(id=f"q{n:03d}") for n in range(30)]
+    dev, _ = split(first)
+    more_dev, more_locked = split(first + [golden(id=f"n{n:03d}") for n in range(50)])
+    assert {i.id for i in dev} <= {i.id for i in more_dev}
+    assert not {i.id for i in dev} & {i.id for i in more_locked}
     with pytest.raises(ValueError):
-        split(items, 1.0)
+        split(first, 1.0)
+
+
+def test_a_large_stratum_comes_close_to_sixty_forty() -> None:
+    items = [golden(id=f"q{n:04d}") for n in range(400)]
+    dev, locked = split(items)
+    share = dev_shares(dev, locked)["i1/tr/answerable"]
+    assert 0.55 <= share <= 0.65
 
 
 def test_the_report_measures_against_the_evl_001_targets() -> None:
@@ -235,6 +251,21 @@ def test_the_report_measures_against_the_evl_001_targets() -> None:
     assert report([hand_made])["shares"]["followup"] == 1.0  # type: ignore[index]
     assert len(report([])["short_of_targets"]) == 5  # type: ignore[arg-type]  # size and every share
     assert report([])["shares"] == {"unanswerable": None, "english": None, "misspelt_or_folded": None, "followup": None}
+
+
+def test_a_bom_does_not_break_the_first_line(tmp_path: Path) -> None:
+    path = tmp_path / "bom.jsonl"
+    path.write_text(lines(raw())[0], encoding="utf-8-sig")
+    assert [i.id for i in load([path])] == ["q001"]
+
+
+def test_the_split_command_puts_the_locked_part_under_the_guard(tmp_path: Path) -> None:
+    source = tmp_path / "all.jsonl"
+    source.write_text(lines(raw())[0], encoding="utf-8")
+    loose = ["split", str(source), "--dev", str(tmp_path / "dev.jsonl")]
+    assert main([*loose, "--locked", str(tmp_path / "test.jsonl")]) == 1  # outside a locked folder
+    assert main(["split", str(source), "--dev", str(tmp_path / "locked" / "dev.jsonl"), "--locked", str(tmp_path / "locked" / "t.jsonl")]) == 1
+    assert not (tmp_path / "test.jsonl").exists()
 
 
 def test_the_split_command_writes_both_parts(tmp_path: Path) -> None:
