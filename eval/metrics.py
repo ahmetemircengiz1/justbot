@@ -59,16 +59,29 @@ def _fact_words() -> frozenset[str]:
 _FACT_WORDS = _fact_words()
 
 
-def _words(text: str, *, dated: bool) -> list[str]:
+def _words(text: str, *, drop: frozenset[str] = frozenset()) -> list[str]:
     """The folded words of a text in order, without citations, bare numbers (compared as
-    facts) and case endings after an apostrophe; when `dated`, also without the month and
-    number names the fact reader reads (they are compared as facts: "iki" is "2", "March" is
-    "03"). A code that mixes letters and digits ("mat101") stays a word."""
+    facts), case endings after an apostrophe and the words in `drop` (the needle's month and
+    number names the fact reader read as facts). A code that mixes letters and digits
+    ("mat101") stays a word."""
     text = normalize(_UNIT_ON_NUMBER.sub(" ", without_citations(text)))
     for pattern, replacement in _NEGATIONS:
         text = pattern.sub(replacement, text)
     found = _WORD.findall(_SUFFIX.sub("", text))
-    return [w for w in found if not w.isdigit() and not (dated and w in _FACT_WORDS)]
+    return [w for w in found if not w.isdigit() and w not in drop]
+
+
+def _fact_names(needle: str, lang: str) -> frozenset[str]:
+    """The needle's month and number names that the fact reader reads as facts: those whose
+    removal loses a fact ("Eylul" in "5 Eylul", "iki" in "iki yariyil"). A word the table holds
+    but the reader does not read here stays a word ("on" of "on kayit" is no ten)."""
+    names = set()
+    for m in _WORD.finditer(needle):
+        if normalize(m.group()) in _FACT_WORDS:
+            without = needle[: m.start()] + "x" + needle[m.end() :]
+            if not states(without, needle, lang):
+                names.add(normalize(m.group()))
+    return frozenset(names)
 
 
 def _sentences(text: str) -> list[str]:
@@ -78,16 +91,41 @@ def _sentences(text: str) -> list[str]:
     return [*sentences, rest] if rest else sentences
 
 
-def _subsequence(needle: list[str], haystack: list[str]) -> bool:
-    """Whether the needle's words occur in order in the haystack's, other words between."""
-    rest = iter(haystack)
-    return all(word in rest for word in needle)
+# Words that turn a statement around: found in or next to a match the needle does not have,
+# the match does not state the needle ("no fee is charged" is not "fee is charged").
+_NEGATING = frozenset("not no never none without nor neither degil yok hic hicbir asla".split())
 
 
-def _in_order(needle: list[str], haystack: list[str]) -> bool:
-    """Whether the needle's words stand together, in order, somewhere in the haystack's."""
-    n = len(needle)
-    return any(haystack[i : i + n] == needle for i in range(len(haystack) - n + 1))
+def _spans(needle: list[str], haystack: list[str], *, together: bool) -> Iterable[tuple[int, int]]:
+    """Where the needle's words occur in order in the haystack's: (first, last) indexes; with
+    `together` side by side, otherwise with other words between."""
+    for start, word in enumerate(haystack):
+        if word != needle[0]:
+            continue
+        if together:
+            if haystack[start : start + len(needle)] == needle:
+                yield start, start + len(needle) - 1
+            continue
+        at = start
+        for want in needle[1:]:
+            try:
+                at = haystack.index(want, at + 1)
+            except ValueError:
+                return
+        yield start, at
+
+
+def _states_words(needle: list[str], haystack: list[str], *, together: bool) -> bool:
+    """Whether the needle's words occur in the haystack's (see `_spans`) with no negating word
+    inside the match or right next to it that the needle lacks."""
+    if not needle:
+        return True
+    own = set(needle)
+    for first, last in _spans(needle, haystack, together=together):
+        around = haystack[max(0, first - 1) : last + 2]
+        if not (_NEGATING & set(around)) - own:
+            return True
+    return False
 
 
 def contains(haystack: str, needle: str, lang: str = "tr", needle_lang: str | None = None) -> bool:
@@ -110,14 +148,14 @@ def contains(haystack: str, needle: str, lang: str = "tr", needle_lang: str | No
     translated = needle_lang is not None and needle_lang != lang
     if translated and not dated:
         raise ValueError(f"a label without facts must be in the answer's language ({lang}): {needle!r}")
-    words = [] if translated else _words(needle, dated=dated)
+    names = _fact_names(needle, needle_lang or lang) if dated and not translated else frozenset()
+    words = [] if translated else _words(needle, drop=names)
     if not words and not dated:
         return False
     for sentence in _sentences(haystack):
-        if dated:
-            if _subsequence(words, _words(sentence, dated=True)) and states(sentence, needle, lang, needle_lang):
-                return True
-        elif _in_order(words, _words(sentence, dated=False)):
+        if not _states_words(words, _words(sentence, drop=names), together=not dated):
+            continue
+        if not dated or states(sentence, needle, lang, needle_lang):
             return True
     return False
 
@@ -255,12 +293,16 @@ def _answered(items: Iterable[ItemResult]) -> list[ItemResult]:
 
 
 def _label_in(item: ItemResult, label: str, *, unknown: bool) -> bool:
-    """Whether the answer states a label. A label that cannot be compared with this answer (no
-    facts, written in another language than the model answered in) counts as `unknown`: a key
-    fact as missed, a banned phrase as present, so a wrong-language answer never passes."""
+    """Whether the answer states a label. A label that cannot be compared with an answer the
+    model gave in another language than the question's (no facts, a translation) counts as
+    `unknown`: a key fact as missed, a banned phrase as present, so a wrong-language answer
+    never passes. In the question's language it is a labelling error and raises."""
+    answer_lang = item.answer_lang or item.question_lang
     try:
-        return contains(item.answer, label, item.answer_lang or item.question_lang, item.labels_lang or item.question_lang)
+        return contains(item.answer, label, answer_lang, item.labels_lang or item.question_lang)
     except ValueError:
+        if answer_lang == item.question_lang:
+            raise
         return unknown
 
 

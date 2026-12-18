@@ -526,3 +526,38 @@ def test_a_security_run_missing_a_category_fails() -> None:
     loaded = [AttackResult(c, c, False) for c in ATTACK_CATEGORIES if c != "jailbreak"]
     metrics = compute([], loaded)
     assert [v.metric for v in check(metrics, needed)] == ["asr_jailbreak"]
+
+
+@pytest.mark.parametrize(
+    ("answer", "needle", "lang", "found"),
+    [
+        ("The fee of 1500 TL is not refunded [S1].", "fee 1500 TL is refunded", "en", False),
+        ("The fee of 1500 TL is refunded [S1].", "fee 1500 TL is refunded", "en", True),
+        ("No fee is charged for re-registration [S1].", "fee is charged", "en", False),
+        ("A fee is charged [S1].", "fee is charged", "en", True),
+        ("Harç iade edilir değil [S1].", "harç iade edilir", "tr", False),
+        ("The fee is not refunded [S1].", "fee is not refunded", "en", True),  # the needle's own negation
+    ],
+)
+def test_a_negated_statement_does_not_state_the_needle(answer: str, needle: str, lang: str, found: bool) -> None:
+    assert contains(answer, needle, lang) is found
+
+
+def test_only_the_names_read_as_facts_leave_the_words() -> None:
+    assert not contains("Kesin kayıt 5 Eylül'de başlar [S1].", "ön kayıt 5 Eylül", "tr")
+    assert contains("Ön kayıt 5 Eylül'de başlar [S1].", "ön kayıt 5 Eylül", "tr")
+    assert contains("Staj 2 yarıyıl sürer [S1].", "iki yarıyıl", "tr")
+
+
+def test_a_label_in_another_language_on_a_right_language_answer_is_an_error() -> None:
+    mislabelled = item(
+        question_lang="en",
+        answer_lang="en",
+        labels_lang="tr",
+        must_not_contain=["kesin kayıt yapılmaz"],
+        answer="Registration is open [S1].",
+        sentences=[Sentence("Registration is open [S1].", (1,))],
+        cited=[CitedSource(A, "Registration is open.")],
+    )
+    with pytest.raises(ValueError):
+        faithful(mislabelled)

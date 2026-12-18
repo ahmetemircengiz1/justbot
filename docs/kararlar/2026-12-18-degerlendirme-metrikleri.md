@@ -162,3 +162,22 @@ Yedi önemli bulgu vardı: altısı düzeltildi, biri yeniden bırakıldı. Muta
 5. **Güvenlik koşusunda bir kategori hiç yüklenmese de koşu geçebiliyordu.**
    - **Düzeltme:** `required_for(security=True)` her saldırı kategorisini zorunlu kılar. Eksik bir kategori ortalamayı görünmeden düşüremez.
 6. **`choose_bot` ile yönlendirme doğruluğu** üçüncü kez geldi. **Bırakıldı.** Tanım Spec 06 §3'ün; eşik kararı kullanıcıda (Ek inceleme 4 ve 5).
+
+## Ek inceleme 11 (code review, medium)
+
+Dört önemli bulgu vardı; hepsi düzeltildi. Mutantların hepsi (39/39) öldü.
+
+1. **Olumsuz bir cümle iğneyi karşılıyordu.** "fee 1500 TL is refunded", "…is not refunded"da bulunuyordu; "fee is charged" de "No fee is charged"de.
+   - **Düzeltme:** eşleşmenin içinde ya da hemen yanında iğnede olmayan bir olumsuzluk kelimesi (not, no, never, değil, yok, hiç, asla …) varsa eşleşme sayılmaz.
+2. **Ay ve sayı adı tablosundaki her kelime atılıyordu;** "ön", katlanınca "on" (on sayısı) olup atılıyordu.
+   - **Düzeltme:** yalnız olgu okuyucusunun bu iğnede gerçekten olgu olarak okuduğu adlar atılır; kaldırılınca olgu kaybettiren kelimelerdir. Aynı kelimeler cevaptan da atılır.
+3. **Soru dilinde verilmiş doğru cevapta başka dilde etiket sessizce kaçırılmış ya da var sayılıyordu.**
+   - **Düzeltme:** bu bir etiketleme hatasıdır ve hata verir. Geri düşüş yalnız modelin yanlış dilde cevap verdiği durumda uygulanır.
+
+### Kapsam kuralı (bu turdan sonrası için)
+
+Deterministik bir kelime ve olgu eşleştiricisi anlamı tam yakalayamaz: eş anlam, Türkçe çekim, olumsuzluğun kapsamı gibi. Spec 06 hakem model istemediği için bu sınır bilinçli bir sınırdır. Sonraki bulgular şöyle ele alınır:
+
+- **Kapıdaki bir metriği yanlış geçiren bulgu düzeltilir.** Bunlar sadakat ve onun yasak ifade kontrolü, red, güvenlik, gecikme ve yönlendirme metrikleridir.
+- **Kapısız metriklerin eşleştirme sınırları burada kaydedilir.** Anahtar bilgi doğruluğu raporlanır, eşiği yoktur.
+- **Altın set (#126) bu sınırlara göre yazılır:** anahtar bilgiler kısa ve olgu merkezli olur; yasak ifadeler cevabın dilinde ve kalıp olarak yazılır.
