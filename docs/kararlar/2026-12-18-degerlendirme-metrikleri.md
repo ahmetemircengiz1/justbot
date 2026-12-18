@@ -200,3 +200,17 @@ Deterministik bir kelime ve olgu eşleştiricisi anlamı tam yakalayamaz: eş an
 2. **Birim ayırma "MAT101E"yi bölüyordu,** böylece "MAT101" daha uzun başka bir kodda bulunuyordu. Bu inceleme 10'da eklenen bir gerilemeydi; düzeltildi.
    - **Düzeltme:** birim yalnız rakamla başlayan kelimede ayrılır ("1.500TL").
 3. **"Derslik No: 5" içindeki "no" olumsuzluk sanılıyordu.** **Sınır olarak kaydedildi.** Yalnız kapısız anahtar bilgi doğruluğunu etkiler ve sonucu ölçümü düşürür, şişirmez. Altın set anahtar bilgiyi "Derslik 5" yerine olgu merkezli yazar.
+
+## Ek inceleme 14 (code review, medium)
+
+Üç önemli bulgu vardı; üçü de **sınır olarak kaydedildi.** Hepsi yalnız kapısız anahtar bilgi doğruluğunu etkiliyordu, hiçbiri kapıdaki bir metriği yanlış geçirmiyordu:
+
+1. **Türkçe ek ve koşaçla olumsuzluk** ("zorunlu değildir", "-maz/-mez") olumsuzluk sayılmıyordu. Ölçümü şişirebilir.
+2. **"no" (numara kısaltması)** olumsuzluk sanılıyordu. Ölçümü düşürür.
+3. **Olgulu iğnenin aralığında başka bir yan cümlenin olumsuzluğu** eşleşmeyi reddediyordu. Ölçümü düşürür.
+
+**Sonuç:** anahtar bilgi doğruluğu, eşiksiz ve yalnız raporlanan bir vekildir; insan incelemesinin yerini tutmaz. Altın set (#126) anahtar bilgileri olgu merkezli yazar ("staj 2 yarıyıl", "harç 1500 TL"). Olumsuzluğu ayırt etmesi gereken bir ifade anahtar bilgi olarak değil, yasak ifade olarak yazılır; yasak ifade cömert okunur ve kapı kapalı başarısız olur.
+
+## Durum
+
+İnceleme 15 turda 67 önemli bulgu üretti. 59'u düzeltildi; 8'i gerekçesiyle bırakıldı ya da sınır olarak kaydedildi (yönlendirme ve choose_bot ×3, main'e göre gerileme kuralı #130'a, olumsuzluk sınırları ×4). Kapıdaki metrikleri yanlış geçiren bulguların hepsi düzeltildi.
