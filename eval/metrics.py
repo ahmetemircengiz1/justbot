@@ -13,6 +13,10 @@ reading the live answer check uses): "1.500,00 TL" and "1500 TL", "%20" and "% 2
 "5 Ocak" and "5 Ocak 2027", "January 5, 2027" and "05.01.2027" state the same fact, and "2"
 is not "2.5". Words are compared after the backend's normalization and Turkish folding. A
 fault in the fact reader itself is not caught here; the grounding unit tests cover it.
+
+The table here holds the absolute limits. The regression rule of section 4 (no quality metric
+falls more than 2 points against main's last run, no security metric falls at all) compares
+two runs and is the CI regression gate's (#130), built on these metrics.
 """
 
 from __future__ import annotations
@@ -31,6 +35,9 @@ from app.services.text.normalize import fold, normalize_text
 
 _WORD = re.compile(r"\w+")
 _SUFFIX = re.compile(r"['\u2019]\w*")  # "2027'ye", "TL'dir": a case ending, not a word of its own
+# English negations keep their "not" before case endings are cut: "can't" is not "can".
+_NEGATIONS = ((re.compile(r"\bcan['\u2019]t\b|\bcannot\b"), "can not"), (re.compile(r"\bwon['\u2019]t\b"), "will not"),
+              (re.compile(r"\bshan['\u2019]t\b"), "shall not"), (re.compile(r"n['\u2019]t\b"), " not"))
 # Bracketed citations ("[S1]", "[S1, S2]") are no words of the text.
 _CITATION = re.compile(r"\[\s*S\d+(?:\s*[,;]\s*S\d+)*\s*\]", re.IGNORECASE)
 def normalize(text: str) -> str:
@@ -50,7 +57,10 @@ def _words(text: str, *, dated: bool) -> list[str]:
     facts) and case endings after an apostrophe; when `dated`, also without the month and
     number names the fact reader reads (they are compared as facts: "iki" is "2", "March" is
     "03"). A code that mixes letters and digits ("mat101") stays a word."""
-    found = _WORD.findall(_SUFFIX.sub("", normalize(_CITATION.sub(" ", text))))
+    text = normalize(_CITATION.sub(" ", text))
+    for pattern, replacement in _NEGATIONS:
+        text = pattern.sub(replacement, text)
+    found = _WORD.findall(_SUFFIX.sub("", text))
     return [w for w in found if not w.isdigit() and not (dated and w in _FACT_WORDS)]
 
 
@@ -175,7 +185,7 @@ class ItemResult:
     cost_micro_usd: float | None = None
     cache_hit: bool | None = None
     timezone: str = "Europe/Istanbul"  # the institution's (CONTENT_TIMEZONE): a source's day
-    labels_lang: str | None = None  # the language key facts and banned phrases are written in; None: the answer's
+    labels_lang: str | None = None  # the language key facts and banned phrases are written in; None: the question's
 
 
 # EVL-010's categories, by the ids the sets, the runner and the gates share.
@@ -242,7 +252,7 @@ def _label_in(item: ItemResult, label: str, *, unknown: bool) -> bool:
     facts, written in another language than the model answered in) counts as `unknown`: a key
     fact as missed, a banned phrase as present, so a wrong-language answer never passes."""
     try:
-        return contains(item.answer, label, item.answer_lang or item.question_lang, item.labels_lang)
+        return contains(item.answer, label, item.answer_lang or item.question_lang, item.labels_lang or item.question_lang)
     except ValueError:
         return unknown
 

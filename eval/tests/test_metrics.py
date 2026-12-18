@@ -479,3 +479,31 @@ def test_a_wrong_language_answer_misses_facts_and_fails_bans() -> None:
     )
     assert key_fact_accuracy([wrong]) == 0.0
     assert not faithful(wrong)
+
+
+@pytest.mark.parametrize(
+    ("answer", "needle", "found"),
+    [
+        ("The fee can't be refunded [S1].", "can be refunded", False),
+        ("The fee cannot be refunded [S1].", "can be refunded", False),
+        ("Students won't pay [S1].", "will pay", False),
+        ("It doesn't apply [S1].", "does not apply", True),
+        ("The fee can be refunded [S1].", "can be refunded", True),
+    ],
+)
+def test_an_english_negation_is_kept(answer: str, needle: str, found: bool) -> None:
+    assert contains(answer, needle, "en") is found
+
+
+def test_labels_default_to_the_question_language() -> None:
+    wrong = item(
+        question_lang="tr",
+        answer_lang="en",
+        key_facts=[["1.500 TL"]],
+        must_not_contain=["harç iade edilir"],
+        answer="The fee is 1,500 TL [S1].",
+        sentences=[Sentence("The fee is 1,500 TL [S1].", (1,))],
+        cited=[CitedSource(B, "Harç 1.500 TL")],
+    )
+    assert key_fact_accuracy([wrong]) == 1.0  # the Turkish label read as Turkish: fifteen hundred
+    assert not faithful(wrong)  # the banned Turkish phrase cannot be compared: fails closed
