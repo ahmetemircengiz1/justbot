@@ -175,6 +175,9 @@ def test_a_typo_swaps_two_letters_of_one_word_and_no_digit() -> None:
     for n in range(30):  # whichever word the id picks, ordinals, units and a word after a number stay
         made = typo(golden(id=f"q{n:03d}", lang="en", question="When is the second exam week, 3 months later or 2 aylik?"))
         assert made is None or all(w in made.question for w in ("second", "week", "months", "aylik"))
+    for n in range(20):  # a code before its number and a suffix after an apostrophe stay
+        made = typo(golden(id=f"q{n:03d}", question="Math 101 dersinin 3'üncü yarıyıl kredisi kaçtır?"))
+        assert made is None or ("Math 101" in made.question and "3'üncü" in made.question)
     for n in range(20):  # a unit after a number word stays
         made = typo(golden(id=f"q{n:03d}", question="Üç aydır kayıt yapamıyorum, neden?"))
         assert made is None or "aydır" in made.question
@@ -229,11 +232,20 @@ def test_a_translation_may_keep_numbers_but_not_turkish() -> None:
     assert made is not None and made.key_facts[0].any_of == ("1.500 TL",)
     with pytest.raises(ValueError, match="Turkish"):
         translated(golden(), lambda i: english(i, key_facts=[{"any_of": ["e-Devlet üzerinden"]}]))
-    campus = golden(question="Davutpaşa kampüsünde kütüphane kaçta açılır?")
+    campus = golden(question="Kütüphane Davutpaşa kampüsünde kaçta açılır?")
     named = translated(campus, lambda i: english(i, question="When does the library on Davutpaşa campus open?"))
     assert named is not None  # a proper name keeps its letters
+    opening = golden(question="Davutpaşa kampüsünde kütüphane kaçta açılır?")
+    with pytest.raises(ValueError, match="Turkish"):  # a one-word name that only opens a sentence: refused
+        translated(opening, lambda i: english(i, question="When does the library on Davutpaşa campus open?"))
     with pytest.raises(ValueError, match="Turkish"):  # capitalized mid-sentence but not from the base
         translated(golden(), lambda i: english(i, question="How do I get the Öğrencinin certificate?"))
+    applying = golden(question="Ne zaman biter?", key_facts=[{"any_of": ["Başvuru 5 Ocak'ta biter"]}])
+    with pytest.raises(ValueError, match="Turkish"):  # a label's first word is no name either
+        translated(applying, lambda i: english(i, question="When does Başvuru end?", key_facts=[{"any_of": ["ends on January 5"]}]))
+    monthly = golden(question="Ne zaman biter?", key_facts=[{"any_of": ["Başvuru Ocak'ta biter"]}])
+    with pytest.raises(ValueError, match="Turkish"):  # a capitalized month after it makes no name
+        translated(monthly, lambda i: english(i, question="When does Başvuru end?", key_facts=[{"any_of": ["ends in January"]}]))
     with pytest.raises(ValueError, match="Turkish"):  # a sentence's first word is no name
         translated(golden(), lambda i: english(i, question="Öğrenci certificate how to get?"))
     library = golden(question="Kütüphane nerede?", key_facts=[{"any_of": ["Davutpaşa Kampüsü"]}])
@@ -363,6 +375,7 @@ def test_a_failed_write_leaves_the_parts_as_they_were(tmp_path: Path, monkeypatc
 
     def failing(self: Path, *args: object, **kwargs: object) -> int:
         if self.name == "test.jsonl.new":
+            real(self, "half", encoding="utf-8")  # the file is made before the disk fills
             raise OSError("disk full")
         return real(self, *args, **kwargs)  # type: ignore[arg-type]
 
@@ -446,6 +459,10 @@ def test_a_translation_keeps_every_date_and_number() -> None:
         translated(dated, lambda i: english(i, question="Is it on January 6?", key_facts=[{"any_of": ["January 5", "1,500 TL"]}]))
     with pytest.raises(ValueError, match="date, time or number"):
         translated(dated, lambda i: english(i, question="Is it on January 5?", key_facts=[{"any_of": ["January 6", "1,500 TL"]}]))
+    banned = golden(must_not_contain=["5 Ocak"])
+    with pytest.raises(ValueError, match="date, time or number"):
+        translated(banned, lambda i: english(i, must_not_contain=["January 6"]))
+    assert translated(banned, lambda i: english(i, must_not_contain=["January 5"])) is not None
     with pytest.raises(ValueError, match="date, time or number"):  # a number the base never had
         translated(dated, lambda i: english(i, question="Is it on January 5 at 10:00?", key_facts=[{"any_of": ["January 5", "1,500 TL"]}]))
 

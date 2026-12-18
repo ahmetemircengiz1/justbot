@@ -235,7 +235,9 @@ def _reason(exc: BaseException) -> str:
 _TURKISH_FOLD = str.maketrans("çÇğĞıİöÖşŞüÜâÂîÎûÛ", "cCgGiIoOsSuUaAiIuU")
 # A whole word of letters only: never the letters of a code ("MATH101", "CENG-101") or a part
 # of an address ("ubs.ogrenci.edu.tr", "x@y", "a/b"); all-capital words are skipped apart.
-_LETTERS_ONLY = re.compile(r"(?<![\w\-./@:])[^\W\d_]{4,}(?![\w\-/@:]|[.]\w)")
+# Nor the suffix after an apostrophe ("3'uncu", "Ekim'deki"), nor a word right before a number
+# ("Math 101", "Oda 204": a code or a reference).
+_LETTERS_ONLY = re.compile(r"(?<![\w\-./@:'\u2019])[^\W\d_]{4,}(?![\w\-/@:]|[.]\w|\s+\d)")
 _TURKISH_LETTERS = re.compile("[çğıöşüÇĞİÖŞÜ]")
 _WORD = re.compile(r"[^\W\d_]+")
 # Date words stay as written: a misspelt month changes the date the question asks about.
@@ -324,9 +326,16 @@ def followup(item: GoldenItem) -> GoldenItem | None:
 
 
 def _named(text: str, word: re.Match[str]) -> bool:
-    """A capitalized word that does not open a sentence: a name, not a capital by position."""
+    """A capitalized word that does not open a sentence: a name, not a capital by position. An
+    opening word counts when the next word is a capitalized one too, no date word: a name of
+    several words ("Davutpasa Kampusu", "Ogrenci Isleri")."""
+    if not word.group()[0].isupper():
+        return False
     opening = not text[: word.start()].strip() or re.search(r"[.?!:]\s*$", text[: word.start()]) is not None
-    return word.group()[0].isupper() and not opening
+    if not opening:
+        return True
+    after = re.match(r"\s+([^\W\d_]+)", text[word.end() :])
+    return after is not None and after.group(1)[0].isupper() and not _is_date_word(after.group(1))
 
 
 def translated(item: GoldenItem, translator: Translator) -> GoldenItem | None:
@@ -347,15 +356,14 @@ def translated(item: GoldenItem, translator: Translator) -> GoldenItem | None:
         raise ValueError(f"the translation of {item.id} lost or added turns or labels")
     texts = [result.question, *result.turns, *result.must_not_contain]
     texts += [alt for fact in result.key_facts for alt in fact.any_of]
-    # A proper name keeps its letters (a campus or person's name): a word the base item holds as
-    # it is, capitalized mid-sentence or anywhere in a label. Any other word with Turkish letters,
-    # a sentence's capitalized first word included, was left untranslated.
+    # A proper name keeps its letters (a campus or person's name): a word the base item writes
+    # capitalized where position does not explain it (`_named`), in its question, turns or labels.
+    # Any other word with Turkish letters was left untranslated: a capital that opens a sentence
+    # is no name, even where the English text moves the word mid-sentence ("When does Basvuru
+    # end?"), so a one-word name that only ever opens a base sentence is refused too.
     names = {m.group() for text in (item.question, *item.turns) for m in _WORD.finditer(text) if _named(text, m)}
     labels = [*item.must_not_contain, *(alt for fact in item.key_facts for alt in fact.any_of)]
-    names |= {w for text in labels for w in _WORD.findall(text) if w[0].isupper()}
-    # ... or a base word the English text capitalizes mid-sentence, where English writes only names.
-    base_words = {w for text in (item.question, *item.turns, *labels) for w in _WORD.findall(text)}
-    names |= {m.group() for text in texts for m in _WORD.finditer(text) if _named(text, m)} & base_words
+    names |= {m.group() for text in labels for m in _WORD.finditer(text) if _named(text, m)}
     for text in texts:
         if any(_TURKISH_LETTERS.search(w) and w not in names for w in _WORD.findall(text)):
             raise ValueError(f"the translation of {item.id} left Turkish text")
@@ -364,7 +372,8 @@ def translated(item: GoldenItem, translator: Translator) -> GoldenItem | None:
     def same(before: str, after: str) -> bool:
         return states(after, before, "en", item.lang) and states(before, after, item.lang, "en")
 
-    texts_kept = all(same(b, a) for b, a in [(item.question, result.question), *zip(item.turns, result.turns)])
+    plain = [(item.question, result.question), *zip(item.turns, result.turns)]
+    texts_kept = all(same(b, a) for b, a in [*plain, *zip(item.must_not_contain, result.must_not_contain)])
     facts_kept = all(
         any(same(b, a) for b in base.any_of) for base, done in zip(item.key_facts, result.key_facts) for a in done.any_of
     )
@@ -565,8 +574,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         for path, part in ((args.dev, dev), (args.locked, locked)):
             path.parent.mkdir(parents=True, exist_ok=True)
             aside = path.with_name(path.name + ".new")
+            staged.append((aside, path))  # before the write: a half-written file is removed too
             aside.write_text(dump(part), encoding="utf-8")
-            staged.append((aside, path))
     except (OSError, ValueError) as exc:  # ValueError: text that cannot be encoded
         for aside, _ in staged:
             aside.unlink(missing_ok=True)

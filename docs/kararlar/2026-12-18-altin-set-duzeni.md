@@ -136,3 +136,20 @@ Beş önemli bulgu vardı; hepsi düzeltildi. Mutantların hepsi öldü.
    - **Düzeltme:** böyle bir dosya varsa ayrım reddedilir; önce bir kişi dosyaya bakar.
 5. **Kilit koruması depo dışındaki üst klasörlere de bakıyordu** ("lockedown-projects/justbot" her dosyayı okunmaz yapıyordu).
    - **Düzeltme:** depo içindeki bir yolda yalnız depo kökünün altındaki bölümler denetlenir; depo dışındaki yol bütünüyle denetlenir.
+
+## Ek inceleme 8 (code review, medium)
+
+Beş önemli bulgu vardı; hepsi düzeltildi. Mutantların hepsi öldü.
+
+1. **Yazım sırasında başarısız olan bir `.new` dosyası kalıyor, sonraki her ayrımı durduruyordu.**
+   - **Düzeltme:** dosya yazılmadan önce temizlik listesine girer.
+2. **Bir sayıdan hemen önceki kelime ("Math 101", "Oda 204") yazım hatası alabiliyordu.**
+   - **Düzeltme:** bu kelimelere dokunulmaz.
+3. **Kesme işaretinden sonraki ek ("3'üncü", "Ekim'deki") ayrı kelime sayılıyordu.**
+   - **Düzeltme:** bu eklere dokunulmaz.
+4. **Çeviride yasak ifadelerin tarih ve sayıları karşılaştırılmıyordu.**
+   - **Düzeltme:** onlar da iki yönlü karşılaştırılır.
+5. **Bir etiketin büyük harfli ilk kelimesi ("Başvuru…") ad sayılıyordu.**
+   - **Düzeltme:** etiketlere de sorudaki kural uygulanır. Cümleyi açan bir kelime, ancak ardından tarih kelimesi olmayan büyük harfli bir kelime geliyorsa ad sayılır ("Davutpaşa Kampüsü", "Öğrenci İşleri").
+   - İnceleme 7'deki üçüncü işaret kaldırıldı: İngilizce metnin cümle ortasında büyük yazdığı kelime, bir adı unutulmuş bir Türkçe kelimeden ("When does Başvuru end?") ayıramıyordu.
+   - **Bilinen sınır:** yalnız cümle başında geçen tek kelimelik bir ad ("Davutpaşa kampüsünde…") çevrilmemiş sayılır ve çeviri reddedilir. Yanlış bir ret, çeviri yeniden denenerek ya da elle düzeltilerek giderilir. İngilizce sete Türkçe metin sızması ise ölçümü bozar; güvenli taraf seçildi.
