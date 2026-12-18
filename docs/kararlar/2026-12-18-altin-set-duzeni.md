@@ -96,3 +96,20 @@ Altı önemli bulgu ve bir küçük bulgu vardı; hepsi düzeltildi. Mutantları
    - **Düzeltme:** genişletme önceki parçaların id'lerini de görür.
 3. **İkinci dosyanın yazımı başarısız olursa parti yarım kalıyordu ve yeniden denemek "zaten ayrıldı" ile reddediliyordu.**
    - **Düzeltme:** iki parça önce yan dosyalara yazılır, ikisi de yazılınca yerlerine konur. Başarısız bir yazım önceki parçaları olduğu gibi bırakır.
+
+## Ek inceleme 5 (code review, medium)
+
+Altı önemli bulgu vardı. Beşi düzeltildi; biri zaten karşılanıyordu. Mutantların hepsi öldü.
+
+1. **İkinci dosyanın yerine konması başarısız olursa ayrım yarım kalıyordu.**
+   - **Düzeltme:** her eski parça `.old` olarak yanda tutulur. Bir yerine koyma başarısız olursa yapılanlar geri alınır, parçalar önceki ayrım olarak kalır.
+2. **Eşlenmemiş vekil karakter (`\ud800`) taşıyan bir madde yazımda çökebiliyordu.**
+   - pydantic'in kendi dizi denetimi bu metni zaten reddediyor (bulgudaki "`validate` geçerli sayar" iddiası doğru değil). Bunu koruyan bir test eklendi; yazım adımı kodlama hatasını da yakalar.
+3. **Bir varyant, temiz sorusu olsa da tabanın `noisy` işaretini taşıyordu.**
+   - **Düzeltme:** takip ve çeviri varyantları `noisy` değildir.
+4. **Çeviri tarih ve sayıları değiştirebiliyordu** ("5 Ocak" → "January 6").
+   - **Düzeltme:** soru, turlar ve her anahtar bilgi alternatifi, her metnin kendi dilinde okunan aynı tarih, saat ve sayıları taşımalıdır (iki yönlü). "1.500 TL" → "1,500 TL" doğru bir çeviridir.
+5. **Ayrışık (NFD) yazılmış Türkçe harfler katlama, çeviri denetimi ve yazım hatasından kaçıyordu.**
+   - **Düzeltme:** her metin NFC'ye çevrilir.
+6. **`python -m eval.golden` depo kökünden `app` modülünü bulamıyordu.**
+   - **Düzeltme:** `eval` paketi backend kökünü yola ekler; komutu depo kökünden çalıştıran bir test eklendi.

@@ -23,6 +23,7 @@ import argparse
 import hashlib
 import json
 import os
+import unicodedata
 import re
 import sys
 from collections import Counter
@@ -30,7 +31,7 @@ from collections.abc import Iterable, Sequence
 from pathlib import Path
 from typing import Literal, Protocol
 
-from app.services.rag.grounding import fact_words
+from app.services.rag.grounding import fact_words, states
 from app.services.text.normalize import fold
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
 
@@ -50,6 +51,16 @@ MIN_PER_BOT = 30
 DEV_SHARE = 0.60
 
 
+def _nfc(value: object) -> object:
+    if isinstance(value, str):
+        return unicodedata.normalize("NFC", value)
+    if isinstance(value, dict):
+        return {key: _nfc(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return type(value)(_nfc(item) for item in value)
+    return value
+
+
 class GoldenError(ValueError):
     """An invalid golden file: the message names the file and line."""
 
@@ -60,6 +71,14 @@ class LockedSetError(PermissionError):
 
 class _Strict(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True, str_strip_whitespace=True)
+
+    @model_validator(mode="before")
+    @classmethod
+    def _composed(cls, data: object) -> object:
+        """Every text in NFC: Turkish letters written decomposed ("O" + U+0308) are the same
+        letters for folding, translation checks and typos. (A lone surrogate, which could not
+        be written back as UTF-8, is refused by pydantic's own string check.)"""
+        return _nfc(data)
 
 
 class KeyFact(_Strict):
@@ -232,7 +251,9 @@ def _digest(text: str) -> int:
 
 def _derived(item: GoldenItem, kind: VariantKind, **changes: object) -> GoldenItem:
     data = item.model_dump()
-    data.update(changes, id=f"{item.id}~{kind}", variant=kind, variant_of=item.id, reviewed_by=None)
+    # A follow-up or a translation asks a new, clean question: the base's noisy wording is gone.
+    noisy = item.noisy and kind in ("typo", "folded")
+    data.update(changes, id=f"{item.id}~{kind}", variant=kind, variant_of=item.id, reviewed_by=None, noisy=noisy)
     return GoldenItem.model_validate(data)
 
 
@@ -297,6 +318,17 @@ def translated(item: GoldenItem, translator: Translator) -> GoldenItem | None:
     texts += [alt for fact in result.key_facts for alt in fact.any_of]
     if any(_TURKISH_LETTERS.search(text) for text in texts):
         raise ValueError(f"the translation of {item.id} left Turkish text")
+    # Every date, time and number stays: the same facts, read in each text's own language. A
+    # translated key-fact alternative matches one of its base fact's alternatives.
+    def same(before: str, after: str) -> bool:
+        return states(after, before, "en", item.lang) and states(before, after, item.lang, "en")
+
+    texts_kept = all(same(b, a) for b, a in [(item.question, result.question), *zip(item.turns, result.turns)])
+    facts_kept = all(
+        any(same(b, a) for b in base.any_of) for base, done in zip(item.key_facts, result.key_facts) for a in done.any_of
+    )
+    if not (texts_kept and facts_kept):
+        raise ValueError(f"the translation of {item.id} changed a date, time or number")
     return _derived(
         item,
         "translated",
@@ -488,13 +520,34 @@ def main(argv: Sequence[str] | None = None) -> int:
             aside = path.with_name(path.name + ".new")
             aside.write_text(dump(part), encoding="utf-8")
             staged.append((aside, path))
-    except OSError as exc:
+    except (OSError, ValueError) as exc:  # ValueError: text that cannot be encoded
         for aside, _ in staged:
             aside.unlink(missing_ok=True)
         print(f"split not written: {exc}", file=sys.stderr)
         return 1
-    for aside, path in staged:
-        os.replace(aside, path)
+    # Put in place one by one, each earlier part kept aside until both are in: when a later
+    # replace fails, the ones done go back, so the parts stay the earlier split.
+    kept: list[tuple[Path, Path | None]] = []
+    try:
+        for aside, path in staged:
+            backup = path.with_name(path.name + ".old") if path.exists() else None
+            if backup is not None:
+                os.replace(path, backup)
+            kept.append((path, backup))
+            os.replace(aside, path)
+    except OSError as exc:
+        for path, backup in reversed(kept):
+            if backup is not None:
+                os.replace(backup, path)
+            else:
+                path.unlink(missing_ok=True)
+        for aside, _ in staged:
+            aside.unlink(missing_ok=True)
+        print(f"split not written: {exc}", file=sys.stderr)
+        return 1
+    for _, backup in kept:
+        if backup is not None:
+            backup.unlink()
     print(f"dev {len(dev)}, locked {len(locked)}")
     print(json.dumps(dev_shares(dev, locked), indent=2))
     return 0

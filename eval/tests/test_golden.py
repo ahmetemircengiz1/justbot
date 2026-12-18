@@ -5,9 +5,13 @@
 from __future__ import annotations
 
 import json
+import os
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
+from pydantic import ValidationError
 
 from eval.golden import (
     GoldenError,
@@ -315,6 +319,7 @@ def test_the_split_command_grows_the_parts_in_steps(tmp_path: Path) -> None:
     assert main(["split", str(second), *command]) == 0
     after_dev, after_locked = {i.id for i in load([dev])}, {i.id for i in load([locked], allow_locked=True)}
     assert before_dev <= after_dev and before_locked <= after_locked and len(after_dev | after_locked) == 20
+    assert not list(tmp_path.rglob("*.old")) and not list(tmp_path.rglob("*.new"))
     assert main(["split", str(second), *command]) == 1  # the same items twice
 
 
@@ -367,3 +372,64 @@ def test_the_split_command_writes_both_parts(tmp_path: Path) -> None:
     dev, locked = tmp_path / "dev.jsonl", tmp_path / "locked" / "test.jsonl"
     assert main(["split", str(source), "--dev", str(dev), "--locked", str(locked), "--expand"]) == 0
     assert len(load([dev])) + len(load([locked], allow_locked=True)) == 40
+
+
+def test_texts_are_composed_and_encodable() -> None:
+    decomposed = golden(question="O\u0308g\u0306renci belgesi nasıl alınır?")
+    assert decomposed.question.startswith("Öğrenci")
+    assert folded(decomposed) is not None
+    with pytest.raises(ValidationError):
+        golden(question="x\ud800")
+    with pytest.raises(GoldenError):
+        parse([json.dumps(raw(question="x\ud800"))], "x")
+
+
+def test_a_clean_variant_of_a_noisy_item_is_not_noisy() -> None:
+    noisy = golden(noisy=True, question="ogrenci belgesi nasil alinir")
+    assert expand([noisy], ("followup",))[1].noisy is False
+    made = translated(noisy, english)
+    assert made is not None and made.noisy is False
+    assert report(expand([noisy], ("followup",)))["shares"]["misspelt_or_folded"] == 0.5  # type: ignore[index]
+
+
+def test_a_translation_keeps_every_date_and_number() -> None:
+    dated = golden(question="Kayıt 5 Ocak'ta mı?", key_facts=[{"any_of": ["5 Ocak", "1.500 TL"]}])
+    good = translated(dated, lambda i: english(i, question="Is it on January 5?", key_facts=[{"any_of": ["January 5", "1,500 TL"]}]))
+    assert good is not None
+    with pytest.raises(ValueError, match="date, time or number"):
+        translated(dated, lambda i: english(i, question="Is it on January 6?", key_facts=[{"any_of": ["January 5", "1,500 TL"]}]))
+    with pytest.raises(ValueError, match="date, time or number"):
+        translated(dated, lambda i: english(i, question="Is it on January 5?", key_facts=[{"any_of": ["January 6", "1,500 TL"]}]))
+    with pytest.raises(ValueError, match="date, time or number"):  # a number the base never had
+        translated(dated, lambda i: english(i, question="Is it on January 5 at 10:00?", key_facts=[{"any_of": ["January 5", "1,500 TL"]}]))
+
+
+def test_a_failed_replace_puts_the_earlier_parts_back(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    first, second = tmp_path / "first.jsonl", tmp_path / "second.jsonl"
+    first.write_text("\n".join(lines(*(raw(id=f"q{n:03d}") for n in range(10)))), encoding="utf-8")
+    second.write_text("\n".join(lines(*(raw(id=f"n{n:03d}") for n in range(10)))), encoding="utf-8")
+    dev, locked = tmp_path / "dev.jsonl", tmp_path / "locked" / "test.jsonl"
+    command = ["--dev", str(dev), "--locked", str(locked)]
+    assert main(["split", str(first), *command]) == 0
+    before = dev.read_bytes(), locked.read_bytes()
+    real = os.replace
+
+    def failing(src: object, dst: object) -> None:
+        if Path(str(dst)) == locked and str(src).endswith(".new"):
+            raise PermissionError("held open")
+        real(src, dst)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(os, "replace", failing)
+    assert main(["split", str(second), *command]) == 1
+    monkeypatch.undo()
+    assert (dev.read_bytes(), locked.read_bytes()) == before
+    assert sorted(p.name for p in tmp_path.rglob("*") if p.is_file()) == ["dev.jsonl", "first.jsonl", "second.jsonl", "test.jsonl"]
+
+
+def test_the_command_runs_from_the_repository_root() -> None:
+    root = Path(__file__).resolve().parents[2]
+    env = {k: v for k, v in os.environ.items() if k != "PYTHONPATH"}
+    done = subprocess.run(
+        [sys.executable, "-m", "eval.golden", "validate", "--help"], cwd=root, env=env, capture_output=True, text=True, check=False
+    )
+    assert done.returncode == 0, done.stderr
