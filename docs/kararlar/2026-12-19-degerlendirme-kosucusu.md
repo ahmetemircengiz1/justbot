@@ -25,8 +25,11 @@ CI aynı koşucuyu sahte sağlayıcıyla, ağsız koşabilmelidir. Canlı koşu 
    - Koşu ancak bir kişi `yes` ya da `evet` yazınca başlar.
    - Terminal yoksa (CI, boru, zamanlanmış iş) cevap hayırdır; `--yes` gibi bir bayrak yoktur.
    - Canlı mod `system`, `budget_usd`, `prices`, `estimate` ister ve tekrar sayısı en az 2'dir (EVL-042).
+   - Fiyatlar ve token tahminleri sıfırdan büyük olmalıdır. Sıfır, ücretli bir koşuyu bedava gösterir ve bütçeyi hiç durdurmaz.
+   - Yalnız canlı koşu bir sistem adlandırabilir. Sahte koşu ancak sahte sistemi kullanır, yoksa onay ve bütçe atlanırdı.
+   - Tahmin bütçeyi aşarsa koşu başlamaz: yarıda duran koşunun harcadığı para sonuç vermez.
 3. **Bütçe her çağrıdan önce okunur.**
-   - Harcanan tavana ulaşınca sonraki çağrı yapılmaz.
+   - Sonraki çağrı, tahminiyle birlikte tavanı aşacaksa yapılmaz.
    - O ana kadarki sonuçlar yazılır, rapor "STOPPED (budget)" der ve çıkış kodu 3 olur.
    - Maliyeti bilinmeyen bir çağrıya tahmin yazılır, hiçbir zaman sıfır yazılmaz. Bu, jeton defterinin ilkesiyle aynıdır.
 4. **Kapı en kötü tekreri okur, ortalamayı değil.** Taban eşiklerde (≥) en düşük değer, tavan eşiklerde en yüksek değer okunur.
@@ -42,7 +45,17 @@ CI aynı koşucuyu sahte sağlayıcıyla, ağsız koşabilmelidir. Canlı koşu 
    - `config.json`: git SHA ve kirli çalışma ağacı, sistemin tanımı, parametreler, fiyatlar, bütçe, tahmin, eşik tablosu, setin yolu ve sha256'sı.
    - `metrics.svg` bağımlılıksız elle yazılır: tek seri, oranlar, ortalama çubuğu, aralık çizgisi ve eşik çentiği.
    - Klasör git'e girmez.
-8. **Çıkış kodları:** 0 geçti, 1 eşik kaldı, 2 başlamadı (yapılandırma, set, kilitli set, onay yok), 3 bütçede durdu. CI kapısı (#130) bunları kullanır.
+8. **Sistem hata verirse koşu durur ama kaybolmaz.**
+   - O ana kadar yapılan (ve parası ödenen) her şey yazılır. Rapor "STOPPED (error: <ne> at <madde>)" der.
+   - Başarısız çağrıya tahmin yazılır.
+   - Sistemin bildirdiği sonlu olmayan ya da negatif sayılar (maliyet, süre, token) None olur. Tek bir NaN bir yüzdeliği bozar ve JSON'a yazılamaz.
+9. **Çıkış kodları:** 0 geçti, 1 eşik kaldı, 2 başlamadı (yapılandırma, set, kilitli set, onay yok, tahmin bütçeyi aşıyor), 3 bütçede durdu, 4 hata (sistem kurulamadı ya da hata verdi, sonuç yazılamadı). CI kapısı (#130) bunları kullanır; hata hiçbir zaman "eşik kaldı" sayılmaz.
+10. **Kilitli dosya her set adıyla kilitlidir.** Güvenlik seti yolu da `check_readable` ile denetlenir.
+11. **Güvenlik koşusu gecikme borcu taşımaz.** Saldırıların süresi bir eşiğe bağlı değildir; canlı TTFT borcu altın set koşularına aittir.
+
+## Ek inceleme 1 (code review, medium)
+
+Yedi önemli bulgu ve bir nit vardı; hepsi düzeltildi ve yukarıdaki maddelere işlendi (5'in güvenlik kısmı, 2'nin sıfır fiyat ve sistem adı, 3'ün tahmin, 8, 9, 10, 11). Mutantların hepsi öldü.
 
 ## Alternatifler
 

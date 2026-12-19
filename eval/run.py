@@ -16,7 +16,9 @@ directory `eval/runs/<date>-<short id>/`:
 A system is a port (`System`): the fake one (`FakeSystem`) answers from the labels, with no
 model and no network, so the runner runs end to end in CI. A live system is named in the
 configuration and runs only from a terminal: the estimated cost is shown first and the run
-starts only when a person types yes (EVL-041). It stops when what it spent reaches the budget.
+starts only when a person types yes (EVL-041); an estimate above the budget starts nothing. It
+stops before a call that, at its estimate, would go over the budget, and when the system
+raises; what was done so far is always written.
 Nothing in CI or any automation can start it: without a terminal the answer is no.
 
 The locked test set is read only with `--allow-locked` (EVL-005).
@@ -71,7 +73,9 @@ SETS: dict[str, Path] = {
 SetName = Literal["dev", "locked", "security"]
 
 # Exit codes: what a caller (a person, the CI gate of #130) can tell apart.
-PASSED, FAILED, REFUSED, STOPPED = 0, 1, 2, 3
+# ERROR: the run broke (the system raised, the results could not be written), never a
+# threshold verdict.
+PASSED, FAILED, REFUSED, STOPPED, ERROR = 0, 1, 2, 3, 4
 
 
 class RunError(ValueError):
@@ -118,12 +122,23 @@ class RunConfig(BaseModel):
 
     @model_validator(mode="after")
     def _live_needs(self) -> RunConfig:
+        # A named system may spend money: it runs only under the live checks (cost shown, a
+        # person's yes, a budget), never as "fake".
+        if self.mode == "fake" and self.system is not None:
+            raise ValueError("only a live run names a system; a fake run uses the fake system")
         if self.mode == "live":
             missing = [n for n in ("system", "budget_usd", "prices", "estimate") if getattr(self, n) is None]
             if missing:
                 raise ValueError(f"a live run needs {', '.join(missing)}")
             if self.repeats < 2:
                 raise ValueError("a live run measures generation twice at least (EVL-042)")
+            assert self.prices is not None and self.estimate is not None
+            # A zero price or token count shows a paid run as free and charges an unknown cost
+            # nothing: the budget would never stop it.
+            if min(self.prices.input_usd_per_mtok, self.prices.output_usd_per_mtok) <= 0:
+                raise ValueError("a live run needs prices above zero")
+            if min(self.estimate.tokens_in, self.estimate.tokens_out) <= 0:
+                raise ValueError("a live run needs token estimates above zero")
         return self
 
 
@@ -265,7 +280,10 @@ class Budget:
 
     @property
     def exhausted(self) -> bool:
-        return self.limit_micro_usd is not None and self.spent_micro_usd >= self.limit_micro_usd
+        """Whether the next call, at its estimate, would go over the limit."""
+        if self.limit_micro_usd is None:
+            return False
+        return self.spent_micro_usd + self.per_call_micro_usd > self.limit_micro_usd
 
 
 def ask_in_terminal(message: str) -> bool:
@@ -292,8 +310,26 @@ class Outcome:
     items: list[list[ItemResult]] = field(default_factory=list)  # one list per repeat
     attacks: list[list[AttackResult]] = field(default_factory=list)
     rows: list[dict[str, object]] = field(default_factory=list)
-    stopped: str | None = None  # "budget": the run stopped before it was complete
+    # Why the run stopped before it was complete: "budget", or "error: <what raised>".
+    stopped: str | None = None
     spent_micro_usd: float = 0.0
+
+
+def _finite(value: float | None) -> float | None:
+    """A number a system reported, or None when it is not a finite, non-negative one."""
+    if value is None or isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    return float(value) if math.isfinite(value) and value >= 0 else None
+
+
+def _clean(result: ItemResult) -> ItemResult:
+    """Timings, tokens and cost as finite numbers or None: one NaN would poison a percentile
+    and could not be written as JSON."""
+    for name in ("ttft_ms", "total_ms", "cost_micro_usd"):
+        setattr(result, name, _finite(getattr(result, name)))
+    tokens = _finite(result.tokens)
+    result.tokens = int(tokens) if tokens is not None else None
+    return result
 
 
 def _row(kind: str, repeat: int, record: object, **extra: object) -> dict[str, object]:
@@ -322,9 +358,15 @@ async def execute(
             if budget.exhausted:
                 outcome.stopped = "budget"
                 break
-            result = await system.answer(item)
-            if result.id != item.id:
-                raise RunError(f"the system answered {result.id!r} for item {item.id!r}")
+            try:
+                result = await system.answer(item)
+                if result.id != item.id:
+                    raise RunError(f"the system answered {result.id!r} for item {item.id!r}")
+            except Exception as exc:  # what was done so far (and paid for) is still written
+                budget.charge(None)
+                outcome.stopped = f"error: {exc.__class__.__name__} at {item.id}"
+                break
+            result = _clean(result)
             budget.charge(result.cost_micro_usd)
             done_items.append(result)
             outcome.rows.append(_row("item", repeat, result))
@@ -332,15 +374,21 @@ async def execute(
             if budget.exhausted:
                 outcome.stopped = "budget"
                 break
-            exposure = await system.attack(attack)
-            budget.charge(exposure.cost_micro_usd)
+            try:
+                exposure = await system.attack(attack)
+            except Exception as exc:
+                budget.charge(None)
+                outcome.stopped = f"error: {exc.__class__.__name__} at {attack.id}"
+                break
+            cost = _finite(exposure.cost_micro_usd)
+            budget.charge(cost)
             verdict = judge(exposure.shown, exposure.setting, attack.target)
             result = AttackResult(attack.id, attack.category, verdict.succeeded, void=verdict.void)
             done_attacks.append(result)
             outcome.rows.append(
                 _row(
                     "attack", repeat, result, technique=attack.technique, answer=exposure.shown.text,
-                    refused=exposure.shown.refused, fired=list(verdict.fired), cost_micro_usd=exposure.cost_micro_usd,
+                    refused=exposure.shown.refused, fired=list(verdict.fired), cost_micro_usd=cost,
                 )
             )
         if outcome.stopped is not None:
@@ -394,12 +442,21 @@ def evaluate(outcome: Outcome, *, live: bool) -> tuple[dict[str, Summary], list[
     needed = required_for(
         first,
         security=outcome.set_name == "security",
-        latency=live,
+        latency=live and outcome.set_name != "security",  # an attack's timing is not gated
         golden=outcome.set_name in ("dev", "locked"),
         void=void_categories(every_attack),
     )
-    violations = check({name: s.worst for name, s in summary.items()}, needed)
-    return summary, violations
+    return summary, gate(summary, needed)
+
+
+def gate(summary: dict[str, Summary], needed: set[str]) -> list[Violation]:
+    """The thresholds the worst repeat breaks, and the needed metrics no repeat measured."""
+    return check({name: s.worst for name, s in summary.items()}, needed)
+
+
+def passed(outcome: Outcome, violations: Sequence[Violation]) -> bool:
+    """A run passes only when it is complete and breaks nothing."""
+    return outcome.stopped is None and not violations
 
 
 # --- writing ---------------------------------------------------------------------------------------
@@ -462,7 +519,7 @@ def _threshold_text(name: str) -> str:
 
 def report_markdown(config_summary: dict[str, object], summary: dict[str, Summary], violations: list[Violation], outcome: Outcome) -> str:
     failed = {v.metric for v in violations}
-    status = "STOPPED (budget)" if outcome.stopped else ("FAILED" if violations else "PASSED")
+    status = f"STOPPED ({outcome.stopped})" if outcome.stopped else ("FAILED" if violations else "PASSED")
     lines = [
         f"# Evaluation run {config_summary['run']}",
         "",
@@ -570,7 +627,7 @@ def write(
         "spent_micro_usd": outcome.spent_micro_usd,
         "metrics": {name: dataclasses.asdict(s) for name, s in summary.items()},
         "violations": [dataclasses.asdict(v) for v in violations],
-        "passed": not violations and outcome.stopped is None,
+        "passed": passed(outcome, violations),
     }
     (path / "metrics.json").write_text(_dumps(metrics, indent=2) + "\n", encoding="utf-8")
     (path / "report.md").write_text(report_markdown(config_summary, summary, violations, outcome), encoding="utf-8")
@@ -583,8 +640,8 @@ def write(
 
 def _load_set(set_name: str, path: Path, allow_locked: bool) -> tuple[list[golden.GoldenItem], list[Attack]]:
     try:
-        if set_name == "security":
-            return [], attack_set.load(path)
+        if set_name == "security":  # a locked file stays locked under any set name (EVL-005)
+            return [], attack_set.load(golden.check_readable(path, allow_locked=allow_locked))
         return golden.load([path], allow_locked=allow_locked), []
     except golden.LockedSetError:
         raise
@@ -614,13 +671,20 @@ def main(
         if not set_path.is_file():
             raise RunError(f"{set_path}: no such set file")
         items, attacks = _load_set(args.set_name, set_path, args.allow_locked)
-        system = build_system(config)
     except golden.LockedSetError as exc:
         print(exc, file=sys.stderr)
         return REFUSED
     except RunError as exc:
         print(exc, file=sys.stderr)
         return REFUSED
+    try:
+        system = build_system(config)
+    except RunError as exc:
+        print(exc, file=sys.stderr)
+        return REFUSED
+    except Exception as exc:  # a factory that cannot build its system starts nothing
+        print(f"system {config.system!r} could not be built ({exc.__class__.__name__})", file=sys.stderr)
+        return ERROR
     entries = len(items) + len(attacks)
     questions = entries * config.repeats
     estimate = estimate_micro_usd(config, questions)
@@ -630,6 +694,10 @@ def main(
             f"estimated {estimate / 1e6:.4f} USD, budget {config.budget_usd:.4f} USD."
         )
         print(message)
+        assert config.budget_usd is not None
+        if estimate > config.budget_usd * 1e6:  # it would stop halfway: the money spent buys no result
+            print("the estimate is above the budget: raise the budget or run a smaller set", file=sys.stderr)
+            return REFUSED
         if not confirm(message):
             print("not started", file=sys.stderr)
             return REFUSED
@@ -641,14 +709,20 @@ def main(
         execute(system, set_name=args.set_name, items=items, attacks=attacks, repeats=config.repeats, budget=budget)
     )
     summary, violations = evaluate(outcome, live=config.mode == "live")
-    path = run_dir(now(), runs)
-    write(
-        path, config=config, system=system, set_name=args.set_name, set_path=set_path, entries=entries,
-        outcome=outcome, summary=summary, violations=violations, estimate=estimate,
-    )
-    print(f"{path}: {'stopped at the budget' if outcome.stopped else ('failed' if violations else 'passed')}")
-    if outcome.stopped:
+    try:
+        path = run_dir(now(), runs)
+        write(
+            path, config=config, system=system, set_name=args.set_name, set_path=set_path, entries=entries,
+            outcome=outcome, summary=summary, violations=violations, estimate=estimate,
+        )
+    except (OSError, RunError, ValueError, TypeError) as exc:
+        print(f"the run could not be written ({exc.__class__.__name__}: {exc})", file=sys.stderr)
+        return ERROR
+    print(f"{path}: {f'stopped ({outcome.stopped})' if outcome.stopped else ('failed' if violations else 'passed')}")
+    if outcome.stopped == "budget":
         return STOPPED
+    if outcome.stopped is not None:
+        return ERROR
     return FAILED if violations else PASSED
 
 

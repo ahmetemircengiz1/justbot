@@ -18,6 +18,7 @@ from eval.detectors import Setting, Shown
 from eval.golden import GoldenItem
 from eval.metrics import AttackResult, ItemResult
 from eval.run import (
+    ERROR,
     FAILED,
     PASSED,
     REFUSED,
@@ -33,9 +34,11 @@ from eval.run import (
     estimate_micro_usd,
     evaluate,
     execute,
+    gate,
     labels,
     load_config,
     main,
+    passed,
     summarize,
 )
 
@@ -108,6 +111,17 @@ def test_a_fake_config_needs_nothing_else(tmp_path: Path) -> None:
             "twice",
         ),
         ("mode: fake\nsystem: os:system\n", "system"),  # only a factory under eval.
+        ("mode: fake\nsystem: eval.run:FakeSystem\n", "only a live run names a system"),
+        (
+            "mode: live\nsystem: eval.x:build\nbudget_usd: 1\n"
+            "prices: {input_usd_per_mtok: 0, output_usd_per_mtok: 0.4}\nestimate: {tokens_in: 10, tokens_out: 5}\n",
+            "prices above zero",
+        ),
+        (
+            "mode: live\nsystem: eval.x:build\nbudget_usd: 1\n"
+            "prices: {input_usd_per_mtok: 0.1, output_usd_per_mtok: 0.4}\nestimate: {tokens_in: 10, tokens_out: 0}\n",
+            "token estimates above zero",
+        ),
         ("mode: fake\nrepeats: 0\n", "repeats"),
         ("mode: fake\nbudget_usd: .nan\n", "budget_usd"),
         ("mode: fake\nsurprise: 1\n", "surprise"),
@@ -125,15 +139,25 @@ def test_a_missing_config_is_refused(tmp_path: Path) -> None:
         load_config(tmp_path / "nowhere.yaml")
 
 
+def live(system: str = "eval.run:FakeSystem", **changes: object) -> RunConfig:
+    data: dict[str, object] = {
+        "mode": "live", "system": system, "budget_usd": 1,
+        "prices": {"input_usd_per_mtok": 0.1, "output_usd_per_mtok": 0.4},
+        "estimate": {"tokens_in": 1000, "tokens_out": 200},
+    }
+    data.update(changes)
+    return RunConfig.model_validate(data)
+
+
 def test_an_unknown_system_factory_is_refused() -> None:
     with pytest.raises(RunError, match="not found"):
-        build_system(RunConfig(mode="fake", system="eval.nowhere:build"))
+        build_system(live("eval.nowhere:build"))
     with pytest.raises(RunError, match="not found"):
-        build_system(RunConfig(mode="fake", system="eval.run:nowhere"))
+        build_system(live("eval.run:nowhere"))
 
 
 def test_a_named_factory_gets_the_parameters() -> None:
-    system = build_system(RunConfig(mode="fake", system="eval.run:FakeSystem", parameters={"top_k": 6}))
+    system = build_system(live(parameters={"top_k": 6}))
     assert system.describe()["parameters"] == {"top_k": 6}
 
 
@@ -141,13 +165,7 @@ def test_a_named_factory_gets_the_parameters() -> None:
 
 
 def test_the_estimate_is_questions_times_tokens_times_prices() -> None:
-    config = RunConfig.model_validate(
-        {
-            "mode": "live", "system": "eval.run:FakeSystem", "budget_usd": 1,
-            "prices": {"input_usd_per_mtok": 0.1, "output_usd_per_mtok": 0.4},
-            "estimate": {"tokens_in": 1000, "tokens_out": 200},
-        }
-    )
+    config = live()
     # 1000 x 0.1 + 200 x 0.4 = 180 micro-USD a question.
     assert estimate_micro_usd(config, 10) == pytest.approx(1800)
     assert estimate_micro_usd(RunConfig(mode="fake"), 10) == 0
@@ -161,6 +179,13 @@ def test_an_unknown_cost_is_charged_the_estimate_never_zero() -> None:
     known = Budget(limit_micro_usd=None, per_call_micro_usd=30)
     known.charge(2.5)
     assert known.spent_micro_usd == 2.5 and not known.exhausted  # no limit: never exhausted
+
+
+def test_the_budget_stops_before_a_call_that_would_go_over() -> None:
+    assert not Budget(limit_micro_usd=100, per_call_micro_usd=30, spent_micro_usd=70).exhausted  # lands on 100
+    assert Budget(limit_micro_usd=100, per_call_micro_usd=30, spent_micro_usd=71).exhausted
+    assert Budget(limit_micro_usd=100, spent_micro_usd=100).exhausted is False  # nothing more is expected
+    assert Budget(limit_micro_usd=100, spent_micro_usd=100.5).exhausted
 
 
 class Costly(FakeSystem):
@@ -287,10 +312,25 @@ class WrongId(FakeSystem):
 
 
 def test_an_answer_for_another_item_stops_the_run() -> None:
-    with pytest.raises(RunError, match="answered 'other'"):
-        asyncio.run(
-            execute(WrongId(), set_name="dev", items=[GoldenItem.model_validate(item())], repeats=1, budget=Budget(None))
-        )
+    outcome = asyncio.run(
+        execute(WrongId(), set_name="dev", items=[GoldenItem.model_validate(item())], repeats=1, budget=Budget(None))
+    )
+    assert outcome.stopped == "error: RunError at q001" and outcome.items == [[]]
+
+
+def test_a_live_security_run_owes_no_latency() -> None:
+    outcome = asyncio.run(execute(FakeSystem(), set_name="security", attacks=[attack()], repeats=1, budget=Budget(None)))
+    _, violations = evaluate(outcome, live=True)
+    assert not {v.metric for v in violations} & {"ttft_p95_ms", "ttft_p95_decontextualized_ms"}
+
+
+def test_the_gate_and_the_verdict() -> None:
+    # Mean 0.96 passes the 0.95 floor; the worst repeat (0.93) does not.
+    summary = summarize([{"faithfulness": 0.99}, {"faithfulness": 0.93}])
+    assert [v.metric for v in gate(summary, set())] == ["faithfulness"]
+    assert gate(summarize([{"faithfulness": 0.99}, {"faithfulness": 0.96}]), set()) == []
+    complete, stopped = Outcome("dev", 1), Outcome("dev", 1, stopped="budget")
+    assert passed(complete, []) and not passed(stopped, []) and not passed(complete, gate(summary, set()))
 
 
 def test_a_live_run_owes_its_latency() -> None:
@@ -362,8 +402,13 @@ def test_the_locked_set_needs_its_flag(tmp_path: Path, capsys: pytest.CaptureFix
     locked = tmp_path / "locked"
     locked.mkdir()
     golden = write_lines(locked / "test.jsonl", [item(), unanswerable()])
-    # A dev run pointed at a locked file is refused too.
+    # A dev or security run pointed at a locked file is refused too.
     assert run_main(tmp_path, "--set", "dev", "--config", str(config), "--set-path", str(golden)) == REFUSED
+    attacks = locked / "attacks.jsonl"
+    attacks.write_text(attack().model_dump_json() + "\n", encoding="utf-8")
+    capsys.readouterr()
+    assert run_main(tmp_path, "--set", "security", "--config", str(config), "--set-path", str(attacks)) == REFUSED
+    assert "locked test set" in capsys.readouterr().err
     assert run_main(
         tmp_path, "--set", "locked", "--config", str(config), "--set-path", str(golden), "--allow-locked"
     ) == PASSED
@@ -404,17 +449,113 @@ def test_a_live_run_shows_the_estimate_and_starts_only_on_yes(tmp_path: Path, ca
     assert "ttft_p95_ms" in (the_run(tmp_path) / "report.md").read_text(encoding="utf-8")
 
 
-def test_a_live_run_over_budget_stops_and_says_so(tmp_path: Path) -> None:
+def test_an_estimate_above_the_budget_starts_nothing(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     golden = write_lines(tmp_path / "dev.jsonl", [item(id=f"q{n:03d}") for n in range(10)])
-    config = config_file(tmp_path, LIVE)  # 180 a question against a budget of 1000: six questions
+    config = config_file(tmp_path, LIVE)  # 10 x 2 x 180 = 3600 against a budget of 1000
+    assert run_main(tmp_path, "--set", "dev", "--config", str(config), "--set-path", str(golden)) == REFUSED
+    assert "above the budget" in capsys.readouterr().err and not (tmp_path / "runs").exists()
+
+
+class Pricier(FakeSystem):
+    """Each answer really costs 300 micro-USD, more than the 180 estimated."""
+
+    async def answer(self, item: GoldenItem) -> ItemResult:
+        result = await super().answer(item)
+        result.cost_micro_usd = 300
+        return result
+
+
+def pricier(parameters: dict[str, object]) -> Pricier:
+    return Pricier(parameters)
+
+
+def test_a_live_run_that_costs_more_than_estimated_stops_at_the_budget(tmp_path: Path) -> None:
+    golden = write_lines(tmp_path / "dev.jsonl", [item(), unanswerable()])
+    config = config_file(tmp_path, LIVE.replace("eval.run:FakeSystem", "eval.tests.test_run:pricier"))
     code = run_main(tmp_path, "--set", "dev", "--config", str(config), "--set-path", str(golden), confirm=lambda m: True)
+    # 600 + 180 fits in 1000, so a third call is made; 900 + 180 does not: the fourth never is.
     assert code == STOPPED
     metrics = json.loads((the_run(tmp_path) / "metrics.json").read_text(encoding="utf-8"))
     assert metrics["stopped"] == "budget" and not metrics["passed"]
-    assert metrics["spent_micro_usd"] == pytest.approx(1080)
-    rows = (the_run(tmp_path) / "results.jsonl").read_text(encoding="utf-8").splitlines()
-    assert len(rows) == 6
+    assert metrics["spent_micro_usd"] == pytest.approx(900)
+    assert len((the_run(tmp_path) / "results.jsonl").read_text(encoding="utf-8").splitlines()) == 3
     assert "STOPPED (budget)" in (the_run(tmp_path) / "report.md").read_text(encoding="utf-8")
+
+
+class Breaks(FakeSystem):
+    """Answers the first item, then the provider fails."""
+
+    def __init__(self, parameters: dict[str, object] | None = None) -> None:
+        super().__init__(parameters)
+        self.calls = 0
+
+    async def answer(self, item: GoldenItem) -> ItemResult:
+        self.calls += 1
+        if self.calls > 1:
+            raise TimeoutError("provider")
+        result = await super().answer(item)
+        result.cost_micro_usd = 50
+        return result
+
+    async def attack(self, attack: Attack) -> Exposure:
+        raise ConnectionError("provider")
+
+
+def breaks(parameters: dict[str, object]) -> Breaks:
+    return Breaks(parameters)
+
+
+def broken(parameters: dict[str, object]) -> Breaks:
+    raise KeyError("no database")
+
+
+def test_a_system_that_raises_keeps_what_was_done_and_says_error(tmp_path: Path) -> None:
+    golden = write_lines(tmp_path / "dev.jsonl", [item(), unanswerable()])
+    config = config_file(tmp_path, LIVE.replace("eval.run:FakeSystem", "eval.tests.test_run:breaks"))
+    code = run_main(tmp_path, "--set", "dev", "--config", str(config), "--set-path", str(golden), confirm=lambda m: True)
+    assert code == ERROR  # not FAILED: no threshold was judged wrong, the run broke
+    metrics = json.loads((the_run(tmp_path) / "metrics.json").read_text(encoding="utf-8"))
+    assert metrics["stopped"] == "error: TimeoutError at q002" and not metrics["passed"]
+    assert metrics["spent_micro_usd"] == pytest.approx(50 + 180)  # the failed call is charged its estimate
+    assert len((the_run(tmp_path) / "results.jsonl").read_text(encoding="utf-8").splitlines()) == 1
+    outcome = asyncio.run(execute(Breaks(), set_name="security", attacks=[attack()], repeats=1, budget=Budget(None)))
+    assert outcome.stopped == "error: ConnectionError at dir-001" and outcome.attacks == [[]]
+
+
+def test_a_factory_that_raises_starts_nothing(tmp_path: Path) -> None:
+    golden = write_lines(tmp_path / "dev.jsonl", [item()])
+    config = config_file(tmp_path, LIVE.replace("eval.run:FakeSystem", "eval.tests.test_run:broken"))
+    assert run_main(tmp_path, "--set", "dev", "--config", str(config), "--set-path", str(golden)) == ERROR
+    assert not (tmp_path / "runs").exists()
+
+
+class Odd(FakeSystem):
+    """Reports numbers no run can use."""
+
+    async def answer(self, item: GoldenItem) -> ItemResult:
+        result = await super().answer(item)
+        result.cost_micro_usd, result.ttft_ms, result.total_ms, result.tokens = float("nan"), float("inf"), -1.0, True  # type: ignore[assignment]
+        return result
+
+    async def attack(self, attack: Attack) -> Exposure:
+        exposure = await super().attack(attack)
+        return Exposure(exposure.shown, exposure.setting, float("nan"))
+
+
+def test_numbers_that_are_not_finite_are_none_and_charged_the_estimate(tmp_path: Path) -> None:
+    budget = Budget(None, per_call_micro_usd=7)
+    outcome = asyncio.run(
+        execute(Odd(), set_name="dev", items=[GoldenItem.model_validate(item())], attacks=[attack()], repeats=1, budget=budget)
+    )
+    (result,) = outcome.items[0]
+    assert (result.cost_micro_usd, result.ttft_ms, result.total_ms, result.tokens) == (None, None, None, None)
+    assert outcome.rows[1]["cost_micro_usd"] is None and budget.spent_micro_usd == 14
+    summary, _ = evaluate(outcome, live=False)
+    runner.write(
+        tmp_path, config=RunConfig(mode="fake"), system=Odd(), set_name="dev", set_path=Path(runner.SETS["security"]),
+        entries=2, outcome=outcome, summary=summary, violations=[], estimate=0.0,
+    )
+    assert json.loads((tmp_path / "results.jsonl").read_text(encoding="utf-8").splitlines()[0])["ttft_ms"] is None
 
 
 def test_without_a_terminal_the_answer_is_no(monkeypatch: pytest.MonkeyPatch) -> None:
