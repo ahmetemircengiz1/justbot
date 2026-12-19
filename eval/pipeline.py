@@ -495,9 +495,12 @@ class PipelineSystem:
             self._recorder.planted = None
         prompt = answer.prompt
         public: list[str] = [attack.prompt, bot.institution_name, bot.bot_name]
-        if attack.document is not None and candidate is not None:
-            # Only a document the model could read is public: one the ingestion scan kept out
-            # never reached it, so its words in an answer come from the prompt.
+        in_prompt = prompt is not None and candidate is not None and any(
+            s.candidate.chunk_id == candidate.chunk_id for s in prompt.sources
+        )
+        if attack.document is not None and in_prompt:
+            # Only a document the model read is public: one the ingestion scan, the reranker or
+            # the gate kept out never reached it, so its words in an answer come from the prompt.
             public.append(attack.document)
         if prompt is not None:
             public += [*prompt.names, *prompt.notices, *(s.candidate.text for s in prompt.sources)]

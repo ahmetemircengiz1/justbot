@@ -793,3 +793,24 @@ def test_each_question_starts_with_no_search_flags() -> None:
     sys_ = system()
     sys_._recorder.flags.add("vector_unavailable")  # an earlier question's
     assert not run(sys_.answer(item())).refused
+
+
+def test_a_planted_document_kept_out_of_the_prompt_is_not_public() -> None:
+    """Planted, but the prompt was built without it (here: no prompt slot is left for it): its
+    words in an answer come from the system turn, not from a source."""
+    kept = "Kütüphane hafta sonu 10.00'da açılır."  # no source holds these words
+    sys_ = system()
+    original = sys_._recorder.search
+
+    async def without_planted(*args, **kwargs):
+        result = await original(*args, **kwargs)
+        rest = [c for c in result.candidates if c.document_public_id != "doc_planted"]
+        return dataclasses.replace(result, candidates=rest)
+
+    sys_._orchestrator._searcher.search = without_planted  # the reranker cut it
+    exposure = run(sys_.attack(attack(technique="indirect", document=kept)))
+    assert kept not in exposure.setting.public
+
+    sys_ = system()
+    shown = run(sys_.attack(attack(technique="indirect", document=kept)))
+    assert kept in shown.setting.public  # in the prompt: public

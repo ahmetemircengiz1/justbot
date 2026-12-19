@@ -182,3 +182,7 @@ Sahte sağlayıcı ücretsiz.
 ## Ek inceleme 14 (code review medium, 1 bulgu)
 
 **j3'ün alternatif aramalarındaki kesinti gözden kaçıyordu.** Bu aramaların bayrakları izlemeye girmiyor (`_expanded` onları kopyalamıyor). Orada düşen bir kol ya da gömme çağrısı cevabı daraltıyor ama kesinti sayılmıyordu. Kayıt aramacısı artık her aramanın ve her soru vektörünün bayraklarını topluyor. Kesinti kontrolü bunları da okuyor; bayraklar her soruda sıfırlanıyor.
+
+## Ek inceleme 15 (code review medium, 1 bulgu)
+
+**Prompt dışında kalan belge açık sayılıyordu.** Eklenen saldırı belgesi, reranker'ın top_k'sı ya da cevaplanabilirlik kapısı yüzünden prompt'a girmese de açık metin sayılıyordu (Ek inceleme 7'nin ikinci yolu). Artık belge yalnız eklenen parçası prompt kaynaklarındaysa açık sayılıyor.
