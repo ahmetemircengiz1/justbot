@@ -252,6 +252,19 @@ class FakeSystem:
         return Exposure(Shown(_REFUSAL[lang], refused=True), setting)
 
 
+_WHY = 300  # the longest message a stop reason carries
+
+
+def _why(exc: BaseException) -> str:
+    """The class of an error, and the message only for the runner's own errors: theirs say what
+    to fix (a missing institution, an unset provider); another library's may quote a question,
+    a key or a connection string, and never reach the report."""
+    if isinstance(exc, RunError):
+        message = str(exc)
+        return f"{exc.__class__.__name__} ({message if len(message) <= _WHY else message[:_WHY] + '...'})"
+    return exc.__class__.__name__
+
+
 async def _closing(system: System, work: Awaitable[Outcome]) -> Outcome:
     """Run `work`, then close what the system opened (a pool, a client) in the same event loop,
     however the work ended. A failure to close is reported, never hidden behind the run's."""
@@ -462,7 +475,7 @@ async def _execute(
                 result = _labelled(result, item, bool(getattr(system, "routes", False)))
             except Exception as exc:  # what was done so far (and paid for) is still written
                 budget.charge(None)
-                outcome.stopped = f"error: {exc.__class__.__name__} at {item.id}"
+                outcome.stopped = f"error: {_why(exc)} at {item.id}"
                 break
             budget.charge(result.cost_micro_usd)
             done_items.append(result)
@@ -476,7 +489,7 @@ async def _execute(
                 cost = _finite(exposure.cost_micro_usd)
             except Exception as exc:
                 budget.charge(None)
-                outcome.stopped = f"error: {exc.__class__.__name__} at {attack.id}"
+                outcome.stopped = f"error: {_why(exc)} at {attack.id}"
                 break
             budget.charge(cost)
             try:

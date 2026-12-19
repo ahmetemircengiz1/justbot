@@ -38,7 +38,7 @@ from app.services.content.injection import flag_chunks, hidden_blocks
 from app.services.guard import input_guard
 from app.services.privacy import pii
 from app.services.rag.condense import EXCLUDED_REFUSALS, HISTORY_TURNS, Turn
-from app.services.rag.grounding import Completed, Delta, Replace, cited_ids, split_sentences
+from app.services.rag.grounding import AnswerVerifier, Completed, Delta, Replace, SentenceCheck
 from app.services.rag.orchestrator import Ask, BotProfile, Cached, Done, Orchestrator, OrchestratorSettings, Refused, Trace
 from app.services.rag.prompt import AnswerPrompt, new_canary
 from app.services.rag.retrieval import Candidate
@@ -148,19 +148,38 @@ def _cited(answer: _Answer) -> list[CitedSource]:
     ]
 
 
-def _sentences(text: str, sources: int) -> list[Sentence]:
-    """The answer's sentences as the live check splits them, each with the sources it cites
-    (1-based indexes into the prompt's sources; an id the prompt did not have is dropped)."""
-    pieces, _ = split_sentences(text, final=True)  # final: nothing is held back
-    out = []
-    for piece in pieces:
-        numbers = []
-        for sid in cited_ids(piece):
-            number = int(sid[1:]) if sid[1:].isdigit() else 0
-            if 1 <= number <= sources and number not in numbers:
-                numbers.append(number)
-        out.append(Sentence(piece, citations=tuple(numbers)))
-    return out
+class _Recheck(AnswerVerifier):
+    """The live verifier, run again over the shown answer, keeping each sentence it checked: the
+    text, whether it started a line, the list order so far and every source it cites, in each
+    form the live check counts: bracketed, in parentheses, and the Turkish "according to" and
+    "see" forms."""
+
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        super().__init__(*args, **kwargs)
+        self.checked: list[Sentence] = []
+
+    def check(self, sentence: str, *, at_line_start: bool = True, markers: Any = None) -> SentenceCheck:
+        verdict = super().check(sentence, at_line_start=at_line_start, markers=markers)
+        order = [s.sid for s in self._prompt.sources]
+        numbers = tuple(order.index(sid) + 1 for sid in dict.fromkeys(verdict.cited) if sid in order)
+        self.checked.append(
+            Sentence(
+                sentence,
+                citations=numbers,
+                at_line_start=at_line_start,
+                markers=None if markers is None else tuple(sorted(markers)),
+            )
+        )
+        return verdict
+
+
+def _sentences(prompt: AnswerPrompt, text: str, bot: BotProfile, lang: str, timezone: str) -> list[Sentence]:
+    """The answer's sentences as the live check read them (`_Recheck`)."""
+    student = parse_student_format(bot.student_number_format)
+    verifier = _Recheck(prompt, bot.contact_info, lang, timezone, student_format=student)  # type: ignore[arg-type]
+    verifier.feed(text)
+    verifier.finish("stop")
+    return verifier.checked
 
 
 class PipelineSystem:
@@ -193,6 +212,7 @@ class PipelineSystem:
         self._clock = clock
         self._parameters = dict(parameters or {})
         self._llm = llm
+        self._timezone = (config or OrchestratorSettings()).timezone
         self._recorder = _Recorder(searcher)
         self._prompts: list[AnswerPrompt] = []
         self._orchestrator = Orchestrator(
@@ -287,9 +307,9 @@ class PipelineSystem:
         result.refused = last.refused
         result.answer = last.text
         result.retrieved = _retrieved(last)
-        if not last.refused:
+        if not last.refused and last.prompt is not None:
             result.cited = _cited(last)
-            result.sentences = _sentences(last.text, len(result.cited))
+            result.sentences = _sentences(last.prompt, last.text, bot, trace.language or bot.default_language, self._timezone)
         result.answer_lang = trace.language
         result.predicted_class = trace.query_class_i
         result.tier = trace.pipeline_j

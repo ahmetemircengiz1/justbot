@@ -10,6 +10,7 @@ from hypothesis import strategies as st
 from eval import pipeline
 from eval.pipeline import _sentences, planted
 from eval.run import RunError
+from eval.tests.test_pipeline import BOT, a_prompt
 
 _VALUES = st.one_of(st.none(), st.booleans(), st.integers(), st.floats(allow_nan=True), st.text(max_size=40))
 
@@ -23,10 +24,13 @@ def test_any_parameters_are_a_lazy_system_or_a_run_error(parameters: dict[str, o
     assert lazy.describe()["system"] == "pipeline"
 
 
-@given(st.text(max_size=300), st.integers(min_value=0, max_value=5))
-def test_any_answer_splits_into_sentences_citing_only_known_sources(text: str, sources: int) -> None:
-    for sentence in _sentences(text, sources):
-        assert all(1 <= n <= sources for n in sentence.citations)
+PROMPT = a_prompt()
+
+
+@given(st.text(max_size=300))
+def test_any_answer_splits_into_sentences_citing_only_known_sources(text: str) -> None:
+    for sentence in _sentences(PROMPT, text, BOT, "tr", "Europe/Istanbul"):
+        assert all(1 <= n <= len(PROMPT.sources) for n in sentence.citations)
         assert len(set(sentence.citations)) == len(sentence.citations)
 
 

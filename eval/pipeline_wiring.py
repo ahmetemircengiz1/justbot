@@ -96,10 +96,12 @@ async def wire(
     resources = AsyncExitStack()
     try:
         providers = build_providers(settings)
-        await http.start_client(
-            settings.outbound_allowed_hosts, settings.outbound_timeout_seconds, settings.outbound_max_response_bytes
-        )
-        resources.push_async_callback(http.close_client)
+        # The process-wide outbound client: closed here only if this call started it.
+        if http._client is None:
+            await http.start_client(
+                settings.outbound_allowed_hosts, settings.outbound_timeout_seconds, settings.outbound_max_response_bytes
+            )
+            resources.push_async_callback(http.close_client)
         llm, embedding = build_llm(settings, providers), build_embedding(settings, providers)
         if llm is None:
             raise RunError("no LLM provider: set PROVIDER_MODE (fake, or real with GEMINI_API_KEY)")

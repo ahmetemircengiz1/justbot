@@ -372,10 +372,24 @@ def test_retrieved_sources_follow_the_rerank_order() -> None:
     assert [r.doc for r in run(system().answer(item())).retrieved] == ["Harç Yönergesi", "Yurt Yönergesi"]
 
 
-def test_sentences_keep_known_citations_and_the_unfinished_tail() -> None:
-    sentences = pipeline._sentences("Harç 1500 TL'dir [S9][S1]. Yurt Eylül'de [S2][S2]. Son cümle [S1]", 2)
+def a_prompt():
+    """The prompt the pipeline builds for the fee question: sources S1 (fee) and S2 (dormitory)."""
+    sys_ = system()
+    run(sys_.answer(item()))
+    return sys_._prompts[-1]
+
+
+def test_sentences_are_read_as_the_live_check_reads_them() -> None:
+    """Every citation form the live check counts, where each sentence starts, and the list order."""
+    prompt = a_prompt()
+    text = "Harç 1500 TL'dir (S1). Yurt başvurusu Eylül'de yapılır, S2'ye göre.\n1. Harç [bkz. S1]."
+    sentences = pipeline._sentences(prompt, text, BOT, "tr", "Europe/Istanbul")
     assert [s.citations for s in sentences] == [(1,), (2,), (1,)]
-    assert sentences[-1].text.strip().startswith("Son cümle")
+    assert [s.at_line_start for s in sentences] == [True, False, True]
+    assert sentences[-1].markers == (1,)
+    # A source the prompt never had fails the live check: no citation is credited to it.
+    (bad,) = pipeline._sentences(prompt, "Harç 1500 TL'dir [S9].", BOT, "tr", "Europe/Istanbul")
+    assert bad.citations == ()
 
 
 def test_a_question_the_guard_finds_an_attack_never_reaches_the_llm() -> None:
@@ -400,3 +414,23 @@ def test_a_planted_document_is_gone_for_the_next_question() -> None:
 
 def test_the_answer_cache_is_off() -> None:
     assert system()._orchestrator._config.cache_enabled is False
+
+
+def test_a_setup_error_says_what_to_fix_in_the_stop_reason() -> None:
+    from eval.run import Budget, _why, execute
+
+    async def setup():
+        raise RunError("institution 00000000-0000-0000-0000-00000000000a not found")
+
+    lazy = pipeline._Lazy({"institution_id": "00000000-0000-0000-0000-00000000000a"}, setup)
+    outcome = run(execute(lazy, set_name="dev", items=[item()], attacks=[], repeats=1, budget=Budget(1e9, 1.0)))
+    assert outcome.stopped == "error: RunError (institution 00000000-0000-0000-0000-00000000000a not found) at q001"
+    # Another library's message may quote a question or a connection string: its class only.
+    assert _why(ConnectionError("postgresql://user:secret@db/x")) == "ConnectionError"
+
+
+def test_a_long_run_error_is_cut_in_the_stop_reason() -> None:
+    from eval.run import _why
+
+    assert _why(RunError("x" * 1000)) == "RunError (" + "x" * 300 + "...)"
+    assert _why(RunError("short")) == "RunError (short)"

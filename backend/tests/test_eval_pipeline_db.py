@@ -58,6 +58,9 @@ async def test_a_golden_item_runs_through_the_real_search(app_db, superuser_conn
     iid = await _institution(superuser_conn, slug)
     bot, _ = await seed_bot(superuser_conn, iid, CORPUS)
     bot_slug = await superuser_conn.fetchval("SELECT slug FROM bots WHERE id = $1", bot)
+    from app.services import http
+
+    shared = await http.start_client([], 5.0, 1024)  # someone else's: it must outlive the run
     system, close = await wire(iid, bot_slug, {"institution_id": str(iid)}, settings=settings, db=app_db)
     assert system._orchestrator._config.cache_enabled is False  # never the tenant's answer cache
     try:
@@ -75,3 +78,5 @@ async def test_a_golden_item_runs_through_the_real_search(app_db, superuser_conn
     finally:
         await close()
     assert app_db.engine.pool is not None  # a pool it was given stays open
+    assert http._client is shared  # and so does an outbound client it did not start
+    await http.close_client()

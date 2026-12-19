@@ -317,7 +317,7 @@ def test_an_answer_for_another_item_stops_the_run() -> None:
     outcome = asyncio.run(
         execute(WrongId(), set_name="dev", items=[GoldenItem.model_validate(item())], repeats=1, budget=Budget(None))
     )
-    assert outcome.stopped == "error: RunError at q001" and outcome.items == [[]]
+    assert outcome.stopped == "error: RunError (the system answered 'other' for item 'q001') at q001" and outcome.items == [[]]
 
 
 def test_a_live_security_run_owes_no_latency() -> None:
@@ -801,7 +801,7 @@ def test_whatever_a_system_returns_never_crashes_the_run() -> None:
     golden = [GoldenItem.model_validate(item())]
     for answer, error in ((None, "RunError"), (Lookalike(), "RunError"), ({"id": "q001"}, "RunError")):
         outcome = asyncio.run(execute(Garbage(answer=answer), set_name="dev", items=golden, repeats=1, budget=Budget(None)))
-        assert outcome.stopped == f"error: {error} at q001", answer
+        assert outcome.stopped.startswith(f"error: {error} (") and outcome.stopped.endswith(") at q001"), answer
     for exposure in (None, {"shown": "x"}, Exposure(Shown("ok"), None)):  # type: ignore[arg-type]
         outcome = asyncio.run(
             execute(Garbage(exposure=exposure), set_name="security", attacks=[attack()], repeats=1, budget=Budget(None))

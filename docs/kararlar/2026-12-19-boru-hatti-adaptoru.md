@@ -68,3 +68,11 @@ Mutasyon: iki tur, 37 mutant. Hayatta kalanlar:
 - Kablolamanın önbellek mutantı bu kopyada koşmadı; `backend/tests/test_eval_pipeline_db.py` önbelleğin kapalı olduğunu doğruluyor.
 
 `split_sentences(final=True)` hiçbir şey geri tutmadığı için ölü kuyruk dalı silindi.
+
+## Ek inceleme 2 (code review medium, 4 bulgu)
+
+1. **Cümleler ve atıfları** yalnız `[S#]` biçiminden okunuyordu. Canlı kontrolün saydığı "(S1)", "S1'e göre", "[bkz. S1]" biçimleri atıfsız sayılıyordu.
+2. **Cümlelerin satır başı ve liste sırası** hiç doldurulmuyordu.
+   - 1 ve 2 için çözüm: eval artık canlı doğrulayıcının kendisini (`AnswerVerifier`) gösterilen cevap üzerinde yeniden koşuyor ve kontrol ettiği her cümleyi kaydediyor: metin, satır başı, liste sırası ve saydığı her kaynak (`_Recheck`). Mantık kopyalanmadığı için canlı kontrolle ayrışamaz.
+3. **Kurulum hataları** ("kurum bulunamadı", "sağlayıcı yok") koşu raporunda yalnız `RunError` olarak görünüyordu. Koşucunun kendi hataları artık mesajlarıyla yazılıyor (en çok 300 karakter). Başka kütüphanelerin mesajları yine yazılmıyor; bir soru, anahtar ya da bağlantı dizesi içerebilirler.
+4. **Kurulum, başkasının açtığı süreç çapındaki HTTP istemcisini** kapatıyordu. İstemciyi artık yalnız kendisi başlattıysa kapatıyor.
