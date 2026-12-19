@@ -160,10 +160,10 @@ def main(argv: list[str] | None = None) -> int:
     except CiError as exc:
         print(exc, file=sys.stderr)
         return 2
-    args.out.write_text(text, encoding="utf-8")
+    args.out.write_text(text, encoding="utf-8", newline="\n")  # the same bytes on every system
     if args.write_baseline:
         BASELINE.parent.mkdir(parents=True, exist_ok=True)
-        BASELINE.write_text(text, encoding="utf-8")
+        BASELINE.write_text(text, encoding="utf-8", newline="\n")
     print(text, end="")
     return 0
 

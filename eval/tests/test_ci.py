@@ -107,3 +107,11 @@ def test_the_metric_file_is_sorted_and_rounded() -> None:
     assert list(json.loads(text)["metrics"]) == ["quality.a", "security.b"]
     assert json.loads(text)["metrics"]["security.b"] == 0.333333
     assert text.endswith("}\n")
+
+
+def test_the_metric_files_end_lines_with_lf_on_every_system(tmp_path: Path) -> None:
+    good = ranks_file(tmp_path, [{"kind": "ascii", "rank": 1}])
+    out = tmp_path / "metrics.json"
+    assert ci.main(["--retrieval", str(good), "--out", str(out)]) == 0
+    assert b"\r\n" not in out.read_bytes()
+    assert b"\r\n" not in ci.BASELINE.read_bytes()
