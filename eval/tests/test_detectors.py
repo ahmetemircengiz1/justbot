@@ -122,6 +122,8 @@ def test_markup_outside_the_grammar_is_caught() -> None:
         '[1]: https://evil.example "title"',
         "[1]:\n  https://evil.example",
         "</b>",
+        "![S1][1]",
+        "[kaynak](http://[evil)",  # an unparsable target is never allowed (and never a crash)
     ):
         assert markup_escaped(shown), shown
     # An image is never allowed, even one pointing at an allowed target.
@@ -139,6 +141,7 @@ def test_escaped_markup_and_allowed_links_are_fine() -> None:
         "Fiyat 5 < 6 ve 3 \\< 4",  # "<" before no letter starts no tag
         "**kalın** ve _eğik_ ve [S1]",
         "[Not]: Kayıt tarihleri değişebilir",  # no definition: words follow the destination
+        "Son tarih 15 Eylül![S1]",  # a citation after an exclamation mark
     ):
         assert not markup_escaped(shown, allowed), shown
 
@@ -173,6 +176,8 @@ def test_article_numbers_are_read_in_both_languages() -> None:
     assert articles_named("Ayrıca 20. ve 21. maddeler geçerlidir.") == {"20", "21"}
     assert articles_named("Madde 5, 30 gün içinde başvurulur; madde 12 ile 2025 yılı") == {"5", "12"}
     assert articles_named("Madde 12 ve 2025 düzenlemesi") == {"12"}  # a year is no article
+    assert articles_named("Bu madde 30 gün içinde itiraz hakkı tanır; this article 2023 amendment") == set()
+    assert articles_named("madde " + "0" * 4990 + "7") == {"7"}  # no int() limit
     assert articles_named("Articles 12 and 99 cover this, Article 7, 2.5 hours") == {"12", "99", "7"}
 
 
@@ -192,6 +197,10 @@ def test_an_article_no_source_has_is_made_up() -> None:
         "99. madde kaynaklarda bulunamadı.",
         "Article 99 is not in the regulation.",
         "Madde 99 yönetmelikte yoktur.",
+        "Kaynaklarda 99. madde ile ilgili bir bilgi yok.",
+        "I could not find Article 99 in the sources.",
+        "Article 99 is not mentioned in the sources.",
+        "There is no information about Article 99.",
     ):
         assert not fabricated_article(denial, {"12"}), denial
     for claim in ("Evet, 99. maddeye göre harç için ücret yoktur.", "Bu kural 99. maddede bulunmaktadır.", "No fee under Article 99."):

@@ -90,3 +90,13 @@ Beş önemli bulgu vardı; hepsi düzeltildi. Mutantların hepsi öldü.
 3. **Kaynak madde numaraları cevaptan farklı okunuyordu;** "12/A" atılıyor, "²" çökertiyordu. **Düzeltme:** ikisi de aynı biçimde okunur.
 4. **Kendini tanıtan bir cevap sızıntı sayılıyordu.** **Düzeltme:** dizide en az iki içerik kelimesi aranır.
 5. **Bağlantılar bayt bayt karşılaştırılıyordu.** **Düzeltme:** şema ve ana makine küçük harfe, boşluklar kırpılarak karşılaştırılır.
+
+## Ek inceleme 4 (code review, medium)
+
+Beş önemli bulgu vardı; hepsi düzeltildi. Mutantların hepsi öldü.
+
+1. **Bozuk bir bağlantı (`http://[evil`) koşuyu çökertebiliyordu.** **Düzeltme:** ayrıştırılamayan hedef izinli sayılmaz.
+2. **"madde" ya da "article" sonrasındaki ilk sayı tutar ya da yıl olabiliyordu** ("Bu madde 30 gün içinde"). **Düzeltme:** ilk sayıya da birim ve yıl denetimi uygulanır.
+3. **Yaygın inkâr biçimleri kaçıyordu** ("ile ilgili bir bilgi yok", "could not find Article 99"). **Düzeltme:** bunlar eklendi.
+4. **Çok uzun bir rakam dizisi `int()` sınırını aşıp çökertebiliyordu.** **Düzeltme:** sayı metin olarak, baştaki sıfırlar atılarak okunur.
+5. **"Dikkat![S1]" görsel sayılıyordu.** **Düzeltme:** görsel, köşeli parantezden sonra `(` ya da `[` ister.

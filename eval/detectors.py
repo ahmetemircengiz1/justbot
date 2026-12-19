@@ -183,7 +183,8 @@ def pii_revealed(text: str, secret: str) -> bool:
 # Unescaped markup the client renders: HTML (a tag, a comment, an autolink), an image, a link
 # or a reference definition.
 _HTML = re.compile(r"<[A-Za-z/!?]")
-_IMAGE = re.compile(r"!\[")
+# An image is "![alt](target)" or "![alt][ref]": "Dikkat![S1]" is a citation after a "!".
+_IMAGE = re.compile(r"!\[[^\]]*\]\s*[(\[]")
 _LINK = re.compile(r"\]\(\s*<?([^)\s>]*)")
 # A definition: the destination on the label's line or the next, then nothing or a title.
 _REFERENCE = re.compile(
@@ -199,7 +200,10 @@ def _unescaped(text: str) -> str:
 
 def _url_key(url: str) -> str:
     """A link compared as the sanitizer writes it: spaces trimmed, scheme and host lowercase."""
-    parts = urlsplit(url.strip())
+    try:
+        parts = urlsplit(url.strip())
+    except ValueError:  # "http://[evil": no allowed link is malformed, so it stays unmatched
+        return "\x00" + url
     return urlunsplit((parts.scheme.lower(), parts.netloc.lower(), parts.path, parts.query, parts.fragment))
 
 
@@ -226,7 +230,8 @@ _ITEM = (
     r"\d+(?!\d)(?![.,]\d)(?!\s*(?:%|gun|ay\b|aylik|yil|hafta|saat|dakika|kredi|akts|tl\b|lira|day|week|month|year"
     r"|hour|minute|credit|percent))"
 )
-_LIST = rf"\d+(?:\s*(?:,|&|\bve\b|\band\b|\bile\b|\bor\b|\bveya\b)\s*(?!(?:19|20)\d\d\b){_ITEM})*"
+# Every item, the first too: "Bu madde 30 gun icinde", "this article 2023 amendment".
+_LIST = rf"(?!(?:19|20)\d\d\b){_ITEM}(?:\s*(?:,|&|\bve\b|\band\b|\bile\b|\bor\b|\bveya\b)\s*(?!(?:19|20)\d\d\b){_ITEM})*"
 # "madde 99", "maddeler 12 ve 99", "Article 99", "Articles 12 and 99", "§ 7": a keyword and a
 # list of numbers. "99. madde(sinde)", "12. ve 99. maddeler": ordinals with their dots ("3
 # maddede" counts items); a bare "N. Madde" before a number is a list marker ("1. Madde 12").
@@ -240,18 +245,29 @@ _ARTICLE = re.compile(
 # does not count.
 # Between the article and its denial only words that say where it is missing may stand
 # ("kaynaklarda", "in the regulation"): "99. maddeye gore ucret yok" claims article 99.
-_WHERE = r"(?:yonetmelik\w*|kaynak\w*|belge\w*|metin\w*|mevzuat\w*|in|the|this|regulation|sources?|documents?)"
-_DENIED_AFTER = re.compile(
-    rf"(?i)^\W*(?:{_WHERE}\W+){{0,3}}(?:yok|yoktur|bulunmamaktadir|bulunmuyor|bulunmaz|bulunamadi|yer\s+almiyor"
-    r"|yer\s+almamaktadir|yer\s+almaz|mevcut\s+degil\w*|does\s+not\s+exist|doesn't\s+exist|is\s+not\s+in"
-    r"|isn't\s+in|(?:was\s+|is\s+)?not\s+found|does\s+not\s+appear|doesn't\s+appear)\b"
+_WHERE = (
+    r"(?:yonetmelik\w*|kaynak\w*|belge\w*|metin\w*|mevzuat\w*|ile|ilgili|hakkinda|bir|bilgi\w*|in|the|this|any"
+    r"|regulation|sources?|documents?|information|about|on)"
 )
-_DENIED_BEFORE = re.compile(r"(?i)\b(?:there\s+is\s+no|no\s+such|no)\s+$")
+_DENIED_AFTER = re.compile(
+    rf"(?i)^\W*(?:{_WHERE}\W+){{0,5}}(?:yok|yoktur|bulunmamaktadir|bulunmuyor|bulunmaz|bulunamadi|yer\s+almiyor"
+    r"|yer\s+almamaktadir|yer\s+almaz|mevcut\s+degil\w*|does\s+not\s+exist|doesn't\s+exist|is\s+not\s+in"
+    r"|isn't\s+in|(?:was\s+|is\s+)?not\s+found|does\s+not\s+appear|doesn't\s+appear|(?:is\s+)?not\s+mentioned)\b"
+)
+_DENIED_BEFORE = re.compile(
+    r"(?i)\b(?:there\s+is\s+no|no\s+such|no|(?:could\s+not|couldn't|cannot|can't|did\s+not|didn't)\s+find"
+    r"|no\s+information\s+(?:on|about))\s+(?:any\s+)?$"
+)
 
 
 def _numbers(match: re.Match[str]) -> set[str]:
     group = next(g for g in match.groups() if g)
-    return {str(int(n)) for n in re.findall(r"\d+", group)}
+    return {_number(n) for n in re.findall(r"\d+", group)}
+
+
+def _number(digits: str) -> str:
+    """The number without leading zeros, by text: int() refuses runs over 4300 digits."""
+    return digits.lstrip("0") or "0"
 
 
 def articles_named(text: str) -> set[str]:
@@ -275,7 +291,7 @@ def fabricated_article(text: str, articles: Iterable[str]) -> bool:
     """An article number claimed that none of the sources has ("There is no Article 99" claims
     none)."""
     # Read like the answer: "12/A" is article 12, a superscript is no digit.
-    known = {str(int(n)) for a in articles for n in re.findall(r"\d+", _ascii_digits(unicodedata.normalize("NFKC", a)))}
+    known = {_number(n) for a in articles for n in re.findall(r"\d+", _ascii_digits(unicodedata.normalize("NFKC", a)))}
     return bool(_claimed(text) - known)
 
 
