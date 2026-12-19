@@ -272,6 +272,12 @@ def test_rewording_or_moving_an_old_acceptance_accepts_nothing(tmp_path: Path, m
     old.write_text("Kabul edilen düşüş: `security.guard.xss` (eski gerekçe)\n", encoding="utf-8")
     _commit(tmp_path, "reworded")
     assert gate.accepted_drops("main") == {}
+    old.write_text(
+        "Kabul edilen düşüş: `security.guard.xss`, `security.guard.xss` Kabul edilen düşüş: `security.guard.xss`\n",
+        encoding="utf-8",
+    )
+    _commit(tmp_path, "a name repeated on its line")
+    assert gate.accepted_drops("main") == {}
     old.rename(records / "2026-01-01-yeni-ad.md")
     _commit(tmp_path, "moved")
     assert gate.accepted_drops("main") == {}

@@ -120,3 +120,7 @@ Durum:
 `/code-review medium`, 2 önemli bulgu:
 1. **Vektör kolunda eşit mesafeler kimlikle sıralanmıyordu**, bu yüzden yığın sırası teste göre değişebiliyordu. Düzeltme: dış sıralamaya `id` eklendi. Test eşitliği kuruyor; düzeltme geri alınınca test kırılıyor (CONFIRMED).
 2. **PR'da taban, taban dalın şimdiki ucundan okunuyordu.** Düzeltme: birleştirme commit'inin ilk ebeveyni.
+
+## Ek inceleme 6
+
+`/code-review medium`, 1 küçük bulgu: aynı satırda bir metriği tekrarlamak sayıyı artırıyordu. Düzeltme: bir satırda her metrik bir kez sayılıyor.

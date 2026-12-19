@@ -114,9 +114,10 @@ def _acceptances(ref: str) -> dict[str, list[str]]:
     for record in found.stdout.splitlines():
         name, _, line = record.partition("\0")
         path = name.removeprefix(f"{ref}:")
-        for match in _ACCEPTED.finditer(line):
-            for metric in re.findall(r"`([a-z0-9_.]+)`", match.group(1)):
-                mentions.setdefault(metric, []).append(path)
+        # Once per line: repeating a name on a line is not a second acceptance.
+        named = {metric for match in _ACCEPTED.finditer(line) for metric in re.findall(r"`([a-z0-9_.]+)`", match.group(1))}
+        for metric in sorted(named):
+            mentions.setdefault(metric, []).append(path)
     return mentions
 
 
