@@ -70,3 +70,16 @@ async def test_the_retrieval_ranks_of_the_ci_evaluation(exact_db, superuser_conn
     assert sum(1 for r in rows if r["rank"] is not None and r["rank"] <= 20) >= 0.95 * len(rows)
     if path := os.environ.get(RANKS_ENV):
         Path(path).write_text(json.dumps({"version": 1, "ranks": rows}, indent=1) + "\n", encoding="utf-8", newline="\n")
+
+
+async def test_equal_vector_distances_are_ordered_by_id(exact_db, superuser_conn) -> None:
+    """Two passages with the same text sit at the same distance: the vector arm orders them by
+    id, so the tie ranks the same on every run (heap order is not stable across test orders)."""
+    iid = await _institution(superuser_conn)
+    twin = ("Harç", "Harç ücreti her dönem başında yatırılır.")
+    keys = [f"twin{n}" for n in range(4)]
+    bot, ids = await seed_bot(superuser_conn, iid, dict.fromkeys(keys, twin), chunk_ids=chunk_id)
+    searcher = HybridSearcher(exact_db, FakeEmbedding())
+    rows = await searcher._vector(iid, bot, list(FakeEmbedding().vector("Harç ücreti")))
+    assert [row.id for row in rows] == sorted(ids[k] for k in keys)
+    assert len({row.distance for row in rows}) == 1

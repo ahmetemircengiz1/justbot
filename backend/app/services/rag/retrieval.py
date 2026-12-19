@@ -402,12 +402,14 @@ class HybridSearcher:
         )
         async with tenant_session(self._db, institution_id) as s:
             # A filtered HNSW scan may stop short of the limit; the iterative scan keeps going, and
-            # the outer ORDER BY restores the exact order its relaxed mode may bend.
+            # the outer ORDER BY restores the exact order its relaxed mode may bend. Equal distances
+            # are ordered by id, as the text arms are, so a tie ranks the same on every run (the
+            # inner ORDER BY stays the distance alone: only that one is served by the index).
             await s.execute(
                 text("SELECT set_config('hnsw.ef_search', :value, true)"), {"value": str(int(self._config.ef_search))}
             )
             await s.execute(text("SET LOCAL hnsw.iterative_scan = relaxed_order"))
-            return (await s.execute(select(nearest.c.id, nearest.c.distance).order_by(nearest.c.distance))).all()
+            return (await s.execute(select(nearest.c.id, nearest.c.distance).order_by(nearest.c.distance, nearest.c.id))).all()
 
     async def _text(
         self, s: AsyncSession, institution_id: uuid.UUID, bot_id: uuid.UUID, query: PreparedQuery

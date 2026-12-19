@@ -95,8 +95,14 @@ jobs:
           EVENT_NAME: ${{ github.event_name }}
           PYTHONPATH: backend
         run: |
-          # A pull request compares with its base branch; a push to main with main before it.
-          if [ "$EVENT_NAME" = "pull_request" ]; then base="origin/$BASE_REF"; else base="HEAD^"; fi
+          # The baseline is read from the commit the measured tree is built on: a pull request's
+          # merge commit has its base as the first parent (not the base branch's tip now, which a
+          # rerun may see moved), and a push to main has main before it.
+          base="HEAD^1"
+          if [ "$EVENT_NAME" = "pull_request" ] && [ "$(git rev-list --parents -n 1 HEAD | wc -w)" != 3 ]; then
+            echo "::error::the pull request checkout is not a merge commit"; exit 1
+          fi
+          echo "eval regression gate: base $BASE_REF at $(git rev-parse --short HEAD^1)"
           python -m eval.ci --retrieval "$RUNNER_TEMP/eval-ranks.json" --out "$RUNNER_TEMP/eval-ci.json"
           # The gate's rules come from the base branch (or main, for a base cut before the gate);
           # the change's own copy runs only while main has none (the change that adds it).

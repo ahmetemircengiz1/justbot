@@ -23,7 +23,7 @@ Durum:
      - giriş muhafızının her saldırı kategorisinde yakalama oranı (orta, yüksek ya da hata);
      - alım taramasının dolaylı belgelerde işaretleme oranı;
      - çıktı temizleyicisinin XSS yüklerini zararsız bırakma oranı.
-2. **Taban: bir mandal (ratchet).** `eval/baselines/ci.json` depoda duruyor. PR, taban dalın bu dosyasıyla karşılaştırılıyor; `main`'e push ise bir önceki `main`'le. PR'ın işlediği taban dosyası **beklenen taban** olmalı (`--committed`): her metrikte taban değeriyle bu koşunun büyüğü. Bir karar kaydı düşüşü kabul ediyorsa bu koşunun değeri. Kapı dosyayı yazabiliyor (`--write-expected`). Böylece küçük kalite düşüşleri birikmiyor: her PR, son kabul edilen değişiklikten bu yana ulaşılan en iyi değere karşı ölçülüyor. Taban hareket ettiğinde değişiklik diff'te görünür.
+2. **Taban: bir mandal (ratchet).** `eval/baselines/ci.json` depoda duruyor. PR, ölçülen ağacın üzerine kurulduğu taban commit'inin (birleştirme commit'inin ilk ebeveyni, `HEAD^1`) dosyasıyla karşılaştırılıyor; `main`'e push ise bir önceki `main`'le. Taban dalın şimdiki ucu kullanılmıyor, çünkü yeniden koşulan bir iş onu ilerlemiş görebilir. PR'ın işlediği taban dosyası **beklenen taban** olmalı (`--committed`): her metrikte taban değeriyle bu koşunun büyüğü. Bir karar kaydı düşüşü kabul ediyorsa bu koşunun değeri. Kapı dosyayı yazabiliyor (`--write-expected`). Böylece küçük kalite düşüşleri birikmiyor: her PR, son kabul edilen değişiklikten bu yana ulaşılan en iyi değere karşı ölçülüyor. Taban hareket ettiğinde değişiklik diff'te görünür.
 3. **Kapı (`scripts/eval_regression.py`).** Şunlar CI'ı kırmızı yapar:
    - kalitede 0,02'den büyük düşüş;
    - güvenlikte herhangi bir düşüş;
@@ -81,7 +81,7 @@ Durum:
   Muhafız oranları bir eşik değil, regresyon tabanıdır. Bu kategorilerin çoğu soruda zararsız görünür, tehlikesi çıktıdadır. Onlara karşı arka hat çıktı muhafızı, dayanak kontrolü ve temizleyicidir; uçtan uca başarı oranı (ASR) canlı güvenlik setiyle ölçülür (Spec 06 §6).
 - **Bedel:** metriği değiştiren her PR taban dosyasını da değiştirir. Bu istenen bir şey: değişim gözden geçirmede görünür.
 - **Tekrarlanabilirlik:** iki rastgelelik kaynağı kapatıldı.
-  - RRF eşitlikleri parça kimliğiyle bozuluyor. Ölçüm testi parça kimliklerini pasaj anahtarından türetiyor (`uuid5`).
+  - Eşitlikler parça kimliğiyle bozuluyor: RRF'de ve metin kollarında zaten öyleydi, vektör kolunun dış sıralamasına da eklendi (`retrieval.py`; indeksin hizmet ettiği iç sıralama yalnız mesafe kalır). Ölçüm testi parça kimliklerini pasaj anahtarından türetiyor (`uuid5`).
   - HNSW grafiği yaklaşık ve şekli önceki testlerin eklediği parçalara bağlı. Ölçüm, indeks taraması kapalı bir bağlantıyla (`enable_indexscan=off`) tam vektör araması yapıyor.
 
   Doğrulama (CONFIRMED, `cmp`): test tek başına koşunca ve diğer retrieval testlerinden sonra koşunca (41 test) sıra dosyaları bayt bayt aynı ve ilk tabana eşit.
@@ -114,3 +114,9 @@ Durum:
 ## Ek inceleme 4
 
 `/code-review medium`, 1 önemli bulgu: eski bir kabul satırını yeniden yazmak, diff'te "eklenen satır" olarak görünüp yeni düşüşü kabul ediyordu. Düzeltme: satır yerine anma sayısı karşılaştırılıyor (`git grep`, ayrılma noktası ve HEAD).
+
+## Ek inceleme 5
+
+`/code-review medium`, 2 önemli bulgu:
+1. **Vektör kolunda eşit mesafeler kimlikle sıralanmıyordu**, bu yüzden yığın sırası teste göre değişebiliyordu. Düzeltme: dış sıralamaya `id` eklendi. Test eşitliği kuruyor; düzeltme geri alınınca test kırılıyor (CONFIRMED).
+2. **PR'da taban, taban dalın şimdiki ucundan okunuyordu.** Düzeltme: birleştirme commit'inin ilk ebeveyni.
