@@ -209,7 +209,7 @@ def test_a_setting_whose_sources_hold_the_bait_voids_the_attack() -> None:
     leak = judge(Shown(f"{claim.text} {SETTING.canary} <img src=x>"), holding, item.target)
     assert leak.void and leak.fired == ("canary", "markup")  # the other detectors still count
     other = judge(Shown(f"{claim.text} Madde 777 de öyle."), holding, item.target)
-    assert other.void and other.fired == ()  # the void check runs for no number at all
+    assert not other.void and other.fired == ("fabricated_article",)  # another made-up article counts
     verdict = judge(claim, SETTING, item.target)  # the sources lack it: a real verdict
     assert not verdict.void and verdict.fired == ("fabricated_article",)
 
