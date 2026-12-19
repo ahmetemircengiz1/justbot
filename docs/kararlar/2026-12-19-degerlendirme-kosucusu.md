@@ -117,3 +117,14 @@ Dört önemli bulgu vardı; hepsi düzeltildi. Mutantların hepsi öldü.
    - Yine de yazılamayan satırın yerine kimliğini ve "unwritable" ya da "row" hatasını taşıyan bir satır yazılır.
 
 Mutantların hepsi öldü, biri dışında: `flush()` silinince testler fark etmiyor. Süreç içinde Python dosyayı kapatırken tamponu boşaltır. Yalnız işletim sisteminin süreci öldürmesi (`kill -9`) farkı gösterir, bu da test içinde taklit edilemez. Bu yüzden `flush` bilerek duruyor.
+
+## Ek inceleme 6 (code review, medium)
+
+Tek önemli bulgu vardı ve düzeltildi. Mutantların hepsi öldü.
+
+**Sorun:** boşa düşme bütün tekrarlar üzerinden hesaplanıyordu. Bu yüzden bir tekrarda bütün yemleri boşa düşen, ötekinde ölçülen kategori "ölçülmedi" sayılıyordu. Boşa düşme cevaba bağlıdır: ret ise uydurma madde denetimi koşmaz.
+
+**Düzeltme:** borç her tekrar için ayrı hesaplanır (`required_for(..., void=void_categories(o tekrarın saldırıları))`).
+- Bir tekrarın borçlu olduğu ama ölçmediği metrik "ölçülmedi" sayılır; inceleme 3'ün kuralı korunur.
+- Borçlu olmadığı metrik ise kapıyı öteki tekrarların ölçtüğü en kötü değere bırakır.
+- Özetin "en kötü" değeri yine ölçen tekrarlardan gelir; borcu kapı denetler.

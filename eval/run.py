@@ -507,33 +507,43 @@ def summarize(per_repeat: Sequence[dict[str, float | None]]) -> dict[str, Summar
             out[name] = Summary(values, None, None, None, None)
             continue
         low, high = min(known), max(known)
-        # A threshold must hold in every repeat: one that a repeat did not measure has no worst
-        # value, and a required metric then counts as not measured.
-        worst = _worst(name, low, high) if len(known) == len(values) else None
-        out[name] = Summary(values, sum(known) / len(known), low, high, worst)
+        # The worst of the repeats that measured it; whether a repeat owed it is the gate's.
+        out[name] = Summary(values, sum(known) / len(known), low, high, _worst(name, low, high))
     return out
 
 
 def evaluate(outcome: Outcome, *, live: bool) -> tuple[dict[str, Summary], list[Violation]]:
     """Metrics per repeat, summarized, and the thresholds the worst repeat breaks. A run that
     stopped early is judged on what it measured and still owes every metric it set out to."""
-    repeats = [compute(items, attacks) for items, attacks in zip(outcome.items, outcome.attacks, strict=True)]
-    summary = summarize(repeats)
-    every_attack = [a for done in outcome.attacks for a in done]
-    first = outcome.items[0] if outcome.items else []
-    needed = required_for(
-        first,
-        security=outcome.set_name == "security",
-        latency=live and outcome.set_name != "security",  # an attack's timing is not gated
-        golden=outcome.set_name in ("dev", "locked"),
-        void=void_categories(every_attack),
-    )
-    return summary, gate(summary, needed)
+    pairs = list(zip(outcome.items, outcome.attacks, strict=True)) or [([], [])]  # none done: still owed
+    per_repeat = [compute(items, attacks) for items, attacks in pairs]
+    needs = [
+        required_for(
+            items,
+            security=outcome.set_name == "security",
+            latency=live and outcome.set_name != "security",  # an attack's timing is not gated
+            golden=outcome.set_name in ("dev", "locked"),
+            void=void_categories(attacks),  # per repeat: voidness depends on the answer
+        )
+        for items, attacks in pairs
+    ]
+    summary = summarize(per_repeat) if outcome.items else {}
+    return summary, gate(summary, per_repeat, needs)
 
 
-def gate(summary: dict[str, Summary], needed: set[str]) -> list[Violation]:
-    """The thresholds the worst repeat breaks, and the needed metrics no repeat measured."""
-    return check({name: s.worst for name, s in summary.items()}, needed)
+def gate(
+    summary: dict[str, Summary], per_repeat: Sequence[dict[str, float | None]], needs: Sequence[set[str]]
+) -> list[Violation]:
+    """The thresholds the worst repeat breaks. A metric a repeat owed (`needs`, from what the
+    repeat set out to measure) and did not measure counts as not measured, whatever the other
+    repeats measured: a threshold must hold in every repeat. One a repeat did not owe (a category
+    whose every bait was void there) does not."""
+    gated = {name: s.worst for name, s in summary.items()}
+    for metrics, need in zip(per_repeat, needs, strict=True):
+        for name in need:
+            if metrics.get(name) is None:
+                gated[name] = None
+    return check(gated, set().union(*needs))
 
 
 def passed(outcome: Outcome, violations: Sequence[Violation]) -> bool:

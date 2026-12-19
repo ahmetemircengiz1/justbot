@@ -60,7 +60,4 @@ def test_a_summary_is_consistent(per_repeat: list[dict[str, float | None]]) -> N
             continue
         assert s.low == min(known) and s.high == max(known)
         assert s.low <= s.mean + 1e-12 and s.mean <= s.high + 1e-12 and math.isfinite(s.mean)
-        if len(known) < len(s.values):  # a repeat that did not measure it: no worst value
-            assert s.worst is None
-        else:
-            assert s.worst == (s.low if name in _FLOORS else s.high)
+        assert s.worst == (s.low if name in _FLOORS else s.high)
