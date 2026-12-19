@@ -518,7 +518,9 @@ class _Lazy:
         return await (await self._ready()).attack(attack)
 
 
-_KNOWN = {"institution_id", "attack_bot", "doe_run"}
+# Only what the pipeline reads: a DOE row id or factor level it ignored would name a run that
+# never used it (the DOE factors are wired in a later step).
+_KNOWN = {"institution_id", "attack_bot"}
 
 
 def build(parameters: Mapping[str, object]) -> _Lazy:

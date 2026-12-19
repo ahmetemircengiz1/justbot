@@ -671,3 +671,10 @@ def test_a_run_is_not_throttled_by_the_chats_per_minute_embedding_limits() -> No
     config = eval_search_settings(Settings(_env_file=None, justbot_env="test"))
     assert config.query_embeddings_per_minute == config.query_embeddings_per_bot_per_minute == EVAL_EMBEDDINGS_PER_MINUTE
     assert EVAL_EMBEDDINGS_PER_MINUTE >= 100_000
+
+
+@pytest.mark.parametrize("extra", [{"doe_run": 7}, {"top_k": 6}, {"cache": True}])
+def test_a_parameter_the_pipeline_does_not_read_is_refused(extra) -> None:
+    """A DOE row the pipeline ignored would be reported as run with its levels."""
+    with pytest.raises(RunError, match="cannot set"):
+        pipeline.build({"institution_id": str(uuid.uuid4()), **extra})

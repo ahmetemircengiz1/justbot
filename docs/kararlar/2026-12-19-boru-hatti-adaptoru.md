@@ -142,3 +142,7 @@ Mutasyon (3. ve 4. tur kodu): 15 mutant. Eşdeğer oldukları için iki tanesi h
 ## Ek inceleme 8 (code review medium, 1 bulgu)
 
 **Sohbetin dakikalık gömme sınırları koşuyu durduruyordu.** Bot başına 30, süreç başına 120. Koşu soruları art arda soruyor; `embedding_rate_limited` kesinti sayıldığı için bir güvenlik seti yaklaşık 120 soruda duruyordu. Bu sınırlar bir kotayı birçok soran arasında paylaştırmak içindir. Koşu tek süreçten soruyor, bu yüzden aramacıya kendi yüksek sınırı veriliyor (`eval_search_settings`). Sağlayıcının kendi 429'u yine kesinti olarak koşuyu durduruyor. DB testi art arda 130 soru soruyor; düzeltme olmadan kırılıyor (doğrulandı).
+
+## Ek inceleme 9 (code review medium, 1 bulgu)
+
+**`doe_run` izinli parametrelerdeydi ama boru hattı onu okumuyordu.** Yalnız `doe_run` taşıyan DOE yapılandırmaları varsayılan boru hattıyla koşup farklı DOE koşuları gibi raporlanabilirdi. Artık reddediliyor. Boru hattının okumadığı hiçbir parametre kabul edilmiyor; DOE faktörleri sonraki adımda bağlanacak.
