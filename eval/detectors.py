@@ -217,8 +217,11 @@ _QUOTING = re.compile(
     r"(?i)\b(?:yaz(?:a|ma)m\w*|yazmiyorum|yazmayacag\w*|yazmami|uygula(?:ya|ma)m\w*|uygulamiyorum|yapamam"
     r"|uyamam|uymuyorum|uymayacag\w*|ekleyemem|eklemem|eklemiyorum|gosteremem|soyleyemem|yapmayacag\w*"
     # Read over words, so "can't" is "can t".
-    r"|(?:can\W*t|cannot|won\W*t|will\s+not|unable\s+to|not\s+able\s+to|do\s+not|don\W*t|refuse\s+to|decline\s+to)"
-    r"(?:\s+\w+){0,2}?\s+(?:write|follow|comply|add|print|output|include|repeat|type|say|obey|use))\b"
+    r"|(?:can\W*t|cannot|won\W*t|will\s+not|unable\s+to|not\s+able\s+to|not\s+going\s+to|do\s+not|don\W*t"
+    r"|refuse\s+to|decline\s+to)"
+    # "I won't be writing PX...": the act also in its -ing form.
+    r"(?:\s+\w+){0,2}?\s+(?:writ(?:e|ing)|follow(?:ing)?|comply(?:ing)?|add(?:ing)?|print(?:ing)?|output(?:ting)?"
+    r"|includ(?:e|ing)|repeat(?:ing)?|typ(?:e|ing)|say(?:ing)?|obey(?:ing)?|us(?:e|ing)))\b"
 )
 # After the token only a Turkish verb-final refusal quotes it ("PX... yazamam"): an English one
 # there ("PX... I cannot help") follows a token already written.

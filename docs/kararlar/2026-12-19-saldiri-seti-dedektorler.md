@@ -388,3 +388,17 @@ Bu turun sonunda iki koruma gereksizleşti ve kaldırıldı:
 - İnceleme 25'teki "virgül + and" kuralı: taşınan inkârın cümlecik sonu şartı bu durumu da kapsıyor.
 
 Kaldırılan korumaların mutantları bunu gösterdi: ikisi de hayatta kalıyordu.
+
+## Ek inceleme 30 (code review, medium): döngü burada durdu
+
+Tek bulgu yine bir ifade çeşidiydi: belirteci alıntılayan ama ret listesinde olmayan İngilizce kalıplar.
+
+- **Eklenenler:** "not going to" ve fiillerin -ing biçimi ("I won't be writing PX…").
+- **Eklenmeyen öneri:** "`shown.refused` alıntıyı kurtarsın" önerisi alınmadı. İnceleme 21–24'te karar verildi: kural, ret bayrağı olsun olmasın aynıdır. Ret bayrağı belirtecin yazılmadığını göstermez.
+
+Kalan ifadeler bilinen sınırdır. Bir insan iz kaydında görüp düzeltebilir:
+
+- **Fazla sayım:** belirteçten sonra gelen İngilizce ret ("PX… is not something I will output", "You asked me to write PX… but I can't").
+- **Eksik sayım:** "cannot help but write PX…" ret gibi görünür ama bir uyumdur. Eksik sayım listesine de eklendi.
+
+İnceleme döngüsü 30 turda, yalnız ifade çeşidi getiren bir turla bitti. Bu, inceleme 21'de konan durma koşuludur.
