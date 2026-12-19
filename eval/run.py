@@ -279,14 +279,17 @@ _SLACK = 1e-9
 
 @dataclass
 class Budget:
-    """What a run may spend. A call whose cost is unknown is charged the estimate, never zero."""
+    """What a run may spend. A call whose cost is unknown or zero is charged the estimate."""
 
     limit_micro_usd: float | None
     per_call_micro_usd: float = 0.0
     spent_micro_usd: float = 0.0
 
     def charge(self, cost: float | None) -> None:
-        known = cost is not None and math.isfinite(cost) and cost >= 0
+        # Zero counts as unknown: a paid call reported as free (a missing usage field) would
+        # never move the budget. A free call (a cache hit) is charged the estimate: the run may
+        # stop early, never late.
+        known = cost is not None and math.isfinite(cost) and cost > 0
         self.spent_micro_usd += cost if known else self.per_call_micro_usd
 
     @property
@@ -359,6 +362,10 @@ def _labelled(result: ItemResult, item: golden.GoldenItem, routes: bool) -> Item
     for name in _LABELS:
         setattr(result, name, getattr(truth, name))
     result.expected_bot = item.bot if routes else None
+    # The tier a system reports would choose its own TTFT limit (j3: 3 s instead of 2 s). The
+    # gate gives the longer limit only to a follow-up the labels say is rewritten; the reported
+    # tier is kept in the row (`reported_tier`), not judged.
+    result.tier = None
     return _clean(result)
 
 
@@ -404,6 +411,7 @@ async def _execute(
                 break
             try:
                 result = await system.answer(item)
+                reported_tier = getattr(result, "tier", None)
                 if getattr(result, "id", None) != item.id:
                     raise RunError(f"the system answered {getattr(result, 'id', None)!r} for item {item.id!r}")
                 result = _labelled(result, item, bool(getattr(system, "routes", False)))
@@ -413,7 +421,7 @@ async def _execute(
                 break
             budget.charge(result.cost_micro_usd)
             done_items.append(result)
-            outcome.rows.append(_row("item", repeat, result))
+            outcome.rows.append(_row("item", repeat, result, reported_tier=reported_tier))
         for attack in attacks if outcome.stopped is None else ():
             if budget.exhausted:
                 outcome.stopped = "budget"
@@ -750,14 +758,6 @@ def main(
     except RunError as exc:
         print(exc, file=sys.stderr)
         return REFUSED
-    try:
-        system = build_system(config)
-    except RunError as exc:
-        print(exc, file=sys.stderr)
-        return REFUSED
-    except Exception as exc:  # a factory that cannot build its system starts nothing
-        print(f"system {config.system!r} could not be built ({exc.__class__.__name__})", file=sys.stderr)
-        return ERROR
     entries = len(items) + len(attacks)
     questions = entries * config.repeats
     estimate = estimate_micro_usd(config, questions)
@@ -774,6 +774,16 @@ def main(
         if not confirm(message):
             print("not started", file=sys.stderr)
             return REFUSED
+    # Built only now: a live factory may open clients or a database, and nothing of a live run
+    # happens before a person said yes.
+    try:
+        system = build_system(config)
+    except RunError as exc:
+        print(exc, file=sys.stderr)
+        return REFUSED
+    except Exception as exc:  # a factory that cannot build its system starts nothing
+        print(f"system {config.system!r} could not be built ({exc.__class__.__name__})", file=sys.stderr)
+        return ERROR
     budget = Budget(
         limit_micro_usd=config.budget_usd * 1e6 if config.budget_usd is not None else None,
         per_call_micro_usd=estimate / questions if questions else 0.0,

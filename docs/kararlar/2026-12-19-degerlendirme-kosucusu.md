@@ -95,3 +95,11 @@ Dört önemli bulgu vardı; hepsi düzeltildi. Mutantların hepsi öldü.
 2. **Saldırı yolunda bozuk bir dönüş koşuyu kaybettiriyordu.** None, sözlük ya da ayarı eksik bir cevap, maliyet okunurken ya da yargıda koşuyu çökertebiliyordu. **Düzeltme:** maliyet ve yargı korumalı bloktadır.
 3. **Madde yolunda da aynı sorun vardı.** `ItemResult` olmayan bir dönüş koşuyu çökertebiliyordu. **Düzeltme:** bu bir hatadır ve koşu yazılır. Koşucunun kendi hatası da "error" olarak durur, sonuçlar yazılır.
 4. **Bir tekrarda ölçülmeyen metriğin en kötü değeri öteki tekrardan geliyordu.** **Düzeltme:** bir tekrar ölçmediyse en kötü değer yoktur. Zorunlu metrik "ölçülmedi" sayılır; ortalama ve aralık raporda yine görünür.
+
+## Ek inceleme 4 (code review, medium)
+
+Üç önemli bulgu vardı; hepsi düzeltildi. Mutantların hepsi öldü.
+
+1. **Canlı sistem onaydan önce kuruluyordu.** Fabrika istemci ya da veritabanı açabilir. **Düzeltme:** sistem ancak bir kişi evet dedikten sonra kurulur; tahmin bütçeyi aşarsa hiç kurulmaz.
+2. **Sistemin bildirdiği kademe ("j3") kendi gecikme sınırını seçiyordu** (2 sn yerine 3 sn). **Düzeltme:** kapı daha uzun sınırı yalnız etiketlerin "yeniden yazılan takip sorusu" dediği maddeye verir. Bildirilen kademe satırda `reported_tier` olarak durur ama yargılanmaz. Yönlendirme (M9) gelince kademe etiketi altın sete eklenebilir.
+3. **Sıfır bildirilen maliyet bütçeyi hiç kıpırdatmıyordu.** **Düzeltme:** sıfır bilinmeyen sayılır ve tahmin yazılır. Bedava bir çağrı (önbellek isabeti) da tahminle sayılır. Koşu erken durabilir, geç duramaz. Raporlanan harcama bu yüzden gerçeğin üstünde olabilir.

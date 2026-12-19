@@ -175,9 +175,9 @@ def test_the_estimate_is_questions_times_tokens_times_prices() -> None:
 
 def test_an_unknown_cost_is_charged_the_estimate_never_zero() -> None:
     budget = Budget(limit_micro_usd=100, per_call_micro_usd=30)
-    for cost in (None, float("nan"), -5.0, float("inf")):
+    for cost in (None, float("nan"), -5.0, float("inf"), 0.0):
         budget.charge(cost)
-    assert budget.spent_micro_usd == 120 and budget.exhausted
+    assert budget.spent_micro_usd == 150 and budget.exhausted  # zero is no cost: a missing usage field
     known = Budget(limit_micro_usd=None, per_call_micro_usd=30)
     known.charge(2.5)
     assert known.spent_micro_usd == 2.5 and not known.exhausted  # no limit: never exhausted
@@ -527,8 +527,28 @@ def test_a_system_that_raises_keeps_what_was_done_and_says_error(tmp_path: Path)
 def test_a_factory_that_raises_starts_nothing(tmp_path: Path) -> None:
     golden = write_lines(tmp_path / "dev.jsonl", [item()])
     config = config_file(tmp_path, LIVE.replace("eval.run:FakeSystem", "eval.tests.test_run:broken"))
-    assert run_main(tmp_path, "--set", "dev", "--config", str(config), "--set-path", str(golden)) == ERROR
-    assert not (tmp_path / "runs").exists()
+    code = run_main(tmp_path, "--set", "dev", "--config", str(config), "--set-path", str(golden), confirm=lambda m: True)
+    assert code == ERROR and not (tmp_path / "runs").exists()
+
+
+def recorded(parameters: dict[str, object]) -> FakeSystem:
+    # The factory runs in the module importlib loads, not pytest's: it leaves a file behind.
+    Path(str(parameters["marker"])).write_text("built", encoding="utf-8")
+    return FakeSystem(parameters)
+
+
+def test_nothing_of_a_live_system_is_built_before_a_person_says_yes(tmp_path: Path) -> None:
+    golden = write_lines(tmp_path / "dev.jsonl", [item(), unanswerable()])
+    marker = tmp_path / "built"
+    text = LIVE.replace("eval.run:FakeSystem", "eval.tests.test_run:recorded")
+    config = config_file(tmp_path, text + f"parameters: {{marker: '{marker.as_posix()}'}}\n")
+    run_main(tmp_path, "--set", "dev", "--config", str(config), "--set-path", str(golden), confirm=lambda m: False)
+    assert not marker.exists()
+    many = write_lines(tmp_path / "many.jsonl", [item(id=f"q{n:03d}") for n in range(10)])  # over the budget
+    run_main(tmp_path, "--set", "dev", "--config", str(config), "--set-path", str(many))
+    assert not marker.exists()
+    run_main(tmp_path, "--set", "dev", "--config", str(config), "--set-path", str(golden), confirm=lambda m: True)
+    assert marker.read_text(encoding="utf-8") == "built"
 
 
 class Odd(FakeSystem):
@@ -809,3 +829,22 @@ def test_a_metric_one_repeat_did_not_measure_has_no_worst_value() -> None:
     assert summary["ttft_p95_ms"].mean == 1500.0 and summary["ttft_p95_ms"].worst is None
     (violation,) = gate(summary, {"ttft_p95_ms"})
     assert violation.metric == "ttft_p95_ms" and violation.value is None
+
+
+class ClaimsJ3(FakeSystem):
+    """Reports every question on the slow tier, and answers in 2.5 s."""
+
+    async def answer(self, item: GoldenItem) -> ItemResult:
+        result = await super().answer(item)
+        result.tier, result.ttft_ms = "j3", 2500.0
+        return result
+
+
+def test_a_reported_tier_does_not_choose_the_latency_limit() -> None:
+    items = [GoldenItem.model_validate(r) for r in (item(), unanswerable())]
+    outcome = asyncio.run(execute(ClaimsJ3(), set_name="dev", items=items, repeats=1, budget=Budget(None)))
+    assert [r.tier for r in outcome.items[0]] == [None, None]
+    assert [row["reported_tier"] for row in outcome.rows] == ["j3", "j3"]
+    summary, violations = evaluate(outcome, live=True)
+    assert summary["ttft_p95_ms"].worst == 2500.0  # judged against 2 s, not 3 s
+    assert "ttft_p95_ms" in {v.metric for v in violations if v.value is not None}
