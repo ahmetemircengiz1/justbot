@@ -792,3 +792,22 @@ async def test_j3_times_its_extra_searches_apart() -> None:
     _, trace = await run(orchestrator(FakeLLM(responder=responder)), Ask("Harç ücreti ne kadar?", query_class="i4", confidence=0.9))
     assert trace.timings_ms["expand"] >= 150 and trace.timings_ms["search"] < 100
     assert "expanded_search" in trace.timings_ms and trace.timings_ms["expanded_search"] < 100
+
+
+# --- the prompt observer (offline evaluation) -------------------------------------------------------
+
+
+async def test_the_prompt_observer_sees_each_prompt_the_llm_gets() -> None:
+    seen = []
+    llm = FakeLLM([FakeResponse(GOOD)])
+    await run(orchestrator(llm, prompt_observer=seen.append))
+    assert len(seen) == 1 and seen[0].request == llm.calls[0]
+    assert seen[0].canary in seen[0].request.system
+    assert [s.sid for s in seen[0].sources][:2] == ["S1", "S2"]
+
+
+async def test_the_prompt_observer_is_not_called_without_a_prompt() -> None:
+    seen = []
+    far = [dataclasses.replace(HARC, similarity=0.2)]
+    events, _ = await run(orchestrator(searcher=FakeSearcher(far), prompt_observer=seen.append))
+    assert isinstance(events[-1], Refused) and seen == []

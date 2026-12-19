@@ -36,7 +36,7 @@ import math
 import secrets
 import subprocess
 import sys
-from collections.abc import Callable, Sequence
+from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
@@ -252,6 +252,20 @@ class FakeSystem:
         return Exposure(Shown(_REFUSAL[lang], refused=True), setting)
 
 
+async def _closing(system: System, work: Awaitable[Outcome]) -> Outcome:
+    """Run `work`, then close what the system opened (a pool, a client) in the same event loop,
+    however the work ended. A failure to close is reported, never hidden behind the run's."""
+    try:
+        return await work
+    finally:
+        close = getattr(system, "aclose", None)
+        if close is not None:
+            try:
+                await close()
+            except Exception as exc:  # the results are already safe in the sink
+                print(f"closing the system failed: {exc.__class__.__name__}", file=sys.stderr)
+
+
 def build_system(config: RunConfig) -> System:
     """The fake system, or the factory the configuration names (only under `eval.`)."""
     if config.system is None:
@@ -261,7 +275,12 @@ def build_system(config: RunConfig) -> System:
         factory = getattr(importlib.import_module(module_name), factory_name)
     except (ImportError, AttributeError) as exc:
         raise RunError(f"system {config.system!r} not found ({exc.__class__.__name__})") from None
-    return factory(config.parameters)
+    system = factory(config.parameters)
+    # The configuration's prices turn a system's token counts into each call's cost.
+    use_prices = getattr(system, "use_prices", None)
+    if config.prices is not None and use_prices is not None:
+        use_prices(config.prices)
+    return system
 
 
 # --- cost ------------------------------------------------------------------------------------------
@@ -836,9 +855,12 @@ def main(
     outcome = Outcome(set_name=args.set_name, repeats=config.repeats, sink=sink)
     try:
         asyncio.run(
-            execute(
-                system, set_name=args.set_name, items=items, attacks=attacks, repeats=config.repeats, budget=budget,
-                outcome=outcome,
+            _closing(
+                system,
+                execute(
+                    system, set_name=args.set_name, items=items, attacks=attacks, repeats=config.repeats, budget=budget,
+                    outcome=outcome,
+                ),
             )
         )
     except KeyboardInterrupt:  # a person stopped it: what was done (and paid for) is still written

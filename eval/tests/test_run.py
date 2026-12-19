@@ -978,3 +978,31 @@ def test_each_row_reaches_the_sink_before_the_next_question() -> None:
     outcome = Outcome("dev", 1, sink=lines.append)
     asyncio.run(execute(Watches(), set_name="dev", items=golden, repeats=1, budget=Budget(None), outcome=outcome))
     assert outcome.stopped is None and len(lines) == 2
+
+
+class Closing(FakeSystem):
+    """Leaves a file when closed, or fails to close when the parameters say so."""
+
+    async def aclose(self) -> None:
+        if self._parameters.get("fail"):
+            raise ConnectionError("pool already gone")
+        Path(str(self._parameters["closed"])).write_text("closed", encoding="utf-8")
+
+
+def closing(parameters: dict[str, object]) -> Closing:
+    return Closing(parameters)
+
+
+def test_the_runner_closes_the_system_after_the_last_question(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    golden = write_lines(tmp_path / "dev.jsonl", [item(), unanswerable()])
+    closed = tmp_path / "closed"
+    text = LIVE.replace("eval.run:FakeSystem", "eval.tests.test_run:closing")
+    config = config_file(tmp_path, text + f"parameters: {{closed: '{closed.as_posix()}'}}\n")
+    code = run_main(tmp_path, "--set", "dev", "--config", str(config), "--set-path", str(golden), confirm=lambda m: True)
+    # (FAILED: the fake reports no latency, which a live run owes; the outcome is not the point here.)
+    assert closed.read_text(encoding="utf-8") == "closed"
+    # A system that cannot close: said on stderr, and the run's own outcome stands.
+    config = config_file(tmp_path, text + "parameters: {fail: true}\n", name="fail.yaml")
+    capsys.readouterr()
+    again = run_main(tmp_path, "--set", "dev", "--config", str(config), "--set-path", str(golden), confirm=lambda m: True)
+    assert again == code and "closing the system failed: ConnectionError" in capsys.readouterr().err

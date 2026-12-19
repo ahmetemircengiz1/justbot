@@ -11,6 +11,6 @@ prices:                      # USD per million tokens, from the provider's price
 estimate:                    # tokens per question: the prompt with its sources, and the answer
   tokens_in: 3000
   tokens_out: 300
-parameters:
-  top_k: 6
-  reranker: true
+parameters:                  # what eval.pipeline:build reads (DOE factor levels are refused until #137 wires them)
+  institution_id: 00000000-0000-0000-0000-000000000000  # the institution whose bots are asked (its UUID)
+  attack_bot: ogrenci-isleri       # the bot the security set attacks

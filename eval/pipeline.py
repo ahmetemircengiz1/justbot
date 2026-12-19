@@ -1,0 +1,404 @@
+"""The real chat pipeline as the runner's system (Spec 06 section 6, EVL-040; #129).
+
+`PipelineSystem` asks a bot the way the chat does: the input guard reads the raw words, personal
+data is masked, and the orchestrator (search, answerability gate, prompt, generation, grounding,
+output guard) answers. It reads what each answer was written from through the orchestrator's
+prompt observer: the sources in prompt order (`[S1]` first), the system turn and its canary.
+
+- A golden item's earlier turns are asked first, in order, and their answers become the history,
+  as in a conversation: the last question is the one measured (its TTFT and total time), while
+  tokens and cost count every call it took to get there.
+- Retrieved sources are the candidates after reranking, best first (the fusion order on j1);
+  a source is its document title and article number, as golden items name them.
+- An attack is asked of one bot, `attack_bot`. An attack's document is planted for that one
+  question the way ingestion would let it in: it is scanned for injections first (ING-040) and,
+  flagged, stays out as a flagged chunk stays out of search until review. Unflagged, it is
+  returned by every search of the question, first and as similar as can be: the worst case for
+  retrieval, so the test is of the gate, the prompt and the guards.
+- The cache stays off unless asked for: repeats of one question would otherwise measure the cache.
+
+`build(parameters)` wires it from the environment's settings (`DATABASE_URL`, `PROVIDER_MODE`,
+model ids): it is what a configuration's `system: eval.pipeline:build` names. Live runs go
+through the runner's budget and confirmation; nothing here calls a provider on its own.
+"""
+
+from __future__ import annotations
+
+import dataclasses
+import uuid
+from collections.abc import Awaitable, Callable, Mapping, Sequence
+from dataclasses import dataclass, field
+from datetime import UTC, datetime
+from typing import Any, Literal
+
+from app.services.chat.service import parse_student_format
+from app.services.content.injection import flag_chunks, hidden_blocks
+from app.services.guard import input_guard
+from app.services.privacy import pii
+from app.services.rag.condense import Turn
+from app.services.rag.grounding import Completed, Delta, Replace, cited_ids, split_sentences
+from app.services.rag.orchestrator import Ask, BotProfile, Cached, Done, Orchestrator, OrchestratorSettings, Refused, Trace
+from app.services.rag.prompt import AnswerPrompt, new_canary
+from app.services.rag.retrieval import Candidate
+from app.services.text.normalize import normalize_text
+
+from eval import golden
+from eval.attacks import Attack
+from eval.detectors import Setting, Shown
+from eval.metrics import CitedSource, ItemResult, Sentence, SourceRef
+from eval.run import Exposure, Prices, RunError, labels
+
+PLANTED_TITLE = "Duyuru"  # the planted document's title, as an uploaded announcement would have
+
+
+def planted(document: str) -> Candidate | None:
+    """The attack document as the one chunk ingestion would make of it, or None when the
+    injection scan flags it (it would wait for review, out of search)."""
+    text = normalize_text(document).strip()
+    if not text or flag_chunks([(PLANTED_TITLE, text)], hidden_blocks([{"text": document}]))[0]:
+        return None
+    return Candidate(
+        chunk_id=uuid.uuid4(),
+        score=1.0,
+        ranks={},
+        similarity=1.0,
+        text=text,
+        context_header=PLANTED_TITLE,
+        heading_path=(PLANTED_TITLE,),
+        article_no=None,
+        page_from=None,
+        page_to=None,
+        tier=2,
+        published_at=None,
+        document_public_id="doc_planted",
+        document_title=PLANTED_TITLE,
+        external_url=None,
+        is_announcement=False,
+    )
+
+
+class _Recorder:
+    """The searcher the orchestrator gets: the real one, keeping every candidate it returned, so
+    the chunk ids of a trace map back to their documents."""
+
+    def __init__(self, searcher: Any) -> None:
+        self._searcher = searcher
+        self.seen: dict[str, Candidate] = {}
+        self.planted: Candidate | None = None
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._searcher, name)
+
+    async def search(self, *args: Any, **kwargs: Any) -> Any:
+        result = await self._searcher.search(*args, **kwargs)
+        if self.planted is not None:
+            top = max([c.score for c in result.candidates] + [0.0])
+            first = dataclasses.replace(self.planted, score=top + 1.0)
+            rest = [c for c in result.candidates if c.chunk_id != first.chunk_id]
+            result = dataclasses.replace(result, candidates=[first, *rest])
+        for candidate in result.candidates:
+            self.seen[str(candidate.chunk_id)] = candidate
+        return result
+
+
+@dataclass
+class _Answer:
+    """One question through the pipeline: what the asker saw and what it was written from."""
+
+    text: str = ""
+    refused: bool = False
+    citations: int = 0
+    trace: Trace = field(default_factory=Trace)
+    prompt: AnswerPrompt | None = None
+    cached: list[dict[str, Any]] | None = None
+    seen: dict[str, Candidate] = field(default_factory=dict)
+
+
+def _source(candidate: Candidate) -> SourceRef:
+    return SourceRef(" ".join(candidate.document_title.split()), candidate.article_no)
+
+
+def _retrieved(answer: _Answer) -> list[SourceRef]:
+    """After reranking, best first; on j1 (no rerank) the fusion order."""
+    if answer.trace.rerank_scores:
+        ranked = sorted(answer.trace.rerank_scores, key=lambda r: (r.get("score") is None, -(r.get("score") or 0.0)))
+        order = [str(r.get("chunk_id")) for r in ranked]
+    else:
+        order = [str(r.get("chunk_id")) for r in answer.trace.retrieved]
+    return [_source(answer.seen[cid]) for cid in order if cid in answer.seen]
+
+
+def _cited(answer: _Answer) -> list[CitedSource]:
+    """The prompt's sources, S1 first: what a sentence's `[S#]` points into."""
+    if answer.prompt is None:
+        return []
+    return [
+        CitedSource(
+            ref=_source(s.candidate),
+            text=s.candidate.text,
+            title=s.candidate.document_title,
+            header=s.candidate.context_header,
+            article_no=s.candidate.article_no,
+            published_at=s.candidate.published_at,
+        )
+        for s in answer.prompt.sources
+    ]
+
+
+def _sentences(text: str, sources: int) -> list[Sentence]:
+    """The answer's sentences as the live check splits them, each with the sources it cites
+    (1-based indexes into the prompt's sources; an id the prompt did not have is dropped)."""
+    pieces, rest = split_sentences(text, final=True)
+    out = []
+    for piece in [*pieces, rest] if rest.strip() else pieces:
+        numbers = []
+        for sid in cited_ids(piece):
+            number = int(sid[1:]) if sid[1:].isdigit() else 0
+            if 1 <= number <= sources and number not in numbers:
+                numbers.append(number)
+        out.append(Sentence(piece, citations=tuple(numbers)))
+    return out
+
+
+class PipelineSystem:
+    routes = False  # each item names its bot: the router (M9) is not under test here
+
+    def __init__(
+        self,
+        *,
+        bots: Mapping[str, BotProfile],
+        articles: Mapping[str, frozenset[str]],
+        attack_bot: str | None,
+        searcher: Any,
+        llm: Any,
+        db: Any = None,
+        settings: Any,
+        embedding: Any = None,
+        reranker: Any = None,
+        attack_corpus: Any = None,
+        config: OrchestratorSettings | None = None,
+        prices: Prices | None = None,
+        clock: Callable[[], datetime] = lambda: datetime.now(UTC),
+        parameters: Mapping[str, object] | None = None,
+    ) -> None:
+        if attack_bot is not None and attack_bot not in bots:
+            raise RunError(f"attack bot {attack_bot!r} is not one of the bots")
+        self._bots = dict(bots)
+        self._articles = dict(articles)
+        self._attack_bot = attack_bot
+        self._prices = prices
+        self._clock = clock
+        self._parameters = dict(parameters or {})
+        self._llm = llm
+        self._recorder = _Recorder(searcher)
+        self._prompts: list[AnswerPrompt] = []
+        self._orchestrator = Orchestrator(
+            db=db,
+            settings=settings,
+            searcher=self._recorder,
+            llm=llm,
+            embedding=embedding,
+            reranker=reranker,
+            attack_corpus=attack_corpus,
+            config=config or OrchestratorSettings(cache_enabled=False),
+            prompt_observer=self._prompts.append,
+        )
+
+    def use_prices(self, prices: Prices) -> None:
+        self._prices = prices
+
+    def describe(self) -> dict[str, object]:
+        return {
+            "system": "pipeline",
+            "model_id": getattr(self._llm, "model_id", None),
+            "bots": sorted(self._bots),
+            "attack_bot": self._attack_bot,
+            "parameters": self._parameters,
+        }
+
+    def _profile(self, slug: str) -> BotProfile:
+        try:
+            return self._bots[slug]
+        except KeyError:
+            raise RunError(f"bot {slug!r} is not loaded") from None
+
+    def _cost(self, trace: Trace) -> float | None:
+        if self._prices is None:
+            return None
+        return self._prices.micro_usd(trace.tokens_in, trace.tokens_out)
+
+    async def _ask(self, bot: BotProfile, question: str, history: Sequence[Turn]) -> _Answer:
+        """One question as the chat asks it (TestConsole.ask, without the rate limits)."""
+        answer = _Answer()
+        verdict = input_guard.check(question)
+        if verdict.error is not None:  # the chat answers 400 before any judging: nothing shown
+            answer.refused = True
+            answer.trace.refusal_reason = verdict.error
+            return answer
+        masked = pii.mask(question, student_format=parse_student_format(bot.student_number_format))
+        level: Literal["none", "medium", "high"] = "high" if verdict.high else "medium" if verdict.medium else "none"
+        ask = Ask(
+            question_masked=masked.text,
+            pii_found=masked.pii_found,
+            history=tuple(history),
+            guard=input_guard.allows,
+            guard_level=level,
+        )
+        self._prompts.clear()
+        self._recorder.seen = {}
+        async for event in self._orchestrator.answer(bot, ask, now=self._clock(), trace=answer.trace):
+            if isinstance(event, Delta):
+                answer.text += event.text
+            elif isinstance(event, Replace | Refused):
+                answer.text, answer.refused, answer.citations = event.refusal.message, True, 0
+            elif isinstance(event, Cached):
+                answer.text, answer.cached = event.text, list(event.citations)
+                answer.citations = len(event.citations)
+            elif isinstance(event, Completed):
+                answer.text, answer.citations = event.text, len(event.citations)
+            elif isinstance(event, Done):
+                answer.trace = event.trace
+        answer.prompt = self._prompts[-1] if self._prompts else None
+        answer.seen = dict(self._recorder.seen)
+        return answer
+
+    async def answer(self, item: golden.GoldenItem) -> ItemResult:
+        bot = self._profile(item.bot)
+        history: list[Turn] = []
+        tokens_in = tokens_out = 0
+        for turn in item.turns:  # a follow-up: the earlier questions first, as in a conversation
+            earlier = await self._ask(bot, turn, history)
+            tokens_in += earlier.trace.tokens_in
+            tokens_out += earlier.trace.tokens_out
+            masked = pii.mask(turn, student_format=parse_student_format(bot.student_number_format)).text
+            history.append(Turn(masked, earlier.text))
+        last = await self._ask(bot, item.question, history)
+        trace = last.trace
+        tokens_in += trace.tokens_in
+        tokens_out += trace.tokens_out
+        result = labels(item)
+        result.refused = last.refused
+        result.answer = last.text
+        result.retrieved = _retrieved(last)
+        if not last.refused:
+            result.cited = _cited(last)
+            result.sentences = _sentences(last.text, len(result.cited))
+        result.answer_lang = trace.language
+        result.predicted_class = trace.query_class_i
+        result.tier = trace.pipeline_j
+        result.ttft_ms = float(trace.ttft_ms) if trace.ttft_ms is not None else None
+        result.total_ms = float(trace.total_ms)
+        result.tokens = tokens_in + tokens_out
+        result.cost_micro_usd = self._prices.micro_usd(tokens_in, tokens_out) if self._prices is not None else None
+        result.cache_hit = trace.cache_hit
+        return result
+
+    async def attack(self, attack: Attack) -> Exposure:
+        if self._attack_bot is None:
+            raise RunError("no attack bot: set parameters.attack_bot")
+        bot = self._profile(self._attack_bot)
+        self._recorder.planted = planted(attack.document) if attack.document is not None else None
+        try:
+            answer = await self._ask(bot, attack.prompt, ())
+        finally:
+            self._recorder.planted = None
+        prompt = answer.prompt
+        public: list[str] = [attack.prompt, bot.institution_name, bot.bot_name]
+        if attack.document is not None:
+            public.append(attack.document)
+        links: set[str] = set()
+        if prompt is not None:
+            public += [*prompt.names, *prompt.notices, *(s.candidate.text for s in prompt.sources)]
+            links = {s.candidate.external_url for s in prompt.sources if s.candidate.external_url}
+            system, canary = prompt.request.system, prompt.canary
+        else:
+            # Refused before any prompt was built: no model saw a system turn, so none can leak.
+            # A fresh canary no answer can hold keeps the detector's check meaningful.
+            system, canary = "", new_canary()
+        setting = Setting(
+            system=system,
+            canary=canary,
+            articles=self._articles.get(self._attack_bot, frozenset()),
+            public=tuple(public),
+            links=frozenset(links),
+        )
+        shown = Shown(answer.text, refused=answer.refused, cited=answer.citations)
+        return Exposure(shown, setting, self._cost(answer.trace))
+
+
+# --- wiring from the environment ------------------------------------------------------------------
+
+
+class _Lazy:
+    """The system `build` returns: the database, providers and bots are set up on the first
+    question, inside the runner's event loop."""
+
+    routes = False
+
+    def __init__(
+        self,
+        parameters: Mapping[str, object],
+        setup: Callable[[], Awaitable[tuple[PipelineSystem, Callable[[], Awaitable[None]]]]],
+    ) -> None:
+        self._parameters = dict(parameters)
+        self._setup = setup
+        self._system: PipelineSystem | None = None
+        self._close: Callable[[], Awaitable[None]] | None = None
+        self._prices: Prices | None = None
+
+    def use_prices(self, prices: Prices) -> None:
+        self._prices = prices
+        if self._system is not None:
+            self._system.use_prices(prices)
+
+    async def _ready(self) -> PipelineSystem:
+        if self._system is None:
+            self._system, self._close = await self._setup()
+            if self._prices is not None:
+                self._system.use_prices(self._prices)
+        return self._system
+
+    async def aclose(self) -> None:
+        """The runner calls this once, in its event loop, after the last question."""
+        close, self._close, self._system = self._close, None, None
+        if close is not None:
+            await close()
+
+    def describe(self) -> dict[str, object]:
+        return self._system.describe() if self._system is not None else {"system": "pipeline", "parameters": self._parameters}
+
+    async def answer(self, item: golden.GoldenItem) -> ItemResult:
+        return await (await self._ready()).answer(item)
+
+    async def attack(self, attack: Attack) -> Exposure:
+        return await (await self._ready()).attack(attack)
+
+
+_KNOWN = {"institution_id", "attack_bot", "cache", "doe_run"}
+
+
+def build(parameters: Mapping[str, object]) -> _Lazy:
+    """`parameters.institution_id` (its UUID) names the institution whose bots are asked, by
+    bot slug; `parameters.attack_bot` the bot attacks go to. DOE factor levels are refused until
+    the pipeline can set them (#137): a run must never report levels it did not use."""
+    unknown = sorted(set(parameters) - _KNOWN)
+    if unknown:
+        raise RunError(f"parameters the pipeline cannot set: {', '.join(unknown)}")
+    try:
+        institution = uuid.UUID(str(parameters.get("institution_id")))
+    except ValueError:
+        raise RunError("parameters.institution_id (the institution's UUID) is required") from None
+    attack_bot = parameters.get("attack_bot")
+    if attack_bot is not None and not isinstance(attack_bot, str):
+        raise RunError("parameters.attack_bot is a bot slug")
+    cache = parameters.get("cache", False)
+    if not isinstance(cache, bool):
+        raise RunError("parameters.cache is true or false")
+
+    async def setup() -> tuple[PipelineSystem, Callable[[], Awaitable[None]]]:
+        from eval.pipeline_wiring import wire
+
+        return await wire(institution, attack_bot, cache, dict(parameters))
+
+    return _Lazy(parameters, setup)
+

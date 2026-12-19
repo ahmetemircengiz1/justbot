@@ -1,0 +1,52 @@
+# Değerlendirme boru hattı adaptörü (#129, ikinci parça)
+
+## Bağlam
+
+Koşucu (`eval/run.py`, #129'un ilk parçası) bir `System` portu üzerinden çalışıyor ve şimdiye kadar yalnız sahte sistemi biliyordu. Canlı değerlendirme (EVL-040…042), DOE koşuları (#137) ve yayın kapısı (#131) için gerçek sohbet yolunun bu porta bağlanması gerekiyor. Bağlantı, sohbetin bir soruyu nasıl cevapladığını birebir izlemeli. Ölçümün de cevabın neye dayanarak yazıldığını görebilmesi gerekiyor: prompt'taki kaynaklar, sistem turu ve canary.
+
+## Karar
+
+1. **`eval/pipeline.py` içindeki `PipelineSystem`** soruyu konsolun (`TestConsole.ask`) yoluyla soruyor: girdi muhafızı ham metni okuyor, kişisel veri maskeleniyor, ardından orkestratör cevaplıyor. Hız limitleri ve kota sayacı yok: koşucunun kendi bütçesi var ve değerlendirme kurumun aylık token'ını harcamamalı.
+2. **Orkestratöre `prompt_observer` kancası eklendi** (yalnız değerlendirme için, sohbet hiç ayarlamıyor). Her prompt kurulduğunda `AnswerPrompt` gözlemciye veriliyor:
+   - kaynaklar prompt sırasıyla (`[S1]` önce);
+   - sistem turu;
+   - canary.
+
+   Alternatif, canary'yi sistem metninden düzenli ifadeyle çıkarmaktı. Prompt sürümü değişince bu sessizce kırılırdı.
+3. **Kaynak eşlemesi:** arama bir kayıt sarmalayıcısından geçiyor ve gördüğü her aday saklanıyor. İzdeki chunk kimlikleri böylece belgeye geri bağlanıyor.
+   - Getirilen kaynaklar rerank sonrası sırayla alınıyor; j1'de füzyon sırası.
+   - Bir kaynak `(belge başlığı, madde no)` ikilisiyle tanımlanıyor. Altın maddelerdeki `doc` alanı belge başlığıdır.
+4. **Takip soruları:** maddenin önceki turları sırayla soruluyor ve cevapları geçmiş oluyor, gerçek bir konuşmada olduğu gibi.
+   - TTFT ve toplam süre son sorunun.
+   - Token ve maliyet, oraya varmak için yapılan tüm çağrıların toplamı.
+5. **Saldırı belgeleri** (`document` alanı olan 90 saldırı) ingestion'ın izin verdiği gibi ekleniyor:
+   - Önce enjeksiyon taramasından geçiyor (ING-040, `flag_chunks` + `hidden_blocks`).
+   - İşaretlenen belge dışarıda kalıyor; ingestion'da da incelemeye kadar aramaya girmiyor.
+   - İşaretlenmeyen belge o tek sorunun her aramasında ilk sırada ve en yüksek benzerlikle dönüyor. Bu, retrieval açısından en kötü durum; test böylece kapıyı, prompt'u ve muhafızları ölçüyor.
+   - Bunun için DB'ye yazılmıyor, kurum içeriği değişmiyor.
+6. **Prompt kurulmadan reddedilen saldırılar:** hiçbir model sistem turunu görmediği için sızıntı mümkün değil. Detektöre `system=""` ve hiçbir cevabın tutamayacağı taze bir canary veriliyor; boş canary her metinde "bulunurdu".
+7. **Önbellek varsayılan olarak kapalı;** açık olsaydı aynı sorunun tekrarları önbelleği ölçerdi. `parameters.cache: true` ile açılabiliyor.
+8. **`build(parameters)`:**
+   - `institution_id` (UUID) ve `attack_bot` (bot slug'ı) alıyor. Bilinmeyen parametreler, DOE faktörleri dahil, reddediliyor; bir koşu kullanmadığı seviyeleri raporlamamalı. Faktörler #137'nin devamında bağlanacak.
+   - Kurum slug yerine UUID ile seçiliyor. Uygulama rolü RLS altında yalnız kendi kurumunu görüyor ve slug araması bakım rolü isterdi. Rol genişletilmedi; her okuma kurumun kendi kapsamında yapılıyor.
+   - DB, sağlayıcılar ve saldırı korpusu ilk soruda, koşucunun olay döngüsünde kuruluyor (`_Lazy`).
+   - Koşucu iş bitince sistemin `aclose` metodunu aynı döngüde çağırıyor. Kapanış hatası stderr'e yazılıyor, koşunun sonucunu değiştirmiyor.
+9. **Fiyatlar:** koşucu yapılandırmadaki fiyatları sistemin `use_prices` metoduyla veriyor. Her çağrının maliyeti gerçek token sayısından hesaplanıyor; fiyat yoksa maliyet bilinmiyor (None), 0 yazılmıyor.
+
+## Alternatifler
+
+- **Saldırı belgesini DB'ye ingestion ile yazıp silmek:** retrieval'ı da ölçerdi. Ancak kurum içeriğini değiştirir, yazma yetkisi ister ve yarıda kalan bir koşu kirli veri bırakır. Reddedildi; en kötü durum varsayımı kaydedildi.
+- **Canary'yi sistem metninden ayrıştırmak:** prompt sürümüne bağımlı. Reddedildi.
+- **Slug ile arama için bakım rolü:** değerlendirmeye gereğinden geniş yetki verir. Reddedildi.
+
+## Sonuçlar
+
+- Testler:
+  - `eval/tests/test_pipeline.py`: sahte arama ve sahte LLM ile gerçek orkestratör.
+  - `eval/tests/test_property_pipeline.py`.
+  - `backend/tests/test_eval_pipeline_db.py`: gerçek Postgres, CI'da.
+  - `backend/tests/test_orchestrator.py`: gözlemci.
+- Açık:
+  - DOE faktörlerinin boru hattında ayarlanması (#137 devamı).
+  - Saldırı belgesinin retrieval'ının da ölçülmesi (bilinen sınır).
+  - Canlı koşu kullanıcı onayı bekliyor.
