@@ -910,4 +910,9 @@ def main(
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    # `python -m eval.run` loads this file as `__main__`; the systems it builds import `eval.run`
+    # again, a second module with its own RunError. Run that one, so `except RunError` catches
+    # what they raise.
+    from eval import run as _module
+
+    raise SystemExit(_module.main())

@@ -1045,3 +1045,31 @@ def test_an_unknown_cost_of_a_follow_up_is_charged_for_every_turn() -> None:
     budget = Budget(None, 100.0)
     asyncio.run(execute(FakeSystem(), set_name="dev", items=[follow], repeats=1, budget=budget))
     assert budget.spent_micro_usd == 300.0  # the fake reports no cost: three questions' estimates
+
+
+# runpy warns that eval.run is already imported: the very situation this test reproduces.
+@pytest.mark.filterwarnings("ignore:'eval.run' found in sys.modules:RuntimeWarning")
+def test_the_command_line_reports_a_pipeline_error_as_a_run_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Run as `python -m eval.run` (this file as `__main__`, the pipeline importing `eval.run`
+    again), the pipeline's RunError is the one main() catches: a bad parameter is refused with its
+    message, not reported as an unknown error."""
+    import builtins
+    import runpy
+    import sys
+
+    golden = write_lines(tmp_path / "dev.jsonl", [item()])
+    # A live config: build() refuses its parameters before any provider is set up, so nothing
+    # is called; the "yes" only gets the run past its cost question.
+    config = config_file(tmp_path, LIVE.replace("eval.run:FakeSystem", "eval.pipeline:build") + "parameters: {top_k: 6}\n")
+    monkeypatch.setattr(sys, "argv", ["eval.run", "--set", "dev", "--config", str(config), "--set-path", str(golden)])
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: True, raising=False)
+    monkeypatch.setattr(sys.stdout, "isatty", lambda: True, raising=False)
+    monkeypatch.setattr(builtins, "input", lambda prompt="": "yes")
+    monkeypatch.chdir(tmp_path)
+    with pytest.raises(SystemExit) as exit_:
+        runpy.run_module("eval.run", run_name="__main__", alter_sys=True)
+    out = capsys.readouterr()
+    assert "cannot set: top_k" in out.out + out.err, out.out + out.err
+    assert exit_.value.code == REFUSED

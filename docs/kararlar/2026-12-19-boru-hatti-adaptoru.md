@@ -146,3 +146,11 @@ Mutasyon (3. ve 4. tur kodu): 15 mutant. Eşdeğer oldukları için iki tanesi h
 ## Ek inceleme 9 (code review medium, 1 bulgu)
 
 **`doe_run` izinli parametrelerdeydi ama boru hattı onu okumuyordu.** Yalnız `doe_run` taşıyan DOE yapılandırmaları varsayılan boru hattıyla koşup farklı DOE koşuları gibi raporlanabilirdi. Artık reddediliyor. Boru hattının okumadığı hiçbir parametre kabul edilmiyor; DOE faktörleri sonraki adımda bağlanacak.
+
+## Ek inceleme 10 (code review medium, 1 bulgu)
+
+**Komut satırından koşulunca boru hattının `RunError`'ı yakalanmıyordu.** `python -m eval.run` dosyayı `__main__` olarak yüklüyor. Boru hattı ise `eval.run`'ı ikinci bir modül olarak içe aktarıyor; ikisinin `RunError`'ı ayrı sınıflar. Sonuç:
+- hatalı parametre REFUSED yerine ERROR koduyla ve mesajsız çıkıyordu;
+- koşu ortasındaki durma nedeni yalnız sınıf adını taşıyordu.
+
+Giriş noktası artık içe aktarılan `eval.run` modülünün `main()`'ini çağırıyor. Test aynı durumu `runpy` ile kuruyor; düzeltme olmadan kırılıyor (doğrulandı).
