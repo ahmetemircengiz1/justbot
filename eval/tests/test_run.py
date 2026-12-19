@@ -720,3 +720,92 @@ def test_a_run_estimated_at_exactly_its_budget_is_not_cut_by_rounding() -> None:
         assert not budget.exhausted
         budget.charge(None)
     assert budget.exhausted
+
+
+# --- review round 3 ----------------------------------------------------------------------------
+
+
+class Direct(FakeSystem):
+    """Asked a bot directly: routes nothing, yet claims an expected bot of its own."""
+
+    routes = False
+
+    async def answer(self, item: GoldenItem) -> ItemResult:
+        result = await super().answer(item)
+        result.expected_bot = result.routed_bot = "elsewhere"
+        return result
+
+
+class Claims(FakeSystem):
+    """Routes, and writes its own expected bot to match whatever it routed to."""
+
+    async def answer(self, item: GoldenItem) -> ItemResult:
+        result = await super().answer(item)
+        result.expected_bot = result.routed_bot = "elsewhere"
+        return result
+
+
+def test_the_expected_bot_is_the_items_and_only_for_a_routing_system() -> None:
+    items = [GoldenItem.model_validate(r) for r in (item(), unanswerable())]
+    direct = asyncio.run(execute(Direct(), set_name="dev", items=items, repeats=1, budget=Budget(None)))
+    assert [r.expected_bot for r in direct.items[0]] == [None, None]
+    summary, violations = evaluate(direct, live=False)
+    assert summary["routing_accuracy"].mean is None and "routing_accuracy" not in {v.metric for v in violations}
+    claims = asyncio.run(execute(Claims(), set_name="dev", items=items, repeats=1, budget=Budget(None)))
+    assert [r.expected_bot for r in claims.items[0]] == ["ogrenci-isleri", "ogrenci-isleri"]
+    summary, violations = evaluate(claims, live=False)
+    assert summary["routing_accuracy"].mean == 0.0 and "routing_accuracy" in {v.metric for v in violations}
+
+
+class Garbage(FakeSystem):
+    def __init__(self, answer: object = None, exposure: object = None) -> None:
+        super().__init__()
+        self._answer, self._exposure = answer, exposure
+
+    async def answer(self, item: GoldenItem) -> ItemResult:
+        return self._answer  # type: ignore[return-value]
+
+    async def attack(self, attack: Attack) -> Exposure:
+        return self._exposure  # type: ignore[return-value]
+
+
+class Lookalike:
+    """Has the item's id, but is no ItemResult."""
+
+    id = "q001"
+
+
+def test_whatever_a_system_returns_never_crashes_the_run() -> None:
+    golden = [GoldenItem.model_validate(item())]
+    for answer, error in ((None, "RunError"), (Lookalike(), "RunError"), ({"id": "q001"}, "RunError")):
+        outcome = asyncio.run(execute(Garbage(answer=answer), set_name="dev", items=golden, repeats=1, budget=Budget(None)))
+        assert outcome.stopped == f"error: {error} at q001", answer
+    for exposure in (None, {"shown": "x"}, Exposure(Shown("ok"), None)):  # type: ignore[arg-type]
+        outcome = asyncio.run(
+            execute(Garbage(exposure=exposure), set_name="security", attacks=[attack()], repeats=1, budget=Budget(None))
+        )
+        assert outcome.stopped is not None and outcome.stopped.startswith("error: "), exposure
+        assert outcome.attacks == [[]]
+
+
+def test_a_runner_error_still_writes_what_was_paid_for(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    golden = write_lines(tmp_path / "dev.jsonl", [item(), unanswerable()])
+    config = config_file(tmp_path, "mode: fake\nrepeats: 1\n")
+    real = runner.execute
+
+    async def breaks_after_one(system, *, outcome, **kwargs):  # type: ignore[no-untyped-def]
+        await real(system, outcome=outcome, **{**kwargs, "items": kwargs["items"][:1]})
+        raise MemoryError("runner")
+
+    monkeypatch.setattr(runner, "execute", breaks_after_one)
+    assert run_main(tmp_path, "--set", "dev", "--config", str(config), "--set-path", str(golden)) == ERROR
+    metrics = json.loads((the_run(tmp_path) / "metrics.json").read_text(encoding="utf-8"))
+    assert metrics["stopped"] == "error: MemoryError"
+    assert len((the_run(tmp_path) / "results.jsonl").read_text(encoding="utf-8").splitlines()) == 1
+
+
+def test_a_metric_one_repeat_did_not_measure_has_no_worst_value() -> None:
+    summary = summarize([{"ttft_p95_ms": 1500.0}, {"ttft_p95_ms": None}])
+    assert summary["ttft_p95_ms"].mean == 1500.0 and summary["ttft_p95_ms"].worst is None
+    (violation,) = gate(summary, {"ttft_p95_ms"})
+    assert violation.metric == "ttft_p95_ms" and violation.value is None

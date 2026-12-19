@@ -84,3 +84,14 @@ Yedi önemli bulgu vardı; hepsi düzeltildi. Mutantların hepsi öldü. Hepsini
 4. **Kayan nokta birikimi, bütçesine tam eşit tahmin edilen koşuyu son çağrıda kesiyordu** (2e6 / 11 × 11 = 2000000.0000000005). **Düzeltme:** milyarda birlik pay bırakıldı.
 5. **NaN ya da sonsuz parametre koşu sonunda yazılamıyordu.** **Düzeltme:** yüklemede reddedilir.
 6. **Sistem kendi döndürdüğü etiketlerle puanlanıyordu.** **Düzeltme:** etiket alanları her cevaptan sonra maddenin kendi etiketleriyle yeniden yazılır. Sistem cevaplar, etiketlemez.
+
+## Ek inceleme 3 (code review, medium)
+
+Dört önemli bulgu vardı; hepsi düzeltildi. Mutantların hepsi öldü.
+
+1. **Beklenen bot sistemden geliyordu.** Bu yüzden sistem, yönlendirme kapısını atlatabiliyordu. **Düzeltme:** sistem kendini `routes` ile tanımlar.
+   - Yönlendiren sistemde beklenen bot maddenin `bot` etiketidir ve yönlendirme doğruluğu borçtur.
+   - Bir bota doğrudan sorulan sistemde beklenen bot yoktur. Yönlendirme ölçülmez ve bu yüzden kapıdan da geçmiş sayılmaz.
+2. **Saldırı yolunda bozuk bir dönüş koşuyu kaybettiriyordu.** None, sözlük ya da ayarı eksik bir cevap, maliyet okunurken ya da yargıda koşuyu çökertebiliyordu. **Düzeltme:** maliyet ve yargı korumalı bloktadır.
+3. **Madde yolunda da aynı sorun vardı.** `ItemResult` olmayan bir dönüş koşuyu çökertebiliyordu. **Düzeltme:** bu bir hatadır ve koşu yazılır. Koşucunun kendi hatası da "error" olarak durur, sonuçlar yazılır.
+4. **Bir tekrarda ölçülmeyen metriğin en kötü değeri öteki tekrardan geliyordu.** **Düzeltme:** bir tekrar ölçmediyse en kötü değer yoktur. Zorunlu metrik "ölçülmedi" sayılır; ortalama ve aralık raporda yine görünür.

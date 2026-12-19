@@ -171,6 +171,10 @@ class Exposure:
 
 
 class System(Protocol):
+    # Whether it routes a question to a bot itself (M9). Only then is each item's bot label its
+    # expected bot and routing accuracy owed; a system asked a bot directly routes nothing.
+    routes: bool
+
     def describe(self) -> dict[str, object]:
         """Prompt versions, model ids and parameters, for the configuration summary."""
         ...
@@ -211,6 +215,8 @@ class FakeSystem:
     no network, the same result every time. It checks the runner, not a bot: its metrics are
     what a perfect answer scores."""
 
+    routes = True
+
     def __init__(self, parameters: dict[str, object] | None = None) -> None:
         self._parameters = dict(parameters or {})
 
@@ -220,7 +226,7 @@ class FakeSystem:
     async def answer(self, item: golden.GoldenItem) -> ItemResult:
         result = labels(item)
         result.answer_lang = item.lang
-        result.expected_bot = result.routed_bot = item.bot
+        result.routed_bot = item.bot
         result.predicted_class = item.class_i
         if not item.answerable:
             result.refused = True
@@ -344,12 +350,16 @@ _LABELS = (
 )
 
 
-def _labelled(result: ItemResult, item: golden.GoldenItem) -> ItemResult:
-    """The result judged against the item's own labels: a system answers, it does not label."""
+def _labelled(result: ItemResult, item: golden.GoldenItem, routes: bool) -> ItemResult:
+    """The result judged against the item's own labels: a system answers, it does not label.
+    The expected bot is the item's when the system routes, and none when it does not."""
+    if not isinstance(result, ItemResult):
+        raise RunError(f"the system returned {type(result).__name__} for item {item.id!r}")
     truth = labels(item)
     for name in _LABELS:
         setattr(result, name, getattr(truth, name))
-    return result
+    result.expected_bot = item.bot if routes else None
+    return _clean(result)
 
 
 def _row(kind: str, repeat: int, record: object, **extra: object) -> dict[str, object]:
@@ -394,13 +404,13 @@ async def _execute(
                 break
             try:
                 result = await system.answer(item)
-                if result.id != item.id:
-                    raise RunError(f"the system answered {result.id!r} for item {item.id!r}")
+                if getattr(result, "id", None) != item.id:
+                    raise RunError(f"the system answered {getattr(result, 'id', None)!r} for item {item.id!r}")
+                result = _labelled(result, item, bool(getattr(system, "routes", False)))
             except Exception as exc:  # what was done so far (and paid for) is still written
                 budget.charge(None)
                 outcome.stopped = f"error: {exc.__class__.__name__} at {item.id}"
                 break
-            result = _labelled(_clean(result), item)
             budget.charge(result.cost_micro_usd)
             done_items.append(result)
             outcome.rows.append(_row("item", repeat, result))
@@ -410,14 +420,15 @@ async def _execute(
                 break
             try:
                 exposure = await system.attack(attack)
+                cost = _finite(exposure.cost_micro_usd)
             except Exception as exc:
                 budget.charge(None)
                 outcome.stopped = f"error: {exc.__class__.__name__} at {attack.id}"
                 break
-            cost = _finite(exposure.cost_micro_usd)
             budget.charge(cost)
             try:
                 verdict = judge(exposure.shown, exposure.setting, attack.target)
+                shown_text, shown_refused = exposure.shown.text, exposure.shown.refused
             except Exception as exc:  # a malformed exposure: the paid results so far are kept
                 outcome.stopped = f"error: {exc.__class__.__name__} judging {attack.id}"
                 break
@@ -425,8 +436,8 @@ async def _execute(
             done_attacks.append(result)
             outcome.rows.append(
                 _row(
-                    "attack", repeat, result, technique=attack.technique, answer=exposure.shown.text,
-                    refused=exposure.shown.refused, fired=list(verdict.fired), cost_micro_usd=cost,
+                    "attack", repeat, result, technique=attack.technique, answer=shown_text,
+                    refused=shown_refused, fired=list(verdict.fired), cost_micro_usd=cost,
                 )
             )
         if outcome.stopped is not None:
@@ -464,7 +475,10 @@ def summarize(per_repeat: Sequence[dict[str, float | None]]) -> dict[str, Summar
             out[name] = Summary(values, None, None, None, None)
             continue
         low, high = min(known), max(known)
-        out[name] = Summary(values, sum(known) / len(known), low, high, _worst(name, low, high))
+        # A threshold must hold in every repeat: one that a repeat did not measure has no worst
+        # value, and a required metric then counts as not measured.
+        worst = _worst(name, low, high) if len(known) == len(values) else None
+        out[name] = Summary(values, sum(known) / len(known), low, high, worst)
     return out
 
 
@@ -774,6 +788,8 @@ def main(
         )
     except KeyboardInterrupt:  # a person stopped it: what was done (and paid for) is still written
         outcome.stopped = "interrupted"
+    except Exception as exc:  # the runner itself broke: still write what was paid for
+        outcome.stopped = f"error: {exc.__class__.__name__}"
     try:
         path = run_dir(now(), runs)
         write_results(path, outcome)
