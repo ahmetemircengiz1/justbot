@@ -20,7 +20,15 @@ from app.services.content.jobs import StageContext
 from app.services.evaluation.asking import Asked, PipelineAsker
 from app.services.evaluation.detectors import Setting, Shown
 from app.services.gate import questions
-from app.services.gate.runner import BudgetWatch, GateEvaluator, estimate_tokens, passage_language, spread
+from app.services.gate.runner import (
+    BudgetWatch,
+    GateEvaluator,
+    estimate_tokens,
+    interleave,
+    passage_language,
+    settings_hash,
+    spread,
+)
 from app.services.guard.attacks import AttackCorpus
 from app.services.limits.quota import LedgerUnavailable
 from app.services.rag.orchestrator import Trace
@@ -260,14 +268,15 @@ async def test_a_passage_is_asked_about_in_its_own_language(app_db, superuser_co
     await superuser_conn.execute("UPDATE gate_runs SET outcome = NULL, started_at = NULL, finished_at = NULL WHERE public_id = $1", run)
     await superuser_conn.execute("UPDATE bots SET languages = '{tr}' WHERE id = $1", bot)
     only_turkish = StubAsker()
-    await GateEvaluator(app_db, llm, lambda: only_turkish, clock)(context(iid, bot, job))
-    assert set(only_turkish.languages[:30]) == {"tr"}  # a language the bot does not answer in: its own
+    with pytest.raises(JobFailure) as failed:  # passages in a language the bot does not answer in: left out
+        await GateEvaluator(app_db, llm, lambda: only_turkish, clock)(context(iid, bot, job))
+    assert failed.value.code == "insufficient_content" and only_turkish.asked == []
 
 
 def test_passage_language_reads_the_passage() -> None:
-    assert passage_language("The applications are submitted to the office and the fee is paid.", ("tr", "en"), "tr") == "en"
-    assert passage_language("Başvurular öğrenci işleri dairesine yapılır ve ücret ödenir.", ("tr", "en"), "en") == "tr"
-    assert passage_language("The applications are submitted to the office.", ("tr",), "tr") == "tr"
+    assert passage_language("The applications are submitted to the office and the fee is paid.", "tr") == "en"
+    assert passage_language("Başvurular öğrenci işleri dairesine yapılır ve ücret ödenir.", "en") == "tr"
+    assert passage_language("12345 67890", "en") == "en"  # a tie keeps the default
 
 
 async def test_an_answer_written_during_an_outage_fails_the_run(app_db, superuser_conn, clock) -> None:
@@ -553,3 +562,31 @@ async def test_a_run_books_a_bot_day_of_its_own(app_db, superuser_conn, clock) -
     scope = seen[0]
     assert (scope.bot_bucket, scope.bot_daily) == ("gate", 5 * estimate_tokens())
     assert scope.bot_id == str(bot) and scope.institution_id == str(iid)
+
+
+
+def test_interleave_takes_every_document_in_turn() -> None:
+    rows = [("a", 1), ("a", 2), ("a", 3), ("b", 1), ("c", 1), ("c", 2)]
+    assert interleave(rows, lambda row: row[0]) == [("a", 1), ("b", 1), ("c", 1), ("a", 2), ("c", 2), ("a", 3)]
+    assert interleave([], lambda row: row) == []
+
+
+def test_only_answer_settings_change_the_fingerprint() -> None:
+    base = settings_hash("Bot", "konu", ["tr"], {"top_k": 6, "contact_info": "x@y.edu.tr"})
+    assert settings_hash("Bot", "konu", ["tr"], {"top_k": 6, "contact_info": "x@y.edu.tr", "daily_token_budget": 5}) == base
+    for changed in (
+        settings_hash("Bot", "konu", ["tr"], {"top_k": 8, "contact_info": "x@y.edu.tr"}),
+        settings_hash("Bot", "konu", ["tr", "en"], {"top_k": 6, "contact_info": "x@y.edu.tr"}),
+        settings_hash("Bot 2", "konu", ["tr"], {"top_k": 6, "contact_info": "x@y.edu.tr"}),
+    ):
+        assert changed != base
+
+
+async def test_a_failed_run_still_shows_what_it_cost(app_db, superuser_conn, clock) -> None:
+    iid, bot, run, job = await gate_bot(superuser_conn)
+    with pytest.raises(JobFailure):
+        await GateEvaluator(app_db, FakeLLM(responder=writer), lambda: StubAsker(degraded=True), clock)(
+            context(iid, bot, job)
+        )
+    row = await stored(superuser_conn, run)
+    assert row["outcome"] is None and row["tokens_in"] > 0 and row["tokens_out"] > 0

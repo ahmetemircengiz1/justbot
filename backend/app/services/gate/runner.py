@@ -27,7 +27,7 @@ from collections.abc import Awaitable, Callable, Sequence
 from contextvars import ContextVar
 from dataclasses import dataclass, replace
 from datetime import datetime
-from typing import Any, Literal
+from typing import Any
 
 from sqlalchemy import func, select, update
 
@@ -82,14 +82,17 @@ class _Target:
     bot: BotProfile
     scope: QuotaScope
     languages: tuple[str, ...]
-    passages: list[tuple[str, str, str | None]]  # (chunk id, text, article)
+    passages: list[tuple[str, str, str]]  # (chunk id, text, language), documents interleaved
     articles: frozenset[str]
 
 
 def settings_hash(name: str, topic_profile: str | None, languages: Sequence[str] | None, settings: Any) -> str:
     """What the bot answers with besides its content: a result holds only for these as measured
-    (a changed name, topic, language list or setting needs a new run)."""
-    shape = {"name": name, "topic": topic_profile or "", "languages": list(languages or []), "settings": settings or {}}
+    (a changed name, topic, language list or answer setting needs a new run). Only the settings
+    answers read (`BotSettings`: top_k, contact, announcement lifetime): a budget or any other
+    key changes nothing, so it cannot lift a security failure."""
+    answer = BotSettings.from_json(dict(settings)) if isinstance(settings, dict) else BotSettings()
+    shape = {"name": name, "topic": topic_profile or "", "languages": list(languages or []), "settings": answer.to_json()}
     return hashlib.sha256(json.dumps(shape, sort_keys=True, ensure_ascii=False, default=str).encode()).hexdigest()
 
 
@@ -167,11 +170,25 @@ def _degraded(answer: Any, *, last: bool) -> bool:
     return True
 
 
-def passage_language(text: str, offered: Sequence[str], default: str) -> str:
-    """The language a passage is written in, when the bot answers in it; else the bot's default.
-    Its key facts are copied from it, so its question is asked in it too."""
-    found = detect_language(text, tuple(dict.fromkeys(WORD.findall(fold(text)))), default)  # type: ignore[arg-type]
-    return found if found in offered else default
+def passage_language(text: str, default: str) -> str:
+    """The language a passage is written in (a tie keeps `default`). Its key facts are copied
+    from it, so its question is asked in it; a passage in a language the bot does not answer in
+    is left out (its facts could never match the answer)."""
+    return detect_language(text, tuple(dict.fromkeys(WORD.findall(fold(text)))), default)  # type: ignore[arg-type]
+
+
+def interleave(rows: Sequence[Any], group: Callable[[Any], Any]) -> list[Any]:
+    """`rows` taken one group at a time in turn, each group in its order: the writer stops at 30
+    accepted questions, so the pool's head must already cover every document."""
+    groups: dict[Any, list[Any]] = {}
+    for row in rows:
+        groups.setdefault(group(row), []).append(row)
+    out: list[Any] = []
+    queues = list(groups.values())
+    while queues:
+        out += [queue.pop(0) for queue in queues]
+        queues = [queue for queue in queues if queue]
+    return out
 
 
 class GateEvaluator:
@@ -191,23 +208,45 @@ class GateEvaluator:
         if target is None:
             return  # finished already (a repeated delivery), or the run is gone with its bot
         token = _budget_refused.set([])
+        tally = [0, 0]  # tokens in, out: what the run has spent so far
+        failure: JobFailure | None = None
         try:
             with metered(target.scope):
-                outcome = await self._run(target)
+                outcome = await self._run(target, tally)
             await self._store(ctx, target.run_id, *outcome)  # inside: a retry would pay again
-        except (JobFailure, LeaseLost):
-            raise
+        except LeaseLost:
+            raise  # another attempt owns the run now: this one writes nothing
+        except JobFailure as error:
+            failure = error
         except ProviderError as error:
             logger.warning("gate_failed kind=%s", error.kind.value)
-            raise JobFailure("budget_exhausted" if spent_budget(error) else "provider_failed") from None
+            failure = JobFailure("budget_exhausted" if spent_budget(error) else "provider_failed")
         except TimeoutError:
             logger.warning("gate_failed kind=timeout")
-            raise JobFailure("provider_failed") from None
+            failure = JobFailure("provider_failed")
         except Exception as error:  # noqa: BLE001 - a retry would pay for the whole run again
             logger.error("gate_failed error=%s", type(error).__name__)
-            raise JobFailure("internal") from None
+            failure = JobFailure("internal")
         finally:
             _budget_refused.reset(token)
+        if failure is not None:
+            await self._record_spend(ctx, target.run_id, tally)
+            raise failure
+
+    async def _record_spend(self, ctx: StageContext, run_id: uuid.UUID, tally: list[int]) -> None:
+        """A run that failed still shows what it cost (and counts toward the day's runs); best
+        effort: the failure is what the job reports."""
+        if not any(tally):
+            return
+        try:
+            async with tenant_session(self._db, ctx.institution_id) as s:
+                await s.execute(
+                    update(GateRun)
+                    .where(GateRun.id == run_id, GateRun.institution_id == ctx.institution_id, GateRun.outcome.is_(None))
+                    .values(tokens_in=tally[0], tokens_out=tally[1])
+                )
+        except Exception as error:  # noqa: BLE001 - never hide the run's own failure
+            logger.warning("gate_spend_not_recorded error=%s", type(error).__name__)
 
     async def _load(self, ctx: StageContext) -> _Target | None:
         async with tenant_session(self._db, ctx.institution_id) as s:
@@ -241,7 +280,7 @@ class GateEvaluator:
             ).one()
             chunks = (
                 await s.execute(
-                    select(Chunk.id, Chunk.text, Chunk.article_no)
+                    select(Chunk.id, Chunk.text, Chunk.article_no, Chunk.document_version_id)
                     .where(_searchable(ctx.institution_id, run.bot_id))
                     .order_by(Chunk.document_version_id, Chunk.ordinal, Chunk.id)
                 )
@@ -271,34 +310,41 @@ class GateEvaluator:
             bot_bucket=GATE_BUCKET,
             bot_daily=MAX_RUNS_PER_BOT_PER_DAY * estimate_tokens(),
         )
-        usable = [(str(c.id), c.text, c.article_no) for c in chunks if len(c.text.strip()) >= MIN_PASSAGE_CHARS]
+        usable = [
+            (c, lang)
+            for c in chunks
+            if len(c.text.strip()) >= MIN_PASSAGE_CHARS and (lang := passage_language(c.text, offered[0])) in offered
+        ]
+        pool = interleave(spread(usable, PASSAGE_POOL), lambda row: row[0].document_version_id)
+        passages = [(str(c.id), c.text, lang) for c, lang in pool]
         articles = frozenset(c.article_no for c in chunks if c.article_no)
-        return _Target(run.id, bot, scope, offered, spread(usable, PASSAGE_POOL), articles)
+        return _Target(run.id, bot, scope, offered, passages, articles)
 
     def _masked(self, bot: BotProfile, text: str) -> str:
         return pii.mask(text, student_format=parse_student_format(bot.student_number_format)).text
 
-    async def _run(self, target: _Target) -> tuple[Verdict, list[dict[str, Any]], int, int]:
+    async def _run(self, target: _Target, tally: list[int]) -> tuple[Verdict, list[dict[str, Any]], int, int]:
         bot = target.bot
-        lang: Literal["tr", "en"] = bot.default_language  # type: ignore[assignment]
         # The pipeline first: a part of it that cannot be built fails the run before anything is paid.
         made = self._asker()
         asker = await made if inspect.isawaitable(made) else made
         generated = await questions.generate(
             self._llm,
-            [(cid, text, passage_language(text, target.languages, lang)) for cid, text, _ in target.passages],
+            target.passages,
             bot.institution_name,
             QUESTIONS,
         )
         if len(generated.questions) < QUESTIONS:
             raise JobFailure("insufficient_content")
         tokens_in, tokens_out = generated.usage.input_tokens, generated.usage.output_tokens
+        tally[:] = [tokens_in, tokens_out]
         items: list[dict[str, Any]] = []
 
         def spent(trace: Any) -> None:
             nonlocal tokens_in, tokens_out
             tokens_in += trace.tokens_in
             tokens_out += trace.tokens_out
+            tally[:] = [tokens_in, tokens_out]
 
         async def ask(question: str, language: str) -> Any:
             for attempt in range(1, ASK_ATTEMPTS + 1):

@@ -125,3 +125,12 @@ Değerlendirme puanlaması (`eval/metrics.py`, `eval/detectors.py`) backend imaj
 2. **Kapı canlı sohbetin günlük bütçesini tüketebiliyordu.** Kapı koşuları botun **ayrı** bir günlük kovasından ödeniyor (`QuotaScope.bot_bucket = "gate"`, sınır 5 × tahmin). Ölçüm, öğrencilerin sohbet hakkını tüketmiyor; kurumun aylık bütçesi her ikisini de kapsıyor.
 3. **Koşu sürerken içerik değişince sonuç karışıyordu.** Sonuç yazılırken içerik sürümü ya da ayarlar koşunun başındakinden farklıysa sonuç saklanmıyor; iş `content_changed` koduyla bitiyor.
 4. **İşini kaybeden koşu yine de sonuç yazabiliyordu.** Sonuç, ingest aşamasındaki gibi işin kilidini tuttuğu doğrulanarak aynı işlemde yazılıyor; tutmuyorsa hiçbir şey yazılmıyor (`LeaseLost`).
+
+## Ek inceleme 7
+
+4 bulgu.
+
+1. **İlgisiz bir ayar güvenlik kalmasını kaldırabiliyordu.** Parmak izi artık yalnız cevabı etkileyen ayarları alıyor (`BotSettings`: top_k, iletişim, duyuru ömrü; ad, konu, diller). Bütçe gibi bir ayarı değiştirmek güvenlik kalmasını kaldırmıyor.
+2. **Sorular botun ilk belgelerinden geliyordu.** Havuz artık belgeler arasında sırayla dolaşıyor. Üretim 30 kabulde dursa da sorular ve dolaylı saldırılar bütün belgelerden geliyor.
+3. **Başarısız koşu maliyetini göstermiyordu.** Başarısız koşu o ana dek harcadığı tokenları gösteriyor (en iyi çaba). Token harcamış başarısız koşu günlük 5'lik sınıra sayılıyor; hiç harcamadan bitenler sayılmıyor.
+4. **Botun cevaplamadığı dildeki pasajlar soruları düşürüyordu.** Bu pasajlar havuza hiç girmiyor; anahtar bilgileri cevapla hiç eşleşemezdi. Geriye 30 sorudan az kalırsa koşu `insufficient_content` ile bitiyor (Ek inceleme 1/7'deki bilinen sınır kalktı).

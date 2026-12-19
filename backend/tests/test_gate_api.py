@@ -229,4 +229,15 @@ async def test_a_run_that_failed_unmeasured_does_not_use_up_the_day(panel_app, h
     bot = (await create(http, pid, owner)).json()["id"]
     for _ in range(5):  # outages and restarts: errored, never measured
         await seed_gate_run(superuser_conn, bot, None, outcome=None, job_state="failed", error_code="provider_failed")
+    await superuser_conn.execute("UPDATE gate_runs SET tokens_in = 0, tokens_out = 0 WHERE institution_id = $1", iid)
     assert (await req(http, "POST", gate(pid, bot), owner)).status_code == 202
+
+
+
+async def test_a_run_that_failed_after_paying_uses_up_the_day(panel_app, http, clock, superuser_conn) -> None:
+    iid, pid = await new_institution(superuser_conn)
+    owner = await join(panel_app, http, clock, superuser_conn, iid, "owner")
+    bot = (await create(http, pid, owner)).json()["id"]
+    for _ in range(5):  # each spent tokens before it failed (the seed books 10 + 5)
+        await seed_gate_run(superuser_conn, bot, None, outcome=None, job_state="failed", error_code="content_changed")
+    assert_problem(await req(http, "POST", gate(pid, bot), owner), 429)
