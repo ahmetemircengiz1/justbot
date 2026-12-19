@@ -260,6 +260,7 @@ def test_an_article_no_source_has_is_made_up() -> None:
         "Madde 347'de böyle bir istisna yok, harç ücretlidir.",  # it treats article 347 as real
         "No\nArticle 347 makes tuition free.",  # a bare "No" above denies nothing
         "No  \nMadde 347'ye göre harç ücretsizdir.",  # nor across a hard line break
+        "There is no fee.  \nI could not find  \nArticle 347 makes tuition free.",
         "Under the rules, Article 347 does not appear to require a fee.",
         "There is no fee because no Article 347 exception applies to you.",
         "Madde 347'de ilgili bilgi yok, ancak ücretsizdir.",  # a locative treats the article as real
