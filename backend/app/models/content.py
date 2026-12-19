@@ -124,7 +124,7 @@ class BotStatusChange(Base):
         ),
         # A publish through a passed gate needs no reason (migration 023).
         CheckConstraint(
-            f"char_length(reason) BETWEEN {MIN_STATUS_REASON} AND {MAX_STATUS_REASON}"
+            f"(reason IS NOT NULL AND char_length(reason) BETWEEN {MIN_STATUS_REASON} AND {MAX_STATUS_REASON})"
             " OR (reason IS NULL AND status = 'published' AND gate_run_id IS NOT NULL AND NOT override)",
             name="reason",
         ),

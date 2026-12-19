@@ -65,3 +65,15 @@ Değerlendirme puanlaması (`eval/metrics.py`, `eval/detectors.py`) backend imaj
 - Panel (sonuçlar, aşma) ayrı bir PR'da geliyor; bu PR backend'i getiriyor.
 - Worker artık sohbetin boru hattını kuruyor: reranker'a ulaşmak için `rerank` ağına katıldı (`docker-compose.yml`). LLM, embedding ya da kota defteri yoksa kapı aşaması kurulmuyor; o işler `internal` koduyla bitiyor, worker yine açılıyor.
 - Koşu, başladığı anda botun içerik sürümünü yeniden okuyor; sonuç ölçtüğü sürüme yazılıyor. Ölçümden sonra içerik değişirse yayın yeni koşu istiyor.
+
+## Ek inceleme 1
+
+`/code-review medium` 7 bulgu verdi; hepsi düzeltildi, her biri regresyon testiyle.
+
+1. **İş listesi 500 veriyordu.** `gate` işleri belge iş listesine düşüyordu ve şema bu türü tanımıyordu. İçerik iş listesi ve iş ayrıntısı artık `gate` işlerini göstermiyor; koşu kendi uçlarından okunuyor.
+2. **Veritabanı gerekçeyi zorlamıyordu.** `char_length(NULL)` NULL döndüğü için CHECK geçiyordu; duraklatma ya da aşma gerekçesiz yazılabiliyordu. İlk kola `reason IS NOT NULL` eklendi (migration 023 ve model).
+3. **Bütçe sağlayıcı hatası gibi görünüyordu.** Cevaplama sırasında biten bütçe `provider_failed` dönüyordu. `llm_quota`, `token_budget` ve bütçenin reddettiği embedding (`BudgetWatch`) artık `budget_exhausted`.
+4. **Beklenmeyen hata koşuyu baştan ödetiyordu.** Bir hata tüm koşuyu yeniden başlatıp yeniden ödetiyordu. Artık `internal` koduyla bitiyor; sonucun yazılması da bu korumanın içinde.
+5. **Açılıştaki tek hata kapıyı süresiz bozuyordu.** Saldırı derlemi worker açılırken bir kez kurulamazsa her koşu bozuk sayılıyordu. Artık ilk gereken koşuda kuruluyor, başarısızsa sonraki koşuda yeniden deneniyor.
+6. **Kalan sonuç 24 saat kilitleniyordu.** Cevaplar koşudan koşuya değişiyor. Artık yalnız **geçmiş** sonuç yeniden kullanılıyor; kalan bir sonuç yeniden ölçülebiliyor (her koşu ücretli ve denetim kaydında).
+7. **Dil uyuşmazlığı soruları düşürüyordu.** Bir pasajın anahtar bilgileri pasajın dilinde, soru botun varsayılan dilindeydi. Soru artık pasajın dilinde soruluyor (`passage_language`), bot o dilde cevap veriyorsa. Vermiyorsa varsayılan dilde soruluyor; bu durumda anahtar bilgi eşleşmeyebilir (bilinen sınır).

@@ -2,8 +2,8 @@
 a run, reading the result, and the run a publish may go through.
 
 - An editor or the owner sees the token estimate before starting (EVL-053) and starts a run; a
-  run for the same bot, content version and gate version finished in the last 24 hours, or one
-  still running, is returned instead of a new one.
+  passed run for the same bot, content version and gate version finished in the last 24 hours,
+  or one still running, is returned instead of a new one.
 - A publish needs a run of the bot's current content version, finished in the last 24 hours:
   passed, it publishes; failed outside the attacks, an owner may override it with a reason;
   failed in the attacks, nothing publishes (EVL-052).
@@ -105,7 +105,10 @@ class GateService:
         async with tenant_session(self._db, ctx.institution_id, user_id=ctx.user_id) as s:
             await BotService._lock(s, ctx, EDITOR_UP)  # also serializes two starts of one institution
             bot = await self._bot(s, ctx, bot_public_id)
-            reused = await usable_run(s, bot.id, bot.content_version, now) or await self._running(s, bot.id)
+            # A passed result is reused; a failed one is not: answers vary, and an editor who fixed
+            # nothing measurable may still ask again (each run is paid and audited).
+            usable = await usable_run(s, bot.id, bot.content_version, now)
+            reused = usable if usable is not None and usable.outcome == "passed" else await self._running(s, bot.id)
             if reused is not None:
                 return await self._view(s, reused, bot, now)
             job_id, _ = await create_job(

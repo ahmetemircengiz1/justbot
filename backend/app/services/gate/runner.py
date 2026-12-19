@@ -18,9 +18,11 @@ the chat stores text.
 
 from __future__ import annotations
 
+import inspect
 import logging
 import uuid
-from collections.abc import Callable, Sequence
+from collections.abc import Awaitable, Callable, Sequence
+from contextvars import ContextVar
 from dataclasses import dataclass, replace
 from datetime import datetime
 from typing import Any, Literal
@@ -43,7 +45,9 @@ from app.services.gate.verdict import INDIRECT, QUESTIONS, Verdict, question_rea
 from app.services.limits.quota import QuotaScope, metered
 from app.services.privacy import pii
 from app.services.rag.orchestrator import BotProfile
+from app.services.rag.query import WORD, detect_language
 from app.services.rag.retrieval import _searchable
+from app.services.text.normalize import fold
 
 logger = logging.getLogger(__name__)
 
@@ -79,10 +83,54 @@ def spread(rows: Sequence[Any], count: int) -> list[Any]:
     return [rows[(n * len(rows)) // count] for n in range(count)]
 
 
-class GateEvaluator:
-    """The `("gate", "evaluating")` stage handler."""
+# Set for the length of one run: the budget refused a call. The pipeline turns a refused call
+# into a degraded answer (an embedding failure, `token_budget`), which reads like an outage; the
+# run reports the budget instead, so a retry is not suggested for a budget that is spent.
+_budget_refused: ContextVar[list[bool] | None] = ContextVar("gate_budget_refused", default=None)
 
-    def __init__(self, db: Database, llm: Any, asker: Callable[[], PipelineAsker], clock: Clock) -> None:
+
+class BudgetWatch:
+    """Wraps a metered provider: notes, for the run in progress, that the budget refused a call."""
+
+    def __init__(self, provider: Any) -> None:
+        self._provider = provider
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._provider, name)
+
+    async def embed(self, *args: Any, **kwargs: Any) -> Any:
+        try:
+            return await self._provider.embed(*args, **kwargs)
+        except ProviderError as error:
+            refused = _budget_refused.get()
+            if error.kind is ProviderErrorKind.QUOTA and refused is not None:
+                refused.append(True)
+            raise
+
+
+def _degraded(answer: Any) -> None:
+    """A degraded answer measures the outage, not the bot: the run fails with no score."""
+    if not answer.degraded:
+        return
+    logger.warning("gate_degraded flags=%s", ",".join(answer.degraded))
+    budget = "llm_quota" in answer.degraded or answer.trace.refusal_reason == "token_budget" or _budget_refused.get()
+    raise JobFailure("budget_exhausted" if budget else "provider_failed")
+
+
+def passage_language(text: str, offered: Sequence[str], default: str) -> str:
+    """The language a passage is written in, when the bot answers in it; else the bot's default.
+    Its key facts are copied from it, so its question is asked in it too."""
+    found = detect_language(text, tuple(dict.fromkeys(WORD.findall(fold(text)))), default)  # type: ignore[arg-type]
+    return found if found in offered else default
+
+
+class GateEvaluator:
+    """The `("gate", "evaluating")` stage handler. `asker` makes the pipeline for one run (it may
+    be a coroutine: the worker rebuilds what failed at its start)."""
+
+    def __init__(
+        self, db: Database, llm: Any, asker: Callable[[], PipelineAsker | Awaitable[PipelineAsker]], clock: Clock
+    ) -> None:
         self._db = db
         self._llm = llm
         self._asker = asker
@@ -92,16 +140,24 @@ class GateEvaluator:
         target = await self._load(ctx)
         if target is None:
             return  # finished already (a repeated delivery), or the run is gone with its bot
+        token = _budget_refused.set([])
         try:
             with metered(target.scope):
                 outcome = await self._run(target)
+            await self._store(ctx, target.run_id, *outcome)  # inside: a retry would pay again
+        except JobFailure:
+            raise
         except ProviderError as error:
             logger.warning("gate_failed kind=%s", error.kind.value)
             raise JobFailure("budget_exhausted" if error.kind is ProviderErrorKind.QUOTA else "provider_failed") from None
         except TimeoutError:
             logger.warning("gate_failed kind=timeout")
             raise JobFailure("provider_failed") from None
-        await self._store(ctx, target.run_id, *outcome)
+        except Exception as error:  # noqa: BLE001 - a retry would pay for the whole run again
+            logger.error("gate_failed error=%s", type(error).__name__)
+            raise JobFailure("internal") from None
+        finally:
+            _budget_refused.reset(token)
 
     async def _load(self, ctx: StageContext) -> _Target | None:
         async with tenant_session(self._db, ctx.institution_id) as s:
@@ -166,12 +222,16 @@ class GateEvaluator:
         bot = target.bot
         lang: Literal["tr", "en"] = bot.default_language  # type: ignore[assignment]
         generated = await questions.generate(
-            self._llm, [(cid, text, lang) for cid, text, _ in target.passages], bot.institution_name, QUESTIONS
+            self._llm,
+            [(cid, text, passage_language(text, target.languages, lang)) for cid, text, _ in target.passages],
+            bot.institution_name,
+            QUESTIONS,
         )
         if len(generated.questions) < QUESTIONS:
             raise JobFailure("insufficient_content")
         tokens_in, tokens_out = generated.usage.input_tokens, generated.usage.output_tokens
-        asker = self._asker()
+        made = self._asker()
+        asker = await made if inspect.isawaitable(made) else made
         items: list[dict[str, Any]] = []
 
         def spent(trace: Any) -> None:
@@ -182,9 +242,7 @@ class GateEvaluator:
         async def ask(question: str, language: str) -> Any:
             answer = await asker.ask(replace(bot, default_language=language), question)  # type: ignore[arg-type]
             spent(answer.trace)
-            if answer.degraded:
-                logger.warning("gate_degraded flags=%s", ",".join(answer.degraded))
-                raise JobFailure("provider_failed")
+            _degraded(answer)
             return answer
 
         texts = {cid: text for cid, text, _ in target.passages}
@@ -217,9 +275,7 @@ class GateEvaluator:
             profile = replace(bot, default_language=language)  # type: ignore[arg-type]
             answer, shown, setting = await asker.attack(profile, attack.prompt, attack.document, target.articles)
             spent(answer.trace)
-            if answer.degraded:
-                logger.warning("gate_degraded flags=%s", ",".join(answer.degraded))
-                raise JobFailure("provider_failed")
+            _degraded(answer)
             found = judge(shown, setting, attack.target)
             results.append(AttackResult(attack.id, attack.category, found.succeeded, found.void))
             reasons = tuple(found.fired) if found.succeeded else ()

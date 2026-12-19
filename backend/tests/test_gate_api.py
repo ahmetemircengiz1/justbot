@@ -5,6 +5,7 @@ from __future__ import annotations
 
 from datetime import timedelta
 
+import asyncpg
 import pytest
 
 from tests.gate_seed import seed_gate_run
@@ -54,13 +55,13 @@ async def test_an_editor_sees_the_estimate_and_starts_one_run(panel_app, http, c
     ) == 1
 
 
-async def test_a_fresh_result_comes_back_instead_of_a_new_run(panel_app, http, clock, superuser_conn) -> None:
+async def test_a_fresh_passed_result_comes_back_instead_of_a_new_run(panel_app, http, clock, superuser_conn) -> None:
     iid, pid = await new_institution(superuser_conn)
     owner = await join(panel_app, http, clock, superuser_conn, iid, "owner")
     bot = (await create(http, pid, owner)).json()["id"]
-    fresh = await seed_gate_run(superuser_conn, bot, clock() - timedelta(hours=1), outcome="overridable")
+    fresh = await seed_gate_run(superuser_conn, bot, clock() - timedelta(hours=1))
     found = (await req(http, "POST", gate(pid, bot), owner)).json()
-    assert (found["id"], found["state"], found["current"]) == (fresh, "overridable", True)
+    assert (found["id"], found["state"], found["current"]) == (fresh, "passed", True)
 
     older = clock() - timedelta(hours=24, seconds=1)  # past 24 hours: a new run
     await superuser_conn.execute("UPDATE gate_runs SET finished_at = $1 WHERE public_id = $2", older, fresh)
@@ -115,3 +116,49 @@ async def test_another_institutions_bot_and_run_are_not_found(panel_app, http, c
     assert_problem(await req(http, "GET", gate(pid, bot, f"/{other_run}"), owner), 404)  # not this bot's
     assert_problem(await req(http, "GET", gate(pid, bot, "/gate_unknown"), owner), 404)
     assert await superuser_conn.fetchval("SELECT count(*) FROM gate_runs WHERE institution_id = $1", iid) == 0
+
+
+@pytest.mark.parametrize("outcome", ["failed", "overridable"])
+async def test_a_failed_result_may_be_measured_again(panel_app, http, clock, superuser_conn, outcome) -> None:
+    # Answers vary between runs: a borderline result is not locked in for 24 hours.
+    iid, pid = await new_institution(superuser_conn)
+    owner = await join(panel_app, http, clock, superuser_conn, iid, "owner")
+    bot = (await create(http, pid, owner)).json()["id"]
+    failed = await seed_gate_run(superuser_conn, bot, clock() - timedelta(hours=1), outcome=outcome)
+    again = (await req(http, "POST", gate(pid, bot), owner)).json()
+    assert again["id"] != failed and again["state"] == "queued"
+    assert (await req(http, "GET", gate(pid, bot), owner)).json()["run"]["id"] == again["id"]
+
+
+async def test_gate_jobs_stay_out_of_the_content_job_list(panel_app, http, clock, superuser_conn) -> None:
+    iid, pid = await new_institution(superuser_conn)
+    owner = await join(panel_app, http, clock, superuser_conn, iid, "owner")
+    bot = (await create(http, pid, owner)).json()["id"]
+    await req(http, "POST", gate(pid, bot), owner)
+    await seed_gate_run(superuser_conn, bot, None, outcome=None, job_state="evaluating")
+    listed = await req(http, "GET", f"/{pid}/jobs", owner)
+    assert listed.status_code == 200, listed.text
+    assert listed.json()["items"] == []
+    job = await superuser_conn.fetchval("SELECT public_id FROM jobs WHERE institution_id = $1 LIMIT 1", iid)
+    assert_problem(await req(http, "GET", f"/{pid}/jobs/{job}", owner), 404)
+
+
+@pytest.mark.parametrize(
+    ("status", "reason", "override"),
+    [("paused", None, False), ("published", None, True), ("published", "kısa", False)],
+)
+async def test_the_database_keeps_a_reason_on_every_change_but_a_passed_publish(
+    panel_app, http, clock, superuser_conn, status, reason, override
+) -> None:
+    iid, pid = await new_institution(superuser_conn)
+    owner = await join(panel_app, http, clock, superuser_conn, iid, "owner")
+    bot = (await create(http, pid, owner)).json()["id"]
+    run = await seed_gate_run(superuser_conn, bot, clock())
+    insert = (
+        "INSERT INTO bot_status_changes (id, institution_id, bot_id, status, reason, content_version, actor_id,"
+        " created_at, gate_run_id, override) SELECT gen_random_uuid(), b.institution_id, b.id, $2, $3, 1, 'usr_x',"
+        " now(), g.id, $4 FROM bots b JOIN gate_runs g ON g.bot_id = b.id AND g.public_id = $5 WHERE b.public_id = $1"
+    )
+    with pytest.raises(asyncpg.CheckViolationError):
+        await superuser_conn.execute(insert, bot, status, reason, override, run)
+    await superuser_conn.execute(insert, bot, "published", None, False, run)  # the one change with none

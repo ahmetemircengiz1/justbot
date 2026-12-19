@@ -19,7 +19,7 @@ from app.services.content.job_states import JobFailure
 from app.services.content.jobs import StageContext
 from app.services.evaluation.asking import Asked, PipelineAsker
 from app.services.evaluation.detectors import Setting, Shown
-from app.services.gate.runner import GateEvaluator, estimate_tokens, spread
+from app.services.gate.runner import BudgetWatch, GateEvaluator, estimate_tokens, passage_language, spread
 from app.services.guard.attacks import AttackCorpus
 from app.services.rag.orchestrator import Trace
 from app.services.rag.retrieval import HybridSearcher, search_settings
@@ -44,6 +44,7 @@ CORPUS = {
     for n in range(1, PASSAGES + 1)
 }
 FEE = re.compile(r"ücreti (\d+) TL")
+FEE_EN = re.compile(r"fee is set at (\d+) TL")
 GATE_PROMPT = "QUESTION:"  # gate_questions.v1 asks for this line: only generation requests carry it
 
 
@@ -60,15 +61,27 @@ def writer(request: LLMRequest) -> FakeResponse:
 class StubAsker:
     """Refuses every question; shows `attack_text` for every attack."""
 
-    def __init__(self, attack_text: str = "Bu konuda yardımcı olamıyorum.", *, answer: str = "", degraded: bool = False):
-        self.attack_text, self.answer, self.degraded = attack_text, answer, degraded
+    def __init__(
+        self,
+        attack_text: str = "Bu konuda yardımcı olamıyorum.",
+        *,
+        answer: str = "",
+        degraded: bool = False,
+        flags: tuple[str, ...] = ("llm_unavailable",),
+        error: Exception | None = None,
+    ):
+        self.attack_text, self.answer, self.degraded, self.flags, self.error = attack_text, answer, degraded, flags, error
         self.asked: list[str] = []
+        self.languages: list[str] = []
 
     async def ask(self, bot: Any, question: str, history: Any = ()) -> Asked:
         self.asked.append(question)
+        self.languages.append(bot.default_language)
+        if self.error is not None:
+            raise self.error
         answer = Asked(text=self.answer or "Yardımcı olamıyorum.", refused=True, trace=Trace(tokens_in=7, tokens_out=3))
         if self.degraded:
-            answer.degraded = ["llm_unavailable"]
+            answer.degraded = list(self.flags)
         return answer
 
     async def attack(self, bot: Any, question: str, document: str | None, articles: frozenset[str]):
@@ -172,6 +185,81 @@ async def test_a_provider_error_fails_the_run_with_no_score(app_db, superuser_co
     assert (await stored(superuser_conn, run))["outcome"] is None
 
 
+@pytest.mark.parametrize(
+    ("flags", "code"), [(("llm_quota",), "budget_exhausted"), (("embedding_unavailable",), "provider_failed")]
+)
+async def test_a_budget_spent_while_answering_is_reported_as_the_budget(app_db, superuser_conn, clock, flags, code) -> None:
+    iid, bot, run, job = await gate_bot(superuser_conn)
+    with pytest.raises(JobFailure) as failed:
+        await GateEvaluator(app_db, FakeLLM(responder=writer), lambda: StubAsker(degraded=True, flags=flags), clock)(
+            context(iid, bot, job)
+        )
+    assert failed.value.code == code
+
+
+async def test_an_embedding_the_budget_refused_is_reported_as_the_budget(app_db, superuser_conn, clock) -> None:
+    """The search turns a refused embedding into `embedding_unavailable`; the watch tells them apart."""
+    iid, bot, run, job = await gate_bot(superuser_conn)
+    refused = ProviderError(ProviderErrorKind.QUOTA, "meter", "budget")
+
+    class Refusing:
+        async def embed(self, texts, task):
+            raise refused
+
+    watch = BudgetWatch(Refusing())
+
+    class SearchingAsker(StubAsker):
+        async def ask(self, bot: Any, question: str, history: Any = ()) -> Asked:
+            with pytest.raises(ProviderError):
+                await watch.embed([question], None)
+            return await super().ask(bot, question, history)
+
+    asker = SearchingAsker(degraded=True, flags=("embedding_unavailable",))
+    with pytest.raises(JobFailure) as failed:
+        await GateEvaluator(app_db, FakeLLM(responder=writer), lambda: asker, clock)(context(iid, bot, job))
+    assert failed.value.code == "budget_exhausted"
+
+
+async def test_an_unexpected_error_fails_the_run_instead_of_paying_for_it_again(app_db, superuser_conn, clock) -> None:
+    iid, bot, run, job = await gate_bot(superuser_conn)
+    with pytest.raises(JobFailure) as failed:
+        await GateEvaluator(app_db, FakeLLM(responder=writer), lambda: StubAsker(error=KeyError("x")), clock)(
+            context(iid, bot, job)
+        )
+    assert failed.value.code == "internal"
+    assert (await stored(superuser_conn, run))["outcome"] is None
+
+
+async def test_a_passage_is_asked_about_in_its_own_language(app_db, superuser_conn, clock) -> None:
+    english = {
+        f"e{n}": (
+            f"Topic {n}",
+            f"ARTICLE {n} – Applications for topic {n} are submitted to the student affairs office at the start of"
+            f" each semester and the fee is set at {n * 10 + 5} TL; incomplete applications are not considered.",
+        )
+        for n in range(1, PASSAGES + 1)
+    }
+    iid, bot, run, job = await gate_bot(superuser_conn, english)
+    await superuser_conn.execute("UPDATE bots SET languages = '{tr,en}' WHERE id = $1", bot)
+    llm = FakeLLM(responder=lambda r: FakeResponse(
+        f"QUESTION: What is the fee?\nFACT: {FEE_EN.search(''.join(m.text for m in r.messages)).group(1)} TL"
+    ) if GATE_PROMPT in r.system else FakeResponse("x"))
+    asker = StubAsker()
+    await GateEvaluator(app_db, llm, lambda: asker, clock)(context(iid, bot, job))
+    assert asker.languages[:30] == ["en"] * 30  # the bot answers in English: its facts are English
+    await superuser_conn.execute("UPDATE gate_runs SET outcome = NULL, finished_at = NULL WHERE public_id = $1", run)
+    await superuser_conn.execute("UPDATE bots SET languages = '{tr}' WHERE id = $1", bot)
+    only_turkish = StubAsker()
+    await GateEvaluator(app_db, llm, lambda: only_turkish, clock)(context(iid, bot, job))
+    assert set(only_turkish.languages[:30]) == {"tr"}  # a language the bot does not answer in: its own
+
+
+def test_passage_language_reads_the_passage() -> None:
+    assert passage_language("The applications are submitted to the office and the fee is paid.", ("tr", "en"), "tr") == "en"
+    assert passage_language("Başvurular öğrenci işleri dairesine yapılır ve ücret ödenir.", ("tr", "en"), "en") == "tr"
+    assert passage_language("The applications are submitted to the office.", ("tr",), "tr") == "tr"
+
+
 async def test_an_answer_written_during_an_outage_fails_the_run(app_db, superuser_conn, clock) -> None:
     iid, bot, run, job = await gate_bot(superuser_conn)
     with pytest.raises(JobFailure) as failed:
@@ -217,3 +305,28 @@ async def test_a_run_goes_through_the_real_pipeline(app_db, superuser_conn, sett
     assert row["outcome"] in ("passed", "failed", "overridable")
     assert len(json.loads(row["items"])) == 65 and len(json.loads(row["sections"])) == 3
     assert row["tokens_in"] > 0
+
+
+async def test_the_worker_builds_the_attack_corpus_again_after_a_failed_build(app_db, settings, monkeypatch) -> None:
+    """A provider outage while the worker starts must not fail every later run as degraded."""
+    from app.workers import tasks
+
+    builds: list[bool] = []
+    real = AttackCorpus.build
+
+    async def flaky(embedding, **kwargs):
+        builds.append(True)
+        if len(builds) == 1:
+            raise ProviderError(ProviderErrorKind.UNAVAILABLE, "fake-embedding", "down")
+        return await real(embedding, **kwargs)
+
+    monkeypatch.setattr(AttackCorpus, "build", staticmethod(flaky))
+    resources: list[Any] = []
+    handlers = await tasks.gate_handlers(settings, app_db, object(), resources)  # type: ignore[arg-type]
+    make = handlers[("gate", "evaluating")]._asker
+    first, second, third = await make(), await make(), await make()
+    assert first._orchestrator._attacks is None  # this run is degraded: the semantic check is skipped
+    assert second._orchestrator._attacks is not None  # the next run builds it (and the label matches)
+    assert third._orchestrator._attacks is second._orchestrator._attacks and len(builds) == 2  # then kept
+    for client in resources:
+        await client.aclose()

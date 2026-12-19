@@ -105,7 +105,7 @@ async def gate_handlers(settings: Settings, db: Database, meter: QuotaMeter | No
     are added to `resources` for shutdown."""
     from app.providers import build_llm, build_reranker
     from app.services.evaluation.asking import PipelineAsker
-    from app.services.gate.runner import GateEvaluator
+    from app.services.gate.runner import BudgetWatch, GateEvaluator
     from app.services.guard.attacks import AttackCorpus
     from app.services.limits.quota import MeteredLLM
     from app.services.rag.retrieval import HybridSearcher, search_settings
@@ -119,15 +119,24 @@ async def gate_handlers(settings: Settings, db: Database, meter: QuotaMeter | No
     if hasattr(reranker, "aclose"):
         resources.append(reranker)
     threshold, near = settings.guard_attack_threshold, settings.guard_attack_near
-    try:
-        corpus = await AttackCorpus.build(embedding, threshold=threshold, near=near)
-    except Exception as error:  # noqa: BLE001 - the gate then fails its runs (semantic check skipped)
-        logger.error("guard_corpus_unavailable error=%s", type(error).__name__)
-        corpus = AttackCorpus("unavailable", (), threshold, near)
-    metered_llm = MeteredLLM(llm, meter)
-    metered_embedding = MeteredEmbedding(embedding, meter)
+    built: list[AttackCorpus] = []
 
-    def asker() -> PipelineAsker:
+    async def corpus() -> AttackCorpus:
+        """Built on the first run that needs it and kept; a failed build is tried again on the next
+        run, so a provider outage at boot does not fail every later run (each would read as
+        degraded: the semantic check skipped)."""
+        if not built:
+            try:
+                built.append(await AttackCorpus.build(embedding, threshold=threshold, near=near))
+            except Exception as error:  # noqa: BLE001 - this run then fails as degraded
+                logger.error("guard_corpus_unavailable error=%s", type(error).__name__)
+                return AttackCorpus("unavailable", (), threshold, near)
+        return built[0]
+
+    metered_llm = MeteredLLM(llm, meter)
+    metered_embedding = BudgetWatch(MeteredEmbedding(embedding, meter))
+
+    async def asker() -> PipelineAsker:
         return PipelineAsker(
             db=db,
             settings=settings,
@@ -135,7 +144,7 @@ async def gate_handlers(settings: Settings, db: Database, meter: QuotaMeter | No
             llm=metered_llm,
             embedding=metered_embedding,
             reranker=reranker,
-            attack_corpus=corpus,
+            attack_corpus=await corpus(),
             clock=system_clock,
         )
 

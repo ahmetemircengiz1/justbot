@@ -123,7 +123,8 @@ ALTER TABLE bot_status_changes ADD CONSTRAINT fk_bot_status_changes_gate_run FOR
 ALTER TABLE bot_status_changes ALTER COLUMN reason DROP NOT NULL;
 ALTER TABLE bot_status_changes DROP CONSTRAINT IF EXISTS ck_bot_status_changes_reason;
 ALTER TABLE bot_status_changes ADD CONSTRAINT ck_bot_status_changes_reason CHECK (
-    char_length(reason) BETWEEN 10 AND 500
+    -- A NULL reason makes char_length NULL, and a NULL check passes: the first branch says NOT NULL.
+    (reason IS NOT NULL AND char_length(reason) BETWEEN 10 AND 500)
     OR (reason IS NULL AND status = 'published' AND gate_run_id IS NOT NULL AND NOT override)
 );
 ALTER TABLE bot_status_changes DROP CONSTRAINT IF EXISTS ck_bot_status_changes_override;
