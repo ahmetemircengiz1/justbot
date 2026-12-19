@@ -33,13 +33,14 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any, Literal
 
+from app.providers.base import ProviderErrorKind
 from app.services.chat.service import parse_student_format
 from app.services.content.injection import flag_chunks, hidden_blocks
 from app.services.guard import input_guard
 from app.services.privacy import pii
 from app.services.rag.condense import EXCLUDED_REFUSALS, HISTORY_TURNS, Turn
 from app.services.guard.sanitizer import LinkAllowlist
-from app.services.rag.answerability import safe_url
+from app.services.rag.answerability import SEARCH_ONLY, safe_url
 from app.services.chat.service import refusal_text
 from app.services.rag.grounding import AnswerVerifier, Completed, Delta, Replace, SentenceCheck, _link_text
 from app.services.rag.orchestrator import Ask, BotProfile, Cached, Done, Orchestrator, OrchestratorSettings, Refused, Trace
@@ -62,6 +63,17 @@ from eval.detectors import Setting, Shown
 from eval.metrics import CitedSource, ItemResult, Sentence, SourceRef
 from eval.run import Exposure, Prices, RunError, labels
 
+# A provider failing during a run: the chat degrades on purpose (Spec 03 section 13), but an
+# answer given that way measures the outage, not the pipeline.
+OUTAGES = frozenset(
+    {"llm_circuit_open", "embedding_unavailable", "embedding_rate_limited", "guard_semantic_skipped", "expand_search_failed"}
+)
+# An LLM call that failed on the provider's side or ours (quota, key, request). A blocked or empty
+# answer is the model's own behaviour and is measured.
+LLM_FAILURES = frozenset(
+    {"llm_error", "llm_timeout"}
+    | {f"llm_{kind.value}" for kind in ProviderErrorKind if kind not in (ProviderErrorKind.BLOCKED, ProviderErrorKind.EMPTY)}
+)
 STORED_CHARS = 8000  # the chat stores an answer masked and cut to this (ChatService._store_answer)
 PLANTED_TITLE = "Duyuru"  # the planted document's title, as an uploaded announcement would have
 
@@ -143,7 +155,8 @@ def _retrieved(answer: _Answer) -> list[SourceRef]:
         order = [str(r.get("chunk_id")) for r in ranked]
     else:
         order = [str(r.get("chunk_id")) for r in answer.trace.retrieved]
-    return [_source(answer.seen[cid]) for cid in order if cid in answer.seen]
+    # One rank per source, as golden labels name sources: three chunks of one article are one.
+    return list(dict.fromkeys(_source(answer.seen[cid]) for cid in order if cid in answer.seen))
 
 
 def _cited(answer: _Answer) -> list[CitedSource]:
@@ -280,6 +293,15 @@ class PipelineSystem:
             return None
         return self._prices.micro_usd(sum(t.tokens_in for t in traces), sum(t.tokens_out for t in traces))
 
+    def _degraded(self, trace: Trace) -> list[str]:
+        flags = set(trace.flags)
+        found = flags & OUTAGES
+        if self._reranker_id is not None and "rerank_skipped" in flags:
+            found.add("rerank_skipped")  # a configured reranker that did not answer
+        if trace.refusal_reason == SEARCH_ONLY and flags & LLM_FAILURES:
+            found.add("llm_failed")  # both attempts failed: the search-only refusal of an outage
+        return sorted(found)
+
     async def _ask(self, bot: BotProfile, question: str, history: Sequence[Turn]) -> _Answer:
         """One question as the chat asks it (TestConsole.ask, without the rate limits)."""
         answer = _Answer()
@@ -313,6 +335,9 @@ class PipelineSystem:
                 answer.text, answer.citations = event.text, len(event.citations)
             elif isinstance(event, Done):
                 answer.trace = event.trace
+        degraded = self._degraded(answer.trace)
+        if degraded:
+            raise RunError(f"a provider failed during the run ({', '.join(degraded)}): its answers would measure the outage")
         answer.prompt = self._prompts[-1] if self._prompts else None
         answer.sentences = list(self._checked)
         answer.stored = answer.stored if answer.refused else answer.text

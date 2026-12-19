@@ -114,3 +114,16 @@ Mutasyon (ikinci tur kodu): 10 mutant. Eşdeğer olduğu için iki tanesi hayatt
 Mutasyon (3. ve 4. tur kodu): 15 mutant. Eşdeğer oldukları için iki tanesi hayatta kaldı:
 - Yeniden denemede eski cümlelerin kalması: yeniden deneme yalnız hiçbir şey gösterilmemişken oluyor ve o denemede cümle kontrol edilmemiş oluyor.
 - Soru başına sıfırlama: reddedilen sorunun cümleleri kullanılmıyor.
+
+## Ek inceleme 6 (code review medium, 2 bulgu)
+
+1. **Getirilen kaynak listesi aynı kaynağı tekrarlıyordu.** Her parça bir sıra alıyordu; bir maddenin üç parçası recall@k ve MRR'ı düşürüyordu. Altın etiketler kaynak adlandırıyor; artık her kaynak ilk geldiği yerde tek sıra alıyor.
+2. **Sağlayıcı kesintisi normal cevap gibi puanlanıyordu.** Sohbet kesintide bilerek kötüleşir (Spec 03 §13). Ama o cevaplar boru hattını değil kesintiyi ölçer. Koşu artık `RunError` ile duruyor ve hangi bayrağın tetiklediğini yazıyor:
+   - açık LLM devresi;
+   - gömme hatası (`embedding_unavailable`/`rate_limited`);
+   - anlamsal muhafızın atlanması;
+   - genişletme aramasının çökmesi;
+   - yapılandırılmış bir reranker'ın cevap vermemesi;
+   - iki denemesi de sağlayıcı hatasıyla biten LLM çağrısı (`search_only` reddi).
+
+   Modelin kendi engellemesi (`llm_blocked`) ve boş cevabı ölçülüyor, kesinti sayılmıyor.
