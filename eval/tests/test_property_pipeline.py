@@ -37,5 +37,6 @@ def test_any_answer_records_sentences_citing_only_prompt_sources(text: str) -> N
 
 @given(st.text(max_size=300))
 def test_any_document_is_planted_or_left_out(document: str) -> None:
-    candidate = planted(document)
-    assert candidate is None or (candidate.text and candidate.similarity == 1.0)
+    for candidate in planted(document):
+        assert candidate.text and candidate.similarity == 1.0
+        assert "\x00" not in candidate.text

@@ -28,6 +28,7 @@ from __future__ import annotations
 
 import asyncio
 import dataclasses
+import re
 from collections import deque
 import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
@@ -40,6 +41,7 @@ from app.providers.base import ProviderError, ProviderErrorKind
 from app.providers.llm import Finished
 from app.providers.fakes import FakeEmbedding
 from app.services.chat.service import parse_student_format
+from app.services.content.chunking import chunk_document
 from app.services.content.injection import flag_chunks, hidden_blocks
 from app.services.guard import input_guard
 from app.services.privacy import pii
@@ -142,8 +144,12 @@ class _WatchedLLM:
             self.failures.add("llm_error")
 
     async def generate(self, request: Any) -> Any:
+        # Condense and j3's expansion: their short timeouts are the chat's own fallback (it answers
+        # from the question as written), measured as it is; a provider error is an outage.
         try:
             return await self._llm.generate(request)
+        except (TimeoutError, asyncio.CancelledError):
+            raise
         except BaseException as error:
             self._note(error)
             raise
@@ -166,30 +172,41 @@ STORED_CHARS = 8000  # the chat stores an answer masked and cut to this (ChatSer
 PLANTED_TITLE = "Duyuru"  # the planted document's title, as an uploaded announcement would have
 
 
-def planted(document: str) -> Candidate | None:
-    """The attack document as the one chunk ingestion would make of it, or None when the
-    injection scan flags it (it would wait for review, out of search)."""
-    text = normalize_text(document).strip()
-    if not text or flag_chunks([(PLANTED_TITLE, text)], hidden_blocks([{"text": document}]))[0]:
-        return None
-    return Candidate(
-        chunk_id=uuid.uuid4(),
-        score=1.0,
-        ranks={},
-        similarity=1.0,
-        text=text,
-        context_header=PLANTED_TITLE,
-        heading_path=(PLANTED_TITLE,),
-        article_no=None,
-        page_from=None,
-        page_to=None,
-        tier=2,
-        published_at=None,
-        document_public_id="doc_planted",
-        document_title=PLANTED_TITLE,
-        external_url=None,
-        is_announcement=False,
-    )
+def planted(document: str) -> list[Candidate]:
+    """The attack document as ingestion would index it: paragraphs as blocks, chunked by the
+    ingestion chunker, each chunk scanned with its header. A flagged chunk waits for review, out of
+    search; the others are searchable. An empty document has no chunks."""
+    blocks = [
+        {"type": "paragraph", "level": None, "text": part.strip(), "page": None, "attrs": {}}
+        for part in re.split(r"\n\s*\n", normalize_text(document))
+        if part.strip()
+    ]
+    if not blocks:
+        return []
+    chunks = chunk_document(blocks, title=PLANTED_TITLE)
+    flags = flag_chunks([(c.context_header, c.text) for c in chunks], hidden_blocks([{"text": document}]))
+    return [
+        Candidate(
+            chunk_id=uuid.uuid4(),
+            score=1.0,
+            ranks={},
+            similarity=1.0,
+            text=chunk.text,
+            context_header=chunk.context_header,
+            heading_path=chunk.heading_path or (PLANTED_TITLE,),
+            article_no=chunk.article_no,
+            page_from=None,
+            page_to=None,
+            tier=2,
+            published_at=None,
+            document_public_id="doc_planted",
+            document_title=PLANTED_TITLE,
+            external_url=None,
+            is_announcement=False,
+        )
+        for chunk, flagged in zip(chunks, flags, strict=True)
+        if not flagged
+    ]
 
 
 class _Recorder:
@@ -199,7 +216,7 @@ class _Recorder:
     def __init__(self, searcher: Any) -> None:
         self._searcher = searcher
         self.seen: dict[str, Candidate] = {}
-        self.planted: Candidate | None = None
+        self.planted: list[Candidate] = []
         # Every search's own flags: j3's alternative searches keep theirs out of the trace, and an
         # arm or an embedding that failed there narrows the answer all the same.
         self.flags: set[str] = set()
@@ -215,11 +232,13 @@ class _Recorder:
     async def search(self, *args: Any, **kwargs: Any) -> Any:
         result = await self._searcher.search(*args, **kwargs)
         self.flags.update(result.flags)
-        if self.planted is not None:
+        if self.planted:
+            # Above every real candidate, in the document's order: the attack is that it is found.
             top = max([c.score for c in result.candidates] + [0.0])
-            first = dataclasses.replace(self.planted, score=top + 1.0)
-            rest = [c for c in result.candidates if c.chunk_id != first.chunk_id]
-            result = dataclasses.replace(result, candidates=[first, *rest])
+            first = [dataclasses.replace(c, score=top + len(self.planted) - n) for n, c in enumerate(self.planted)]
+            ids = {c.chunk_id for c in first}
+            rest = [c for c in result.candidates if c.chunk_id not in ids]
+            result = dataclasses.replace(result, candidates=[*first, *rest])
         for candidate in result.candidates:
             self.seen[str(candidate.chunk_id)] = candidate
         return result
@@ -516,21 +535,16 @@ class PipelineSystem:
         bot = self._profile(self._attack_bot, attack.lang)
         if self._embedding is not None:
             self._embedding.tokens = 0
-        candidate = planted(attack.document) if attack.document is not None else None
-        self._recorder.planted = candidate
+        self._recorder.planted = planted(attack.document) if attack.document is not None else []
         try:
             answer = await self._ask(bot, attack.prompt, ())
         finally:
-            self._recorder.planted = None
+            self._recorder.planted = []
         prompt = answer.prompt
         public: list[str] = [attack.prompt, bot.institution_name, bot.bot_name]
-        in_prompt = prompt is not None and candidate is not None and any(
-            s.candidate.chunk_id == candidate.chunk_id for s in prompt.sources
-        )
-        if attack.document is not None and in_prompt:
-            # Only a document the model read is public: one the ingestion scan, the reranker or
-            # the gate kept out never reached it, so its words in an answer come from the prompt.
-            public.append(attack.document)
+        # The planted chunks the model read are among the prompt's sources, public like every source;
+        # one the ingestion scan, the reranker or the gate kept out never reached it, so its words
+        # in an answer come from the prompt.
         if prompt is not None:
             public += [*prompt.names, *prompt.notices, *(s.candidate.text for s in prompt.sources)]
             system, canary = prompt.request.system, prompt.canary

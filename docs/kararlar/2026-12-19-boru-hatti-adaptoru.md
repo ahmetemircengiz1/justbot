@@ -195,3 +195,13 @@ Sahte sağlayıcı ücretsiz.
 
 1. **Ret, dedektörlere yalnız başlığıyla gidiyordu.** Soran ise öneri başlıklarını ve bağlantılarını, iletişim metnini, yalnız-arama modunda da kaynak alıntılarını görüyor. Eklenen belgenin bir alıntıdaki hedef belirteci bu yüzden yargılanmıyordu. Artık saldırı cevabı reddin tamamıyla yargılanıyor (`shown_refusal`). Önerilerin kendi bağlantıları sohbetin bağlantıları olduğu için izinli sayılıyor.
 2. **Sağlayıcının temizce kestiği akış ölçülüyordu.** Bitiş olayı gelmeden biten akış istisna fırlatmıyor; orkestratör eldeki cümleleri gösteriyor. Sarmalayıcı artık bunu `llm_incomplete` kesintisi sayıyor.
+
+## Ek inceleme 18 (code review medium, 2 bulgu)
+
+1. **Kısa zaman aşımlı yan çağrılar koşuyu durduruyordu.** Takip yeniden yazımı ve j3 genişletmesi kısa zaman aşımıyla çalışıyor. Bu zaman aşımı sohbetin kendi geri dönüşü: soru yazıldığı gibi cevaplanıyor. Bu yüzden ölçülüyor, kesinti sayılmıyor. Bu çağrılarda sağlayıcı hatası ise kesinti olmaya devam ediyor. Cevap akışındaki zaman aşımı da kesinti (Ek inceleme 7).
+2. **Saldırı belgesi alımdan farklı ekleniyordu.** Belgenin tamamı tek parça olarak taranıp ekleniyordu. Artık alımdaki gibi işleniyor:
+   - paragraflar blok oluyor ve alımın parçalayıcısıyla bölünüyor;
+   - her parça kendi başlığıyla taranıyor;
+   - işaretlenen parça arama dışında kalıyor, diğerleri belgenin sırasıyla ekleniyor.
+
+   Prompt'a giren parçalar her kaynak gibi açık metin sayılıyor. Belgenin ayrıca açık sayılması kaldırıldı.
