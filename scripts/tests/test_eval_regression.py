@@ -13,6 +13,17 @@ import pytest
 
 import eval_regression as gate
 
+
+@pytest.fixture(autouse=True)
+def _own_git(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Git hooks export GIT_DIR, GIT_INDEX_FILE and the like: under the pre-push hook they would
+    point every git call here, scratch repositories included, at the real repository."""
+    import os
+
+    for name in [n for n in os.environ if n.startswith("GIT_")]:
+        monkeypatch.delenv(name)
+    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
+
 BASE = {
     "quality.retrieval.recall_at_20": 0.96,
     "quality.retrieval.mrr": 0.90,

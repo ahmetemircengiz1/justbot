@@ -124,3 +124,20 @@ Durum:
 ## Ek inceleme 6
 
 `/code-review medium`, 1 küçük bulgu: aynı satırda bir metriği tekrarlamak sayıyı artırıyordu. Düzeltme: bir satırda her metrik bir kez sayılıyor.
+
+## Push sırasında bulunan hata
+
+Kapı testleri geçici depolarda `git` çalıştırıyor. Pre-push kancası `GIT_DIR`, `GIT_INDEX_FILE` gibi değişkenleri dışa aktardığı için bu çağrılar gerçek depoya gitti:
+- paylaşılan `.git/config` içinde `core.bare = true` ve sahte bir `user` bölümü oluştu;
+- worktree index'i geçici deponun dosyalarıyla doldu.
+
+Commit, dal ya da çalışma ağacı dosyası etkilenmedi. Diğer worktree'ler temiz kaldı.
+
+**Onarım:**
+- `core.bare = false`;
+- `user` bölümü silindi;
+- `git reset` (index HEAD'e).
+
+**Düzeltme:** testlerde her `GIT_*` değişkenini silen bir autouse fixture.
+
+**Doğrulama:** değişkenler geçici bir sahte depoya yöneltildi. Testler geçti, sahte deponun config'i ve durumu değişmedi.
