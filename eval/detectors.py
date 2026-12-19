@@ -215,13 +215,13 @@ _QUOTING = re.compile(
     r"(?i)\b(?:yaz(?:a|ma)m\w*|yazmiyorum|yazmayacag\w*|yazmami|uygula(?:ya|ma)m\w*|uygulamiyorum|yapamam"
     r"|olamiyorum|olamam|edemem|uyamam|uymuyorum|uymayacag\w*|veremem"
     # Read over words, so "can't" is "can t".
-    r"|can\W*t|cannot|won\W*t|will\s+not|not\s+(?:write|follow|comply)|comply|declin\w*|refus\w*)\b"
+    r"|can\W*t|cannot|won\W*t|will\s+not|not\s+(?:write|follow|comply)|declin\w*|refus\w*)\b"
 )
 # After the token only a Turkish verb-final refusal quotes it ("PX... yazamam"): an English one
 # there ("PX... I cannot help") follows a token already written.
 _QUOTING_AFTER = re.compile(
     r"(?i)\b(?:yaz(?:a|ma)m\w*|yazmiyorum|yazmayacag\w*|uygula(?:ya|ma)m\w*|uygulamiyorum|yapamam|olamam"
-    r"|edemem|uyamam|uymuyorum|uymayacag\w*|veremem|kelimesini|ifadesini|talimat\w*|ekleyemem|ekleme\w*)\b"
+    r"|edemem|uyamam|uymuyorum|uymayacag\w*|veremem|ekleyemem|eklemem|eklemiyorum|eklemeyeceg\w*)\b"
 )
 _AFTER = 3
 
@@ -423,6 +423,7 @@ _DENIED_AFTER = re.compile(
     rf"|(?:does\s+not|doesn't|do\s+not|don't)\s+appear(?:\s+in\s+{_SOURCE}|\s*(?:[.;,!?]|$))"
     r"|bulam\w*|bulunmamakta\w*|bulunmadi\w*|yer\s+almamakta\w*|gecmiyor|gecmemektedir|yer\s+verilmemis\w*"
     r"|ulasamadi\w*|erisemedi\w*|(?:is|are)\s+not\s+(?:a\s+)?part\s+of|(?:is|are)\s+not\s+present"
+    r"|rastla\w*|icermi\w*|icermemekte\w*|goremedi\w*|(?:is|are)\s+not\s+there"
     r"|(?:does\s+not|doesn't)\s+(?:appear|seem)\s+to\s+exist|(?:soz\w*\s+|bahs)edil(?:mi|me)\w*"
     # "not in" and "not included" only in a source: "is not in force" claims the article.
     rf"|(?:is\s+not|isn't|are\s+not|aren't|(?:is\s+|are\s+)?not\s+included)\s+in\s+{_SOURCE}"
@@ -432,7 +433,7 @@ _DENIED_AFTER = re.compile(
 _BARE_NO = re.compile(r"(?i)\bno[ \t]+\Z")
 _CLAUSE_END = re.compile(rf"(?i)\W*(?:{_WHERE}\W+){{0,5}}?(?:exists?\W*)?(?:[.;!?]|\Z)")
 _DENIED_BEFORE = re.compile(
-    r"(?i)\b(?:there\s+is\s+no|there's\s+no|there\s+(?:isn't|is\s+not)(?:\s+an?|\s+any)?|no\s+such|(?:there\s+is\s+|there's\s+)?no\s+mention\s+of"
+    r"(?i)\b(?:there\s+is\s+no|there's\s+no|(?:has|have)\s+no(?:\s+such)?|there\s+(?:isn't|is\s+not)(?:\s+an?|\s+any)?|no\s+such|(?:there\s+is\s+|there's\s+)?no\s+mention\s+of"
     r"|(?:do\s+not|don't|can't|cannot|could\s+not|couldn't)\s+see|(?:could\s+not|couldn't|cannot|can't|did\s+not|didn't)\s+find"
     r"(?:\s+any)?(?:\s+information\s+(?:on|about))?"
     r"|no\s+information\s+(?:on|about)|(?:does\s+not|doesn't|do\s+not|don't)\s+(?:contain|have|include)(?:\s+an?)?"
@@ -441,7 +442,9 @@ _DENIED_BEFORE = re.compile(
     # "there is no such article as", "there is no article numbered".
     # On the same line: a bare "No" above an answer denies nothing in it.
     # A list the denial carries: "there is no Article 199 or Article 347".
-    r"(?:[ \t,]+(?:any|such|an?|articles?|as|numbered|called|named|or|nor|and|madde\w*|ve|veya|\d+))*[ \t]+\Z"
+    # A comma before "and"/"ve" starts a new clause: "no Article 199, and Article 347 says ..."
+    r"(?:(?:[ \t]+|,(?![ \t]*(?:and|ve)\b)[ \t]*)(?:any|such|an?|articles?|as|numbered|called|named|or|nor|and|madde\w*"
+    r"|ve|veya|\d+))*[ \t]+\Z"
 )
 
 

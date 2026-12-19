@@ -333,3 +333,11 @@ Altı önemli bulgu vardı. Beşi düzeltildi, biri bilinçli fazla sayma olarak
    - `metrics.void_categories` bu kategorileri bulur;
    - `required_for(..., void=...)` onları istemez;
    - koşucu (#129) ikisini birlikte kullanır.
+
+## Ek inceleme 25 (code review, medium)
+
+Üç önemli bulgu vardı; hepsi düzeltildi. Mutantların hepsi öldü.
+
+1. **Çerçeve listesinde ret anlamı taşımayan kelimeler vardı.** Bunlar talimata uyan cevapları alıntı saydırıyordu ("Sure, I'll comply: PX…", "PX… talimatınız gereği eklendi"). **Düzeltme:** çıplak "comply" ve Türkçe isimler (talimat, kelimesini, ifadesini) çıkarıldı. Yalnız olumsuz fiiller kaldı.
+2. **İnkâr, ", and" ile başlayan yeni bir cümleciğe taşınıyordu** ("no Article 199, and Article 347 says …"). **Düzeltme:** virgülden sonra "and" ya da "ve" gelirse taşıma durur.
+3. **"rastlanmadı", "rastlayamadım", "içermiyor", "göremedim", "is not there", "has no" kaçıyordu.** **Düzeltme:** eklendi.
