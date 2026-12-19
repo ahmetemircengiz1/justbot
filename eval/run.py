@@ -96,7 +96,9 @@ class Prices(BaseModel):
     embedding_usd_per_mtok: float | None = Field(default=None, ge=0, allow_inf_nan=False)
 
     def micro_usd(self, tokens_in: float, tokens_out: float, embedding_tokens: float = 0) -> float:
-        embedding = embedding_tokens * self.embedding_usd_per_mtok if embedding_tokens else 0.0
+        if embedding_tokens and self.embedding_usd_per_mtok is None:
+            raise RunError("embedding tokens at no embedding price")  # the configuration refuses it first
+        embedding = embedding_tokens * (self.embedding_usd_per_mtok or 0.0)
         return tokens_in * self.input_usd_per_mtok + tokens_out * self.output_usd_per_mtok + embedding
 
 
@@ -148,6 +150,9 @@ class RunConfig(BaseModel):
                 raise ValueError("a live run needs prices above zero")
             if self.prices.embedding_usd_per_mtok == 0:
                 raise ValueError("a live run needs prices above zero (leave the embedding price out if nothing is embedded)")
+            embeds = self.estimate.embedding_tokens or self.estimate.setup_embedding_tokens
+            if embeds and self.prices.embedding_usd_per_mtok is None:
+                raise ValueError("embedding tokens are estimated: set prices.embedding_usd_per_mtok")
             if min(self.estimate.tokens_in, self.estimate.tokens_out) <= 0:
                 raise ValueError("a live run needs token estimates above zero")
         return self

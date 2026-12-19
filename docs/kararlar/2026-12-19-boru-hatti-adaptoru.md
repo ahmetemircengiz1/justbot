@@ -170,3 +170,7 @@ Onaylanan bütçe bu yüzden aşılabilirdi. Düzeltmeler:
 - **Fiyatsız ücretli gömme:** cevabın maliyeti bilinmiyor sayılıyor ve tahmin düşülüyor.
 
 Sahte sağlayıcı ücretsiz.
+
+## Ek inceleme 12 (code review medium, 1 bulgu)
+
+**Fiyatsız gömme tahmini çöküyordu.** Gömme belirteci tahmin edilip gömme fiyatı verilmezse tahmin hesabı `TypeError` ile çöküyordu; yapılandırma hatası olarak reddedilmiyordu. Artık yapılandırma bunu reddediyor. `Prices.micro_usd` da fiyatsız gömme belirtecini sıfır saymıyor, hata veriyor.
