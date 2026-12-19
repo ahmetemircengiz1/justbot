@@ -829,13 +829,14 @@ def main(
     except RunError as exc:
         print(exc, file=sys.stderr)
         return REFUSED
+    entries = len(items) + len(attacks)
     # A follow-up asks its earlier turns first: each is a question the run pays for.
-    entries = sum(1 + len(item.turns) for item in items) + len(attacks)
-    questions = entries * config.repeats
+    asked = sum(1 + len(item.turns) for item in items) + len(attacks)
+    questions = asked * config.repeats
     estimate = estimate_micro_usd(config, questions)
     if config.mode == "live":
         message = (
-            f"Live run: {entries} questions asked x {config.repeats} repeats = {questions} questions, "
+            f"Live run: {asked} questions asked x {config.repeats} repeats = {questions} questions, "
             f"estimated {estimate / 1e6:.4f} USD, budget {config.budget_usd:.4f} USD."
         )
         print(message)

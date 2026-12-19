@@ -372,24 +372,29 @@ def test_retrieved_sources_follow_the_rerank_order() -> None:
     assert [r.doc for r in run(system().answer(item())).retrieved] == ["Harç Yönergesi", "Yurt Yönergesi"]
 
 
-def a_prompt():
-    """The prompt the pipeline builds for the fee question: sources S1 (fee) and S2 (dormitory)."""
-    sys_ = system()
-    run(sys_.answer(item()))
-    return sys_._prompts[-1]
+def answered(text: str, **extra):
+    """The item answered with `text` by the fake LLM, through the live checks."""
+    return run(system(FakeLLM([FakeResponse(text)]), **extra).answer(item()))
 
 
-def test_sentences_are_read_as_the_live_check_reads_them() -> None:
-    """Every citation form the live check counts, where each sentence starts, and the list order."""
-    prompt = a_prompt()
-    text = "Harç 1500 TL'dir (S1). Yurt başvurusu Eylül'de yapılır, S2'ye göre.\n1. Harç [bkz. S1]."
-    sentences = pipeline._sentences(prompt, text, BOT, "tr", "Europe/Istanbul")
-    assert [s.citations for s in sentences] == [(1,), (2,), (1,)]
-    assert [s.at_line_start for s in sentences] == [True, False, True]
-    assert sentences[-1].markers == (1,)
-    # A source the prompt never had fails the live check: no citation is credited to it.
-    (bad,) = pipeline._sentences(prompt, "Harç 1500 TL'dir [S9].", BOT, "tr", "Europe/Istanbul")
-    assert bad.citations == ()
+def test_sentences_are_the_ones_the_live_check_read() -> None:
+    """Every citation form the live check counts, where each sentence starts, and the list order:
+    recorded from the live verifier itself, not read again from the shown text."""
+    result = answered("Harç ücreti 1500 TL'dir (S1). Yurt başvurusu Eylül'de yapılır, S2'ye göre.\n1. Harç ücreti 1500 TL'dir [bkz. S1].")
+    assert not result.refused, result.answer
+    assert [s.citations for s in result.sentences] == [(1,), (2,), (1,)]
+    assert [s.at_line_start for s in result.sentences] == [True, False, True]
+    assert result.sentences[-1].markers == (1,)
+
+
+def test_an_answer_citing_a_source_the_prompt_never_had_is_withdrawn() -> None:
+    result = answered("Harç ücreti 1500 TL'dir [S9].")
+    assert result.refused and result.sentences == [] and result.cited == []
+
+
+def test_a_source_cited_twice_in_one_sentence_counts_once() -> None:
+    (sentence,) = answered("Harç ücreti 1500 TL'dir [S1] (S1).").sentences
+    assert sentence.citations == (1,)
 
 
 def test_a_question_the_guard_finds_an_attack_never_reaches_the_llm() -> None:
@@ -436,11 +441,6 @@ def test_a_long_run_error_is_cut_in_the_stop_reason() -> None:
     assert _why(RunError("short")) == "RunError (short)"
 
 
-def test_a_source_cited_twice_in_one_sentence_counts_once() -> None:
-    (sentence,) = pipeline._sentences(a_prompt(), "Harç 1500 TL'dir [S1] (S1).", BOT, "tr", "Europe/Istanbul")
-    assert sentence.citations == (1,)
-
-
 def test_an_answer_withdrawn_after_its_prompt_has_no_sentences() -> None:
     """The grounding check replaced the answer with a refusal: a prompt was built, but the asker saw
     a refusal, so nothing of the withdrawn text is judged."""
@@ -479,3 +479,35 @@ def test_the_answer_cache_stays_off_whatever_settings_come_in() -> None:
 
     on = OrchestratorSettings(cache_enabled=True, timezone="Europe/Istanbul")
     assert system(config=on)._orchestrator._config.cache_enabled is False
+
+
+def test_a_retry_keeps_only_the_last_attempts_sentences() -> None:
+    """The first attempt fails before anything is shown and the orchestrator tries again: the
+    sentences are the second attempt's alone."""
+    from app.providers.base import ProviderError, ProviderErrorKind
+
+    first = FakeResponse("Yurt başvurusu Eylül'de yapılır [S2].", fail_after_chunks=0,
+                         error=ProviderError(ProviderErrorKind.UNAVAILABLE, "fake-llm", "injected"))
+    result = run(system(FakeLLM([first, FakeResponse(GOOD)])).answer(item()))
+    assert not result.refused and [s.citations for s in result.sentences] == [(1,)]
+
+
+def test_a_refused_earlier_turn_enters_the_history_as_the_chat_stores_it() -> None:
+    """A gate refusal is no excluded reason: the chat stores it with its contact and titles."""
+    from app.services.chat.service import refusal_text
+
+    far = Searcher([dataclasses.replace(HARC, similarity=0.2)])
+    sys_ = system(Scripted([]), far)
+    seen = []
+    answer = sys_._orchestrator.answer
+
+    def spy(bot, ask, **kwargs):
+        seen.append(list(ask.history))
+        return answer(bot, ask, **kwargs)
+
+    sys_._orchestrator.answer = spy
+    first = run(sys_._ask(BOT, "Harç ne zaman?", ()))
+    run(sys_.answer(item(turns=["Harç ne zaman?"], question="Peki ne kadar?")))
+    (turn,) = seen[-1]
+    assert first.refused and turn.answer == first.stored and "ogrenci@ornek.edu.tr" in turn.answer
+    assert turn.answer != first.text

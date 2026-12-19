@@ -1031,3 +1031,10 @@ def test_the_estimate_counts_the_earlier_turns_of_a_follow_up(tmp_path: Path, ca
     out = capsys.readouterr()
     assert code == REFUSED
     assert "Live run: 4 questions asked x 2 repeats = 8 questions, estimated 0.0014 USD" in out.out + out.err
+
+
+def test_config_json_counts_the_entries_of_the_set_not_the_questions(tmp_path: Path) -> None:
+    golden = write_lines(tmp_path / "dev.jsonl", [item(), item(id="q009", turns=["Harç ne zaman?"]), unanswerable()])
+    run_main(tmp_path, "--set", "dev", "--config", str(config_file(tmp_path, "mode: fake\nrepeats: 1\n")), "--set-path", str(golden))
+    summary = json.loads((the_run(tmp_path) / "config.json").read_text(encoding="utf-8"))
+    assert summary["set"]["items"] == 3  # the follow-up's earlier turn is a question, not an entry

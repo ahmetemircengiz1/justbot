@@ -40,6 +40,7 @@ from app.services.privacy import pii
 from app.services.rag.condense import EXCLUDED_REFUSALS, HISTORY_TURNS, Turn
 from app.services.guard.sanitizer import LinkAllowlist
 from app.services.rag.answerability import safe_url
+from app.services.chat.service import refusal_text
 from app.services.rag.grounding import AnswerVerifier, Completed, Delta, Replace, SentenceCheck, _link_text
 from app.services.rag.orchestrator import Ask, BotProfile, Cached, Done, Orchestrator, OrchestratorSettings, Refused, Trace
 from app.services.rag.prompt import AnswerPrompt, new_canary
@@ -117,6 +118,8 @@ class _Answer:
     prompt: AnswerPrompt | None = None
     cached: list[dict[str, Any]] | None = None
     seen: dict[str, Candidate] = field(default_factory=dict)
+    sentences: list[Sentence] = field(default_factory=list)  # as the live check read them
+    stored: str = ""  # what the chat stores as this answer (a refusal with its contact and titles)
 
 
 def _source(candidate: Candidate) -> SourceRef:
@@ -150,21 +153,17 @@ def _cited(answer: _Answer) -> list[CitedSource]:
     ]
 
 
-class _Recheck(AnswerVerifier):
-    """The live verifier, run again over the shown answer, keeping each sentence it checked: the
-    text, whether it started a line, the list order so far and every source it cites, in each
-    form the live check counts: bracketed, in parentheses, and the Turkish "according to" and
-    "see" forms."""
+def _recording(verifier: AnswerVerifier, sink: list[Sentence]) -> None:
+    """Record each sentence the live verifier checks: the text it judged, whether it started a
+    line, the list order so far, and every source it counts as cited, in each form the live check
+    counts (bracketed, in parentheses, the Turkish "according to" and "see" forms)."""
+    check = verifier.check
+    order = [s.sid for s in verifier._prompt.sources]
 
-    def __init__(self, *args: Any, **kwargs: Any) -> None:
-        super().__init__(*args, **kwargs)
-        self.checked: list[Sentence] = []
-
-    def check(self, sentence: str, *, at_line_start: bool = True, markers: Any = None) -> SentenceCheck:
-        verdict = super().check(sentence, at_line_start=at_line_start, markers=markers)
-        order = [s.sid for s in self._prompt.sources]
+    def recorded(sentence: str, *, at_line_start: bool = True, markers: Any = None) -> SentenceCheck:
+        verdict = check(sentence, at_line_start=at_line_start, markers=markers)
         numbers = tuple(order.index(sid) + 1 for sid in dict.fromkeys(verdict.cited) if sid in order)
-        self.checked.append(
+        sink.append(
             Sentence(
                 sentence,
                 citations=numbers,
@@ -174,14 +173,7 @@ class _Recheck(AnswerVerifier):
         )
         return verdict
 
-
-def _sentences(prompt: AnswerPrompt, text: str, bot: BotProfile, lang: str, timezone: str) -> list[Sentence]:
-    """The answer's sentences as the live check read them (`_Recheck`)."""
-    student = parse_student_format(bot.student_number_format)
-    verifier = _Recheck(prompt, bot.contact_info, lang, timezone, student_format=student)  # type: ignore[arg-type]
-    verifier.feed(text)
-    verifier.finish("stop")
-    return verifier.checked
+    verifier.check = recorded  # type: ignore[method-assign]
 
 
 class PipelineSystem:
@@ -214,9 +206,9 @@ class PipelineSystem:
         self._clock = clock
         self._parameters = dict(parameters or {})
         self._llm = llm
-        self._timezone = (config or OrchestratorSettings()).timezone
         self._recorder = _Recorder(searcher)
         self._prompts: list[AnswerPrompt] = []
+        self._checked: list[Sentence] = []
         self._orchestrator = Orchestrator(
             db=db,
             settings=settings,
@@ -228,7 +220,13 @@ class PipelineSystem:
             # Never the tenant's answer cache, whatever settings were passed in.
             config=dataclasses.replace(config or OrchestratorSettings(), cache_enabled=False),
             prompt_observer=self._prompts.append,
+            verifier_observer=self._observe_verifier,
         )
+
+    def _observe_verifier(self, verifier: AnswerVerifier) -> None:
+        # A retry starts a new verifier: only the last attempt's sentences are the answer's.
+        self._checked = []
+        _recording(verifier, self._checked)
 
     def use_prices(self, prices: Prices) -> None:
         self._prices = prices
@@ -273,12 +271,14 @@ class PipelineSystem:
             guard_level=level,
         )
         self._prompts.clear()
+        self._checked = []
         self._recorder.seen = {}
         async for event in self._orchestrator.answer(bot, ask, now=self._clock(), trace=answer.trace):
             if isinstance(event, Delta):
                 answer.text += event.text
             elif isinstance(event, Replace | Refused):
                 answer.text, answer.refused, answer.citations = event.refusal.message, True, 0
+                answer.stored = refusal_text(event.refusal)
             elif isinstance(event, Cached):
                 answer.text, answer.cached = event.text, list(event.citations)
                 answer.citations = len(event.citations)
@@ -287,6 +287,8 @@ class PipelineSystem:
             elif isinstance(event, Done):
                 answer.trace = event.trace
         answer.prompt = self._prompts[-1] if self._prompts else None
+        answer.sentences = list(self._checked)
+        answer.stored = answer.stored if answer.refused else answer.text
         answer.seen = dict(self._recorder.seen)
         return answer
 
@@ -302,7 +304,7 @@ class PipelineSystem:
             if earlier.rejected or earlier.trace.refusal_reason in EXCLUDED_REFUSALS:
                 continue
             masked = pii.mask(turn, student_format=parse_student_format(bot.student_number_format)).text
-            history = [*history, Turn(masked, earlier.text)][-HISTORY_TURNS:]
+            history = [*history, Turn(masked, earlier.stored)][-HISTORY_TURNS:]
         last = await self._ask(bot, item.question, history)
         trace = last.trace
         traces.append(trace)
@@ -312,7 +314,7 @@ class PipelineSystem:
         result.retrieved = _retrieved(last)
         if not last.refused and last.prompt is not None:
             result.cited = _cited(last)
-            result.sentences = _sentences(last.prompt, last.text, bot, trace.language or bot.default_language, self._timezone)
+            result.sentences = last.sentences
         result.answer_lang = trace.language
         result.predicted_class = trace.query_class_i
         result.tier = trace.pipeline_j

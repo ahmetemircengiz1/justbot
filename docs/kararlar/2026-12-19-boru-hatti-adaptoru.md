@@ -7,7 +7,9 @@ Koşucu (`eval/run.py`, #129'un ilk parçası) bir `System` portu üzerinden ça
 ## Karar
 
 1. **`eval/pipeline.py` içindeki `PipelineSystem`** soruyu konsolun (`TestConsole.ask`) yoluyla soruyor: girdi muhafızı ham metni okuyor, kişisel veri maskeleniyor, ardından orkestratör cevaplıyor. Hız limitleri ve kota sayacı yok: koşucunun kendi bütçesi var ve değerlendirme kurumun aylık token'ını harcamamalı.
-2. **Orkestratöre `prompt_observer` kancası eklendi** (yalnız değerlendirme için, sohbet hiç ayarlamıyor). Her prompt kurulduğunda `AnswerPrompt` gözlemciye veriliyor:
+2. **Orkestratöre iki gözlemci kancası eklendi;** ikisi de yalnız değerlendirme içindir:
+   - `verifier_observer`: her denemenin canlı doğrulayıcısını veriyor. Eval, doğrulayıcının kontrol ettiği her cümleyi kaydediyor: atıfları (her biçimiyle), satır başı ve liste sırası. Cümleler böylece canlı kontrolün okuduğu gibi ölçülüyor. Gösterilen metin yeniden okunmuyor; o metin temizlenmiş ve maskelenmiş olduğu için okunsaydı ayrışabilirdi. Yeniden denemede yalnız son denemenin cümleleri sayılıyor.
+   - `prompt_observer`: (yalnız değerlendirme için, sohbet hiç ayarlamıyor). Her prompt kurulduğunda `AnswerPrompt` gözlemciye veriliyor:
    - kaynaklar prompt sırasıyla (`[S1]` önce);
    - sistem turu;
    - canary.
@@ -92,3 +94,9 @@ Mutasyon: iki tur, 37 mutant. Hayatta kalanlar:
 Mutasyon (ikinci tur kodu): 10 mutant. Eşdeğer olduğu için iki tanesi hayatta kaldı:
 - Atıf tekilleştirme: `check` zaten tekilleştiriyor.
 - Öğrenci numarası biçimi: gösterilen metin çıktı muhafızında zaten maskelenmiş.
+
+## Ek inceleme 4 (code review medium, 3 bulgu)
+
+1. **Reddedilen önceki turun geçmişe giren hâli** yalnız ret mesajıydı. Sohbet ise `refusal_text` saklıyor: mesaj, iletişim bilgisi ve önerilen belge başlıkları. Artık aynısı saklanıyor.
+2. **`config.json`'daki `set.items`** soru sayısını, yani turlar dahil sayıyı yazıyordu. Artık setteki madde sayısını yazıyor; soru sayısı yalnız tahminde ve onay mesajında kullanılıyor.
+3. **Cümleler gösterilen metin üzerinde yeniden okunuyordu** (Ek inceleme 2). O metin temizlenmiş ve maskelenmiş, yeniden okuma ayrışabilir. Artık canlı doğrulayıcının kendi kontrolleri `verifier_observer` ile kaydediliyor (Karar 2). Önceki yeniden okuma (`_Recheck`) kaldırıldı.

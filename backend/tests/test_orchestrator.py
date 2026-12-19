@@ -811,3 +811,10 @@ async def test_the_prompt_observer_is_not_called_without_a_prompt() -> None:
     far = [dataclasses.replace(HARC, similarity=0.2)]
     events, _ = await run(orchestrator(searcher=FakeSearcher(far), prompt_observer=seen.append))
     assert isinstance(events[-1], Refused) and seen == []
+
+
+async def test_the_verifier_observer_sees_each_attempts_verifier() -> None:
+    seen = []
+    llm = FakeLLM([failing(), FakeResponse(GOOD)])
+    events, _ = await run(orchestrator(llm, verifier_observer=seen.append))
+    assert isinstance(events[-1], Completed) and len(seen) == 2 and seen[0] is not seen[1]

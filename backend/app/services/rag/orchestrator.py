@@ -231,11 +231,15 @@ class Orchestrator:
         config: OrchestratorSettings | None = None,
         attack_corpus: AttackCorpus | None = None,
         prompt_observer: Callable[[AnswerPrompt], None] | None = None,
+        verifier_observer: Callable[[AnswerVerifier], None] | None = None,
     ) -> None:
         self._db = db
         # Offline evaluation only (eval/pipeline.py): it reads the sources, the system turn and the
         # canary each answer was written from. The chat never sets it.
         self._prompt_observer = prompt_observer
+        # Offline evaluation only, too: each attempt's verifier, so the sentences the live check
+        # read (their citations, line starts and list order) are measured as it read them.
+        self._verifier_observer = verifier_observer
         self._settings = settings
         self._searcher = searcher
         self._llm = llm
@@ -544,6 +548,8 @@ class Orchestrator:
             verifier = AnswerVerifier(
                 prompt, bot.contact_info, lang, self._config.timezone, ranked=ranked, student_format=student_format,
             )
+            if self._verifier_observer is not None:
+                self._verifier_observer(verifier)
             shown = False
             failure: str | None = None
             retryable = False

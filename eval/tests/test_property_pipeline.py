@@ -4,13 +4,14 @@
 
 from __future__ import annotations
 
-from hypothesis import given
+from hypothesis import given, settings
 from hypothesis import strategies as st
 
 from eval import pipeline
-from eval.pipeline import _sentences, planted
+from eval.pipeline import planted
 from eval.run import RunError
-from eval.tests.test_pipeline import BOT, a_prompt
+from app.providers.fakes import FakeLLM, FakeResponse
+from eval.tests.test_pipeline import item, run, system
 
 _VALUES = st.one_of(st.none(), st.booleans(), st.integers(), st.floats(allow_nan=True), st.text(max_size=40))
 
@@ -24,14 +25,14 @@ def test_any_parameters_are_a_lazy_system_or_a_run_error(parameters: dict[str, o
     assert lazy.describe()["system"] == "pipeline"
 
 
-PROMPT = a_prompt()
-
-
-@given(st.text(max_size=300))
-def test_any_answer_splits_into_sentences_citing_only_known_sources(text: str) -> None:
-    for sentence in _sentences(PROMPT, text, BOT, "tr", "Europe/Istanbul"):
-        assert all(1 <= n <= len(PROMPT.sources) for n in sentence.citations)
+@settings(max_examples=60)
+@given(st.text(max_size=200))
+def test_any_answer_records_sentences_citing_only_prompt_sources(text: str) -> None:
+    result = run(system(FakeLLM([FakeResponse(text)])).answer(item()))
+    for sentence in result.sentences:
+        assert all(1 <= n <= len(result.cited) for n in sentence.citations)
         assert len(set(sentence.citations)) == len(sentence.citations)
+    assert not result.refused or result.sentences == []
 
 
 @given(st.text(max_size=300))
