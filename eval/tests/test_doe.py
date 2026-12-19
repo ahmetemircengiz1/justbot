@@ -71,7 +71,8 @@ def test_no_main_effect_is_aliased_with_a_two_factor_interaction() -> None:
 def test_every_chain_of_the_full_factorial_is_one_word() -> None:
     found = chains(full_factorial())
     assert all(len(c.words) == 1 for c in found)
-    assert len(found) == 6 + 15 + 20  # words up to three letters
+    assert len(found) == 63  # every word: 2^6 - 1 contrasts
+    assert len(chains(full_factorial(), max_order=3)) == 6 + 15 + 20
 
 
 def synthetic(runs, *, mean=0.80, effects=None, replicates=1, noise=None):  # type: ignore[no-untyped-def]
@@ -190,6 +191,7 @@ def test_the_command_line(tmp_path: Path, capsys: pytest.CaptureFixture[str]) ->
     assert doe.main(["analyze", str(results), "recall_at_6", str(tmp_path / "out")]) == 0
     report = (tmp_path / "out" / "report.md").read_text(encoding="utf-8")
     assert "| A |" in report and "16 runs x 2 replicates" in report
+    assert "- Pure error: SS " in report and "on 16 df" in report
     assert (tmp_path / "out" / "pareto.svg").read_text(encoding="utf-8").startswith("<svg")
     assert (tmp_path / "out" / "half_normal.svg").read_text(encoding="utf-8").startswith("<svg")
     capsys.readouterr()
@@ -208,6 +210,15 @@ def test_results_may_name_levels_by_value(tmp_path: Path) -> None:
     path.write_text("A,B,C,D,E,F,y\n1,1,1,1,1,1,\n", encoding="utf-8")
     with pytest.raises(DoeError, match="not a number"):
         doe.read_results(path, "y")
+    # A file saved in another code page (Excel's cp1254) is a clean error, not a traceback.
+    path.write_bytes("A,B,C,D,E,F,y\n1,1,1,1,1,1,0.5 ış\n".encode("cp1254"))
+    with pytest.raises(DoeError, match="not a UTF-8 CSV"):
+        doe.read_results(path, "y")
+    path.write_bytes(b'A,B,C,D,E,F,y\n"1\x00,1,1,1,1,1,0.5\n')
+    try:
+        doe.read_results(path, "y")
+    except DoeError:
+        pass
 
 
 def test_the_half_normal_plot_names_only_the_effects_that_stand_out() -> None:
@@ -218,6 +229,135 @@ def test_the_half_normal_plot_names_only_the_effects_that_stand_out() -> None:
     names = {line.split(">")[1].split("<")[0] for line in svg.splitlines() if line.startswith("<text") and "fill=\"#1f1f1f\"" in line}
     assert names == {e.term for e in analysis.effects if e.significant} and {"A", "C", "BD"} <= names
     assert len(names) < 10
-    # Unreplicated with no spread at all: nothing is flagged, so the five largest are named.
-    flat = doe.half_normal_svg(analyze(runs, synthetic(runs)))
+    # A constant response: nothing is flagged, so the five largest are named.
+    flat = doe.half_normal_svg(analyze(runs, [(run, 0.5) for run in runs]))
     assert sum(1 for line in flat.splitlines() if line.startswith("<text") and "#1f1f1f" in line) == 5
+
+
+def test_replicates_that_agree_exactly_flag_only_the_real_effects() -> None:
+    """Retrieval metrics are deterministic: two replicates give the same value and the pure error
+    is 0. An effect that is there is significant; one that is exactly 0 is not."""
+    runs = fractional()
+    analysis = analyze(runs, synthetic(runs, effects={"A": 0.06, "C": -0.04}, replicates=2))
+    assert analysis.error_ss == pytest.approx(0.0, abs=1e-24)
+    flagged = {e.term for e in analysis.effects if e.significant}
+    assert flagged == {"A", "C"}
+    by = {e.term: e for e in analysis.effects}
+    assert by["A"].p == 0.0 and by["D"].p == 1.0 and by["D"].f == 0.0
+
+
+def test_lenth_flags_the_real_effects_when_most_effects_are_exactly_zero() -> None:
+    runs = full_factorial()
+    analysis = analyze(runs, synthetic(runs))  # no noise: 60 of the 63 effects are 0
+    assert analysis.lenth_pse == 0.0
+    assert {e.term for e in analysis.effects if e.significant} == {"A", "C", "BD"}
+    assert all(e.effect == 0.0 for e in analysis.effects if e.term not in ("A", "C", "BD"))
+
+
+def test_a_replicated_full_factorial_accounts_for_every_contrast() -> None:
+    runs = full_factorial()
+    rows = synthetic(runs, effects={"A": 0.05, "ABCD": 0.02, "ABCDEF": 0.01}, replicates=2, noise=[0.001, -0.002, 0.0005])
+    analysis = analyze(runs, rows)
+    assert len(analysis.effects) == 63
+    assert sum(e.sum_of_squares for e in analysis.effects) + analysis.error_ss == pytest.approx(analysis.total_ss)
+    exact = analyze(runs, synthetic(runs, effects={"A": 0.05, "ABCD": 0.02, "ABCDEF": 0.01}, replicates=2))
+    got = {e.term: e.effect for e in exact.effects}
+    assert got["ABCDEF"] == pytest.approx(0.01) and got["ABCD"] == pytest.approx(0.02)
+
+
+def test_aliases_of_the_full_factorial_have_no_defining_relation(capsys: pytest.CaptureFixture[str]) -> None:
+    assert doe.main(["aliases", "--full"]) == 0
+    out = capsys.readouterr().out
+    assert out.startswith("full factorial: no defining relation") and "ABCE" not in out.splitlines()[0]
+    assert all("=" not in line for line in out.splitlines()[1:])
+
+
+def test_configs_refuse_a_bad_base_and_a_used_folder(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    base = tmp_path / "base.yaml"
+    base.write_text("mode: fake\nparameters: [a, b]\n", encoding="utf-8")
+    assert doe.main(["configs", str(base), str(tmp_path / "a")]) == 1
+    assert "parameters is a mapping" in capsys.readouterr().err
+    base.write_text("mode: fake\n", encoding="utf-8")
+    assert doe.main(["configs", str(base), str(tmp_path / "b"), "--full"]) == 0
+    capsys.readouterr()
+    # The fraction over the full design's files would leave run-17 ... run-64 behind.
+    assert doe.main(["configs", str(base), str(tmp_path / "b")]) == 1
+    assert "not empty" in capsys.readouterr().err
+    assert len(list((tmp_path / "b").iterdir())) == 64
+    (tmp_path / "c").mkdir()
+    assert len(doe.write_configs(base, tmp_path / "c", fractional())) == 16  # an empty folder is fine
+
+
+def test_lenths_pseudo_standard_error_and_margin_of_error() -> None:
+    """63 effects: three large (A, B, CD) and 60 small ones of 0.001 ... 0.029. s0 = 1.5 x median
+    = 0.024 trims the three (> 2.5 s0 = 0.06); the PSE is 1.5 x the median of the other 60, and the
+    margin of error is t(0.975, 63 / 3 = 21) = 2.0796 times it. DE (0.029) lies between the PSE
+    and the margin of error: not significant."""
+    runs = full_factorial()
+    effects = {c.name: 0.001 * ((i * 37) % 29 + 1) for i, c in enumerate(chains(runs))}
+    effects.update({"A": 0.5, "B": 0.3, "CD": 0.08})
+    rows = [(run, sum(e / 2 * math.prod(run[l] for l in term) for term, e in effects.items())) for run in runs]
+    analysis = analyze(runs, rows)
+    assert analysis.lenth_pse == pytest.approx(0.02325)
+    assert analysis.lenth_me == pytest.approx(2.0796 * 0.02325, rel=1e-4)
+    assert {e.term for e in analysis.effects if e.significant} == {"A", "B", "CD"}
+    de = next(e for e in analysis.effects if e.term == "DE")
+    assert analysis.lenth_pse < abs(de.effect) < analysis.lenth_me and not de.significant
+
+
+def test_significance_is_p_below_five_percent() -> None:
+    runs = fractional()
+    seed, noise = 7, []
+    for _ in range(32):
+        seed = (seed * 1103515245 + 12345) % 2**31
+        noise.append((seed / 2**31 - 0.5) * 0.01)
+    rows = [(run, 0.8 + 0.03 * run["A"] - 0.004 * run["C"] + noise[i + 16 * rep]) for rep in range(2) for i, run in enumerate(runs)]
+    analysis = analyze(runs, rows)
+    assert all(e.significant == (e.p < 0.05) for e in analysis.effects)
+    assert any(0.05 < e.p < 0.5 for e in analysis.effects)  # so a looser level would show
+    assert {e.term for e in analysis.effects if e.significant} == {"A", "C", "F"}  # F: a false positive at 5 %
+
+
+def test_resolution_and_alias_order_follow_the_generators() -> None:
+    assert defining_relation({"E": "AB", "F": "ABCD"}) == ["ABE", "CDEF", "ABCDF"]
+    assert resolution({"E": "AB", "F": "ABCD"}) == 3
+    assert aliases("CE")[0] == "CE" and aliases("CE")[1] == "AB"  # the term itself first
+
+
+def test_the_half_normal_quantiles() -> None:
+    runs = full_factorial()
+    points = half_normal(analyze(runs, synthetic(runs)))
+    m = len(points)
+    import statistics as st
+
+    assert points[0][2] == pytest.approx(st.NormalDist().inv_cdf(0.5 + 0.25 / m))
+    assert points[-1][2] == pytest.approx(st.NormalDist().inv_cdf(0.5 + 0.5 * (m - 0.5) / m))
+
+
+def test_a_base_that_is_not_a_mapping_is_refused(tmp_path: Path) -> None:
+    base = tmp_path / "base.yaml"
+    base.write_text("- mode\n- fake\n", encoding="utf-8")
+    with pytest.raises(DoeError, match="a configuration is a mapping"):
+        doe.write_configs(base, tmp_path / "out", fractional())
+
+
+@pytest.mark.parametrize("replicates", [1, 2])
+def test_rounding_residue_is_not_an_effect(replicates: int) -> None:
+    """With a mean of 0.1 the arithmetic leaves effects of about 1e-17 where 0 is exact; they are 0,
+    so neither Lenth's PSE nor an exactly repeated response turns them into significant effects."""
+    runs = full_factorial() if replicates == 1 else fractional()
+    effects = {"A": 0.06, "C": -0.04, "BD": 0.02} if replicates == 1 else {"A": 0.06, "C": -0.04}
+    analysis = analyze(runs, synthetic(runs, mean=0.1, effects=effects, replicates=replicates))
+    assert {e.term for e in analysis.effects if e.significant} == set(effects)
+    assert all(e.effect == 0.0 and e.sum_of_squares == 0.0 for e in analysis.effects if e.term not in effects)
+
+
+def test_replicates_one_rounding_step_apart_count_as_agreeing() -> None:
+    """The same metric summed in another order can differ in the last bit: that is no pure error."""
+    runs = fractional()
+    first = synthetic(runs, effects={"A": 0.06})
+    second = [(run, math.nextafter(y, 1.0)) for run, y in first]
+    analysis = analyze(runs, first + second)
+    a = next(e for e in analysis.effects if e.term == "A")
+    assert a.f == math.inf and a.p == 0.0 and a.significant
+    assert not any(e.significant for e in analysis.effects if e.term != "A")

@@ -50,3 +50,19 @@ Canlı koşular kullanıcı onayı ve golden set (#132) bekliyor. Tasarımı ve 
   - Lenth yöntemi;
   - hatalı girdinin reddi.
 - Açık: canlı DOE koşuları (kullanıcı onayı ve #132), yanıt yüzeyi yorumu (EVL-062, sonuçlar gelince) ve kilitli sette doğrulama koşusu.
+
+## Ek inceleme 1 (code review medium, 7 bulgu)
+
+1. **Tekrarlar birebir aynıysa** saf hata 0 oluyordu ve sıfır etkiler dahil her etki "anlamlı" çıkıyordu. Retrieval metrikleri deterministik olduğu için bu her seferinde olurdu.
+   - Artık hata 0 iken SS'i 0 olan etki p = 1, F = 0 alıyor; SS'i olan etki F = ∞, p = 0 alıyor.
+   - Yuvarlama artığı (ölçeğin 1e-12'si altı) 0 sayılıyor. Son bitte farklı iki tekrar da "aynı" kabul ediliyor.
+2. **Lenth PSE = 0 olduğunda** (etkilerin çoğu tam 0) hiçbir etki işaretlenmiyordu. Artık 0 olmayan her etki öne çıkıyor.
+3. **`aliases --full`** kesirli tasarımın tanım bağıntısını yazıyordu. Artık "tanım bağıntısı yok" yazıyor.
+4. **Tekrarlı tam faktöriyelde** 4–6 faktörlü 22 sütun ANOVA'dan düşüyordu ve SS toplamı tutmuyordu.
+   - Zincirler artık her kelimeyi kapsıyor: n koşuda n − 1 karşıtlık.
+   - Tam faktöriyelde 63 terim var; Lenth'in serbestlik derecesi de 63/3.
+5. **`parameters`** eşleme değilse ham TypeError atılıyordu. Artık DoeError veriliyor.
+6. **UTF-8 olmayan CSV** (Excel cp1254) traceback veriyordu. Artık DoeError veriliyor, property testi de yalnız DoeError kabul ediyor.
+7. **`configs` dolu bir klasöre** yazınca eski tasarımın `run-17…64` dosyaları kalıyordu. Artık boş olmayan klasör reddediliyor.
+
+Mutasyon: üç tur, 52 mutant. Biri eşdeğer olduğu için hayatta kaldı (`sign >= 0`; işaret hiçbir zaman 0 değil). Geri kalanların hepsi öldürüldü. Lenth için bağımsız hesaplanmış PSE/ME değerleriyle, α için 0.05 < p < 0.5 aralığında bir etki içeren veriyle test eklendi.

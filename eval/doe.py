@@ -33,6 +33,7 @@ from pathlib import Path
 import yaml
 
 LETTERS = "ABCDEF"
+_ZERO = 1e-12  # an effect this small relative to the largest is rounding, not signal
 
 
 @dataclass(frozen=True)
@@ -127,9 +128,12 @@ class Chain:
     words: tuple[str, ...]
 
 
-def chains(runs: Sequence[Run], letters: str = LETTERS, max_order: int = 3) -> list[Chain]:
-    """The distinct contrast columns of the design among all words up to `max_order` letters,
-    each with every word that shares it. In a full factorial every chain is one word."""
+def chains(runs: Sequence[Run], letters: str = LETTERS, max_order: int | None = None) -> list[Chain]:
+    """The distinct contrast columns of the design among all words up to `max_order` letters (all
+    of them by default), each with every word that shares it. With every word, the chains of a
+    2^k design with n runs are its n - 1 contrasts, so their sums of squares add up to the
+    treatment sum of squares. In a full factorial every chain is one word."""
+    max_order = len(letters) if max_order is None else max_order
     groups: dict[tuple[int, ...], list[str]] = {}
     for order in range(1, max_order + 1):
         for combo in itertools.combinations(letters, order):
@@ -157,11 +161,17 @@ def write_configs(base: Path, out: Path, runs: Sequence[Run]) -> list[Path]:
     data = yaml.safe_load(base.read_text(encoding="utf-8-sig"))
     if not isinstance(data, dict):
         raise DoeError(f"{base}: a configuration is a mapping")
+    extra = data.get("parameters") or {}
+    if not isinstance(extra, dict):
+        raise DoeError(f"{base}: parameters is a mapping")
+    # Files left from another design would be run with it: the folder starts empty.
+    if out.exists() and any(out.iterdir()):
+        raise DoeError(f"{out}: the output folder is not empty")
     out.mkdir(parents=True, exist_ok=True)
     paths = []
     for number, run in enumerate(runs, 1):
         config = dict(data)
-        config["parameters"] = {**(data.get("parameters") or {}), **run_parameters(run), "doe_run": number}
+        config["parameters"] = {**extra, **run_parameters(run), "doe_run": number}
         path = out / f"run-{number:02d}.yaml"
         path.write_text(yaml.safe_dump(config, sort_keys=False, allow_unicode=True), encoding="utf-8")
         paths.append(path)
@@ -299,11 +309,17 @@ def analyze(runs: Sequence[Run], results: Sequence[tuple[Run, float]], response:
     error_df = n * (r - 1)
     effects: list[Effect] = []
     pse = me = None
+    # Rounding leaves effects of about 1e-17 where the arithmetic says 0: below this they are 0.
+    tiny = _ZERO * max([abs(e) for _, e, _ in raw] + [abs(grand), 1.0])
+    raw = [(chain, effect if abs(effect) > tiny else 0.0, ss if abs(effect) > tiny else 0.0) for chain, effect, ss in raw]
     if error_ss is not None and error_df > 0:
         mse = error_ss / error_df
         for chain, effect, ss in raw:
-            f = ss / mse if mse > 0 else math.inf
-            p = f_sf(f, 1, error_df) if mse > 0 else 0.0
+            if mse > tiny * tiny:
+                f = ss / mse
+                p = f_sf(f, 1, error_df)
+            else:  # the replicates agree exactly: an effect is either there or not
+                f, p = (math.inf, 0.0) if ss > 0 else (0.0, 1.0)
             effects.append(Effect(chain.name, chain.words, effect, ss, f, p, p < 0.05))
     else:
         values = [abs(e) for _, e, _ in raw]
@@ -312,8 +328,9 @@ def analyze(runs: Sequence[Run], results: Sequence[tuple[Run, float]], response:
         pse = 1.5 * statistics.median(trimmed) if trimmed else 0.0
         dof = len(values) / 3
         me = t_quantile(0.975, dof) * pse
+        # PSE is 0 when most effects are exactly 0: then every effect that is not stands out.
         for chain, effect, ss in raw:
-            effects.append(Effect(chain.name, chain.words, effect, ss, significant=abs(effect) > me if pse > 0 else None))
+            effects.append(Effect(chain.name, chain.words, effect, ss, significant=abs(effect) > me))
     return Analysis(response, n, r, grand, tuple(effects), total_ss, error_ss, error_df, pse, me)
 
 
@@ -356,6 +373,13 @@ def interaction_means(
 def read_results(path: Path, response: str) -> list[tuple[Run, float]]:
     """A CSV with one column per factor letter (-1/+1, or the factor's low/high level) and one
     response column. A row whose response is empty is an error, never skipped."""
+    try:
+        return _read_results(path, response)
+    except (UnicodeDecodeError, csv.Error) as exc:
+        raise DoeError(f"{path}: not a UTF-8 CSV ({exc.__class__.__name__})") from None
+
+
+def _read_results(path: Path, response: str) -> list[tuple[Run, float]]:
     rows = []
     with path.open(encoding="utf-8-sig", newline="") as handle:
         reader = csv.DictReader(handle)
@@ -501,7 +525,10 @@ def main(argv: Sequence[str] | None = None) -> int:
                 params = run_parameters(run)
                 print(",".join([str(number), *(f"{run[l]:+d}" for l in LETTERS), *(str(params[f.name]) for f in FACTORS)]))
         elif args.command == "aliases":
-            print(f"I = {' = '.join(defining_relation())}  (resolution {resolution()})")
+            if args.full:
+                print("full factorial: no defining relation, every effect estimated on its own")
+            else:
+                print(f"I = {' = '.join(defining_relation())}  (resolution {resolution()})")
             for chain in chains(runs):
                 print(" = ".join(chain.words))
         elif args.command == "configs":

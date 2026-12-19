@@ -23,7 +23,7 @@ def test_any_csv_is_rows_or_a_doe_error(text: str) -> None:
         path.write_text(text, encoding="utf-8", errors="surrogatepass")
         try:
             rows = read_results(path, "y")
-        except (DoeError, UnicodeDecodeError):
+        except DoeError:
             return
         for run, value in rows:
             assert set(run.values()) <= {-1, 1} and isinstance(value, float)
