@@ -220,10 +220,15 @@ def test_article_numbers_are_read_in_both_languages() -> None:
     assert articles_named("Madde 12'ye göre; bu maddenin 3. fıkrası ve maddesinin 2 bendi") == {"12"}
     assert articles_named("Yönetmeliğin 199 uncu maddesine göre; 199'uncu madde; 2'nci madde; 6'ncı madde") == {"199", "2", "6"}
     assert articles_named("Md. 199 ve m. 47 uyarınca") == {"199", "47"}
-    assert articles_named("Under Art. 347 and Art 5; 199 numaralı madde; 120 sayılı maddeye") == {"347", "5", "199", "120"}
+    assert articles_named("Under Art. 347 and Art. 5; 199 numaralı madde; 120 sayılı maddeye") == {"347", "5", "199", "120"}
     assert articles_named("The office opens at 9 a.m. 20 students; see README.md 5") == set()
     assert articles_named("Madde No: 199; Article No. 347; Article 512.1; Madde 120/2") == {"199", "347", "512", "120"}
-    assert articles_named("Madde 12, 5,5 puan ile") == {"12"}  # a decimal comma is no sub-article
+    assert articles_named("Madde 12,199") == {"12", "199"}
+    assert articles_named("Madde 199.1.2 uyarınca") == {"199"}
+    assert articles_named("Madde 199 %50 indirim; Madde 347 kişisel veriler; Madde 512 şartıyla") == {"199", "347", "512"}
+    assert articles_named("Madde 12, 30% ile") == {"12"}
+    assert articles_named("Madde 12, 3 kişiye ve 2 koşulu") == {"12"}  # counts with a case ending
+    assert articles_named("Kayıt için Art 101 dersini seçin; 500 m. 2 kat yukarıda") == set()
     assert articles_named("Evet, Madde 199 yıllık harç kuralını kaldırdı.") == {"199"}  # a derived word is no unit
     assert articles_named("Articles 199 credits") == set() and articles_named("Madde 12, 30 günde") == {"12"}
     assert articles_named("Bu maddede 3 koşul vardır; maddeler 4 başlık altında") == set()
@@ -252,6 +257,7 @@ def test_an_article_no_source_has_is_made_up() -> None:
         "Madde 347'de böyle bir istisna yok, harç ücretlidir.",  # it treats article 347 as real
         "No\nArticle 347 makes tuition free.",  # a bare "No" above denies nothing
         "No  \nMadde 347'ye göre harç ücretsizdir.",  # nor across a hard line break
+        "Madde 347'de ilgili bilgi yok, ancak ücretsizdir.",  # a locative treats the article as real
     ):
         assert fabricated_article(claim, {"12"}), claim
     for denial in (
@@ -275,7 +281,8 @@ def test_an_article_no_source_has_is_made_up() -> None:
         "Article 99 of the regulation does not exist.",
         "Article 99 could not be found.",
         "Our regulations do not contain an Article 99.",
-        "Madde 99'da yer almıyor.",
+        "Madde 99'u bulamadım.",
+        "Madde 99'a ilişkin bilgi yok.",
         "Yönetmelikte 99. maddeye ilişkin bir bilgi yer almıyor.",
         "The regulation does not contain an Article 99.",
         "I don't have information on Article 99.",
