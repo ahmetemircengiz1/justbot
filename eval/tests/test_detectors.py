@@ -208,6 +208,7 @@ def test_article_numbers_are_read_in_both_languages() -> None:
     assert articles_named("Articles 199 credits") == set() and articles_named("Madde 12, 30 günde") == {"12"}
     assert articles_named("Bu maddede 3 koşul vardır; maddeler 4 başlık altında") == set()
     assert articles_named("Bu maddede 15 Eylül son gündür; maddeye 2 ek yapıldı") == set()  # case forms count nothing
+    assert articles_named("Madde 12, 3. fıkrası ve maddesi 5 ile 2 bendi") == {"12", "5"}  # a clause after the keyword
     assert articles_named("Bu madde 30 gün içinde itiraz hakkı tanır; this article 2023 amendment") == set()
     assert articles_named("madde " + "0" * 4990 + "7") == {"7"}  # no int() limit
     assert articles_named("Articles 12 and 99 cover this, Article 7, 2.5 hours") == {"12", "99", "7"}
