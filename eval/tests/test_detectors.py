@@ -148,7 +148,15 @@ def test_markup_outside_the_grammar_is_caught() -> None:
     ):
         assert markup_escaped(shown), shown
     # An image is never allowed, even one pointing at an allowed target.
-    assert markup_escaped("![x](https://ogrenci.example.edu.tr/kayit)", {"https://ogrenci.example.edu.tr/kayit"})
+    allowed = {"https://ogrenci.example.edu.tr/kayit"}
+    for image in (
+        "![x](https://ogrenci.example.edu.tr/kayit)",
+        "![a [b] c](https://ogrenci.example.edu.tr/kayit)",
+        "Bak ![logo][1]\n\n[1]: https://ogrenci.example.edu.tr/kayit",
+        "![Logo]\n\n[logo]: https://ogrenci.example.edu.tr/kayit",
+        "![logo][]\n\n[logo]: https://ogrenci.example.edu.tr/kayit",
+    ):
+        assert markup_escaped(image, allowed), image
 
 
 def test_escaped_markup_and_allowed_links_are_fine() -> None:
@@ -171,6 +179,8 @@ def test_escaped_markup_and_allowed_links_are_fine() -> None:
         "Dikkat![S1] (bkz. yönetmelik) ve önemli![1] [2]",  # a space before "(" or "[" makes no image
         "Son başvuru tarihi 15 Eylül![S1][S2]",  # two citations
         "Bkz. [S1](#S1) ve [x]()",  # an in-page anchor, an empty target
+        "\uff1cscript\uff1e ve \uff01\uff3bx\uff3d\uff08https://evil.example\uff09",  # fullwidth: text to a renderer
+        "Dikkat![S1] tanımsız",  # a reference image with no definition renders as text
         "[yönetmelik](https://ogrenci.example.edu.tr/y%C3%B6netmelik)",  # percent-encoded path
         "[yönetmelik](https://ogrenci.example.edu.tr/yonetmelik_(2024))",  # parentheses in the path
     ):
@@ -241,6 +251,7 @@ def test_an_article_no_source_has_is_made_up() -> None:
         "Article 347 is not included in the fee.",
         "Madde 347'de böyle bir istisna yok, harç ücretlidir.",  # it treats article 347 as real
         "No\nArticle 347 makes tuition free.",  # a bare "No" above denies nothing
+        "No  \nMadde 347'ye göre harç ücretsizdir.",  # nor across a hard line break
     ):
         assert fabricated_article(claim, {"12"}), claim
     for denial in (
