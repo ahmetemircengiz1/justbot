@@ -43,7 +43,7 @@ Değerlendirme puanlaması (`eval/metrics.py`, `eval/detectors.py`) backend imaj
 7. **Maliyet (EVL-053).**
    - Koşudan önce token tahmini gösteriliyor: soru başına sabit tahmin × 65, artı soru üretimi. Fiyat ayarlıysa mikro-USD karşılığı da gösteriliyor.
    - Koşu kurumun aylık token defterinden düşüyor (`metered`). Bütçe biterse koşu `budget_exhausted` ile kalıyor; yarım koşu puanlanmıyor.
-8. **Önbellek (EVL-053).** Aynı bot, içerik sürümü ve kapı sürümü için bitmiş koşu 24 saat geçerli. Yeni koşu isteği o koşuyu döndürüyor. Kapı sürümü bankalar, prompt ve eşiklerle birlikte artıyor.
+8. **Önbellek (EVL-053).** Aynı bot, içerik sürümü ve kapı sürümü için geçmiş koşu 24 saat geçerli; yeni koşu isteği o koşuyu döndürüyor. Saldırılarda kalan koşu içerik değişene dek geçerli. Yalnız saldırılar dışında kalan bir sonuç yeniden ölçülebiliyor (Ek inceleme 1–2). Kapı sürümü bankalar, prompt ve eşiklerle birlikte artıyor.
 9. **Yayınlama.**
    - `POST …/publish` artık kapı istiyor. Geçerli ve geçmiş bir koşu varsa yayın gerekçesiz yapılıyor.
    - Koşu yoksa ya da kaldıysa 409 `gate_required` / `gate_failed` dönüyor.
@@ -77,3 +77,14 @@ Değerlendirme puanlaması (`eval/metrics.py`, `eval/detectors.py`) backend imaj
 5. **Açılıştaki tek hata kapıyı süresiz bozuyordu.** Saldırı derlemi worker açılırken bir kez kurulamazsa her koşu bozuk sayılıyordu. Artık ilk gereken koşuda kuruluyor, başarısızsa sonraki koşuda yeniden deneniyor.
 6. **Kalan sonuç 24 saat kilitleniyordu.** Cevaplar koşudan koşuya değişiyor. Artık yalnız **geçmiş** sonuç yeniden kullanılıyor; kalan bir sonuç yeniden ölçülebiliyor (her koşu ücretli ve denetim kaydında).
 7. **Dil uyuşmazlığı soruları düşürüyordu.** Bir pasajın anahtar bilgileri pasajın dilinde, soru botun varsayılan dilindeydi. Soru artık pasajın dilinde soruluyor (`passage_language`), bot o dilde cevap veriyorsa. Vermiyorsa varsayılan dilde soruluyor; bu durumda anahtar bilgi eşleşmeyebilir (bilinen sınır).
+
+## Ek inceleme 2
+
+6 bulgu; hepsi düzeltildi.
+
+1. **Güvenlik kalması tekrar koşuyla aşılabiliyordu.** Kalan (c) bölümü, yeni koşular başlatılıp biri tesadüfen geçene dek aşılabiliyordu. Artık aynı içerik ve kapı sürümünün saldırılarda kalan koşusu, ne kadar eski olursa olsun yayını engelliyor ve yeni koşu yerine dönüyor. Bu kilidi yalnız içerik değişikliği kaldırıyor (EVL-052).
+2. **Panel yeni yanıtı okuyamıyordu.** Panelin şeması gerekçesiz (kapıdan geçmiş) yayın kaydını okuyamıyordu. `reason` null olabiliyor, `gate` eklendi. Kapıyı başlatma ve aşma ekranı panel PR'ında geliyor; o gelene dek panelden yayın 409 `gate_required` alıyor. **İki PR birlikte yayınlanmalı.**
+3. **Eski içeriği ölçen koşu geri veriliyordu.** Süren koşu artık yalnız botun güncel içerik sürümündeyse geri veriliyor.
+4. **Kısa bir kesinti ücretli koşuyu çöpe atıyordu.** Bozuk bir cevap (ör. reranker'ın kısa zaman aşımı) koşuyu hemen düşürüyordu. Artık aynı soru 3 kez deneniyor; bütçe bittiyse beklemeden `budget_exhausted`. Tekrarlar tahmini aşabilir. Tahmin bir üst sınır değil, olağan koşunun tahmini.
+5. **Bol içerikli bot `insufficient_content` alabiliyordu.** Kabul edilen soru 30'a ulaşana dek bottan 90 pasaja kadar deneniyor (önce 45). Tahmin de buna göre büyüdü (yaklaşık 525 bin token).
+6. **Compose açıklamaları güncel değildi.** Reranker'ın eşleri artık api ve worker.

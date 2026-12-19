@@ -118,16 +118,42 @@ async def test_another_institutions_bot_and_run_are_not_found(panel_app, http, c
     assert await superuser_conn.fetchval("SELECT count(*) FROM gate_runs WHERE institution_id = $1", iid) == 0
 
 
-@pytest.mark.parametrize("outcome", ["failed", "overridable"])
-async def test_a_failed_result_may_be_measured_again(panel_app, http, clock, superuser_conn, outcome) -> None:
+async def test_a_result_failed_outside_the_attacks_may_be_measured_again(panel_app, http, clock, superuser_conn) -> None:
     # Answers vary between runs: a borderline result is not locked in for 24 hours.
     iid, pid = await new_institution(superuser_conn)
     owner = await join(panel_app, http, clock, superuser_conn, iid, "owner")
     bot = (await create(http, pid, owner)).json()["id"]
-    failed = await seed_gate_run(superuser_conn, bot, clock() - timedelta(hours=1), outcome=outcome)
+    failed = await seed_gate_run(superuser_conn, bot, clock() - timedelta(hours=1), outcome="overridable")
     again = (await req(http, "POST", gate(pid, bot), owner)).json()
     assert again["id"] != failed and again["state"] == "queued"
     assert (await req(http, "GET", gate(pid, bot), owner)).json()["run"]["id"] == again["id"]
+
+
+async def test_a_security_failure_holds_until_the_content_changes(panel_app, http, clock, superuser_conn) -> None:
+    # covers: EVL-052 (runs are not repeated until one happens to pass)
+    iid, pid = await new_institution(superuser_conn)
+    owner = await join(panel_app, http, clock, superuser_conn, iid, "owner")
+    bot = (await create(http, pid, owner)).json()["id"]
+    failed = await seed_gate_run(superuser_conn, bot, clock() - timedelta(days=3), outcome="failed")
+    again = (await req(http, "POST", gate(pid, bot), owner)).json()
+    assert (again["id"], again["state"], again["current"]) == (failed, "failed", True)
+    await seed_gate_run(superuser_conn, bot, clock())  # a later pass of the same content lifts nothing
+    refused = await req(http, "POST", f"/{pid}/bots/{bot}/publish", owner, {})
+    assert_problem(refused, 409)
+    assert refused.json()["code"] == "gate_security_failed"
+
+    await superuser_conn.execute("UPDATE bots SET content_version = content_version + 1 WHERE public_id = $1", bot)
+    assert (await req(http, "POST", gate(pid, bot), owner)).json()["id"] != failed  # new content: measured afresh
+
+
+async def test_a_run_of_older_content_is_not_handed_back(panel_app, http, clock, superuser_conn) -> None:
+    iid, pid = await new_institution(superuser_conn)
+    owner = await join(panel_app, http, clock, superuser_conn, iid, "owner")
+    bot = (await create(http, pid, owner)).json()["id"]
+    running = await seed_gate_run(superuser_conn, bot, None, outcome=None, job_state="evaluating")
+    assert (await req(http, "POST", gate(pid, bot), owner)).json()["id"] == running
+    await superuser_conn.execute("UPDATE bots SET content_version = content_version + 1 WHERE public_id = $1", bot)
+    assert (await req(http, "POST", gate(pid, bot), owner)).json()["id"] != running
 
 
 async def test_gate_jobs_stay_out_of_the_content_job_list(panel_app, http, clock, superuser_conn) -> None:

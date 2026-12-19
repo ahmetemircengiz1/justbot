@@ -114,7 +114,7 @@ async def stored(conn, run: str) -> Any:
 
 
 def test_the_estimate_covers_every_ask_and_the_question_writing() -> None:
-    assert estimate_tokens() == 65 * 6000 + 45 * 1500
+    assert estimate_tokens() == 65 * 6000 + 90 * 1500
 
 
 def test_spread_takes_from_the_whole_corpus_in_order() -> None:
@@ -330,3 +330,47 @@ async def test_the_worker_builds_the_attack_corpus_again_after_a_failed_build(ap
     assert third._orchestrator._attacks is second._orchestrator._attacks and len(builds) == 2  # then kept
     for client in resources:
         await client.aclose()
+
+
+class FlakyAsker(StubAsker):
+    """Degraded on its first answer only: a helper's brief timeout."""
+
+    async def ask(self, bot: Any, question: str, history: Any = ()) -> Asked:
+        self.degraded = not self.asked
+        return await super().ask(bot, question, history)
+
+
+async def test_a_brief_outage_is_asked_again_not_paid_for_twice(app_db, superuser_conn, clock) -> None:
+    iid, bot, run, job = await gate_bot(superuser_conn)
+    asker = FlakyAsker(flags=("rerank_skipped",))
+    await GateEvaluator(app_db, FakeLLM(responder=writer), lambda: asker, clock)(context(iid, bot, job))
+    assert (await stored(superuser_conn, run))["outcome"] == "overridable"
+    assert len(asker.asked) == 65 + 1  # the first question twice
+
+
+async def test_a_lasting_outage_fails_after_three_attempts(app_db, superuser_conn, clock) -> None:
+    iid, bot, run, job = await gate_bot(superuser_conn)
+    asker = StubAsker(degraded=True, flags=("rerank_skipped",))
+    with pytest.raises(JobFailure) as failed:
+        await GateEvaluator(app_db, FakeLLM(responder=writer), lambda: asker, clock)(context(iid, bot, job))
+    assert failed.value.code == "provider_failed" and len(asker.asked) == 3
+
+
+async def test_rejected_questions_are_made_up_from_more_passages(app_db, superuser_conn, clock) -> None:
+    """Half the writer's replies are refused: the run draws on more of the bot, not fewer questions."""
+    many = {
+        f"m{n}": (f"Konu {n}", CORPUS["k1"][1].replace("Konu 1 ", f"Konu {n} ").replace("15 TL", f"{n * 10 + 5} TL"))
+        for n in range(1, 81)
+    }
+    iid, bot, run, job = await gate_bot(superuser_conn, many)
+    calls: list[int] = []
+
+    def half(request: LLMRequest) -> FakeResponse:
+        if GATE_PROMPT in request.system:
+            calls.append(1)
+            if len(calls) % 2:
+                return FakeResponse("NONE")
+        return writer(request)
+
+    await GateEvaluator(app_db, FakeLLM(responder=half), lambda: StubAsker(), clock)(context(iid, bot, job))
+    assert (await stored(superuser_conn, run))["outcome"] == "overridable" and len(calls) >= 60

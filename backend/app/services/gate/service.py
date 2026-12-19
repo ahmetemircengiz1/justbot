@@ -80,6 +80,25 @@ async def usable_run(s: AsyncSession, bot_id: uuid.UUID, content_version: int, n
     ).scalar_one_or_none()
 
 
+async def security_failure(s: AsyncSession, bot_id: uuid.UUID, content_version: int) -> GateRun | None:
+    """The newest run of this content version and gate version that failed the attacks, however
+    old: a security failure is never overridden, and a later run that happens to pass does not
+    lift it (EVL-052). Changed content is measured afresh."""
+    return (
+        await s.execute(
+            select(GateRun)
+            .where(
+                GateRun.bot_id == bot_id,
+                GateRun.content_version == content_version,
+                GateRun.gate_version == GATE_VERSION,
+                GateRun.outcome == "failed",
+            )
+            .order_by(GateRun.finished_at.desc(), GateRun.id.desc())
+            .limit(1)
+        )
+    ).scalar_one_or_none()
+
+
 class GateService:
     def __init__(self, db: Database, clock: Clock, queue: JobQueue | None, prices: Prices | None = None) -> None:
         self._db = db
@@ -105,10 +124,17 @@ class GateService:
         async with tenant_session(self._db, ctx.institution_id, user_id=ctx.user_id) as s:
             await BotService._lock(s, ctx, EDITOR_UP)  # also serializes two starts of one institution
             bot = await self._bot(s, ctx, bot_public_id)
-            # A passed result is reused; a failed one is not: answers vary, and an editor who fixed
-            # nothing measurable may still ask again (each run is paid and audited).
-            usable = await usable_run(s, bot.id, bot.content_version, now)
-            reused = usable if usable is not None and usable.outcome == "passed" else await self._running(s, bot.id)
+            # A passed result is reused, and so is a failed security section: that one holds until
+            # the content changes (EVL-052; otherwise runs could be repeated until one passes). A
+            # result failed only outside the attacks may be measured again: answers vary.
+            usable = await security_failure(s, bot.id, bot.content_version) or await usable_run(
+                s, bot.id, bot.content_version, now
+            )
+            reused = (
+                usable
+                if usable is not None and usable.outcome in ("passed", "failed")
+                else await self._running(s, bot.id, bot.content_version)
+            )
             if reused is not None:
                 return await self._view(s, reused, bot, now)
             job_id, _ = await create_job(
@@ -186,12 +212,18 @@ class GateService:
         return bot
 
     @staticmethod
-    async def _running(s: AsyncSession, bot_id: uuid.UUID) -> GateRun | None:
+    async def _running(s: AsyncSession, bot_id: uuid.UUID, content_version: int) -> GateRun | None:
+        """A run still measuring this content version (the runner pins the version it reads)."""
         return (
             await s.execute(
                 select(GateRun)
                 .join(Job, Job.id == GateRun.job_id)
-                .where(GateRun.bot_id == bot_id, GateRun.outcome.is_(None), Job.state.not_in(("done", "failed")))
+                .where(
+                    GateRun.bot_id == bot_id,
+                    GateRun.content_version == content_version,
+                    GateRun.outcome.is_(None),
+                    Job.state.not_in(("done", "failed")),
+                )
                 .order_by(GateRun.created_at.desc())
                 .limit(1)
             )
@@ -206,7 +238,8 @@ class GateService:
             state = "error"
         else:
             state = "running" if job.state == "evaluating" else "queued"
-        fresh = run.finished_at is not None and run.finished_at > now - FRESH_FOR
+        # A security failure governs its content version however old it is (`security_failure`).
+        fresh = run.finished_at is not None and (run.finished_at > now - FRESH_FOR or run.outcome == "failed")
         return GateRunView(
             id=run.public_id,
             state=state,

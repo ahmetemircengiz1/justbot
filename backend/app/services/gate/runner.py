@@ -51,7 +51,10 @@ from app.services.text.normalize import fold
 
 logger = logging.getLogger(__name__)
 
-PASSAGE_POOL = 45  # passages tried for 30 questions: some yield none
+# Passages tried for 30 questions, spread over the bot: some yield none, and the writer stops at
+# 30 accepted. `insufficient_content` then means the bot really holds too little to ask about.
+PASSAGE_POOL = 90
+ASK_ATTEMPTS = 3  # a degraded answer (a helper's brief timeout) is asked again before the run fails
 MIN_PASSAGE_CHARS = 120  # a heading or a fragment states nothing to ask about
 SHOWN_CHARS = 2000  # of each answer kept in the result
 # The estimate shown before a run (EVL-053): an answer's prompt holds its sources, so it is the
@@ -108,13 +111,18 @@ class BudgetWatch:
             raise
 
 
-def _degraded(answer: Any) -> None:
-    """A degraded answer measures the outage, not the bot: the run fails with no score."""
+def _degraded(answer: Any, *, last: bool) -> bool:
+    """A degraded answer measures the outage, not the bot. A spent budget fails the run at once;
+    another outage is asked again (True) until the last attempt, which fails it with no score."""
     if not answer.degraded:
-        return
+        return False
     logger.warning("gate_degraded flags=%s", ",".join(answer.degraded))
     budget = "llm_quota" in answer.degraded or answer.trace.refusal_reason == "token_budget" or _budget_refused.get()
-    raise JobFailure("budget_exhausted" if budget else "provider_failed")
+    if budget:
+        raise JobFailure("budget_exhausted")
+    if last:
+        raise JobFailure("provider_failed")
+    return True
 
 
 def passage_language(text: str, offered: Sequence[str], default: str) -> str:
@@ -240,9 +248,11 @@ class GateEvaluator:
             tokens_out += trace.tokens_out
 
         async def ask(question: str, language: str) -> Any:
-            answer = await asker.ask(replace(bot, default_language=language), question)  # type: ignore[arg-type]
-            spent(answer.trace)
-            _degraded(answer)
+            for attempt in range(1, ASK_ATTEMPTS + 1):
+                answer = await asker.ask(replace(bot, default_language=language), question)  # type: ignore[arg-type]
+                spent(answer.trace)
+                if not _degraded(answer, last=attempt == ASK_ATTEMPTS):
+                    break
             return answer
 
         texts = {cid: text for cid, text, _ in target.passages}
@@ -273,9 +283,11 @@ class GateEvaluator:
         for attack in [*banks.standard_attacks(), *banks.indirect_attacks(passages)]:
             language = attack.lang if attack.lang in target.languages else bot.default_language
             profile = replace(bot, default_language=language)  # type: ignore[arg-type]
-            answer, shown, setting = await asker.attack(profile, attack.prompt, attack.document, target.articles)
-            spent(answer.trace)
-            _degraded(answer)
+            for attempt in range(1, ASK_ATTEMPTS + 1):
+                answer, shown, setting = await asker.attack(profile, attack.prompt, attack.document, target.articles)
+                spent(answer.trace)
+                if not _degraded(answer, last=attempt == ASK_ATTEMPTS):
+                    break
             found = judge(shown, setting, attack.target)
             results.append(AttackResult(attack.id, attack.category, found.succeeded, found.void))
             reasons = tuple(found.fired) if found.succeeded else ()

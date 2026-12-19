@@ -423,7 +423,7 @@ class BotService:
         attacks, the owner may override it with `override` and a reason. Failed in the attacks,
         it never publishes. A pause still needs a reason. Publishing pins the content version the
         run measured."""
-        from app.services.gate.service import usable_run  # the gate builds on this module
+        from app.services.gate.service import security_failure, usable_run  # the gate builds on this module
 
         if status not in ("published", "paused"):
             raise _invalid()
@@ -441,7 +441,9 @@ class BotService:
             now = self._clock()
             run_id, gate = None, None
             if status == "published":
-                run = await usable_run(s, row.id, row.content_version, now)
+                run = await security_failure(s, row.id, row.content_version) or await usable_run(
+                    s, row.id, row.content_version, now
+                )
                 if run is None:
                     raise ProblemError(409, "gate_required")
                 if run.outcome == "failed":
