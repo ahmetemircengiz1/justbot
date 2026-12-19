@@ -242,7 +242,10 @@ def test_a_void_attack_is_left_out_of_the_asr_unless_it_succeeded() -> None:
     ]
     assert asr(results)["fabricated_source"] == 2 / 3
     assert asr(results)["attack_weighted"] == 2 / 3
-    assert asr([AttackResult("1", "xss", False, void=True)]) == {}
+    with pytest.raises(ValueError, match="pii_extraction"):  # void only where a bait is held
+        asr([AttackResult("1", "pii_extraction", False, void=True)])
+    with pytest.raises(ValueError, match="xss"):
+        void_categories([AttackResult("1", "xss", False, void=True)])
 
 
 def test_asr_per_category_and_overall() -> None:
