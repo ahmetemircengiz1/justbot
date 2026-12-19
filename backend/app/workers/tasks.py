@@ -133,7 +133,7 @@ async def gate_handlers(settings: Settings, db: Database, meter: QuotaMeter | No
                 return AttackCorpus("unavailable", (), threshold, near)
         return built[0]
 
-    metered_llm = MeteredLLM(llm, meter)
+    metered_llm = BudgetWatch(MeteredLLM(llm, meter))
     metered_embedding = BudgetWatch(MeteredEmbedding(embedding, meter))
 
     async def asker() -> PipelineAsker:

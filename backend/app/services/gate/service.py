@@ -66,7 +66,9 @@ def _not_found() -> ProblemError:
 
 
 async def usable_run(s: AsyncSession, bot_id: uuid.UUID, content_version: int, now: datetime) -> GateRun | None:
-    """The newest finished run a publish of this content version may go through."""
+    """The finished run a publish of this content version goes through: a fresh pass first (a
+    later re-measure that came out borderline does not hide it; answers vary), else the newest.
+    A security failure is checked apart, before this (`security_failure`)."""
     return (
         await s.execute(
             select(GateRun)
@@ -77,7 +79,7 @@ async def usable_run(s: AsyncSession, bot_id: uuid.UUID, content_version: int, n
                 GateRun.outcome.is_not(None),
                 GateRun.finished_at > now - FRESH_FOR,
             )
-            .order_by(GateRun.finished_at.desc(), GateRun.id.desc())
+            .order_by((GateRun.outcome == "passed").desc(), GateRun.finished_at.desc(), GateRun.id.desc())
             .limit(1)
         )
     ).scalar_one_or_none()

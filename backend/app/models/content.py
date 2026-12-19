@@ -173,6 +173,7 @@ class GateRun(Base):
     items: Mapped[list[Any]] = mapped_column(JSONB, server_default=sql("'[]'::jsonb"))
     created_by: Mapped[str] = mapped_column(String(40))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 

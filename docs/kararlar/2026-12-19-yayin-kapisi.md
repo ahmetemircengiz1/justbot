@@ -98,3 +98,12 @@ Değerlendirme puanlaması (`eval/metrics.py`, `eval/detectors.py`) backend imaj
 3. **Bir iş silinince yayın geçmişi de siliniyordu.** `gate_runs.job_id` ve `bot_status_changes.gate_run_id` CASCADE idi. Artık NO ACTION; bot silinince üçü aynı ifadede yine gidiyor.
 4. **İçerik değişince aynı sürüme iki koşu açılabiliyordu.** Kuyrukta bekleyen koşu, worker onu aldığında okuduğu sürümü ölçüyor. Bu yüzden damgası ne olursa olsun geri veriliyor; çalışmaya başlamış koşu yalnız kendi sürümü için sayılıyor.
 5. **Bir editör kurum bütçesini sınırsız harcayabiliyordu.** Bot başına 24 saatte en çok 5 koşu başlatılabiliyor (429 `rate_limited`).
+
+## Ek inceleme 4
+
+4 bulgu.
+
+1. **Defter kesintisi bütçe bitti gibi raporlanıyordu.** Redis'e ulaşılamaması (`LedgerUnavailable`) da QUOTA türünde. Artık bütçe ancak sağlayıcıları saran `BudgetWatch` gerçek bir bütçe reddi gördüyse bitmiş sayılıyor; defter kesintisi `provider_failed`.
+2. **Tek bir engellenen pasaj tüm koşuyu düşürüyordu.** Modelin yazmayı reddettiği pasaj (BLOCKED, EMPTY) artık reddedilen pasaj sayılıyor; koşu sürüyor. Bir çağrı gerçekten başarısız olursa aynı gruptaki diğer çağrılar iptal ediliyor ve boşuna ödenmiyor.
+3. **Sonraki sınırda bir ölçüm taze geçişi gizliyordu.** Yayın artık 24 saat içindeki geçmiş koşuyu, daha sonraki sınırda bir yeniden ölçüme tercih ediyor (saldırılarda kalma ayrıca ve önce denetleniyor).
+4. **Yarıda kalan koşu baştan ödetiliyordu.** Koşu, bir şey ödenmeden önce `started_at` yazıyor. Worker yeniden başlatılıp koşu yarıda kalırsa geri alınan iş yeniden ödenmiyor, `internal` koduyla bitiyor.

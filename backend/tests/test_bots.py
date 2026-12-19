@@ -521,3 +521,16 @@ async def test_a_role_lowered_after_the_check_cannot_publish(panel_app, http, cl
     assert (caught.value.status, caught.value.code) == (403, "forbidden")
     assert await superuser_conn.fetchval("SELECT status FROM bots WHERE public_id = $1", bot["id"]) == "draft"
 
+
+
+
+async def test_a_fresh_pass_is_not_hidden_by_a_later_borderline_run(panel_app, http, clock, superuser_conn) -> None:
+    iid, pid = await new_institution(superuser_conn)
+    owner = await join(panel_app, http, clock, superuser_conn, iid, "owner")
+    bot = (await create(http, pid, owner)).json()
+    await seed_gate_run(superuser_conn, bot["id"], clock() - timedelta(hours=2))
+    await seed_gate_run(superuser_conn, bot["id"], clock() - timedelta(hours=1), outcome="overridable")
+    done = await req(http, "POST", f"/{pid}/bots/{bot['id']}/publish", owner, {})
+    assert done.status_code == 200, done.text
+    changes = (await req(http, "GET", f"/{pid}/bots/{bot['id']}/status-changes", owner)).json()["items"]
+    assert [c["gate"] for c in changes] == ["passed"]

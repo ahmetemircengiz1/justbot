@@ -77,3 +77,28 @@ def test_a_provider_error_stops_the_generation() -> None:
     llm = FakeLLM(responses=[FakeResponse(error=ProviderError(ProviderErrorKind.UNAVAILABLE, "down"), fail_after_chunks=0)])
     with pytest.raises(ProviderError):
         asyncio.run(questions.generate(llm, [("p0", PASSAGE, "tr")], "YTÜ", need=1))
+
+
+@pytest.mark.parametrize("kind", [ProviderErrorKind.BLOCKED, ProviderErrorKind.EMPTY])
+def test_a_passage_the_model_will_not_write_about_is_a_rejection(kind) -> None:
+    llm = FakeLLM(responses=[FakeResponse(error=ProviderError(kind, "fake"), fail_after_chunks=0)])
+    result = asyncio.run(questions.generate(llm, [("p0", PASSAGE, "tr"), ("p1", PASSAGE, "tr")], "YTÜ", need=2))
+    assert (result.questions, result.rejected, result.calls) == ([], 2, 2)
+
+
+def test_a_failed_call_cancels_the_rest_of_its_batch() -> None:
+    finished: list[str] = []
+
+    class Mixed:
+        async def generate(self, request):
+            if "1.500" in request.messages[0].text and not finished:
+                finished.append("first")
+                raise ProviderError(ProviderErrorKind.UNAVAILABLE, "down")
+            await asyncio.sleep(5)
+            finished.append("late")  # never reached: cancelled
+            raise AssertionError("not cancelled")
+
+    passages = [(f"p{n}", PASSAGE, "tr") for n in range(4)]
+    with pytest.raises(ProviderError):
+        asyncio.run(asyncio.wait_for(questions.generate(Mixed(), passages, "YTÜ", need=4), 2))
+    assert finished == ["first"]

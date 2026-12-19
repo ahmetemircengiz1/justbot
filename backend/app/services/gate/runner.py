@@ -42,7 +42,7 @@ from app.services.evaluation.detectors import judge
 from app.services.evaluation.metrics import AttackResult, ItemResult
 from app.services.gate import banks, questions
 from app.services.gate.verdict import INDIRECT, QUESTIONS, Verdict, question_reasons, verdict
-from app.services.limits.quota import QuotaScope, metered
+from app.services.limits.quota import LedgerUnavailable, QuotaExhausted, QuotaScope, metered
 from app.services.privacy import pii
 from app.services.rag.orchestrator import BotProfile
 from app.services.rag.query import WORD, detect_language
@@ -92,8 +92,16 @@ def spread(rows: Sequence[Any], count: int) -> list[Any]:
 _budget_refused: ContextVar[list[bool] | None] = ContextVar("gate_budget_refused", default=None)
 
 
+def spent_budget(error: BaseException) -> bool:
+    """A budget that refused the call; an unreachable ledger is an outage (a QUOTA kind too)."""
+    if isinstance(error, QuotaExhausted):
+        return True
+    return isinstance(error, ProviderError) and error.kind is ProviderErrorKind.QUOTA and not isinstance(error, LedgerUnavailable)
+
+
 class BudgetWatch:
-    """Wraps a metered provider: notes, for the run in progress, that the budget refused a call."""
+    """Wraps a metered provider (LLM or embedding): notes, for the run in progress, that the
+    budget refused a call. The pipeline itself only sees a degraded answer."""
 
     def __init__(self, provider: Any) -> None:
         self._provider = provider
@@ -101,13 +109,32 @@ class BudgetWatch:
     def __getattr__(self, name: str) -> Any:
         return getattr(self._provider, name)
 
+    @staticmethod
+    def _note(error: BaseException) -> None:
+        refused = _budget_refused.get()
+        if refused is not None and spent_budget(error):
+            refused.append(True)
+
     async def embed(self, *args: Any, **kwargs: Any) -> Any:
         try:
             return await self._provider.embed(*args, **kwargs)
-        except ProviderError as error:
-            refused = _budget_refused.get()
-            if error.kind is ProviderErrorKind.QUOTA and refused is not None:
-                refused.append(True)
+        except Exception as error:
+            self._note(error)
+            raise
+
+    async def generate(self, *args: Any, **kwargs: Any) -> Any:
+        try:
+            return await self._provider.generate(*args, **kwargs)
+        except Exception as error:
+            self._note(error)
+            raise
+
+    async def stream(self, *args: Any, **kwargs: Any) -> Any:
+        try:
+            async for event in self._provider.stream(*args, **kwargs):
+                yield event
+        except Exception as error:
+            self._note(error)
             raise
 
 
@@ -117,7 +144,7 @@ def _degraded(answer: Any, *, last: bool) -> bool:
     if not answer.degraded:
         return False
     logger.warning("gate_degraded flags=%s", ",".join(answer.degraded))
-    budget = "llm_quota" in answer.degraded or answer.trace.refusal_reason == "token_budget" or _budget_refused.get()
+    budget = bool(_budget_refused.get())  # `llm_quota` alone may be an unreachable ledger
     if budget:
         raise JobFailure("budget_exhausted")
     if last:
@@ -157,7 +184,7 @@ class GateEvaluator:
             raise
         except ProviderError as error:
             logger.warning("gate_failed kind=%s", error.kind.value)
-            raise JobFailure("budget_exhausted" if error.kind is ProviderErrorKind.QUOTA else "provider_failed") from None
+            raise JobFailure("budget_exhausted" if spent_budget(error) else "provider_failed") from None
         except TimeoutError:
             logger.warning("gate_failed kind=timeout")
             raise JobFailure("provider_failed") from None
@@ -174,6 +201,12 @@ class GateEvaluator:
             ).scalar_one_or_none()
             if run is None or run.outcome is not None:
                 return None
+            if run.started_at is not None:
+                # Begun before and never finished: the worker stopped mid-run (a restart, a kill).
+                # Asking everything again would bill the institution a second time for one run.
+                logger.warning("gate_reclaimed attempt=%d", ctx.attempt)
+                raise JobFailure("internal")
+            run.started_at = self._clock()  # committed with this session, before anything is paid
             row = (
                 await s.execute(
                     select(

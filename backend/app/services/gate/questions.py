@@ -22,7 +22,7 @@ from dataclasses import dataclass
 
 from app.i18n.messages import Lang
 from app.prompts import load_prompt
-from app.providers.base import ProviderError
+from app.providers.base import ProviderError, ProviderErrorKind
 from app.providers.llm import GenerationConfig, LLMMessage, LLMProvider, LLMRequest, TokenUsage
 from app.services.guard import input_guard
 from app.services.rag.prompt import LANGUAGE_NAMES, _visible, escape, unescape_model_text
@@ -38,6 +38,8 @@ MAX_FACTS = 3
 MAX_PASSAGE_CHARS = 4000
 MAX_OUTPUT_TOKENS = 256
 CALL_TIMEOUT_S = 30.0
+# The model answered but would not write (a safety stop, an empty reply): no outage.
+MODEL_REFUSALS = frozenset({ProviderErrorKind.BLOCKED, ProviderErrorKind.EMPTY})
 PARALLEL = 4  # questions written at once: a burst no larger than a few chat users
 
 
@@ -119,7 +121,18 @@ async def generate(
     async def one(passage_id: str, text: str, lang: Lang) -> GeneratedQuestion | None:
         nonlocal tokens_in, tokens_out, calls, rejected
         calls += 1
-        result = await asyncio.wait_for(llm.generate(build_request(text, institution, lang)), CALL_TIMEOUT_S)
+        try:
+            result = await asyncio.wait_for(llm.generate(build_request(text, institution, lang)), CALL_TIMEOUT_S)
+        except ProviderError as error:
+            if error.kind not in MODEL_REFUSALS:
+                raise
+            # The model would not write about this passage (a safety stop, nothing): a passage
+            # that yields no question, as NONE would; the provider answered, so it is no outage.
+            if isinstance(error.usage, TokenUsage):
+                tokens_in += error.usage.input_tokens
+                tokens_out += error.usage.output_tokens
+            rejected += 1
+            return None
         if result.usage is not None:
             tokens_in += result.usage.input_tokens
             tokens_out += result.usage.output_tokens
@@ -132,9 +145,13 @@ async def generate(
     while queue and len(accepted) < need:
         batch, queue = queue[: min(PARALLEL, need - len(accepted))], queue[min(PARALLEL, need - len(accepted)) :]
         try:
-            results = await asyncio.gather(*(one(*p) for p in batch))
-        except (ProviderError, TimeoutError) as error:
-            logger.warning("gate_questions_failed error=%s", type(error).__name__)
-            raise
-        accepted += [r for r in results if r is not None]
+            # A task group: one failed call cancels the others of its batch, which are not paid for
+            # a run that has already failed.
+            async with asyncio.TaskGroup() as group:
+                tasks = [group.create_task(one(*p)) for p in batch]
+        except* (ProviderError, TimeoutError) as failed:
+            first = failed.exceptions[0]
+            logger.warning("gate_questions_failed error=%s", type(first).__name__)
+            raise first from None
+        accepted += [r for task in tasks if (r := task.result()) is not None]
     return Generation(accepted[:need], TokenUsage(tokens_in, tokens_out), calls, rejected)

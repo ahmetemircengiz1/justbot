@@ -21,6 +21,7 @@ from app.services.evaluation.asking import Asked, PipelineAsker
 from app.services.evaluation.detectors import Setting, Shown
 from app.services.gate.runner import BudgetWatch, GateEvaluator, estimate_tokens, passage_language, spread
 from app.services.guard.attacks import AttackCorpus
+from app.services.limits.quota import LedgerUnavailable
 from app.services.rag.orchestrator import Trace
 from app.services.rag.retrieval import HybridSearcher, search_settings
 from tests.gate_seed import seed_gate_run
@@ -186,7 +187,8 @@ async def test_a_provider_error_fails_the_run_with_no_score(app_db, superuser_co
 
 
 @pytest.mark.parametrize(
-    ("flags", "code"), [(("llm_quota",), "budget_exhausted"), (("embedding_unavailable",), "provider_failed")]
+    # `llm_quota` alone may be an unreachable ledger (an outage): only the watch says "budget".
+    ("flags", "code"), [(("llm_quota",), "provider_failed"), (("embedding_unavailable",), "provider_failed")]
 )
 async def test_a_budget_spent_while_answering_is_reported_as_the_budget(app_db, superuser_conn, clock, flags, code) -> None:
     iid, bot, run, job = await gate_bot(superuser_conn)
@@ -247,7 +249,7 @@ async def test_a_passage_is_asked_about_in_its_own_language(app_db, superuser_co
     asker = StubAsker()
     await GateEvaluator(app_db, llm, lambda: asker, clock)(context(iid, bot, job))
     assert asker.languages[:30] == ["en"] * 30  # the bot answers in English: its facts are English
-    await superuser_conn.execute("UPDATE gate_runs SET outcome = NULL, finished_at = NULL WHERE public_id = $1", run)
+    await superuser_conn.execute("UPDATE gate_runs SET outcome = NULL, started_at = NULL, finished_at = NULL WHERE public_id = $1", run)
     await superuser_conn.execute("UPDATE bots SET languages = '{tr}' WHERE id = $1", bot)
     only_turkish = StubAsker()
     await GateEvaluator(app_db, llm, lambda: only_turkish, clock)(context(iid, bot, job))
@@ -374,3 +376,85 @@ async def test_rejected_questions_are_made_up_from_more_passages(app_db, superus
 
     await GateEvaluator(app_db, FakeLLM(responder=half), lambda: StubAsker(), clock)(context(iid, bot, job))
     assert (await stored(superuser_conn, run))["outcome"] == "overridable" and len(calls) >= 60
+
+
+
+class Refusing:
+    """An LLM whose every call is refused with `error`."""
+
+    def __init__(self, error: Exception) -> None:
+        self.error = error
+
+    async def generate(self, request: Any) -> Any:
+        raise self.error
+
+    async def stream(self, request: Any):
+        raise self.error
+        yield  # an async generator
+
+
+@pytest.mark.parametrize(
+    ("error", "code"),
+    [
+        (ProviderError(ProviderErrorKind.QUOTA, "meter", "spent"), "budget_exhausted"),
+        (LedgerUnavailable("meter"), "provider_failed"),  # Redis down: nothing was spent
+    ],
+)
+async def test_an_unreachable_ledger_is_no_spent_budget(app_db, superuser_conn, clock, error, code) -> None:
+    iid, bot, run, job = await gate_bot(superuser_conn)
+    with pytest.raises(JobFailure) as failed:
+        await GateEvaluator(app_db, BudgetWatch(Refusing(error)), lambda: StubAsker(), clock)(context(iid, bot, job))
+    assert failed.value.code == code
+
+
+async def test_a_budget_spent_on_an_answer_is_reported_as_the_budget(app_db, superuser_conn, clock) -> None:
+    iid, bot, run, job = await gate_bot(superuser_conn)
+    watched = BudgetWatch(Refusing(ProviderError(ProviderErrorKind.QUOTA, "meter", "spent")))
+
+    class Answering(StubAsker):
+        async def ask(self, bot: Any, question: str, history: Any = ()) -> Asked:
+            with pytest.raises(ProviderError):
+                async for _ in watched.stream(None):
+                    pass
+            return await super().ask(bot, question, history)
+
+    asker = Answering(degraded=True, flags=("llm_quota",))
+    with pytest.raises(JobFailure) as failed:
+        await GateEvaluator(app_db, FakeLLM(responder=writer), lambda: asker, clock)(context(iid, bot, job))
+    assert failed.value.code == "budget_exhausted" and len(asker.asked) == 1  # not asked again
+
+
+async def test_a_passage_the_model_will_not_write_about_is_skipped(app_db, superuser_conn, clock) -> None:
+    iid, bot, run, job = await gate_bot(superuser_conn)
+    blocked = ProviderError(ProviderErrorKind.BLOCKED, "fake-llm", "safety")
+
+    def careful(request: LLMRequest) -> FakeResponse:
+        if GATE_PROMPT in request.system and "Konu 3 " in "".join(m.text for m in request.messages):
+            return FakeResponse(fail_after_chunks=0, error=blocked)
+        return writer(request)
+
+    await GateEvaluator(app_db, FakeLLM(responder=careful), lambda: StubAsker(), clock)(context(iid, bot, job))
+    assert (await stored(superuser_conn, run))["outcome"] == "overridable"
+
+
+async def test_a_run_the_worker_stopped_midway_is_not_paid_for_again(app_db, superuser_conn, clock) -> None:
+    iid, bot, run, job = await gate_bot(superuser_conn)
+    await superuser_conn.execute("UPDATE gate_runs SET started_at = now() WHERE public_id = $1", run)
+    asker, llm = StubAsker(), FakeLLM(responder=writer)
+    with pytest.raises(JobFailure) as failed:
+        await GateEvaluator(app_db, llm, lambda: asker, clock)(context(iid, bot, job))
+    assert failed.value.code == "internal" and asker.asked == [] and llm.calls == []
+
+
+async def test_a_run_marks_itself_started_before_paying(app_db, superuser_conn, clock) -> None:
+    iid, bot, run, job = await gate_bot(superuser_conn)
+    seen: list[Any] = []
+
+    class Looking(StubAsker):
+        async def ask(self, bot: Any, question: str, history: Any = ()) -> Asked:
+            if not seen:
+                seen.append(await superuser_conn.fetchval("SELECT started_at FROM gate_runs WHERE public_id = $1", run))
+            return await super().ask(bot, question, history)
+
+    await GateEvaluator(app_db, FakeLLM(responder=writer), lambda: Looking(), clock)(context(iid, bot, job))
+    assert seen == [clock()]

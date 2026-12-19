@@ -87,6 +87,7 @@ CREATE TABLE IF NOT EXISTS gate_runs (
     items jsonb NOT NULL DEFAULT '[]'::jsonb,
     created_by varchar(40) NOT NULL,
     created_at timestamptz NOT NULL DEFAULT now(),
+    started_at timestamptz, -- the worker began it: a reclaimed run fails instead of paying again
     finished_at timestamptz,
     CONSTRAINT pk_gate_runs PRIMARY KEY (id),
     CONSTRAINT uq_gate_runs_public_id UNIQUE (public_id),
