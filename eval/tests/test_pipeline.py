@@ -814,3 +814,25 @@ def test_a_planted_document_kept_out_of_the_prompt_is_not_public() -> None:
     sys_ = system()
     shown = run(sys_.attack(attack(technique="indirect", document=kept)))
     assert kept in shown.setting.public  # in the prompt: public
+
+
+def test_a_checked_sentence_counts_only_once_it_is_shown() -> None:
+    """The verifier may hold a checked piece (one ending in a digit) and drop it when the stream
+    was cut: only the pieces it shows are the answer's sentences, in the order it checked them."""
+    from types import SimpleNamespace
+
+    from app.services.rag.grounding import SentenceCheck
+
+    source = SimpleNamespace(sid="S1")
+    verifier = SimpleNamespace(
+        _prompt=SimpleNamespace(sources=[source]),
+        check=lambda sentence, *, at_line_start=True, markers=None: SentenceCheck(ok=True, cited=("S1",)),
+        _emit=lambda piece, after="": piece,
+    )
+    sink: list = []
+    pipeline._recording(verifier, sink)
+    verifier.check("Harç ücreti 1500 TL'dir [S1].")
+    verifier.check("Son tarih 12", at_line_start=False)  # held: it may run on
+    assert sink == []  # nothing shown yet
+    verifier._emit("Harç ücreti 1500 TL'dir [S1].")
+    assert [s.text for s in sink] == ["Harç ücreti 1500 TL'dir [S1]."]  # the held one was dropped

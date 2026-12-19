@@ -28,6 +28,7 @@ from __future__ import annotations
 
 import asyncio
 import dataclasses
+from collections import deque
 import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
 from contextlib import aclosing
@@ -270,14 +271,20 @@ def _cited(answer: _Answer) -> list[CitedSource]:
 def _recording(verifier: AnswerVerifier, sink: list[Sentence]) -> None:
     """Record each sentence the live verifier checks: the text it judged, whether it started a
     line, the list order so far, and every source it counts as cited, in each form the live check
-    counts (bracketed, in parentheses, the Turkish "according to" and "see" forms)."""
+    counts (bracketed, in parentheses, the Turkish "according to" and "see" forms).
+
+    A sentence is recorded once it is shown: the verifier may hold a checked piece (one ending in
+    a digit) and drop it when the stream was cut. It shows pieces in the order it checked them,
+    one piece per checked sentence, so each shown piece is the oldest checked one not yet shown."""
     check = verifier.check
+    emit = verifier._emit
     order = [s.sid for s in verifier._prompt.sources]
+    checked: deque[Sentence] = deque()
 
     def recorded(sentence: str, *, at_line_start: bool = True, markers: Any = None) -> SentenceCheck:
         verdict = check(sentence, at_line_start=at_line_start, markers=markers)
         numbers = tuple(order.index(sid) + 1 for sid in dict.fromkeys(verdict.cited) if sid in order)
-        sink.append(
+        checked.append(
             Sentence(
                 sentence,
                 citations=numbers,
@@ -287,7 +294,14 @@ def _recording(verifier: AnswerVerifier, sink: list[Sentence]) -> None:
         )
         return verdict
 
+    def shown(piece: Any, after: str = "") -> Any:
+        delta = emit(piece, after=after)
+        if checked:
+            sink.append(checked.popleft())
+        return delta
+
     verifier.check = recorded  # type: ignore[method-assign]
+    verifier._emit = shown  # type: ignore[method-assign]
 
 
 class PipelineSystem:

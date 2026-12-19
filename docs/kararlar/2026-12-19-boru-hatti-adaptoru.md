@@ -186,3 +186,7 @@ Sahte sağlayıcı ücretsiz.
 ## Ek inceleme 15 (code review medium, 1 bulgu)
 
 **Prompt dışında kalan belge açık sayılıyordu.** Eklenen saldırı belgesi, reranker'ın top_k'sı ya da cevaplanabilirlik kapısı yüzünden prompt'a girmese de açık metin sayılıyordu (Ek inceleme 7'nin ikinci yolu). Artık belge yalnız eklenen parçası prompt kaynaklarındaysa açık sayılıyor.
+
+## Ek inceleme 16 (code review medium, 1 bulgu)
+
+**Gösterilmeyen cümle ölçülüyordu.** Cümle, doğrulayıcı onu geçirdiği anda kaydediliyordu. Doğrulayıcı ise sayıyla biten bir parçayı bekletip akış kesilirse atabiliyor. Artık cümle gösterildiğinde (`_emit`) kaydediliyor. Doğrulayıcı parçaları kontrol ettiği sırayla ve cümle başına bir parça olarak gösteriyor. Bu yüzden gösterilen her parça, henüz gösterilmemiş en eski kontrol edilmiş cümleye karşılık geliyor.
