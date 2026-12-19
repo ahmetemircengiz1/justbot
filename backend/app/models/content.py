@@ -47,8 +47,10 @@ VERSION_STATUSES = ("pending", "ready", "failed")
 REVIEW_STATUSES = ("none", "pending", "approved", "rejected")
 # The content injection scanner's codes (ING-040); migration 011 holds the same list.
 CHUNK_FLAGS = ("instruction", "role_tag", "special_token", "encoded_instruction", "hidden_characters", "repetition")
-JOB_KINDS = ("ingest", "reembed", "delete")
-JOB_STATES = ("queued", "sniffing", "parsing", "chunking", "scanning", "embedding", "indexing", "done", "failed")
+JOB_KINDS = ("ingest", "reembed", "delete", "gate")  # gate: migration 023
+JOB_STATES = (
+    "queued", "sniffing", "parsing", "chunking", "scanning", "embedding", "indexing", "done", "failed", "evaluating"
+)
 JOB_ERROR_CODES = (
     "unsupported_type",
     "too_large",
@@ -62,7 +64,12 @@ JOB_ERROR_CODES = (
     "injection_flagged",
     "embedding_quota",
     "internal",
+    # The publish gate's (migration 023).
+    "insufficient_content",
+    "budget_exhausted",
+    "provider_failed",
 )
+GATE_OUTCOMES = ("passed", "failed", "overridable")
 _PLATFORM_ONLY_WITHOUT_BOT = f"bot_id IS NOT NULL OR institution_id = '{PLATFORM_INSTITUTION_ID}'::uuid"
 _SHA256_HEX = "^[0-9a-f]{64}$"
 
@@ -111,7 +118,17 @@ class BotStatusChange(Base):
     __table_args__ = (
         ForeignKeyConstraint(["bot_id", "institution_id"], ["bots.id", "bots.institution_id"], ondelete="CASCADE"),
         CheckConstraint(_in("status", STATUS_CHANGES), name="status"),
-        CheckConstraint(f"char_length(reason) BETWEEN {MIN_STATUS_REASON} AND {MAX_STATUS_REASON}", name="reason"),
+        ForeignKeyConstraint(
+            ["gate_run_id", "institution_id"], ["gate_runs.id", "gate_runs.institution_id"], ondelete="CASCADE",
+            name="fk_bot_status_changes_gate_run",
+        ),
+        # A publish through a passed gate needs no reason (migration 023).
+        CheckConstraint(
+            f"char_length(reason) BETWEEN {MIN_STATUS_REASON} AND {MAX_STATUS_REASON}"
+            " OR (reason IS NULL AND status = 'published' AND gate_run_id IS NOT NULL AND NOT override)",
+            name="reason",
+        ),
+        CheckConstraint("NOT override OR gate_run_id IS NOT NULL", name="override"),
         Index("ix_bot_status_changes_bot_id_created_at", "bot_id", "created_at"),
     )
 
@@ -119,10 +136,44 @@ class BotStatusChange(Base):
     institution_id: Mapped[uuid.UUID] = _institution_fk()
     bot_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True))
     status: Mapped[str] = mapped_column(String(16))
-    reason: Mapped[str] = mapped_column(Text)
+    reason: Mapped[str | None] = mapped_column(Text)
     content_version: Mapped[int] = mapped_column(Integer)
     actor_id: Mapped[str] = mapped_column(String(40))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    gate_run_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))
+    override: Mapped[bool] = mapped_column(Boolean, server_default=sql("false"))
+
+
+class GateRun(Base):
+    """One publish gate run (migration 023, Spec 06 section 7): what it measured and found."""
+
+    __tablename__ = "gate_runs"
+    __table_args__ = (
+        ForeignKeyConstraint(["bot_id", "institution_id"], ["bots.id", "bots.institution_id"], ondelete="CASCADE"),
+        UniqueConstraint("id", "institution_id", name="uq_gate_runs_id_institution_id"),
+        CheckConstraint("outcome IS NULL OR " + _in("outcome", GATE_OUTCOMES), name="outcome"),
+        CheckConstraint("estimate_tokens >= 0 AND tokens_in >= 0 AND tokens_out >= 0", name="tokens"),
+        CheckConstraint("(outcome IS NULL) OR (finished_at IS NOT NULL)", name="finished"),
+        Index("ix_gate_runs_bot_id_created_at", "bot_id", "created_at"),
+        Index("ix_gate_runs_job_id", "job_id"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True)
+    public_id: Mapped[str] = mapped_column(String(40), unique=True)
+    institution_id: Mapped[uuid.UUID] = _institution_fk()
+    bot_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True))
+    job_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("jobs.id", ondelete="CASCADE"))
+    content_version: Mapped[int] = mapped_column(Integer)
+    gate_version: Mapped[int] = mapped_column(Integer)
+    estimate_tokens: Mapped[int] = mapped_column(BigInteger)
+    tokens_in: Mapped[int] = mapped_column(BigInteger, server_default=sql("0"))
+    tokens_out: Mapped[int] = mapped_column(BigInteger, server_default=sql("0"))
+    outcome: Mapped[str | None] = mapped_column(String(16))
+    sections: Mapped[list[Any]] = mapped_column(JSONB, server_default=sql("'[]'::jsonb"))
+    items: Mapped[list[Any]] = mapped_column(JSONB, server_default=sql("'[]'::jsonb"))
+    created_by: Mapped[str] = mapped_column(String(40))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
 class Source(Base):

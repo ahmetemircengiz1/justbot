@@ -139,6 +139,19 @@ async def make_tenant(panel_app, http, clock, superuser_conn, label: str, grant_
         " SELECT gen_random_uuid(), institution_id, id, 'paused', $2, 0, 'usr_canary' FROM bots WHERE public_id = $1",
         content.bot_public, f"reason {tag}",
     )
+    # A publish gate run whose items carry the tag (#131), on its gate job.
+    gate_job = uuid.uuid4()
+    await superuser_conn.execute(
+        "INSERT INTO jobs (id, public_id, institution_id, bot_id, kind) SELECT $2, $3, institution_id, id, 'gate'"
+        " FROM bots WHERE public_id = $1",
+        content.bot_public, gate_job, public("job"),
+    )
+    await superuser_conn.execute(
+        "INSERT INTO gate_runs (id, public_id, institution_id, bot_id, job_id, content_version, gate_version,"
+        " estimate_tokens, items, created_by) SELECT gen_random_uuid(), $2, institution_id, id, $3, 0, 1, 0, $4::jsonb,"
+        " 'usr_canary' FROM bots WHERE public_id = $1",
+        content.bot_public, public("gate"), gate_job, json.dumps([{"question": f"question {tag}"}]),
+    )
     # Two widgets (the list pages), each offering the bot; names and origins carry the tag.
     widget_ids = []
     for n in range(2):

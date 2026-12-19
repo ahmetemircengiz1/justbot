@@ -140,6 +140,19 @@ JOB_MESSAGES: dict[str, dict[Lang, str]] = {
         "en": "The document could not be indexed right now (quota reached); try again later.",
     },
     "internal": {"tr": "Belge işlenirken beklenmeyen bir hata oluştu.", "en": "An unexpected error occurred while processing the document."},
+    # The publish gate's (#131).
+    "insufficient_content": {
+        "tr": "Yayın kapısı için yeterli içerik yok: botun belgelerinden 30 soru üretilemedi. Belge ekleyip yeniden deneyin.",
+        "en": "Not enough content for the publish gate: 30 questions could not be written from the bot's documents. Add documents and try again.",
+    },
+    "budget_exhausted": {
+        "tr": "Kurumun aylık token bütçesi yayın kapısını tamamlamaya yetmedi; bütçe yenilenince yeniden deneyin.",
+        "en": "The institution's monthly token budget ran out before the publish gate finished; try again when it renews.",
+    },
+    "provider_failed": {
+        "tr": "Yayın kapısı sırasında yapay zekâ sağlayıcısına ulaşılamadı; sonuç ölçülemedi, daha sonra yeniden deneyin.",
+        "en": "The AI provider could not be reached during the publish gate; nothing was measured, try again later.",
+    },
 }
 
 

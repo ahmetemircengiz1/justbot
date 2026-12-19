@@ -16,6 +16,8 @@ PATHS: dict[str, tuple[str, ...]] = {
     "reembed": ("queued", "embedding", "indexing", "done"),
     # Removing a version: its chunks leave the index, its file leaves the object store (#45).
     "delete": ("queued", "indexing", "done"),
+    # The publish gate's run (#131): one stage, its result in `gate_runs`.
+    "gate": ("queued", "evaluating", "done"),
 }
 FINAL = frozenset({"done", "failed"})
 # A warning, not a failure: the job finishes and its chunks wait for review (ING-090).
