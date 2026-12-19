@@ -220,3 +220,13 @@ async def test_the_database_keeps_a_reason_on_every_change_but_a_passed_publish(
     with pytest.raises(asyncpg.CheckViolationError):
         await superuser_conn.execute(insert, bot, status, reason, override, run)
     await superuser_conn.execute(insert, bot, "published", None, False, run)  # the one change with none
+
+
+
+async def test_a_run_that_failed_unmeasured_does_not_use_up_the_day(panel_app, http, clock, superuser_conn) -> None:
+    iid, pid = await new_institution(superuser_conn)
+    owner = await join(panel_app, http, clock, superuser_conn, iid, "owner")
+    bot = (await create(http, pid, owner)).json()["id"]
+    for _ in range(5):  # outages and restarts: errored, never measured
+        await seed_gate_run(superuser_conn, bot, None, outcome=None, job_state="failed", error_code="provider_failed")
+    assert (await req(http, "POST", gate(pid, bot), owner)).status_code == 202

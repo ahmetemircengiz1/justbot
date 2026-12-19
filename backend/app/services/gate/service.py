@@ -142,8 +142,13 @@ class GateService:
             )
             if reused is not None:
                 return await self._view(s, reused, bot, now)
+            # Runs that measured or are measuring; one that failed unmeasured (an outage, a restart,
+            # the budget) does not use up the day.
             started = await s.scalar(
-                select(func.count()).select_from(GateRun).where(GateRun.bot_id == bot.id, GateRun.created_at > now - FRESH_FOR)
+                select(func.count())
+                .select_from(GateRun)
+                .join(Job, Job.id == GateRun.job_id)
+                .where(GateRun.bot_id == bot.id, GateRun.created_at > now - FRESH_FOR, Job.state != "failed")
             )
             if started >= MAX_RUNS_PER_BOT_PER_DAY:
                 raise ProblemError(429, "rate_limited")

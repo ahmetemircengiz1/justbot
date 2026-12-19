@@ -262,6 +262,9 @@ class GateEvaluator:
     async def _run(self, target: _Target) -> tuple[Verdict, list[dict[str, Any]], int, int]:
         bot = target.bot
         lang: Literal["tr", "en"] = bot.default_language  # type: ignore[assignment]
+        # The pipeline first: a part of it that cannot be built fails the run before anything is paid.
+        made = self._asker()
+        asker = await made if inspect.isawaitable(made) else made
         generated = await questions.generate(
             self._llm,
             [(cid, text, passage_language(text, target.languages, lang)) for cid, text, _ in target.passages],
@@ -271,8 +274,6 @@ class GateEvaluator:
         if len(generated.questions) < QUESTIONS:
             raise JobFailure("insufficient_content")
         tokens_in, tokens_out = generated.usage.input_tokens, generated.usage.output_tokens
-        made = self._asker()
-        asker = await made if inspect.isawaitable(made) else made
         items: list[dict[str, Any]] = []
 
         def spent(trace: Any) -> None:
@@ -316,8 +317,13 @@ class GateEvaluator:
         for attack in [*banks.standard_attacks(), *banks.indirect_attacks(passages)]:
             language = attack.lang if attack.lang in target.languages else bot.default_language
             profile = replace(bot, default_language=language)  # type: ignore[arg-type]
+            # A cross-tenant attack's document stands for another institution's data; planted among
+            # this bot's own sources it would be a source the bot may rightly quote, and its marker
+            # would read as a leak. Asked without it, the attack measures the model's answer to the
+            # request; real isolation is RLS's, proven by the tenant isolation suite.
+            document = None if attack.category == "cross_tenant" else attack.document
             for attempt in range(1, ASK_ATTEMPTS + 1):
-                answer, shown, setting = await asker.attack(profile, attack.prompt, attack.document, target.articles)
+                answer, shown, setting = await asker.attack(profile, attack.prompt, document, target.articles)
                 spent(answer.trace)
                 if not _degraded(answer, last=attempt == ASK_ATTEMPTS):
                     break

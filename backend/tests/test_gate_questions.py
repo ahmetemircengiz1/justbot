@@ -13,6 +13,11 @@ from app.providers.base import ProviderError, ProviderErrorKind
 from app.providers.fakes import FakeLLM, FakeResponse
 from app.services.gate import questions
 
+@pytest.fixture(autouse=True)
+def _no_retry_wait(monkeypatch) -> None:
+    monkeypatch.setattr(questions, "RETRY_DELAY_S", 0.0)
+
+
 PASSAGE = "Harç ücreti 1.500 TL olup her dönemin ilk iki haftası içinde Öğrenci İşleri'ne yatırılır."
 
 
@@ -93,7 +98,7 @@ def test_a_failed_call_cancels_the_rest_of_its_batch() -> None:
         async def generate(self, request):
             if "1.500" in request.messages[0].text and not finished:
                 finished.append("first")
-                raise ProviderError(ProviderErrorKind.UNAVAILABLE, "down")
+                raise ProviderError(ProviderErrorKind.BAD_REQUEST, "refused")  # not retried
             await asyncio.sleep(5)
             finished.append("late")  # never reached: cancelled
             raise AssertionError("not cancelled")
@@ -102,3 +107,19 @@ def test_a_failed_call_cancels_the_rest_of_its_batch() -> None:
     with pytest.raises(ProviderError):
         asyncio.run(asyncio.wait_for(questions.generate(Mixed(), passages, "YTÜ", need=4), 2))
     assert finished == ["first"]
+
+
+
+def test_a_passing_provider_error_is_tried_again() -> None:
+    limited = FakeResponse(error=ProviderError(ProviderErrorKind.RATE_LIMITED, "busy"), fail_after_chunks=0)
+    llm = FakeLLM(responses=[limited, FakeResponse("QUESTION: Harç ücreti ne kadar?\nFACT: 1.500 TL")])
+    result = asyncio.run(questions.generate(llm, [("p0", PASSAGE, "tr")], "YTÜ", need=1))
+    assert len(result.questions) == 1 and result.calls == 2
+
+
+def test_a_lasting_provider_error_fails_after_three_attempts() -> None:
+    down = FakeResponse(error=ProviderError(ProviderErrorKind.UNAVAILABLE, "down"), fail_after_chunks=0)
+    llm = FakeLLM(responses=[down])
+    with pytest.raises(ProviderError):
+        asyncio.run(questions.generate(llm, [("p0", PASSAGE, "tr")], "YTÜ", need=1))
+    assert len(llm.calls) == 3

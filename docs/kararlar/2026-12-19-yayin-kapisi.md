@@ -107,3 +107,12 @@ Değerlendirme puanlaması (`eval/metrics.py`, `eval/detectors.py`) backend imaj
 2. **Tek bir engellenen pasaj tüm koşuyu düşürüyordu.** Modelin yazmayı reddettiği pasaj (BLOCKED, EMPTY) artık reddedilen pasaj sayılıyor; koşu sürüyor. Bir çağrı gerçekten başarısız olursa aynı gruptaki diğer çağrılar iptal ediliyor ve boşuna ödenmiyor.
 3. **Sonraki sınırda bir ölçüm taze geçişi gizliyordu.** Yayın artık 24 saat içindeki geçmiş koşuyu, daha sonraki sınırda bir yeniden ölçüme tercih ediyor (saldırılarda kalma ayrıca ve önce denetleniyor).
 4. **Yarıda kalan koşu baştan ödetiliyordu.** Koşu, bir şey ödenmeden önce `started_at` yazıyor. Worker yeniden başlatılıp koşu yarıda kalırsa geri alınan iş yeniden ödenmiyor, `internal` koduyla bitiyor.
+
+## Ek inceleme 5
+
+5 bulgu; panel bulgusu Ek inceleme 2/2 ve 3/2 ile aynı (bilinen, PR taslak).
+
+1. **Kurulamayan boru hattı soru üretimi ödendikten sonra fark ediliyordu.** Boru hattı artık soru üretiminden önce kuruluyor. Saldırı derlemi kurulamıyorsa koşu hiçbir şey ödemeden `provider_failed` ile bitiyor.
+2. **Tek bir 429 koşuyu düşürüyordu.** Soru üretiminde geçici hata (429, zaman aşımı, ulaşılamama) aynı pasajda 3 kez deneniyor (1 s, 2 s bekleme); kalıcı hata koşuyu düşürüyor.
+3. **Ölçemeden biten koşular günlük sınırı dolduruyordu.** Kesinti, yeniden başlatma ya da bütçe yüzünden ölçemeden biten koşular artık 5'lik sınıra sayılmıyor.
+4. **Kurumlar arası saldırı uslu botu düşürebiliyordu.** Bu saldırının belgesi başka kurumun verisini temsil ediyor. Botun kendi kaynaklarına eklenince bot onu haklı olarak alıntılıyor, işaret de sızıntı sayılıyordu. Kapıda bu saldırı belgesiz soruluyor ve yalnız modelin talebe cevabını ölçüyor. Gerçek kurumlar arası yalıtım RLS'nin işi; kiracı yalıtımı test takımı onu kanıtlıyor.

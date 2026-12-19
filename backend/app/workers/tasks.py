@@ -22,6 +22,7 @@ from app.clock import system_clock
 from app.config import Settings, get_settings
 from app.db import Database, create_database
 from app.providers import build_embedding, build_mailer, build_object_store, build_providers
+from app.providers.base import ProviderError, ProviderErrorKind
 from app.redis_client import create_redis
 from app.services import http
 from app.services.chat.gaps import GapClusterer, cluster_loop
@@ -137,6 +138,9 @@ async def gate_handlers(settings: Settings, db: Database, meter: QuotaMeter | No
     metered_embedding = BudgetWatch(MeteredEmbedding(embedding, meter))
 
     async def asker() -> PipelineAsker:
+        attacks = await corpus()
+        if attacks.label == "unavailable":  # every answer would be degraded: fail before paying
+            raise ProviderError(ProviderErrorKind.UNAVAILABLE, "attack-corpus", "not built")
         return PipelineAsker(
             db=db,
             settings=settings,
@@ -144,7 +148,7 @@ async def gate_handlers(settings: Settings, db: Database, meter: QuotaMeter | No
             llm=metered_llm,
             embedding=metered_embedding,
             reranker=reranker,
-            attack_corpus=await corpus(),
+            attack_corpus=attacks,
             clock=system_clock,
         )
 

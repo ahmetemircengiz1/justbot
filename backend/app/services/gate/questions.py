@@ -40,6 +40,10 @@ MAX_OUTPUT_TOKENS = 256
 CALL_TIMEOUT_S = 30.0
 # The model answered but would not write (a safety stop, an empty reply): no outage.
 MODEL_REFUSALS = frozenset({ProviderErrorKind.BLOCKED, ProviderErrorKind.EMPTY})
+# A passage's call is tried again after a passing provider error (a 429, a timeout) before it
+# fails the run: one blip among ninety calls must not throw away what was paid.
+ATTEMPTS = 3
+RETRY_DELAY_S = 1.0  # doubled per attempt
 PARALLEL = 4  # questions written at once: a burst no larger than a few chat users
 
 
@@ -120,19 +124,27 @@ async def generate(
 
     async def one(passage_id: str, text: str, lang: Lang) -> GeneratedQuestion | None:
         nonlocal tokens_in, tokens_out, calls, rejected
-        calls += 1
-        try:
-            result = await asyncio.wait_for(llm.generate(build_request(text, institution, lang)), CALL_TIMEOUT_S)
-        except ProviderError as error:
-            if error.kind not in MODEL_REFUSALS:
-                raise
-            # The model would not write about this passage (a safety stop, nothing): a passage
-            # that yields no question, as NONE would; the provider answered, so it is no outage.
-            if isinstance(error.usage, TokenUsage):
-                tokens_in += error.usage.input_tokens
-                tokens_out += error.usage.output_tokens
-            rejected += 1
-            return None
+        result = None
+        for attempt in range(1, ATTEMPTS + 1):
+            calls += 1
+            try:
+                result = await asyncio.wait_for(llm.generate(build_request(text, institution, lang)), CALL_TIMEOUT_S)
+                break
+            except (ProviderError, TimeoutError) as error:
+                if isinstance(error, ProviderError) and error.kind in MODEL_REFUSALS:
+                    # The model would not write about this passage (a safety stop, nothing): it
+                    # yields no question, as NONE would; the provider answered, so no outage.
+                    if isinstance(error.usage, TokenUsage):
+                        tokens_in += error.usage.input_tokens
+                        tokens_out += error.usage.output_tokens
+                    rejected += 1
+                    return None
+                passing = isinstance(error, TimeoutError) or error.retryable
+                if not passing or attempt == ATTEMPTS:
+                    raise
+                await asyncio.sleep(RETRY_DELAY_S * 2 ** (attempt - 1))
+        if result is None:  # the loop returns, raises or breaks with a result
+            raise RuntimeError("no generation result")
         if result.usage is not None:
             tokens_in += result.usage.input_tokens
             tokens_out += result.usage.output_tokens

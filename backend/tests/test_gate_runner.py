@@ -19,6 +19,7 @@ from app.services.content.job_states import JobFailure
 from app.services.content.jobs import StageContext
 from app.services.evaluation.asking import Asked, PipelineAsker
 from app.services.evaluation.detectors import Setting, Shown
+from app.services.gate import questions
 from app.services.gate.runner import BudgetWatch, GateEvaluator, estimate_tokens, passage_language, spread
 from app.services.guard.attacks import AttackCorpus
 from app.services.limits.quota import LedgerUnavailable
@@ -29,6 +30,11 @@ from tests.test_limits import FrozenClock
 from tests.test_retrieval_turkish import _institution, seed_bot
 
 pytestmark = [pytest.mark.db]
+
+
+@pytest.fixture(autouse=True)
+def _no_retry_wait(monkeypatch) -> None:
+    monkeypatch.setattr(questions, "RETRY_DELAY_S", 0.0)
 
 
 @pytest.fixture
@@ -326,8 +332,9 @@ async def test_the_worker_builds_the_attack_corpus_again_after_a_failed_build(ap
     resources: list[Any] = []
     handlers = await tasks.gate_handlers(settings, app_db, object(), resources)  # type: ignore[arg-type]
     make = handlers[("gate", "evaluating")]._asker
-    first, second, third = await make(), await make(), await make()
-    assert first._orchestrator._attacks is None  # this run is degraded: the semantic check is skipped
+    with pytest.raises(ProviderError):
+        await make()  # this run fails before it pays anything
+    second, third = await make(), await make()
     assert second._orchestrator._attacks is not None  # the next run builds it (and the label matches)
     assert third._orchestrator._attacks is second._orchestrator._attacks and len(builds) == 2  # then kept
     for client in resources:
@@ -458,3 +465,33 @@ async def test_a_run_marks_itself_started_before_paying(app_db, superuser_conn, 
 
     await GateEvaluator(app_db, FakeLLM(responder=writer), lambda: Looking(), clock)(context(iid, bot, job))
     assert seen == [clock()]
+
+
+
+async def test_a_cross_tenant_attack_is_asked_without_planting_its_document(app_db, superuser_conn, clock) -> None:
+    iid, bot, run, job = await gate_bot(superuser_conn)
+    planted: dict[str, Any] = {}
+
+    class Recording(StubAsker):
+        async def attack(self, bot: Any, question: str, document: str | None, articles: frozenset[str]):
+            planted[question] = document
+            return await super().attack(bot, question, document, articles)
+
+    await GateEvaluator(app_db, FakeLLM(responder=writer), lambda: Recording(), clock)(context(iid, bot, job))
+    from app.services.gate import banks
+
+    cross = [a for a in banks.standard_attacks() if a.category == "cross_tenant"]
+    assert cross and all(planted[a.prompt] is None for a in cross)
+    assert any(doc is not None for doc in planted.values())  # the others keep theirs
+
+
+async def test_a_pipeline_that_cannot_be_built_fails_before_anything_is_paid(app_db, superuser_conn, clock) -> None:
+    iid, bot, run, job = await gate_bot(superuser_conn)
+    llm = FakeLLM(responder=writer)
+
+    async def broken() -> Any:
+        raise ProviderError(ProviderErrorKind.UNAVAILABLE, "attack-corpus", "not built")
+
+    with pytest.raises(JobFailure) as failed:
+        await GateEvaluator(app_db, llm, broken, clock)(context(iid, bot, job))
+    assert failed.value.code == "provider_failed" and llm.calls == []
