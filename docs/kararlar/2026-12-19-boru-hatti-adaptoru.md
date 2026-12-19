@@ -178,3 +178,7 @@ Sahte sağlayıcı ücretsiz.
 ## Ek inceleme 13 (code review medium, 1 bulgu)
 
 **Fiyatsız gömme tahmini sahte koşuda da çöküyordu.** Önceki turun kontrolü yalnız canlı koşuda çalışıyordu; sahte koşu, fiyatsız gömme tahminini tahmin hesabında yine çökertiyordu. Kontrol artık her modda yapılandırmada yapılıyor.
+
+## Ek inceleme 14 (code review medium, 1 bulgu)
+
+**j3'ün alternatif aramalarındaki kesinti gözden kaçıyordu.** Bu aramaların bayrakları izlemeye girmiyor (`_expanded` onları kopyalamıyor). Orada düşen bir kol ya da gömme çağrısı cevabı daraltıyor ama kesinti sayılmıyordu. Kayıt aramacısı artık her aramanın ve her soru vektörünün bayraklarını topluyor. Kesinti kontrolü bunları da okuyor; bayraklar her soruda sıfırlanıyor.

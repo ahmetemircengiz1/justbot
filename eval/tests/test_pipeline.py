@@ -766,3 +766,30 @@ def test_a_paid_embedding_runs_only_priced_and_estimated() -> None:
     from app.providers.fakes import FakeEmbedding
 
     paid_embeddings(pipeline.watched(FakeEmbedding()), None, None)  # a fake costs nothing
+
+
+class Flagged(Searcher):
+    """A search whose vector arm failed: as j3's alternative searches report it, only in their
+    own result."""
+
+    async def search(self, institution_id, bot_id, query, *, vector=...):
+        result = await super().search(institution_id, bot_id, query, vector=vector)
+        return dataclasses.replace(result, flags=["vector_unavailable"])
+
+
+def test_a_failure_in_any_search_is_an_outage_even_outside_the_trace() -> None:
+    from app.services.rag.orchestrator import Trace
+
+    sys_ = system(searcher=Flagged())
+    from app.services.rag.query import prepare_query
+
+    run(sys_._recorder.search(uuid.uuid4(), uuid.uuid4(), prepare_query("harç")))  # an alternative's search
+    assert sys_._degraded(Trace()) == ["vector_unavailable"]
+    with pytest.raises(RunError, match="vector_unavailable"):
+        run(sys_.answer(item()))
+
+
+def test_each_question_starts_with_no_search_flags() -> None:
+    sys_ = system()
+    sys_._recorder.flags.add("vector_unavailable")  # an earlier question's
+    assert not run(sys_.answer(item())).refused

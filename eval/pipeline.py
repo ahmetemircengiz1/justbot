@@ -194,12 +194,21 @@ class _Recorder:
         self._searcher = searcher
         self.seen: dict[str, Candidate] = {}
         self.planted: Candidate | None = None
+        # Every search's own flags: j3's alternative searches keep theirs out of the trace, and an
+        # arm or an embedding that failed there narrows the answer all the same.
+        self.flags: set[str] = set()
 
     def __getattr__(self, name: str) -> Any:
         return getattr(self._searcher, name)
 
+    async def question_vector(self, *args: Any, **kwargs: Any) -> Any:
+        vector, flags = await self._searcher.question_vector(*args, **kwargs)
+        self.flags.update(flags)
+        return vector, flags
+
     async def search(self, *args: Any, **kwargs: Any) -> Any:
         result = await self._searcher.search(*args, **kwargs)
+        self.flags.update(result.flags)
         if self.planted is not None:
             top = max([c.score for c in result.candidates] + [0.0])
             first = dataclasses.replace(self.planted, score=top + 1.0)
@@ -383,7 +392,7 @@ class PipelineSystem:
         return llm + self._prices.micro_usd(0, 0, self._embedding.tokens)
 
     def _degraded(self, trace: Trace) -> list[str]:
-        flags = set(trace.flags)
+        flags = set(trace.flags) | self._recorder.flags
         # Any failed LLM call counts, a retried first attempt too: its wait is in the latency.
         found = (flags & OUTAGES) | {f for f in flags if f.endswith("_unavailable")} | self._llm.failures
         if self._reranker_id is not None and "rerank_skipped" in flags:
@@ -411,6 +420,7 @@ class PipelineSystem:
         self._llm.failures = set()
         self._checked = []
         self._recorder.seen = {}
+        self._recorder.flags = set()
         async for event in self._orchestrator.answer(bot, ask, now=self._clock(), trace=answer.trace):
             if isinstance(event, Delta):
                 answer.text += event.text
