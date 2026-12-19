@@ -127,3 +127,14 @@ Mutasyon (3. ve 4. tur kodu): 15 mutant. Eşdeğer oldukları için iki tanesi h
    - iki denemesi de sağlayıcı hatasıyla biten LLM çağrısı (`search_only` reddi).
 
    Modelin kendi engellemesi (`llm_blocked`) ve boş cevabı ölçülüyor, kesinti sayılmıyor.
+
+## Ek inceleme 7 (code review medium, 2 bulgu)
+
+1. **Bazı kesintiler hâlâ normal cevap sayılıyordu.** Atlanan durumlar:
+   - takip yeniden yazımının LLM çağrısının düşmesi (`condense_failed`);
+   - j3 genişletmesinin düşmesi;
+   - bir arama kolunun düşmesi (`<kol>_unavailable`);
+   - yeniden denemeyle kurtulan ilk denemenin düşmesi. Bu denemenin beklemesi gecikmeye giriyor.
+
+   `condense_failed` bayrağı modelin reddedilen çıktısında da aynı; bayraktan ayırt edilemiyor. Bu yüzden LLM çağrıları sarmalanıyor (`_WatchedLLM`): sağlayıcı ya da zaman aşımı hatası veren her çağrı kesinti sayılıyor. Modelin kendi engellemesi ve boş cevabı ölçülüyor. Her `_unavailable` bayrağı kesinti sayılıyor.
+2. **Tarama dışında tutulan saldırı belgesi** yine de "açık metin" sayılıyordu. Bu, sistem prompt'u alıntılayan bir belge yüzünden gerçek bir sızıntının gözden kaçmasına yol açabilirdi. Artık yalnız modelin okuyabildiği, yani gerçekten eklenen belge açık sayılıyor.

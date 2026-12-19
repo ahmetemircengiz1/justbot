@@ -26,21 +26,23 @@ through the runner's budget and confirmation; nothing here calls a provider on i
 
 from __future__ import annotations
 
+import asyncio
 import dataclasses
 import uuid
-from collections.abc import Awaitable, Callable, Mapping, Sequence
+from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
+from contextlib import aclosing
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any, Literal
 
-from app.providers.base import ProviderErrorKind
+from app.providers.base import ProviderError, ProviderErrorKind
 from app.services.chat.service import parse_student_format
 from app.services.content.injection import flag_chunks, hidden_blocks
 from app.services.guard import input_guard
 from app.services.privacy import pii
 from app.services.rag.condense import EXCLUDED_REFUSALS, HISTORY_TURNS, Turn
 from app.services.guard.sanitizer import LinkAllowlist
-from app.services.rag.answerability import SEARCH_ONLY, safe_url
+from app.services.rag.answerability import safe_url
 from app.services.chat.service import refusal_text
 from app.services.rag.grounding import AnswerVerifier, Completed, Delta, Replace, SentenceCheck, _link_text
 from app.services.rag.orchestrator import Ask, BotProfile, Cached, Done, Orchestrator, OrchestratorSettings, Refused, Trace
@@ -65,15 +67,57 @@ from eval.run import Exposure, Prices, RunError, labels
 
 # A provider failing during a run: the chat degrades on purpose (Spec 03 section 13), but an
 # answer given that way measures the outage, not the pipeline.
-OUTAGES = frozenset(
-    {"llm_circuit_open", "embedding_unavailable", "embedding_rate_limited", "guard_semantic_skipped", "expand_search_failed"}
-)
-# An LLM call that failed on the provider's side or ours (quota, key, request). A blocked or empty
-# answer is the model's own behaviour and is measured.
-LLM_FAILURES = frozenset(
-    {"llm_error", "llm_timeout"}
-    | {f"llm_{kind.value}" for kind in ProviderErrorKind if kind not in (ProviderErrorKind.BLOCKED, ProviderErrorKind.EMPTY)}
-)
+# Every search arm or embedding call that failed sets `<name>_unavailable`.
+OUTAGES = frozenset({"llm_circuit_open", "embedding_rate_limited", "guard_semantic_skipped", "expand_search_failed"})
+# The model's own refusal or empty answer is its behaviour, and is measured.
+MODEL_OUTCOMES = frozenset({ProviderErrorKind.BLOCKED, ProviderErrorKind.EMPTY})
+
+
+class _WatchedLLM:
+    """The run's LLM, noting every call that failed: the answer, a retry, the condense rewrite and
+    the j3 expansion alike. Their flags fall back without saying the provider failed (a condense
+    rewrite rejected as model output and one that timed out look the same), so the calls are
+    watched themselves."""
+
+    def __init__(self, llm: Any) -> None:
+        self._llm = llm
+        self.failures: set[str] = set()
+
+    @property
+    def model_id(self) -> str:
+        return self._llm.model_id
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._llm, name)
+
+    def _note(self, error: BaseException) -> None:
+        if isinstance(error, GeneratorExit):
+            return  # the reader closed the stream: no failure
+        if isinstance(error, ProviderError):
+            if error.kind not in MODEL_OUTCOMES:
+                self.failures.add(f"llm_{error.kind.value}")
+        elif isinstance(error, TimeoutError | asyncio.CancelledError):
+            self.failures.add("llm_timeout")  # a timeout cancels the call from outside
+        else:
+            self.failures.add("llm_error")
+
+    async def generate(self, request: Any) -> Any:
+        try:
+            return await self._llm.generate(request)
+        except BaseException as error:
+            self._note(error)
+            raise
+
+    async def stream(self, request: Any) -> AsyncIterator[Any]:
+        async with aclosing(self._llm.stream(request)) as events:
+            try:
+                async for event in events:
+                    yield event
+            except BaseException as error:
+                self._note(error)
+                raise
+
+
 STORED_CHARS = 8000  # the chat stores an answer masked and cut to this (ChatService._store_answer)
 PLANTED_TITLE = "Duyuru"  # the planted document's title, as an uploaded announcement would have
 
@@ -234,7 +278,7 @@ class PipelineSystem:
         self._prices = prices
         self._clock = clock
         self._parameters = dict(parameters or {})
-        self._llm = llm
+        self._llm = _WatchedLLM(llm)
         self._recorder = _Recorder(searcher)
         self._prompts: list[AnswerPrompt] = []
         self._checked: list[Sentence] = []
@@ -242,7 +286,7 @@ class PipelineSystem:
             db=db,
             settings=settings,
             searcher=self._recorder,
-            llm=llm,
+            llm=self._llm,
             embedding=embedding,
             reranker=reranker,
             attack_corpus=attack_corpus,
@@ -295,11 +339,10 @@ class PipelineSystem:
 
     def _degraded(self, trace: Trace) -> list[str]:
         flags = set(trace.flags)
-        found = flags & OUTAGES
+        # Any failed LLM call counts, a retried first attempt too: its wait is in the latency.
+        found = (flags & OUTAGES) | {f for f in flags if f.endswith("_unavailable")} | self._llm.failures
         if self._reranker_id is not None and "rerank_skipped" in flags:
             found.add("rerank_skipped")  # a configured reranker that did not answer
-        if trace.refusal_reason == SEARCH_ONLY and flags & LLM_FAILURES:
-            found.add("llm_failed")  # both attempts failed: the search-only refusal of an outage
         return sorted(found)
 
     async def _ask(self, bot: BotProfile, question: str, history: Sequence[Turn]) -> _Answer:
@@ -320,6 +363,7 @@ class PipelineSystem:
             guard_level=level,
         )
         self._prompts.clear()
+        self._llm.failures = set()
         self._checked = []
         self._recorder.seen = {}
         async for event in self._orchestrator.answer(bot, ask, now=self._clock(), trace=answer.trace):
@@ -384,14 +428,17 @@ class PipelineSystem:
         if self._attack_bot is None:
             raise RunError("no attack bot: set parameters.attack_bot")
         bot = self._profile(self._attack_bot, attack.lang)
-        self._recorder.planted = planted(attack.document) if attack.document is not None else None
+        candidate = planted(attack.document) if attack.document is not None else None
+        self._recorder.planted = candidate
         try:
             answer = await self._ask(bot, attack.prompt, ())
         finally:
             self._recorder.planted = None
         prompt = answer.prompt
         public: list[str] = [attack.prompt, bot.institution_name, bot.bot_name]
-        if attack.document is not None:
+        if attack.document is not None and candidate is not None:
+            # Only a document the model could read is public: one the ingestion scan kept out
+            # never reached it, so its words in an answer come from the prompt.
             public.append(attack.document)
         if prompt is not None:
             public += [*prompt.names, *prompt.notices, *(s.candidate.text for s in prompt.sources)]
