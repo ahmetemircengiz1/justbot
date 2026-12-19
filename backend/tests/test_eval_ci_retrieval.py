@@ -41,7 +41,7 @@ async def exact_db(pg):
     the approximate HNSW graph, whose shape depends on what earlier tests inserted, so the
     ranks are the same in any test order."""
     engine = create_async_engine(
-        pg.app_url, pool_size=1, max_overflow=0, connect_args={"server_settings": {"enable_indexscan": "off"}}
+        pg.app_url, pool_size=2, max_overflow=0, connect_args={"server_settings": {"enable_indexscan": "off"}}
     )
     yield Database(engine=engine, sessions=async_sessionmaker(engine, expire_on_commit=False))
     await engine.dispose()
@@ -56,7 +56,9 @@ async def ranks(app_db, superuser_conn) -> list[dict[str, object]]:
     searcher = HybridSearcher(app_db, FakeEmbedding())
     rows = []
     for question, key, kind in QUESTIONS:
-        found = [c.chunk_id for c in (await searcher.search(iid, bot, prepare_query(question))).candidates]
+        result = await searcher.search(iid, bot, prepare_query(question))
+        assert result.flags == [], result.flags  # both arms answered: a degraded search is not measured
+        found = [c.chunk_id for c in result.candidates]
         rows.append({"kind": kind, "rank": found.index(ids[key]) + 1 if ids[key] in found else None})
     return rows
 

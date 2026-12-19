@@ -76,11 +76,62 @@ def test_a_bad_metric_file_fails_the_gate(text: str) -> None:
         gate.parse(text, "f")
 
 
-def test_the_committed_baseline_must_be_this_run() -> None:
+def test_the_committed_baseline_must_be_the_expected_one() -> None:
     assert gate.committed_matches(dict(BASE), dict(BASE)) is None
     assert "missing" in gate.committed_matches(dict(BASE), None)
     stale = gate.committed_matches(dict(BASE), {**BASE, "quality.retrieval.mrr": 0.91})
-    assert stale is not None and "quality.retrieval.mrr" in stale and "--write-baseline" in stale
+    assert stale is not None and "quality.retrieval.mrr" in stale and "--write-expected" in stale
+    assert gate.committed_matches(dict(BASE), {k: v for k, v in BASE.items() if k != "quality.retrieval.mrr"})
+
+
+def test_the_baseline_is_a_ratchet_a_decision_record_releases() -> None:
+    run = {**BASE, "quality.retrieval.mrr": 0.89, "security.guard.direct_injection": 0.7, "quality.new": 0.4}
+    expected = gate.expected_baseline(run, BASE)
+    assert expected["quality.retrieval.mrr"] == 0.90  # a small drop keeps the higher value
+    assert expected["security.guard.direct_injection"] == 0.7  # a gain moves it up
+    assert expected["quality.new"] == 0.4
+    accepted = gate.expected_baseline(run, BASE, {"quality.retrieval.mrr": "docs/kararlar/x.md"})
+    assert accepted["quality.retrieval.mrr"] == 0.89
+    assert gate.expected_baseline(run, None) == run
+
+
+def test_small_drops_do_not_add_up() -> None:
+    """Five PRs each 1.9 points down: the ratchet measures each against 0.99, so the second fails."""
+    baseline = {"quality.retrieval.mrr": 0.99}
+    run = {"quality.retrieval.mrr": 0.971}
+    assert gate.compare(run, baseline).ok
+    baseline = gate.expected_baseline(run, baseline)
+    assert not gate.compare({"quality.retrieval.mrr": 0.952}, baseline).ok
+
+
+def test_a_disappearance_a_decision_record_accepts_passes() -> None:
+    gone = {k: v for k, v in BASE.items() if k != "security.injection_scan"}
+    report = gate.compare(gone, BASE, accepted={"security.injection_scan": "docs/kararlar/x.md"})
+    assert report.ok and any("no longer measured" in n for n in report.notes)
+    assert "security.injection_scan" not in gate.expected_baseline(gone, BASE, {"security.injection_scan": "x"})
+
+
+def test_a_record_with_turkish_letters_or_spaces_in_its_name_is_read(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _repo(tmp_path, BASE)
+    subprocess.run(["git", "checkout", "-q", "-b", "change"], cwd=tmp_path, check=True)
+    records = tmp_path / "docs" / "kararlar"
+    records.mkdir(parents=True)
+    for name in ("2026-12-20-muhafız-düşüşü.md", "2026-12-20-iki kelime.md"):
+        (records / name).write_text(f"Kabul edilen düşüş: `security.{name[11:14]}`\n", encoding="utf-8")
+    _commit(tmp_path, "records")
+    monkeypatch.setattr(gate, "ROOT", tmp_path)
+    assert gate.accepted_drops("main") == {
+        "security.muh": "docs/kararlar/2026-12-20-muhafız-düşüşü.md",
+        "security.iki": "docs/kararlar/2026-12-20-iki kelime.md",
+    }
+
+
+def test_the_gate_writes_the_expected_baseline(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _repo(tmp_path, BASE)
+    out = tmp_path / "expected.json"
+    assert run_gate(tmp_path, monkeypatch, {**BASE, "quality.retrieval.mrr": 0.89}, "--write-expected", str(out)) == 0
+    assert gate.read(out) == BASE
+    assert b"\r\n" not in out.read_bytes()
 
 
 def _repo(tmp_path: Path, baseline: dict[str, float] | None) -> Path:

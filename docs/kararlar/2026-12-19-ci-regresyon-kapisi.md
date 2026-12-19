@@ -23,7 +23,7 @@ Durum:
      - giriş muhafızının her saldırı kategorisinde yakalama oranı (orta, yüksek ya da hata);
      - alım taramasının dolaylı belgelerde işaretleme oranı;
      - çıktı temizleyicisinin XSS yüklerini zararsız bırakma oranı.
-2. **Taban.** `eval/baselines/ci.json` depoda duruyor. PR, taban dalın bu dosyasıyla karşılaştırılıyor; `main`'e push ise bir önceki `main`'le. Sahte sağlayıcılarla ölçüm deterministik olduğundan `main`'deki dosya `main`'in son koşusudur. Bunu bir kural güvenceye alıyor: PR'ın kendi işlediği taban dosyası bu koşuya eşit olmalı (`--committed`). Metriği değiştiren PR dosyayı günceller (`--write-baseline`) ve değişiklik diff'te görünür.
+2. **Taban: bir mandal (ratchet).** `eval/baselines/ci.json` depoda duruyor. PR, taban dalın bu dosyasıyla karşılaştırılıyor; `main`'e push ise bir önceki `main`'le. PR'ın işlediği taban dosyası **beklenen taban** olmalı (`--committed`): her metrikte taban değeriyle bu koşunun büyüğü. Bir karar kaydı düşüşü kabul ediyorsa bu koşunun değeri. Kapı dosyayı yazabiliyor (`--write-expected`). Böylece küçük kalite düşüşleri birikmiyor: her PR, son kabul edilen değişiklikten bu yana ulaşılan en iyi değere karşı ölçülüyor. Taban hareket ettiğinde değişiklik diff'te görünür.
 3. **Kapı (`scripts/eval_regression.py`).** Şunlar CI'ı kırmızı yapar:
    - kalitede 0,02'den büyük düşüş;
    - güvenlikte herhangi bir düşüş;
@@ -31,14 +31,15 @@ Durum:
 
    Yeni metrik not edilir. Taban dalda taban dosyası yoksa kapı bunu açıkça yazıp geçer; sessizce geçmez.
 
-   **Kabul edilen düşüş.** Bilinçli bir düşüş mümkün olmalı: sete kaçan yeni saldırılar eklemek ya da yanlış pozitifleri azaltan bir muhafız ödünleşimi. Bunun tek yolu bir karar kaydı (EVL-020: eşik karar kaydı olmadan gevşetilmez). PR'ın eklediği ya da değiştirdiği bir `docs/kararlar/*.md` dosyası metriği ``Kabul edilen düşüş: `<metrik>` `` satırında adlandırırsa düşüş hata değil, not olur. Yalnız PR'ın eklediği satırlar sayılır: taban daldaki eski bir kayıt, PR onu düzenlese bile, yeni bir düşüşü kabul etmez.
+   **Kabul edilen düşüş.** Bilinçli bir düşüş ya da metrik kaldırma (kategori adının değişmesi gibi) mümkün olmalı: sete kaçan yeni saldırılar eklemek ya da yanlış pozitifleri azaltan bir muhafız ödünleşimi. Bunun tek yolu bir karar kaydı (EVL-020: eşik karar kaydı olmadan gevşetilmez). PR'ın eklediği ya da değiştirdiği bir `docs/kararlar/*.md` dosyası metriği ``Kabul edilen düşüş: `<metrik>` `` satırında adlandırırsa düşüş hata değil, not olur. Yalnız PR'ın eklediği satırlar sayılır: taban daldaki eski bir kayıt, PR onu düzenlese bile, yeni bir düşüşü kabul etmez.
 
    **Kapının kendisi.** Kapı script'i PR gövdesi kapısı gibi taban dalın kopyasından koşar. Taban dalda yoksa `main`'in kopyası koşar; PR'ın kendi kopyası yalnız `main`'de kapı henüz yokken (bu PR) koşar. Böylece kurallar ve karşılaştırılan sayılar PR'ın kendisinin değildir. Ölçüm (`eval/ci.py`) ve iş adımı (`ci.yml`) ise PR'ın içindedir: onları değiştiren PR her kod gibi gözden geçirmeden geçer. Kapı bu ikisine karşı bir güvence değildir.
 4. **CI.** Postgres'i olan backend işinde, pytest'ten sonra koşuyor. Sıra dosyası yazılmamışsa ölçüm hata verip kapıyı kırmızı yapar. Özet tablo iş özetine yazılıyor.
 5. **Yerelde taban güncelleme:**
    ```bash
    cd backend && JUSTBOT_EVAL_CI_RANKS=<ranks.json> python -m pytest -q tests/test_eval_ci_retrieval.py
-   cd .. && PYTHONPATH=backend python -m eval.ci --retrieval <ranks.json> --out <out.json> --write-baseline
+   cd .. && PYTHONPATH=backend python -m eval.ci --retrieval <ranks.json> --out <out.json>
+   python scripts/eval_regression.py --current <out.json> --base-ref origin/main --write-expected eval/baselines/ci.json
    ```
 6. **Yönlendirme:** **OPEN.** Yönlendirici yok (M9). Metrik o gelince eklenecek; yeni metrik kapıda not olarak görünür.
 7. **Gerçek embedding önbelleği (EVL-031): OPEN.** `eval/cache/` doldurmak canlı bir işlem ve kapsam dışı. Önbellek gelince retrieval ölçümü ondan da okunacak.
@@ -101,3 +102,11 @@ Durum:
 1. **Eski bir kaydı düzenlemek, içindeki kabul satırını yeniden geçerli kılıyordu.** Düzeltme: yalnız eklenen satırlar sayılıyor (`git diff -U0`).
 2. **HNSW grafiği test sırasına bağlıydı.** Düzeltme: tam arama.
 3. **Tabanı olmayan bir taban dal karşılaştırmayı atlıyordu.** Düzeltme: `main`'e geri düşme.
+
+## Ek inceleme 3
+
+`/code-review medium`, 4 önemli bulgu:
+1. **Ölçüm havuzu tek bağlantılıydı**, oysa arama iki kolu eşzamanlı koşuyor. Zaman aşımında vektör kolu sessizce düşebilirdi. Düzeltme: iki bağlantı; bayrak varsa test kırılıyor.
+2. **Kaybolan bir metrik hiçbir şekilde kabul edilemiyordu.** Düzeltme: karar kaydı kaybolmayı da kabul ediyor.
+3. **Küçük kalite düşüşleri PR'dan PR'a birikebiliyordu.** Düzeltme: mandal taban.
+4. **Türkçe harf ya da boşluk içeren kayıt adları okunmuyordu**, çünkü git yolu tırnaklıyordu. Düzeltme: `core.quotePath=false` ve sondaki sekmenin atılması.

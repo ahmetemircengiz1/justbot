@@ -8,19 +8,23 @@ Compares this run's metrics (`python -m eval.ci`) with the baseline on the base 
   - a metric the baseline has may not disappear.
 With no baseline at the base ref, the gate says so and passes.
 
-A drop is accepted only by a decision record (EVL-020: no threshold is loosened without one): a
-`docs/kararlar/*.md` file this change adds or edits names the metric on an accepted-drop line
-(`ACCEPTED_LABEL`, then the metric in backticks), so that the reason is reviewed with the change.
+A drop or a disappearance is accepted only by a decision record (EVL-020: no threshold is
+loosened without one): a line this change adds to a `docs/kararlar/*.md` file names the metric
+on an accepted-drop line (`ACCEPTED_LABEL`, then the metric in backticks), so that the reason is
+reviewed with the change.
 
-The baseline the PR itself commits must equal this run (`--committed`), so that once merged it
-is main's last run; a PR that changes a metric updates it (`python -m eval.ci ... --write-baseline`).
+The baseline is a ratchet, not the last run: the baseline the PR commits (`--committed`) must be
+the expected one, each metric the higher of the base's value and this run's, unless a decision
+record accepts its drop. So small quality drops do not add up: each PR is measured against the
+best value reached since the last accepted change. `--write-expected PATH` writes it.
 
 CI runs this from a copy of the BASE branch and reads the base branch's baseline, so the rules
 and the numbers compared against are not the change's own. The measurement (`eval/ci.py`) and
 the workflow step are reviewed in the change like any code.
 
 Usage:
-    python scripts/eval_regression.py --current METRICS.json --base-ref REF [--committed PATH]
+    python scripts/eval_regression.py --current METRICS.json --base-ref REF [--fallback-ref REF]
+        [--committed PATH] [--write-expected PATH]
 """
 
 from __future__ import annotations
@@ -101,7 +105,8 @@ def accepted_drops(base: str, head: str = "HEAD") -> dict[str, str]:
     the change adds count: an accepted-drop line already on the base accepted an earlier drop,
     and editing its record must not make it accept a new one."""
     diff = subprocess.run(
-        ["git", "diff", "-U0", "--no-color", "--no-ext-diff", f"{base}...{head}", "--", DECISIONS],
+        # Unquoted paths: a record's name may hold Turkish letters.
+        ["git", "-c", "core.quotePath=false", "diff", "-U0", "--no-color", "--no-ext-diff", f"{base}...{head}", "--", DECISIONS],
         cwd=ROOT, capture_output=True, text=True, encoding="utf-8",
     )
     if diff.returncode != 0:
@@ -110,7 +115,8 @@ def accepted_drops(base: str, head: str = "HEAD") -> dict[str, str]:
     path = None
     for line in diff.stdout.splitlines():
         if line.startswith("+++ "):
-            path = line[6:] if line.startswith("+++ b/") and line.endswith(".md") else None
+            name = line[6:].rstrip("\t")  # git ends a name holding a space with a tab
+            path = name if line.startswith("+++ b/") and name.endswith(".md") else None
         elif line.startswith("+") and path is not None:
             for match in _ACCEPTED.finditer(line[1:]):
                 for name in re.findall(r"`([a-z0-9_.]+)`", match.group(1)):
@@ -135,7 +141,12 @@ def compare(
         before, now = baseline.get(name), current.get(name)
         report.rows.append((name, before, now))
         if now is None:
-            report.problems.append(f"{name}: in the baseline but not measured (a metric may not disappear)")
+            if name in accepted:
+                report.notes.append(f"{name}: no longer measured, accepted by {accepted[name]}")
+            else:
+                report.problems.append(
+                    f"{name}: in the baseline but not measured (a metric may not disappear; a decision record may accept it)"
+                )
             continue
         if before is None:
             report.notes.append(f"{name}: new metric ({now:.4f})")
@@ -153,14 +164,36 @@ def compare(
     return report
 
 
-def committed_matches(current: dict[str, float], committed: dict[str, float] | None) -> str | None:
-    """None when the PR's own baseline is this run, else what is wrong."""
-    hint = "run `python -m eval.ci --retrieval <ranks> --out <file> --write-baseline` and commit it"
+def expected_baseline(
+    current: dict[str, float], baseline: dict[str, float] | None, accepted: dict[str, str] | None = None
+) -> dict[str, float]:
+    """The baseline this change must commit: per metric the higher of the base's value and this
+    run's (a ratchet), this run's where a decision record accepts the drop."""
+    accepted = accepted or {}
+    if baseline is None:
+        return dict(current)
+    return {
+        name: now if name in accepted or name not in baseline else max(baseline[name], now)
+        for name, now in current.items()
+    }
+
+
+def dump(metrics: dict[str, float]) -> str:
+    """The metric file's text, as `python -m eval.ci` writes it."""
+    return json.dumps({"version": 1, "metrics": {k: round(v, 6) for k, v in sorted(metrics.items())}}, indent=2) + "\n"
+
+
+def committed_matches(expected: dict[str, float], committed: dict[str, float] | None) -> str | None:
+    """None when the PR's own baseline is the expected one, else what is wrong."""
+    hint = f"run this gate with `--write-expected {BASELINE_PATH}` and commit it"
     if committed is None:
         return f"{BASELINE_PATH} is missing: {hint}"
-    if set(committed) != set(current) or any(abs(committed[k] - current[k]) > SAME for k in current):
-        changed = sorted(k for k in set(committed) | set(current) if k not in committed or k not in current or abs(committed[k] - current[k]) > SAME)
-        return f"{BASELINE_PATH} is not this run ({', '.join(changed)}): {hint}"
+    changed = sorted(
+        k for k in set(committed) | set(expected)
+        if k not in committed or k not in expected or abs(committed[k] - expected[k]) > SAME
+    )
+    if changed:
+        return f"{BASELINE_PATH} is not the expected baseline ({', '.join(changed)}): {hint}"
     return None
 
 
@@ -176,6 +209,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--current", type=Path, required=True)
     parser.add_argument("--base-ref", required=True, help="the base branch's ref (origin/main, or the push's parent)")
     parser.add_argument("--committed", type=Path, help="the baseline file this change commits")
+    parser.add_argument("--write-expected", type=Path, help="write the baseline this change must commit here")
     parser.add_argument(
         "--fallback-ref", help="where the baseline is read when the base ref has none (origin/main, for a base cut before it)"
     )
@@ -188,12 +222,16 @@ def main(argv: list[str] | None = None) -> int:
             source = args.fallback_ref
             text = at_ref(source)
         baseline = None if text is None else parse(text, f"{source}:{BASELINE_PATH}")
-        report = compare(current, baseline, base=source, accepted=accepted_drops(args.base_ref))
+        accepted = accepted_drops(args.base_ref)
+        report = compare(current, baseline, base=source, accepted=accepted)
         if source != args.base_ref:
             report.notes.append(f"{args.base_ref} has no baseline; compared with {source}")
+        expected = expected_baseline(current, baseline, accepted)
+        if args.write_expected is not None:
+            args.write_expected.write_text(dump(expected), encoding="utf-8", newline="\n")
         if args.committed is not None:
             committed = read(args.committed) if args.committed.exists() else None
-            if (problem := committed_matches(current, committed)) is not None:
+            if (problem := committed_matches(expected, committed)) is not None:
                 report.problems.append(problem)
     except GateError as exc:
         print(f"eval regression gate: {exc}", file=sys.stderr)
