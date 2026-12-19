@@ -91,3 +91,17 @@ async def test_no_embedding_provider_is_refused_not_measured(app_db, settings, m
     monkeypatch.setattr(wiring, "build_embedding", lambda settings, providers: None)
     with pytest.raises(RunError, match="no embedding provider"):
         await wire(uuid.uuid4(), None, {}, settings=settings, db=app_db)
+
+
+async def test_a_long_run_on_one_bot_is_not_rate_limited(app_db, superuser_conn, settings) -> None:
+    """A hundred and thirty questions in a row on one bot: past every per-minute limit of the chat."""
+    iid = await _institution(superuser_conn, f"eval-{uuid.uuid4().hex[:8]}")
+    bot, _ = await seed_bot(superuser_conn, iid, CORPUS)
+    bot_slug = await superuser_conn.fetchval("SELECT slug FROM bots WHERE id = $1", bot)
+    system, close = await wire(iid, bot_slug, {}, settings=settings, db=app_db)
+    try:
+        for n in range(130):  # past both the per-bot share (30) and the process budget (120)
+            answer = await system._ask(system._profile(bot_slug), f"Bütünleme sınavı {n} ne zaman?", ())
+            assert "embedding_rate_limited" not in answer.trace.flags
+    finally:
+        await close()

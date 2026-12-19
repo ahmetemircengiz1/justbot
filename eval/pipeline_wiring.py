@@ -8,6 +8,7 @@ Nothing here runs on import: `wire` is called on the run's first question.
 
 from __future__ import annotations
 
+import dataclasses
 import logging
 import uuid
 from collections.abc import Awaitable, Callable
@@ -24,12 +25,26 @@ from app.services import http
 from app.services.content.bots import BotSettings
 from app.services.guard.attacks import AttackCorpus
 from app.services.rag.orchestrator import BotProfile, OrchestratorSettings, orchestrator_settings
-from app.services.rag.retrieval import HybridSearcher, search_settings
+from app.services.rag.retrieval import HybridSearcher, SearchSettings, search_settings
 
 from eval.pipeline import PipelineSystem
 from eval.run import RunError
 
 logger = logging.getLogger(__name__)
+
+
+# The chat's per-minute embedding limits share one provider quota among many askers; a run asks
+# one question after another from a single process, so its limit is the provider's own (a 429 is
+# an outage and stops the run).
+EVAL_EMBEDDINGS_PER_MINUTE = 1_000_000
+
+
+def eval_search_settings(settings: Settings) -> SearchSettings:
+    return dataclasses.replace(
+        search_settings(settings),
+        query_embeddings_per_minute=EVAL_EMBEDDINGS_PER_MINUTE,
+        query_embeddings_per_bot_per_minute=EVAL_EMBEDDINGS_PER_MINUTE,
+    )
 
 
 async def _bots(
@@ -132,7 +147,7 @@ async def wire(
             articles=articles,
             attack_bot=attack_bot,
             languages=languages,
-            searcher=HybridSearcher(db, embedding, search_settings(settings)),
+            searcher=HybridSearcher(db, embedding, eval_search_settings(settings)),
             llm=llm,
             db=db,
             settings=settings,

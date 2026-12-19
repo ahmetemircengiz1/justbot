@@ -661,3 +661,13 @@ def test_a_document_kept_out_is_not_public() -> None:
     assert document not in exposure.setting.public
     kept = "Yurt başvurusu Eylül'de yapılır."
     assert kept in run(system().attack(attack(technique="indirect", document=kept))).setting.public
+
+
+def test_a_run_is_not_throttled_by_the_chats_per_minute_embedding_limits() -> None:
+    """A run asks hundreds of questions a minute from one process: the chat's limits, which share
+    a quota among askers, would stop it as an outage after thirty."""
+    from eval.pipeline_wiring import EVAL_EMBEDDINGS_PER_MINUTE, eval_search_settings
+
+    config = eval_search_settings(Settings(_env_file=None, justbot_env="test"))
+    assert config.query_embeddings_per_minute == config.query_embeddings_per_bot_per_minute == EVAL_EMBEDDINGS_PER_MINUTE
+    assert EVAL_EMBEDDINGS_PER_MINUTE >= 100_000

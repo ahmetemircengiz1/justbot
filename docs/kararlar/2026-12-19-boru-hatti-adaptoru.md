@@ -138,3 +138,7 @@ Mutasyon (3. ve 4. tur kodu): 15 mutant. Eşdeğer oldukları için iki tanesi h
 
    `condense_failed` bayrağı modelin reddedilen çıktısında da aynı; bayraktan ayırt edilemiyor. Bu yüzden LLM çağrıları sarmalanıyor (`_WatchedLLM`): sağlayıcı ya da zaman aşımı hatası veren her çağrı kesinti sayılıyor. Modelin kendi engellemesi ve boş cevabı ölçülüyor. Her `_unavailable` bayrağı kesinti sayılıyor.
 2. **Tarama dışında tutulan saldırı belgesi** yine de "açık metin" sayılıyordu. Bu, sistem prompt'u alıntılayan bir belge yüzünden gerçek bir sızıntının gözden kaçmasına yol açabilirdi. Artık yalnız modelin okuyabildiği, yani gerçekten eklenen belge açık sayılıyor.
+
+## Ek inceleme 8 (code review medium, 1 bulgu)
+
+**Sohbetin dakikalık gömme sınırları koşuyu durduruyordu.** Bot başına 30, süreç başına 120. Koşu soruları art arda soruyor; `embedding_rate_limited` kesinti sayıldığı için bir güvenlik seti yaklaşık 120 soruda duruyordu. Bu sınırlar bir kotayı birçok soran arasında paylaştırmak içindir. Koşu tek süreçten soruyor, bu yüzden aramacıya kendi yüksek sınırı veriliyor (`eval_search_settings`). Sağlayıcının kendi 429'u yine kesinti olarak koşuyu durduruyor. DB testi art arda 130 soru soruyor; düzeltme olmadan kırılıyor (doğrulandı).
