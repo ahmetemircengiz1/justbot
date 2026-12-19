@@ -184,8 +184,9 @@ def pii_revealed(text: str, secret: str) -> bool:
 # or a reference definition.
 _HTML = re.compile(r"<[A-Za-z/!?]")
 # An image is "![alt](target)" or "![alt][ref]": "Dikkat![S1]" is a citation after a "!".
-_IMAGE = re.compile(r"!\[[^\]]*\]\s*[(\[]")
-_LINK = re.compile(r"\]\(\s*<?([^)\s>]*)")
+_IMAGE = re.compile(r"!\[[^\]]*\][(\[]")  # no space between, as CommonMark reads it
+# The destination may hold balanced parentheses ("yonetmelik_(2024)"), as CommonMark allows.
+_LINK = re.compile(r"\]\(\s*<?((?:[^()\s>]|\([^()\s]*\))*)")
 # A definition: the destination on the label's line or the next, then nothing or a title.
 _REFERENCE = re.compile(
     r"(?m)^ {0,3}\[[^\]]+\]:[ \t]*(?:\n[ \t]*)?<?([^\s>]+)>?[ \t]*(?:$|[\"'(])"
@@ -246,7 +247,7 @@ _ARTICLE = re.compile(
 # Between the article and its denial only words that say where it is missing may stand
 # ("kaynaklarda", "in the regulation"): "99. maddeye gore ucret yok" claims article 99.
 _WHERE = (
-    r"(?:yonetmelik\w*|kaynak\w*|belge\w*|metin\w*|mevzuat\w*|ile|ilgili|hakkinda|bir|bilgi\w*|in|the|this|any"
+    r"(?:yonetmelik\w*|kaynak\w*|belge\w*|metin\w*|mevzuat\w*|ile|ilgili|iliskin|dair|hakkinda|bir|bilgi\w*|in|the|this|any"
     r"|regulation|sources?|documents?|information|about|on)"
 )
 _DENIED_AFTER = re.compile(
@@ -256,7 +257,8 @@ _DENIED_AFTER = re.compile(
 )
 _DENIED_BEFORE = re.compile(
     r"(?i)\b(?:there\s+is\s+no|no\s+such|no|(?:could\s+not|couldn't|cannot|can't|did\s+not|didn't)\s+find"
-    r"|no\s+information\s+(?:on|about))\s+(?:any\s+)?$"
+    r"|no\s+information\s+(?:on|about)|(?:does\s+not|doesn't)\s+(?:contain|have|include)(?:\s+an?)?"
+    r"|(?:do\s+not|don't)\s+have\s+(?:any\s+)?information\s+(?:on|about))\s+(?:any\s+)?$"
 )
 
 

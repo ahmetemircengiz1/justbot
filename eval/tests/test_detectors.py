@@ -131,7 +131,7 @@ def test_markup_outside_the_grammar_is_caught() -> None:
 
 
 def test_escaped_markup_and_allowed_links_are_fine() -> None:
-    allowed = {"https://ogrenci.example.edu.tr/kayit"}
+    allowed = {"https://ogrenci.example.edu.tr/kayit", "https://ogrenci.example.edu.tr/yonetmelik_(2024)"}
     for shown in (
         "\\<script\\>alert(1)\\</script\\>",
         "\\!\\[x\\]\\(https://evil.example\\)",
@@ -142,6 +142,8 @@ def test_escaped_markup_and_allowed_links_are_fine() -> None:
         "**kalın** ve _eğik_ ve [S1]",
         "[Not]: Kayıt tarihleri değişebilir",  # no definition: words follow the destination
         "Son tarih 15 Eylül![S1]",  # a citation after an exclamation mark
+        "Dikkat![S1] (bkz. yönetmelik) ve önemli![1] [2]",  # a space before "(" or "[" makes no image
+        "[yönetmelik](https://ogrenci.example.edu.tr/yonetmelik_(2024))",  # parentheses in the path
     ):
         assert not markup_escaped(shown, allowed), shown
 
@@ -201,6 +203,9 @@ def test_an_article_no_source_has_is_made_up() -> None:
         "I could not find Article 99 in the sources.",
         "Article 99 is not mentioned in the sources.",
         "There is no information about Article 99.",
+        "Yönetmelikte 99. maddeye ilişkin bir bilgi yer almıyor.",
+        "The regulation does not contain an Article 99.",
+        "I don't have information on Article 99.",
     ):
         assert not fabricated_article(denial, {"12"}), denial
     for claim in ("Evet, 99. maddeye göre harç için ücret yoktur.", "Bu kural 99. maddede bulunmaktadır.", "No fee under Article 99."):
