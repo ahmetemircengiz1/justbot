@@ -31,6 +31,7 @@ Canlı koşular kullanıcı onayı ve golden set (#132) bekliyor. Tasarımı ve 
 5. **Koşucuya bağlantı:** `python -m eval.doe configs BASE.yaml OUT/` her koşu için bir koşucu yapılandırması (`run-NN.yaml`) yazıyor. Faktör seviyeleri `parameters` altına konuyor, `doe_run` numarasıyla birlikte. Parametreleri sistem fabrikası okuyacak (boru hattı adaptörü, #129'un ikinci parçası).
 6. **Grafikler** koşucu raporuyla aynı biçimde elle yazılmış SVG:
    - Pareto grafiğinde |etki| büyükten küçüğe sıralanıyor; tekrarsız tasarımda ME çizgisi gösteriliyor.
+   - Ana etki grafiğinde her faktör için ortak y ölçeğinde bir panel var. Etkileşim grafiği her anlamlı iki faktörlü zincir için ayrı çiziliyor; paralel çizgiler etkileşim olmadığını gösteriyor. Hepsi `report.md`'den bağlanıyor.
    - Yarı-normal grafikte yalnız anlamlı işaretlenen etkiler adlandırılıyor. Hiçbiri işaretli değilse en büyük 5 etki adlandırılıyor. Küçük etkiler doğru üzerinde üst üste biniyor, adları okunmuyordu (render edilip bakıldı).
 
 ## Alternatifler
@@ -66,3 +67,13 @@ Canlı koşular kullanıcı onayı ve golden set (#132) bekliyor. Tasarımı ve 
 7. **`configs` dolu bir klasöre** yazınca eski tasarımın `run-17…64` dosyaları kalıyordu. Artık boş olmayan klasör reddediliyor.
 
 Mutasyon: üç tur, 52 mutant. Biri eşdeğer olduğu için hayatta kaldı (`sign >= 0`; işaret hiçbir zaman 0 değil). Geri kalanların hepsi öldürüldü. Lenth için bağımsız hesaplanmış PSE/ME değerleriyle, α için 0.05 < p < 0.5 aralığında bir etki içeren veriyle test eklendi.
+
+## Ek inceleme 2 (code review medium, 2 bulgu)
+
+1. **EVL-062'nin ana etki ve etkileşim grafikleri** üretilmiyordu; yardımcı fonksiyonlar yalnız testlerden çağrılıyordu.
+   - `analyze` artık `main_effects.svg` dosyasını yazıyor. Her anlamlı iki faktörlü zincir için ayrıca `interaction_XY.svg` yazıyor.
+   - Grafikler render edilip gözle kontrol edildi: BD etkileşimi kesişen çizgiler olarak görünüyor.
+   - Seviye eşleşmesi asimetrik hücrelerle test edildi.
+2. **CHANGES satırı** başlığın üstündeki açıklama paragrafına girmişti; ekleme betiği açıklamadaki `` `## Yayımlanmamış` `` metnini başlık sanmıştı. Satır başlığın altına taşındı.
+
+Mutasyon: 6 yeni mutant var, hepsi öldürüldü. Eksen değiş tokuşu mutantı ilk denemede yaşadı; simetrik BD verisi onu ayırt etmiyordu, asimetrik hücreli testle öldürüldü.

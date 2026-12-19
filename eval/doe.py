@@ -494,6 +494,106 @@ def half_normal_svg(analysis: Analysis) -> str:
     return "\n".join(parts) + "\n"
 
 
+_SECOND = "#e07b25"  # the second level of the trace factor in an interaction plot
+
+
+def _panel_scale(values: Sequence[float]) -> tuple[float, float]:
+    low, high = min(values), max(values)
+    if high - low < 1e-12:
+        low, high = low - 0.5, high + 0.5
+    pad = (high - low) * 0.08
+    return low - pad, high + pad
+
+
+def main_effects_svg(means: Mapping[str, tuple[float, float]], response: str) -> str:
+    """One panel per factor on a shared y scale: the mean response at its - and + level."""
+    panel, gap, top, bottom, left = 96, 14, 30, 40, 56
+    height = 220
+    width = left + len(means) * (panel + gap)
+    low, high = _panel_scale([v for pair in means.values() for v in pair])
+
+    def y(v: float) -> float:
+        return top + (high - v) / (high - low) * (height - top - bottom)
+
+    parts = [
+        f'<svg xmlns="http://www.w3.org/2000/svg" width="{width}" height="{height}" viewBox="0 0 {width} {height}" '
+        'font-family="system-ui, sans-serif" font-size="12" role="img" aria-labelledby="t">',
+        f'<title id="t">Main effects on {_esc(response)}: mean at each factor level</title>',
+        f'<rect width="{width}" height="{height}" fill="#ffffff"/>',
+        f'<text x="{left - 8}" y="{y(high) + 4:.1f}" fill="{_MUTED}" text-anchor="end">{high:.3g}</text>',
+        f'<text x="{left - 8}" y="{y(low) + 4:.1f}" fill="{_MUTED}" text-anchor="end">{low:.3g}</text>',
+    ]
+    for i, (letter, (minus, plus)) in enumerate(means.items()):
+        x0 = left + i * (panel + gap) + 16
+        x1 = x0 + panel - 32
+        parts.append(f'<line x1="{x0 - 10}" y1="{height - bottom}" x2="{x1 + 10}" y2="{height - bottom}" stroke="{_GRID}"/>')
+        parts.append(f'<line x1="{x0:.1f}" y1="{y(minus):.1f}" x2="{x1:.1f}" y2="{y(plus):.1f}" stroke="{_BAR}" stroke-width="2"/>')
+        for x, v in ((x0, minus), (x1, plus)):
+            parts.append(f'<circle cx="{x:.1f}" cy="{y(v):.1f}" r="4" fill="{_BAR}" stroke="#ffffff" stroke-width="2"/>')
+        parts.append(f'<text x="{x0}" y="{height - bottom + 16}" fill="{_MUTED}" text-anchor="middle">−</text>')
+        parts.append(f'<text x="{x1}" y="{height - bottom + 16}" fill="{_MUTED}" text-anchor="middle">+</text>')
+        parts.append(f'<text x="{(x0 + x1) / 2}" y="{height - 8}" fill="{_INK}" text-anchor="middle">{_esc(letter)}</text>')
+    parts.append("</svg>")
+    return "\n".join(parts) + "\n"
+
+
+def interaction_svg(cells: Mapping[tuple[int, int], float], first: str, second: str, response: str) -> str:
+    """The mean response over `first`'s levels, one line per level of `second`; parallel lines
+    mean no interaction."""
+    width, height, left, right, top, bottom = 360, 240, 56, 70, 24, 40
+    low, high = _panel_scale(list(cells.values()))
+
+    def y(v: float) -> float:
+        return top + (high - v) / (high - low) * (height - top - bottom)
+
+    x0, x1 = left + 20, width - right
+    parts = [
+        f'<svg xmlns="http://www.w3.org/2000/svg" width="{width}" height="{height}" viewBox="0 0 {width} {height}" '
+        'font-family="system-ui, sans-serif" font-size="12" role="img" aria-labelledby="t">',
+        f'<title id="t">Interaction {_esc(first)}{_esc(second)} on {_esc(response)}</title>',
+        f'<rect width="{width}" height="{height}" fill="#ffffff"/>',
+        f'<line x1="{left}" y1="{height - bottom}" x2="{width - right + 10}" y2="{height - bottom}" stroke="{_GRID}"/>',
+        f'<text x="{left - 8}" y="{y(high) + 4:.1f}" fill="{_MUTED}" text-anchor="end">{high:.3g}</text>',
+        f'<text x="{left - 8}" y="{y(low) + 4:.1f}" fill="{_MUTED}" text-anchor="end">{low:.3g}</text>',
+        f'<text x="{x0}" y="{height - bottom + 16}" fill="{_MUTED}" text-anchor="middle">{_esc(first)} −</text>',
+        f'<text x="{x1}" y="{height - bottom + 16}" fill="{_MUTED}" text-anchor="middle">{_esc(first)} +</text>',
+    ]
+    for level_sign, color, mark in ((-1, _BAR, "−"), (1, _SECOND, "+")):
+        a, b = cells[(-1, level_sign)], cells[(1, level_sign)]
+        parts.append(f'<line x1="{x0}" y1="{y(a):.1f}" x2="{x1}" y2="{y(b):.1f}" stroke="{color}" stroke-width="2"/>')
+        for x, v in ((x0, a), (x1, b)):
+            parts.append(f'<circle cx="{x}" cy="{y(v):.1f}" r="4" fill="{color}" stroke="#ffffff" stroke-width="2"/>')
+        parts.append(f'<text x="{x1 + 8}" y="{y(b) + 4:.1f}" fill="{_INK}">{_esc(second)} {mark}</text>')
+    parts.append("</svg>")
+    return "\n".join(parts) + "\n"
+
+
+def write_analysis(out: Path, runs: Sequence[Run], results: Sequence[tuple[Run, float]], analysis: Analysis, design: str) -> list[Path]:
+    """report.md with every chart: Pareto, half-normal, main effects, and one interaction plot per
+    significant two-factor chain (each of its two-letter words is the same column)."""
+    out.mkdir(parents=True, exist_ok=True)
+    files = {
+        "pareto.svg": pareto_svg(analysis),
+        "half_normal.svg": half_normal_svg(analysis),
+        "main_effects.svg": main_effects_svg(main_effect_means(runs, results), analysis.response),
+    }
+    for effect in analysis.effects:
+        if effect.significant and len(effect.term) == 2:
+            first, second = effect.term
+            files[f"interaction_{effect.term}.svg"] = interaction_svg(
+                interaction_means(runs, results, first, second), first, second, analysis.response
+            )
+    text = report(analysis, design=design) + "\n![Main effects](main_effects.svg)\n"
+    for name in sorted(n for n in files if n.startswith("interaction_")):
+        text += f"\n![Interaction {name[12:-4]}]({name})\n"
+    files["report.md"] = text
+    paths = []
+    for name, body in files.items():
+        (out / name).write_text(body, encoding="utf-8")
+        paths.append(out / name)
+    return paths
+
+
 # --- command line ----------------------------------------------------------------------------------
 
 
@@ -535,11 +635,9 @@ def main(argv: Sequence[str] | None = None) -> int:
             for path in write_configs(args.base, args.out, runs):
                 print(path)
         else:
-            analysis = analyze(runs, read_results(args.results, args.response), args.response)
-            args.out.mkdir(parents=True, exist_ok=True)
-            (args.out / "report.md").write_text(report(analysis, design=name), encoding="utf-8")
-            (args.out / "pareto.svg").write_text(pareto_svg(analysis), encoding="utf-8")
-            (args.out / "half_normal.svg").write_text(half_normal_svg(analysis), encoding="utf-8")
+            results = read_results(args.results, args.response)
+            analysis = analyze(runs, results, args.response)
+            write_analysis(args.out, runs, results, analysis, name)
             print(args.out / "report.md")
     except (DoeError, OSError, yaml.YAMLError) as exc:
         print(exc, file=sys.stderr)

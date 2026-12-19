@@ -361,3 +361,37 @@ def test_replicates_one_rounding_step_apart_count_as_agreeing() -> None:
     a = next(e for e in analysis.effects if e.term == "A")
     assert a.f == math.inf and a.p == 0.0 and a.significant
     assert not any(e.significant for e in analysis.effects if e.term != "A")
+
+
+def test_the_analysis_writes_main_effect_and_interaction_plots(tmp_path: Path) -> None:
+    runs = full_factorial()
+    noise = [0.001 * ((i * 7) % 5 - 2) for i in range(64)]
+    rows = synthetic(runs, noise=noise)
+    analysis = analyze(runs, rows, "recall_at_6")
+    doe.write_analysis(tmp_path, runs, rows, analysis, "full 2^6")
+    names = {p.name for p in tmp_path.iterdir()}
+    two = {e.term for e in analysis.effects if e.significant and len(e.term) == 2}
+    assert two == {"BD"}
+    assert names == {"report.md", "pareto.svg", "half_normal.svg", "main_effects.svg", "interaction_BD.svg"}
+    report = (tmp_path / "report.md").read_text(encoding="utf-8")
+    assert "(main_effects.svg)" in report and "(interaction_BD.svg)" in report
+    main = (tmp_path / "main_effects.svg").read_text(encoding="utf-8")
+    assert main.count("<circle") == 12 and all(f">{l}</text>" in main for l in LETTERS)
+    inter = (tmp_path / "interaction_BD.svg").read_text(encoding="utf-8")
+    assert inter.count("<line") == 3 and ">D −</text>" in inter and ">D +</text>" in inter
+    # A flat response still draws: the scale opens up instead of dividing by zero.
+    assert "<svg" in doe.main_effects_svg({l: (0.5, 0.5) for l in LETTERS}, "y")
+    assert "<svg" in doe.interaction_svg({(a, b): 0.5 for a in (-1, 1) for b in (-1, 1)}, "A", "B", "y")
+
+
+def test_an_interaction_plot_draws_one_line_per_level_of_the_second_factor() -> None:
+    cells = {(-1, -1): 0.1, (1, -1): 0.2, (-1, 1): 0.3, (1, 1): 0.9}  # (first, second)
+    svg = doe.interaction_svg(cells, "B", "D", "y")
+    low, high = doe._panel_scale(list(cells.values()))
+
+    def y(v: float) -> str:
+        return f"{24 + (high - v) / (high - low) * (240 - 24 - 40):.1f}"
+
+    lines = [line for line in svg.splitlines() if line.startswith("<line") and "stroke-width" in line]
+    assert f'y1="{y(0.1)}"' in lines[0] and f'y2="{y(0.2)}"' in lines[0]  # D at -: B from - to +
+    assert f'y1="{y(0.3)}"' in lines[1] and f'y2="{y(0.9)}"' in lines[1]  # D at +
