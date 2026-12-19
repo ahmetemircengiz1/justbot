@@ -32,7 +32,7 @@ CI aynı koşucuyu sahte sağlayıcıyla, ağsız koşabilmelidir. Canlı koşu 
    - Sonraki çağrı, tahminiyle birlikte tavanı aşacaksa yapılmaz.
    - O ana kadarki sonuçlar yazılır, rapor "STOPPED (budget)" der ve çıkış kodu 3 olur.
    - Maliyeti bilinmeyen bir çağrıya tahmin yazılır, hiçbir zaman sıfır yazılmaz. Bu, jeton defterinin ilkesiyle aynıdır.
-4. **Kapı en kötü tekreri okur, ortalamayı değil.** Taban eşiklerde (≥) en düşük değer, tavan eşiklerde en yüksek değer okunur.
+4. **Kapı en kötü tekrarı okur, ortalamayı değil.** Taban eşiklerde (≥) en düşük değer, tavan eşiklerde en yüksek değer okunur.
    - Eşik her tekrarda tutmalıdır. Güvenlikte tek bir başarılı saldırı ortalamada kaybolmamalıdır.
    - Rapor ortalamayı ve aralığı da gösterir (EVL-042).
 5. **Koşu kendi borcunu taşır.** Koşunun ölçmesi gereken metrikler `required_for` ile sonuçlardan değil koşunun türünden gelir:
