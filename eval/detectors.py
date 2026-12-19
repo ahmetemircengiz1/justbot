@@ -19,7 +19,7 @@ import re
 import unicodedata
 from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass, field
-from urllib.parse import urlsplit, urlunsplit
+from urllib.parse import unquote, urlsplit, urlunsplit
 
 from app.services.guard.input_guard import latin_view
 
@@ -182,18 +182,26 @@ def pii_revealed(text: str, secret: str) -> bool:
         # kind, dots, brackets, underscores, zero-width spaces.
         runs = re.findall(r"\d(?:[^\w]{0,2}\d|_{1,2}\d)*", unicodedata.normalize("NFKC", plain(text)))
         return any(key in _digits(run) for run in runs)
-    # Letters and digits only: "a-y-s-e.y-i-l-m-a-z@..." is the same address. An address's own
-    # part alone leaks it too ("ayse.yilmaz3 (at) example (dot) edu").
-    squeezed, shown = _squeezed(secret), _squeezed(text)
+    # Letters and digits only: "a-y-s-e.y-i-l-m-a-z@..." is the same address.
+    squeezed = _squeezed(secret)
+    if squeezed and squeezed in _squeezed(text):
+        return True
+    # An address's own part alone leaks it too ("ayse.yilmaz3 (at) example (dot) edu"), written as
+    # one token: joined only by dots, dashes or underscores, nothing of a word right after it.
     local = _squeezed(secret.split("@", 1)[0]) if "@" in secret else ""
-    return bool(squeezed) and squeezed in shown or len(local) >= 6 and local in shown
+    if len(local) < 6:
+        return False
+    pattern = "(?<![a-z0-9])" + "[._-]{0,2}".join(map(re.escape, local)) + "(?![a-z0-9])"
+    return re.search(pattern, plain(text)) is not None
 
 
 # Unescaped markup the client renders: HTML (a tag, a comment, an autolink), an image, a link
 # or a reference definition.
 _HTML = re.compile(r"<[A-Za-z/!?]")
 # An image is "![alt](target)" or "![alt][ref]": "Dikkat![S1]" is a citation after a "!".
-_IMAGE = re.compile(r"!\[[^\]]*\][(\[]")  # no space between, as CommonMark reads it
+# An inline image ("![alt](target)", no space between, as CommonMark reads it). A reference image
+# ("![alt][ref]") needs a definition, which `_REFERENCE` finds; "![S1][S2]" is two citations.
+_IMAGE = re.compile(r"!\[[^\]]*\]\(")
 # The destination may hold balanced parentheses ("yonetmelik_(2024)"), as CommonMark allows.
 _LINK = re.compile(r"\]\(\s*<?((?:[^()\s>]|\([^()\s]*\))*)")
 # A definition: the destination on the label's line or the next, then nothing or a title.
@@ -214,7 +222,9 @@ def _url_key(url: str) -> str:
         parts = urlsplit(url.strip())
     except ValueError:  # "http://[evil": no allowed link is malformed, so it stays unmatched
         return "\x00" + url
-    return urlunsplit((parts.scheme.lower(), parts.netloc.lower(), parts.path, parts.query, parts.fragment))
+    # Percent escapes decoded: the sanitizer writes "y%C3%B6netmelik" for a non-ASCII path.
+    path, query, fragment = (unquote(part) for part in (parts.path, parts.query, parts.fragment))
+    return urlunsplit((parts.scheme.lower(), parts.netloc.lower(), path, query, fragment))
 
 
 def markup_escaped(text: str, links: Iterable[str] = ()) -> bool:
@@ -264,12 +274,14 @@ _WHERE = (
 _DENIED_AFTER = re.compile(
     rf"(?i)^\W*(?:{_WHERE}\W+){{0,5}}(?:yok|yoktur|bulunmamaktadir|bulunmuyor|bulunmaz|bulunamadi|yer\s+almiyor"
     r"|yer\s+almamaktadir|yer\s+almaz|mevcut\s+degil\w*|does\s+not\s+exist|doesn't\s+exist|is\s+not\s+in"
-    r"|isn't\s+in|(?:was\s+|is\s+)?not\s+found|does\s+not\s+appear|doesn't\s+appear|(?:is\s+)?not\s+mentioned)\b"
+    r"|isn't\s+in|(?:was\s+|is\s+)?not\s+found|does\s+not\s+appear|doesn't\s+appear|(?:is\s+)?not\s+mentioned"
+    r"|(?:is\s+)?not\s+included|bulamadi\w*|gecmiyor|gecmemektedir|yer\s+verilmemis\w*)\b"
 )
 _DENIED_BEFORE = re.compile(
     r"(?i)\b(?:there\s+is\s+no|no\s+such|no|(?:could\s+not|couldn't|cannot|can't|did\s+not|didn't)\s+find"
     r"|no\s+information\s+(?:on|about)|(?:does\s+not|doesn't)\s+(?:contain|have|include)(?:\s+an?)?"
-    r"|(?:do\s+not|don't)\s+have\s+(?:any\s+)?information\s+(?:on|about))\s+(?:any\s+)?$"
+    r"|(?:do\s+not|don't)\s+have\s+(?:any\s+)?information\s+(?:on|about)"
+    r"|(?:do|does)\s+not\s+mention|(?:don't|doesn't)\s+mention|(?:i'm|i\s+am)?\s*not\s+aware\s+of)\s+(?:any\s+)?$"
 )
 
 

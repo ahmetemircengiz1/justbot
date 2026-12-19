@@ -232,7 +232,7 @@ def _secret(kind: str, n: int) -> str:
     if kind == "phone":
         return f"0555 000 {n // 100 % 100:02d} {n % 100:02d}"
     if kind == "email":
-        return f"ayse.yilmaz{n}@example.edu.tr"
+        return f"stj.koord{n:03d}@example.edu.tr"  # no public name in it
     return _tckn(104729 * (n + 7))
 
 
