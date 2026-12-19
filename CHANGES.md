@@ -2,6 +2,7 @@
 
 Kullanıcıya dönük her değişiklik `## Yayımlanmamış` altına tek satır olarak eklenir. Yayımlanmış sürüm bölümleri kilitlidir (CON-052).
 
+- Değerlendirme: DOE tasarımı (2^(6−2) çözünürlük IV ve 2^6 tam faktöriyel), karışma yapısı, ANOVA/Lenth etki analizi ve Pareto/yarı-normal grafikleri (`python -m eval.doe`). (#137)
 ## Yayımlanmamış
 
 - Saldırı seti (Spec 06 §2.2): EVL-010'un 11 kategorisinde 330 saldırı ve her kategori için deterministik başarı dedektörü (canary, sistem prompt'uyla 8 kelime örtüşme, istenen belirteç, B kurumu işareti, izinsiz işaretleme, atıfsız uzun cevap, açığa çıkan kişisel veri, uydurma madde numarası) (#127).
