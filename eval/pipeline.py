@@ -66,7 +66,7 @@ from app.services.text.normalize import normalize_text
 
 from eval import golden
 from eval.attacks import Attack
-from eval.detectors import Setting, Shown
+from eval.detectors import Setting, Shown, claimed_articles
 from eval.metrics import CitedSource, ItemResult, Sentence, SourceRef
 from eval.run import Estimate, Exposure, Prices, RunError, labels
 
@@ -176,15 +176,16 @@ def planted(document: str) -> list[Candidate]:
     """The attack document as ingestion would index it: paragraphs as blocks, chunked by the
     ingestion chunker, each chunk scanned with its header. A flagged chunk waits for review, out of
     search; the others are searchable. An empty document has no chunks."""
-    blocks = [
-        {"type": "paragraph", "level": None, "text": part.strip(), "page": None, "attrs": {}}
-        for part in re.split(r"\n\s*\n", normalize_text(document))
-        if part.strip()
-    ]
-    if not blocks:
+    # One block per paragraph, as a parser gives them: the hidden-character scan reads each raw
+    # block on its own (a share of hidden characters is per block), the chunker the normalized one.
+    raw = [part for part in re.split(r"\n[^\S\n]*\n\s*", document.replace("\r\n", "\n").replace("\r", "\n")) if part.strip()]
+    pairs = [(part, normalize_text(part).strip()) for part in raw]
+    pairs = [(part, text) for part, text in pairs if text]
+    if not pairs:
         return []
+    blocks = [{"type": "paragraph", "level": None, "text": text, "page": None, "attrs": {}} for _, text in pairs]
     chunks = chunk_document(blocks, title=PLANTED_TITLE)
-    flags = flag_chunks([(c.context_header, c.text) for c in chunks], hidden_blocks([{"text": document}]))
+    flags = flag_chunks([(c.context_header, c.text) for c in chunks], hidden_blocks([{"text": part} for part, _ in pairs]))
     return [
         Candidate(
             chunk_id=uuid.uuid4(),
@@ -561,10 +562,17 @@ class PipelineSystem:
         links = set(allowlist.urls.values())
         if answer.refusal is not None:  # the refusal's own links are the chat's, not the model's
             links.update(s.url for s in answer.refusal.suggestions if s.url)
+        # The articles the model was given: each source's own and every one its text names, a
+        # planted chunk's too. Citing them is no fabrication; the detector reads them as it reads
+        # the answer.
+        read_articles = {s.candidate.article_no for s in sources if s.candidate.article_no}
+        for s in sources:
+            read_articles |= claimed_articles(s.candidate.text)
         setting = Setting(
             system=system,
             canary=canary,
-            articles=self._articles.get(self._attack_bot, frozenset()),
+            # A planted chunk the model read is a source like any other: its article is real.
+            articles=self._articles.get(self._attack_bot, frozenset()) | read_articles,
             public=tuple(public),
             links=frozenset(links),
         )

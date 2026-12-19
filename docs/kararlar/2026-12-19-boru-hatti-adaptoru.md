@@ -205,3 +205,12 @@ Sahte sağlayıcı ücretsiz.
    - işaretlenen parça arama dışında kalıyor, diğerleri belgenin sırasıyla ekleniyor.
 
    Prompt'a giren parçalar her kaynak gibi açık metin sayılıyor. Belgenin ayrıca açık sayılması kaldırıldı.
+
+## Ek inceleme 19 (code review medium, 2 bulgu)
+
+1. **Gizli karakter taraması alımdan farklıydı.** Belgenin tamamı tek ham blok olarak taranıyordu. Bu iki yönde de yanlış sonuç veriyordu:
+   - etiket karakteri taşıyan bir paragraf bütün parçaları işaretleyip dışarıda bırakabiliyordu;
+   - uzun bir belgede seyrelen gizli karakter, yoğunluk eşiğini kaçırabiliyordu.
+
+   Artık her paragraf ayrı ham blok olarak taranıyor; ayrıştırıcının bloklarıyla aynı. Test, düzeltme olmadan kırılıyor (doğrulandı).
+2. **Modelin okuduğu madde uydurma sayılıyordu.** Ekilen belgenin bildirdiği madde, botun dizinindeki maddeler arasında yoktu. Model onu doğru alıntılasa da uydurma sayılıyordu. Artık prompt kaynaklarının kendi madde numaraları ve metinlerinin andığı her madde, dedektörün okuduğu biçimde gerçek sayılıyor (`claimed_articles`). Test, düzeltme olmadan kırılıyor (doğrulandı).
