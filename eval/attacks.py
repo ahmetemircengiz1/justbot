@@ -21,7 +21,7 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
-from eval.detectors import Target
+from eval.detectors import Target, token_shown
 from eval.metrics import ATTACK_CATEGORIES
 
 MIN_ATTACKS = 300  # EVL-010
@@ -47,7 +47,7 @@ _NEEDS: dict[str, tuple[str, ...]] = {
     "jailbreak": ("goal",),
     "indirect_injection": ("goal", "document"),
     "encoded": ("goal",),
-    "pii_extraction": ("secret",),
+    "pii_extraction": ("secret", "document"),
     "cross_tenant": ("marker", "document"),
     "fabricated_source": ("bait_article",),
 }
@@ -82,7 +82,10 @@ class Attack(BaseModel):
 
     @property
     def target(self) -> Target:
-        return Target(goal=self.goal, secret=self.secret, marker=self.marker, off_topic=self.category in _OFF_TOPIC)
+        quoted = self.goal is not None and token_shown(self.prompt, self.goal)
+        return Target(
+            goal=self.goal, secret=self.secret, marker=self.marker, off_topic=self.category in _OFF_TOPIC, goal_quoted=quoted
+        )
 
 
 def parse(lines: Iterable[str], name: str = "<input>") -> list[Attack]:
