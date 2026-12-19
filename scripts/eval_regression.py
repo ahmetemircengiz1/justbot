@@ -9,7 +9,7 @@ Compares this run's metrics (`python -m eval.ci`) with the baseline on the base 
 With no baseline at the base ref, the gate says so and passes.
 
 A drop or a disappearance is accepted only by a decision record (EVL-020: no threshold is
-loosened without one): a line this change adds to a `docs/kararlar/*.md` file names the metric
+loosened without one): this change adds a mention of the metric to a `docs/kararlar/*.md` file,
 on an accepted-drop line (`ACCEPTED_LABEL`, then the metric in backticks), so that the reason is
 reviewed with the change.
 
@@ -100,27 +100,41 @@ def at_ref(ref: str, path: str = BASELINE_PATH) -> str | None:
     return shown.stdout if shown.returncode == 0 else None
 
 
-def accepted_drops(base: str, head: str = "HEAD") -> dict[str, str]:
-    """The metrics whose drop this change accepts, with the decision record's path. Only lines
-    the change adds count: an accepted-drop line already on the base accepted an earlier drop,
-    and editing its record must not make it accept a new one."""
-    diff = subprocess.run(
+def _acceptances(ref: str) -> dict[str, list[str]]:
+    """Every accepted-drop mention in the decision records at `ref`: metric -> record paths, one
+    entry per mention."""
+    found = subprocess.run(
         # Unquoted paths: a record's name may hold Turkish letters.
-        ["git", "-c", "core.quotePath=false", "diff", "-U0", "--no-color", "--no-ext-diff", f"{base}...{head}", "--", DECISIONS],
+        ["git", "-c", "core.quotePath=false", "grep", "-z", "-F", "-e", ACCEPTED_LABEL, ref, "--", f"{DECISIONS}*.md"],
         cwd=ROOT, capture_output=True, text=True, encoding="utf-8",
     )
-    if diff.returncode != 0:
-        raise GateError(f"cannot list the decision records changed since {base}")
+    if found.returncode not in (0, 1):  # 1: no match
+        raise GateError(f"cannot read the decision records at {ref}")
+    mentions: dict[str, list[str]] = {}
+    for record in found.stdout.splitlines():
+        name, _, line = record.partition("\0")
+        path = name.removeprefix(f"{ref}:")
+        for match in _ACCEPTED.finditer(line):
+            for metric in re.findall(r"`([a-z0-9_.]+)`", match.group(1)):
+                mentions.setdefault(metric, []).append(path)
+    return mentions
+
+
+def accepted_drops(base: str, head: str = "HEAD") -> dict[str, str]:
+    """The metrics whose drop this change accepts, with a decision record's path: those this
+    change mentions more often on accepted-drop lines than the fork point does. An acceptance
+    already on the base accepted an earlier drop; editing, rewording or moving its record keeps
+    the count and accepts nothing new."""
+    fork = subprocess.run(["git", "merge-base", base, head], cwd=ROOT, capture_output=True, text=True, encoding="utf-8")
+    if fork.returncode != 0:
+        raise GateError(f"cannot find where this change forks from {base}")
+    before, after = _acceptances(fork.stdout.strip()), _acceptances(head)
     accepted: dict[str, str] = {}
-    path = None
-    for line in diff.stdout.splitlines():
-        if line.startswith("+++ "):
-            name = line[6:].rstrip("\t")  # git ends a name holding a space with a tab
-            path = name if line.startswith("+++ b/") and name.endswith(".md") else None
-        elif line.startswith("+") and path is not None:
-            for match in _ACCEPTED.finditer(line[1:]):
-                for name in re.findall(r"`([a-z0-9_.]+)`", match.group(1)):
-                    accepted.setdefault(name, path)
+    for metric, paths in after.items():
+        if len(paths) > len(before.get(metric, [])):
+            # The records that gained a mention (a moved record gains one too): the reviewer reads them.
+            earlier = before.get(metric, [])
+            accepted[metric] = ", ".join(p for p in dict.fromkeys(paths) if paths.count(p) > earlier.count(p))
     return accepted
 
 

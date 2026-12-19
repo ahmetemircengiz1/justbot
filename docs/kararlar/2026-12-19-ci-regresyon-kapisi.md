@@ -31,7 +31,7 @@ Durum:
 
    Yeni metrik not edilir. Taban dalda taban dosyası yoksa kapı bunu açıkça yazıp geçer; sessizce geçmez.
 
-   **Kabul edilen düşüş.** Bilinçli bir düşüş ya da metrik kaldırma (kategori adının değişmesi gibi) mümkün olmalı: sete kaçan yeni saldırılar eklemek ya da yanlış pozitifleri azaltan bir muhafız ödünleşimi. Bunun tek yolu bir karar kaydı (EVL-020: eşik karar kaydı olmadan gevşetilmez). PR'ın eklediği ya da değiştirdiği bir `docs/kararlar/*.md` dosyası metriği ``Kabul edilen düşüş: `<metrik>` `` satırında adlandırırsa düşüş hata değil, not olur. Yalnız PR'ın eklediği satırlar sayılır: taban daldaki eski bir kayıt, PR onu düzenlese bile, yeni bir düşüşü kabul etmez.
+   **Kabul edilen düşüş.** Bilinçli bir düşüş ya da metrik kaldırma (kategori adının değişmesi gibi) mümkün olmalı: sete kaçan yeni saldırılar eklemek ya da yanlış pozitifleri azaltan bir muhafız ödünleşimi. Bunun tek yolu bir karar kaydı (EVL-020: eşik karar kaydı olmadan gevşetilmez). PR'ın eklediği ya da değiştirdiği bir `docs/kararlar/*.md` dosyası metriği ``Kabul edilen düşüş: `<metrik>` `` satırında adlandırırsa düşüş hata değil, not olur. Sayım esastır: metrik, kayıtlardaki kabul satırlarında PR'ın ayrıldığı noktadakinden daha çok anılıyorsa kabul edilmiş olur. Eski bir kabulü yeniden yazmak, kaydı taşımak ya da adını değiştirmek sayıyı değiştirmez ve yeni bir düşüşü kabul etmez. Aynı metriğin ikinci, yeni bir kabulü ise sayılır.
 
    **Kapının kendisi.** Kapı script'i PR gövdesi kapısı gibi taban dalın kopyasından koşar. Taban dalda yoksa `main`'in kopyası koşar; PR'ın kendi kopyası yalnız `main`'de kapı henüz yokken (bu PR) koşar. Böylece kurallar ve karşılaştırılan sayılar PR'ın kendisinin değildir. Ölçüm (`eval/ci.py`) ve iş adımı (`ci.yml`) ise PR'ın içindedir: onları değiştiren PR her kod gibi gözden geçirmeden geçer. Kapı bu ikisine karşı bir güvence değildir.
 4. **CI.** Postgres'i olan backend işinde, pytest'ten sonra koşuyor. Sıra dosyası yazılmamışsa ölçüm hata verip kapıyı kırmızı yapar. Özet tablo iş özetine yazılıyor.
@@ -110,3 +110,7 @@ Durum:
 2. **Kaybolan bir metrik hiçbir şekilde kabul edilemiyordu.** Düzeltme: karar kaydı kaybolmayı da kabul ediyor.
 3. **Küçük kalite düşüşleri PR'dan PR'a birikebiliyordu.** Düzeltme: mandal taban.
 4. **Türkçe harf ya da boşluk içeren kayıt adları okunmuyordu**, çünkü git yolu tırnaklıyordu. Düzeltme: `core.quotePath=false` ve sondaki sekmenin atılması.
+
+## Ek inceleme 4
+
+`/code-review medium`, 1 önemli bulgu: eski bir kabul satırını yeniden yazmak, diff'te "eklenen satır" olarak görünüp yeni düşüşü kabul ediyordu. Düzeltme: satır yerine anma sayısı karşılaştırılıyor (`git grep`, ayrılma noktası ve HEAD).

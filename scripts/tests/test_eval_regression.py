@@ -258,3 +258,24 @@ def test_a_base_without_a_baseline_is_compared_with_the_fallback(tmp_path: Path,
     assert gate.main(args) == 0  # no fallback: nothing to compare
     assert gate.main([*args, "--fallback-ref", "main"]) == 1
     assert "old-feature has no baseline; compared with main" in capsys.readouterr().out
+
+
+def test_rewording_or_moving_an_old_acceptance_accepts_nothing(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _repo(tmp_path, BASE)
+    records = tmp_path / "docs" / "kararlar"
+    records.mkdir(parents=True)
+    old = records / "2026-01-01-eski.md"
+    old.write_text("Kabul edilen düşüş: `security.guard.xss` (eski neden)\n", encoding="utf-8")
+    _commit(tmp_path, "an old record on the base")
+    subprocess.run(["git", "checkout", "-q", "-b", "change"], cwd=tmp_path, check=True)
+    monkeypatch.setattr(gate, "ROOT", tmp_path)
+    old.write_text("Kabul edilen düşüş: `security.guard.xss` (eski gerekçe)\n", encoding="utf-8")
+    _commit(tmp_path, "reworded")
+    assert gate.accepted_drops("main") == {}
+    old.rename(records / "2026-01-01-yeni-ad.md")
+    _commit(tmp_path, "moved")
+    assert gate.accepted_drops("main") == {}
+    # A second, new acceptance of the same metric does count.
+    (records / "2026-12-20-ikinci.md").write_text("Kabul edilen düşüş: `security.guard.xss`\n", encoding="utf-8")
+    _commit(tmp_path, "a second drop accepted")
+    assert "docs/kararlar/2026-12-20-ikinci.md" in gate.accepted_drops("main")["security.guard.xss"]
