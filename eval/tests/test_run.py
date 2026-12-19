@@ -848,3 +848,95 @@ def test_a_reported_tier_does_not_choose_the_latency_limit() -> None:
     summary, violations = evaluate(outcome, live=True)
     assert summary["ttft_p95_ms"].worst == 2500.0  # judged against 2 s, not 3 s
     assert "ttft_p95_ms" in {v.metric for v in violations if v.value is not None}
+
+
+# --- review round 5: rows are on disk as they come ---------------------------------------------
+
+
+class Killed(FakeSystem):
+    """The process dies hard on the second question (a closed window, the OOM killer)."""
+
+    def __init__(self, parameters: dict[str, object] | None = None) -> None:
+        super().__init__(parameters)
+        self.calls = 0
+
+    async def answer(self, item: GoldenItem) -> ItemResult:
+        self.calls += 1
+        if self.calls == 2:
+            raise SystemExit(137)  # nothing after this in the runner gets to run
+        return await super().answer(item)
+
+
+def killed(parameters: dict[str, object]) -> Killed:
+    return Killed(parameters)
+
+
+def test_a_run_killed_hard_keeps_every_row_it_made(tmp_path: Path) -> None:
+    golden = write_lines(tmp_path / "dev.jsonl", [item(), unanswerable()])
+    config = config_file(tmp_path, LIVE.replace("eval.run:FakeSystem", "eval.tests.test_run:killed"))
+    with pytest.raises(SystemExit):
+        run_main(tmp_path, "--set", "dev", "--config", str(config), "--set-path", str(golden), confirm=lambda m: True)
+    rows = (the_run(tmp_path) / "results.jsonl").read_text(encoding="utf-8").splitlines()
+    assert [json.loads(r)["id"] for r in rows] == ["q001"]
+
+
+class Uncopyable:
+    def __deepcopy__(self, memo: dict[int, object]) -> object:
+        raise RuntimeError("no copy")
+
+
+class Strange(FakeSystem):
+    def __init__(self, value: object) -> None:
+        super().__init__()
+        self.value = value
+
+    async def answer(self, item: GoldenItem) -> ItemResult:
+        result = await super().answer(item)
+        if self.value == "circular":
+            loop: list[object] = []
+            loop.append(loop)
+            result.tier = loop  # type: ignore[assignment]
+            return result
+        if isinstance(self.value, Uncopyable):
+            result.routed_bot = self.value  # type: ignore[assignment]  # a field the row copies
+        else:
+            result.tier = self.value  # type: ignore[assignment]
+        return result
+
+
+@pytest.mark.parametrize(
+    "value, expected",
+    [
+        (frozenset({float("nan"), 1.5}), [1.5, None]),
+        ({("a", 1): float("inf")}, {"('a', 1)": None}),
+        (Uncopyable(), "error"),
+        ("circular", "unwritable"),
+    ],
+)
+def test_any_value_a_system_reports_is_written_as_a_line(value: object, expected: object) -> None:
+    lines: list[str] = []
+    outcome = Outcome("dev", 1, sink=lines.append)
+    golden = GoldenItem.model_validate(item())
+    asyncio.run(execute(Strange(value), set_name="dev", items=[golden], repeats=1, budget=Budget(None), outcome=outcome))
+    (line,) = lines
+    row = json.loads(line)
+    if expected == "error":
+        assert row["id"] == "q001" and row["error"].startswith("row: ")
+    elif expected == "unwritable":
+        assert row["id"] == "q001" and row["error"].startswith("unwritable: ")
+    else:
+        assert row["reported_tier"] == expected
+
+
+def test_each_row_reaches_the_sink_before_the_next_question() -> None:
+    lines: list[str] = []
+
+    class Watches(FakeSystem):
+        async def answer(self, item: GoldenItem) -> ItemResult:
+            assert len(lines) == (0 if item.id == "q001" else 1)
+            return await super().answer(item)
+
+    golden = [GoldenItem.model_validate(r) for r in (item(), unanswerable())]
+    outcome = Outcome("dev", 1, sink=lines.append)
+    asyncio.run(execute(Watches(), set_name="dev", items=golden, repeats=1, budget=Budget(None), outcome=outcome))
+    assert outcome.stopped is None and len(lines) == 2

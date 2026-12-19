@@ -103,3 +103,17 @@ Dört önemli bulgu vardı; hepsi düzeltildi. Mutantların hepsi öldü.
 1. **Canlı sistem onaydan önce kuruluyordu.** Fabrika istemci ya da veritabanı açabilir. **Düzeltme:** sistem ancak bir kişi evet dedikten sonra kurulur; tahmin bütçeyi aşarsa hiç kurulmaz.
 2. **Sistemin bildirdiği kademe ("j3") kendi gecikme sınırını seçiyordu** (2 sn yerine 3 sn). **Düzeltme:** kapı daha uzun sınırı yalnız etiketlerin "yeniden yazılan takip sorusu" dediği maddeye verir. Bildirilen kademe satırda `reported_tier` olarak durur ama yargılanmaz. Yönlendirme (M9) gelince kademe etiketi altın sete eklenebilir.
 3. **Sıfır bildirilen maliyet bütçeyi hiç kıpırdatmıyordu.** **Düzeltme:** sıfır bilinmeyen sayılır ve tahmin yazılır. Bedava bir çağrı (önbellek isabeti) da tahminle sayılır. Koşu erken durabilir, geç duramaz. Raporlanan harcama bu yüzden gerçeğin üstünde olabilir.
+
+## Ek inceleme 5 (code review, medium)
+
+İki önemli bulgu vardı; ikisi de düzeltildi.
+
+1. **Satırlar yalnız koşu sonunda yazılıyordu.** Kapanan pencere, bellek sonu ya da çökme her şeyi kaybettiriyordu. **Düzeltme:**
+   - Koşu klasörü ve `results.jsonl`, ilk sorudan önce açılır.
+   - Her satır üretildiği anda yazılır ve diske itilir (flush).
+   - Klasör açılamazsa hiçbir soru sorulmaz.
+2. **JSON'a yazılamayan bir değer koşuyu çökertiyordu.** Örnekler: kümedeki NaN, demet anahtar, kopyalanamayan nesne, kendini içeren liste. **Düzeltme:**
+   - Kümeler sıralı listeye, anahtarlar metne, sonlu olmayan sayılar None'a çevrilir.
+   - Yine de yazılamayan satırın yerine kimliğini ve "unwritable" ya da "row" hatasını taşıyan bir satır yazılır.
+
+Mutantların hepsi öldü, biri dışında: `flush()` silinince testler fark etmiyor. Süreç içinde Python dosyayı kapatırken tamponu boşaltır. Yalnız işletim sisteminin süreci öldürmesi (`kill -9`) farkı gösterir, bu da test içinde taklit edilemez. Bu yüzden `flush` bilerek duruyor.

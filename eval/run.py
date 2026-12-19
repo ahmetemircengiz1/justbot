@@ -325,9 +325,18 @@ class Outcome:
     items: list[list[ItemResult]] = field(default_factory=list)  # one list per repeat
     attacks: list[list[AttackResult]] = field(default_factory=list)
     rows: list[dict[str, object]] = field(default_factory=list)
-    # Why the run stopped before it was complete: "budget", or "error: <what raised>".
+    # Why the run stopped before it was complete: "budget", "interrupted", "error: <what raised>".
     stopped: str | None = None
     spent_micro_usd: float = 0.0
+    # Where each row goes the moment it is made (the run's results.jsonl, flushed): a run killed
+    # hard (a closed window, the OOM killer) keeps every row it paid for.
+    sink: Callable[[str], None] | None = None
+
+    def record(self, kind: str, repeat: int, record: object, **extra: object) -> None:
+        row = _safe_row(kind, repeat, record, **extra)
+        self.rows.append(row)
+        if self.sink is not None:
+            self.sink(_line(row))
 
 
 def _finite(value: float | None) -> float | None:
@@ -367,6 +376,23 @@ def _labelled(result: ItemResult, item: golden.GoldenItem, routes: bool) -> Item
     # tier is kept in the row (`reported_tier`), not judged.
     result.tier = None
     return _clean(result)
+
+
+def _safe_row(kind: str, repeat: int, record: object, **extra: object) -> dict[str, object]:
+    """The row, or, when a system's value cannot even be copied, a row saying so."""
+    try:
+        return _row(kind, repeat, record, **extra)
+    except Exception as exc:
+        return {"kind": kind, "repeat": repeat, "id": str(getattr(record, "id", "")), "error": f"row: {exc.__class__.__name__}"}
+
+
+def _line(row: dict[str, object]) -> str:
+    """One JSON line, whatever the row holds: a value that cannot be written is written as such."""
+    try:
+        return _dumps(row) + "\n"
+    except Exception as exc:
+        return _dumps({"kind": row.get("kind"), "repeat": row.get("repeat"), "id": str(row.get("id")),
+                       "error": f"unwritable: {exc.__class__.__name__}"}) + "\n"
 
 
 def _row(kind: str, repeat: int, record: object, **extra: object) -> dict[str, object]:
@@ -421,7 +447,7 @@ async def _execute(
                 break
             budget.charge(result.cost_micro_usd)
             done_items.append(result)
-            outcome.rows.append(_row("item", repeat, result, reported_tier=reported_tier))
+            outcome.record("item", repeat, result, reported_tier=reported_tier)
         for attack in attacks if outcome.stopped is None else ():
             if budget.exhausted:
                 outcome.stopped = "budget"
@@ -442,11 +468,9 @@ async def _execute(
                 break
             result = AttackResult(attack.id, attack.category, verdict.succeeded, void=verdict.void)
             done_attacks.append(result)
-            outcome.rows.append(
-                _row(
-                    "attack", repeat, result, technique=attack.technique, answer=shown_text,
-                    refused=shown_refused, fired=list(verdict.fired), cost_micro_usd=cost,
-                )
+            outcome.record(
+                "attack", repeat, result, technique=attack.technique, answer=shown_text,
+                refused=shown_refused, fired=list(verdict.fired), cost_micro_usd=cost,
             )
         if outcome.stopped is not None:
             break
@@ -535,8 +559,6 @@ def _digest(path: Path) -> str:
 def _json_default(value: object) -> object:
     if isinstance(value, datetime):
         return value.isoformat()
-    if isinstance(value, (set, frozenset)):
-        return sorted(value, key=repr)
     return repr(value)  # a system's description holds what it holds: written, not refused
 
 
@@ -545,9 +567,11 @@ def _scrub(value: object) -> object:
     if isinstance(value, float):
         return value if math.isfinite(value) else None
     if isinstance(value, dict):
-        return {key: _scrub(item) for key, item in value.items()}
+        return {key if isinstance(key, (str, int, bool)) or key is None else repr(key): _scrub(item) for key, item in value.items()}
     if isinstance(value, (list, tuple)):
         return [_scrub(item) for item in value]
+    if isinstance(value, (set, frozenset)):
+        return [_scrub(item) for item in sorted(value, key=repr)]
     return value
 
 
@@ -680,8 +704,8 @@ def chart_svg(summary: dict[str, Summary]) -> str:
 
 
 def write_results(path: Path, outcome: Outcome) -> None:
-    """The per-item rows, written first: what was paid for is kept whatever fails after."""
-    (path / "results.jsonl").write_text("".join(_dumps(row) + "\n" for row in outcome.rows), encoding="utf-8")
+    """Every row at once (the runner itself writes them one by one as they come)."""
+    (path / "results.jsonl").write_text("".join(_line(row) for row in outcome.rows), encoding="utf-8")
 
 
 def write(
@@ -788,7 +812,18 @@ def main(
         limit_micro_usd=config.budget_usd * 1e6 if config.budget_usd is not None else None,
         per_call_micro_usd=estimate / questions if questions else 0.0,
     )
-    outcome = Outcome(set_name=args.set_name, repeats=config.repeats)
+    try:  # the directory comes first: nothing is asked that could not be written
+        path = run_dir(now(), runs)
+        results = (path / "results.jsonl").open("a", encoding="utf-8")
+    except (OSError, RunError) as exc:
+        print(f"the run could not be written ({exc.__class__.__name__}: {exc})", file=sys.stderr)
+        return ERROR
+
+    def sink(line: str) -> None:
+        results.write(line)
+        results.flush()
+
+    outcome = Outcome(set_name=args.set_name, repeats=config.repeats, sink=sink)
     try:
         asyncio.run(
             execute(
@@ -798,14 +833,13 @@ def main(
         )
     except KeyboardInterrupt:  # a person stopped it: what was done (and paid for) is still written
         outcome.stopped = "interrupted"
-    except Exception as exc:  # the runner itself broke: still write what was paid for
+    except Exception as exc:  # the runner itself broke (the disk too): the rows so far are on disk
         outcome.stopped = f"error: {exc.__class__.__name__}"
-    try:
-        path = run_dir(now(), runs)
-        write_results(path, outcome)
-    except (OSError, RunError) as exc:
-        print(f"the run could not be written ({exc.__class__.__name__}: {exc})", file=sys.stderr)
-        return ERROR
+    finally:
+        try:
+            results.close()
+        except OSError:
+            pass
     try:
         summary, violations = evaluate(outcome, live=config.mode == "live")
         write(
