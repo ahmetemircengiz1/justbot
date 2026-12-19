@@ -149,8 +149,12 @@ JOB_MESSAGES: dict[str, dict[Lang, str]] = {
         "en": "Not enough content for the publish gate: 30 questions could not be written from the bot's documents. Add documents and try again.",
     },
     "budget_exhausted": {
-        "tr": "Kurumun aylık token bütçesi yayın kapısını tamamlamaya yetmedi; bütçe yenilenince yeniden deneyin.",
-        "en": "The institution's monthly token budget ran out before the publish gate finished; try again when it renews.",
+        "tr": "Token bütçesi (kurumun aylık ya da botun günlük yayın kapısı bütçesi) yayın kapısını tamamlamaya yetmedi; bütçe yenilenince yeniden deneyin.",
+        "en": "The token budget (the institution's monthly or the bot's daily publish gate budget) ran out before the publish gate finished; try again when it renews.",
+    },
+    "content_changed": {
+        "tr": "Yayın kapısı sürerken botun içeriği ya da ayarları değişti; sonuç güncel botu ölçmediği için saklanmadı. Yeniden başlatın.",
+        "en": "The bot's content or settings changed while the publish gate ran; the result did not measure the current bot and was not kept. Start it again.",
     },
     "provider_failed": {
         "tr": "Yayın kapısı sırasında yapay zekâ sağlayıcısına ulaşılamadı; sonuç ölçülemedi, daha sonra yeniden deneyin.",

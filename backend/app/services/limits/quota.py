@@ -217,6 +217,10 @@ class QuotaScope:
     bot_id: str
     institution_monthly: int = 0  # the institution row's monthly_token_budget; 0 = the platform default
     bot_settings: Mapping[str, Any] | None = None
+    # A bot day of its own for work that is not the chat (the publish gate, #131): it must not use
+    # up the allowance students' answers draw on. Empty: the chat's bucket.
+    bot_bucket: str = ""
+    bot_daily: int = 0  # that bucket's limit; 0 = as the chat's (the bot's setting, capped)
 
 
 def _zone(name: str) -> ZoneInfo:
@@ -242,7 +246,8 @@ def budgets_for(scope: QuotaScope, settings: QuotaSettings, now: datetime) -> li
     month_end = (month_start + timedelta(days=32)).replace(day=1)
     day, month = local.strftime("%Y-%m-%d"), local.strftime("%Y-%m")
     bot_own = _positive_int((scope.bot_settings or {}).get("daily_token_budget"))
-    bot_limit = min(bot_own or settings.bot_daily, settings.bot_daily_max)
+    bot_limit = _positive_int(scope.bot_daily) or min(bot_own or settings.bot_daily, settings.bot_daily_max)
+    bucket = f":{scope.bot_bucket}" if scope.bot_bucket else ""
     institution_limit = _positive_int(scope.institution_monthly) or settings.institution_monthly
 
     def budget(name: BudgetName, key: str, limit: int, end: datetime) -> Budget:
@@ -251,7 +256,7 @@ def budgets_for(scope: QuotaScope, settings: QuotaSettings, now: datetime) -> li
     return [
         budget("platform", f"platform:{day}", settings.platform_daily, day_end),
         budget("institution", f"institution:{scope.institution_id}:{month}", institution_limit, month_end),
-        budget("bot", f"bot:{scope.bot_id}:{day}", bot_limit, day_end),
+        budget("bot", f"bot:{scope.bot_id}{bucket}:{day}", bot_limit, day_end),
     ]
 
 

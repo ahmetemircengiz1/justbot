@@ -9,6 +9,7 @@ from datetime import datetime
 from typing import Any
 
 from app.ids import public_id
+from app.services.gate.runner import settings_hash
 from app.services.gate.verdict import GATE_VERSION
 
 
@@ -25,7 +26,12 @@ async def seed_gate_run(
 ) -> str:
     """A gate job and its run for the bot, of its current content version unless given; returns
     the run's public id. `outcome=None` with `finished_at=None` leaves the run unfinished."""
-    bot = await conn.fetchrow("SELECT id, institution_id, content_version FROM bots WHERE public_id = $1", bot_public_id)
+    bot = await conn.fetchrow(
+        "SELECT id, institution_id, content_version, name, topic_profile, languages, settings FROM bots WHERE public_id = $1",
+        bot_public_id,
+    )
+    settings = bot["settings"]
+    stamp = settings_hash(bot["name"], bot["topic_profile"], bot["languages"], json.loads(settings) if isinstance(settings, str) else settings)
     job_id, run_id, run_public = uuid.uuid4(), uuid.uuid4(), public_id("gate")
     created = finished_at or datetime.now().astimezone()
     await conn.execute(
@@ -41,8 +47,8 @@ async def seed_gate_run(
     )
     await conn.execute(
         "INSERT INTO gate_runs (id, public_id, institution_id, bot_id, job_id, content_version, gate_version,"
-        " estimate_tokens, tokens_in, tokens_out, outcome, sections, items, created_by, created_at, finished_at)"
-        " VALUES ($1, $2, $3, $4, $5, $6, $7, 1000, 10, 5, $8, $9::jsonb, '[]'::jsonb, 'usr_seed', $10, $11)",
+        " estimate_tokens, tokens_in, tokens_out, outcome, sections, items, created_by, created_at, finished_at,"
+        " settings_hash) VALUES ($1, $2, $3, $4, $5, $6, $7, 1000, 10, 5, $8, $9::jsonb, '[]'::jsonb, 'usr_seed', $10, $11, $12)",
         run_id,
         run_public,
         bot["institution_id"],
@@ -54,5 +60,6 @@ async def seed_gate_run(
         json.dumps([{"name": "attacks", "passed": outcome != "failed", "measured": {}, "reasons": []}]),
         created,
         finished_at,
+        stamp,
     )
     return run_public

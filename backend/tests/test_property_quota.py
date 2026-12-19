@@ -31,3 +31,13 @@ def test_budgets_stay_within_their_caps_and_end_after_now(own, row, zone, now, c
 def test_an_estimate_is_never_below_the_output_ceiling(texts, max_out) -> None:
     request = LLMRequest(system="".join(texts), messages=(LLMMessage("user", "q"),), config=GenerationConfig(max_output_tokens=max_out))
     assert estimate_llm(request) > max_out and text_tokens(texts) >= 1
+
+
+@given(st.integers(min_value=0, max_value=10**9), st.sampled_from(["", "gate"]))
+def test_a_bot_bucket_of_its_own_never_shares_the_chats_day(limit: int, bucket: str) -> None:
+    settings = QuotaSettings(10**9, 10**8, 1_000_000, 10_000_000, 80, "Europe/Istanbul")
+    now = datetime(2026, 12, 19, 12, tzinfo=UTC)
+    chat = budgets_for(QuotaScope("i", "b", bot_settings={"daily_token_budget": 5}), settings, now)[2]
+    own = budgets_for(QuotaScope("i", "b", bot_bucket=bucket, bot_daily=limit), settings, now)[2]
+    assert (own.key == chat.key) == (bucket == "")
+    assert own.limit == (limit if limit > 0 else 1_000_000)  # no own limit: the default chat day

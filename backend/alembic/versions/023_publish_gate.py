@@ -1,7 +1,7 @@
 """The publish gate (#131, Spec 06 section 7; decision record 2026-12-19-yayin-kapisi).
 
 - `jobs` gets the `gate` kind, walking `queued -> evaluating -> done`, and its failure codes
-  (`insufficient_content`, `budget_exhausted`, `provider_failed`); the transition trigger of
+  (`insufficient_content`, `budget_exhausted`, `provider_failed`, `content_changed`); the transition trigger of
   migration 009 learns the path.
 - `gate_runs` holds one run per job: the bot, the content version it measured, the gate version,
   the token estimate shown before it and what it spent, the outcome, the three sections and the
@@ -67,7 +67,7 @@ ALTER TABLE jobs DROP CONSTRAINT IF EXISTS ck_jobs_state;
 ALTER TABLE jobs ADD CONSTRAINT ck_jobs_state CHECK (state IN ({_STATES}, 'evaluating'));
 ALTER TABLE jobs DROP CONSTRAINT IF EXISTS ck_jobs_error_code;
 ALTER TABLE jobs ADD CONSTRAINT ck_jobs_error_code CHECK (error_code IS NULL OR error_code IN (
-    {_CODES}, 'insufficient_content', 'budget_exhausted', 'provider_failed'));
+    {_CODES}, 'insufficient_content', 'budget_exhausted', 'provider_failed', 'content_changed'));
 """
     + _TRANSITION % "WHEN 'gate' THEN ARRAY['queued', 'evaluating', 'done']"
     + r"""
@@ -88,6 +88,7 @@ CREATE TABLE IF NOT EXISTS gate_runs (
     created_by varchar(40) NOT NULL,
     created_at timestamptz NOT NULL DEFAULT now(),
     started_at timestamptz, -- the worker began it: a reclaimed run fails instead of paying again
+    settings_hash varchar(64) NOT NULL DEFAULT '', -- the answer settings it measured
     finished_at timestamptz,
     CONSTRAINT pk_gate_runs PRIMARY KEY (id),
     CONSTRAINT uq_gate_runs_public_id UNIQUE (public_id),

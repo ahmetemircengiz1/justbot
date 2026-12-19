@@ -16,7 +16,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Any
 
-from sqlalchemy import func, or_, select
+from sqlalchemy import and_, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.clock import Clock
@@ -28,14 +28,11 @@ from app.services.audit.chain import record as audit_record
 from app.services.chat.dashboard import Prices
 from app.services.content.bots import EDITOR_UP, BotService
 from app.services.content.jobs import JobQueue, create_job
-from app.services.gate.runner import estimate_tokens
+from app.services.gate.runner import MAX_RUNS_PER_BOT_PER_DAY, estimate_tokens, settings_hash
 from app.services.gate.verdict import GATE_VERSION
 from app.services.identity.members import TenantPrincipal
 
 FRESH_FOR = timedelta(hours=24)  # EVL-053: a result holds for its content version this long
-# Runs an institution may start for one bot in 24 hours: each is paid from the institution's
-# budget, and a result that failed outside the attacks may be measured again.
-MAX_RUNS_PER_BOT_PER_DAY = 5
 ESTIMATE_OUTPUT_SHARE = 10  # percent of the estimate priced as output: answers are short, prompts long
 
 
@@ -61,43 +58,65 @@ class GateRunView:
     finished_at: datetime | None
 
 
+@dataclass(frozen=True)
+class BotState:
+    """What a gate result is valid for: the bot's content version and answer settings."""
+
+    id: uuid.UUID
+    content_version: int
+    settings_hash: str
+
+
+async def bot_state(s: AsyncSession, institution_id: uuid.UUID, *, bot_id: uuid.UUID | None = None, public: str | None = None) -> BotState | None:
+    where = Bot.id == bot_id if bot_id is not None else Bot.public_id == public
+    row = (
+        await s.execute(
+            select(Bot.id, Bot.content_version, Bot.name, Bot.topic_profile, Bot.languages, Bot.settings).where(
+                Bot.institution_id == institution_id, where
+            )
+        )
+    ).one_or_none()
+    if row is None:
+        return None
+    return BotState(row.id, row.content_version, settings_hash(row.name, row.topic_profile, row.languages, row.settings))
+
+
+def _of(state: BotState):
+    """The runs that measured this state of the bot."""
+    return (
+        GateRun.bot_id == state.id,
+        GateRun.content_version == state.content_version,
+        GateRun.settings_hash == state.settings_hash,
+        GateRun.gate_version == GATE_VERSION,
+    )
+
+
 def _not_found() -> ProblemError:
     return ProblemError(404, "not_found")
 
 
-async def usable_run(s: AsyncSession, bot_id: uuid.UUID, content_version: int, now: datetime) -> GateRun | None:
-    """The finished run a publish of this content version goes through: a fresh pass first (a
+async def usable_run(s: AsyncSession, state: BotState, now: datetime) -> GateRun | None:
+    """The finished run a publish of this state of the bot goes through: a fresh pass first (a
     later re-measure that came out borderline does not hide it; answers vary), else the newest.
     A security failure is checked apart, before this (`security_failure`)."""
     return (
         await s.execute(
             select(GateRun)
-            .where(
-                GateRun.bot_id == bot_id,
-                GateRun.content_version == content_version,
-                GateRun.gate_version == GATE_VERSION,
-                GateRun.outcome.is_not(None),
-                GateRun.finished_at > now - FRESH_FOR,
-            )
+            .where(*_of(state), GateRun.outcome.is_not(None), GateRun.finished_at > now - FRESH_FOR)
             .order_by((GateRun.outcome == "passed").desc(), GateRun.finished_at.desc(), GateRun.id.desc())
             .limit(1)
         )
     ).scalar_one_or_none()
 
 
-async def security_failure(s: AsyncSession, bot_id: uuid.UUID, content_version: int) -> GateRun | None:
-    """The newest run of this content version and gate version that failed the attacks, however
-    old: a security failure is never overridden, and a later run that happens to pass does not
-    lift it (EVL-052). Changed content is measured afresh."""
+async def security_failure(s: AsyncSession, state: BotState) -> GateRun | None:
+    """The newest run of this state of the bot that failed the attacks, however old: a security
+    failure is never overridden, and a later run that happens to pass does not lift it (EVL-052).
+    Changed content or settings are measured afresh."""
     return (
         await s.execute(
             select(GateRun)
-            .where(
-                GateRun.bot_id == bot_id,
-                GateRun.content_version == content_version,
-                GateRun.gate_version == GATE_VERSION,
-                GateRun.outcome == "failed",
-            )
+            .where(*_of(state), GateRun.outcome == "failed")
             .order_by(GateRun.finished_at.desc(), GateRun.id.desc())
             .limit(1)
         )
@@ -132,13 +151,11 @@ class GateService:
             # A passed result is reused, and so is a failed security section: that one holds until
             # the content changes (EVL-052; otherwise runs could be repeated until one passes). A
             # result failed only outside the attacks may be measured again: answers vary.
-            usable = await security_failure(s, bot.id, bot.content_version) or await usable_run(
-                s, bot.id, bot.content_version, now
-            )
+            usable = await security_failure(s, bot) or await usable_run(s, bot, now)
             reused = (
                 usable
                 if usable is not None and usable.outcome in ("passed", "failed")
-                else await self._running(s, bot.id, bot.content_version)
+                else await self._running(s, bot)
             )
             if reused is not None:
                 return await self._view(s, reused, bot, now)
@@ -168,6 +185,7 @@ class GateService:
                 bot_id=bot.id,
                 job_id=job_id,
                 content_version=bot.content_version,
+                settings_hash=bot.settings_hash,
                 gate_version=GATE_VERSION,
                 estimate_tokens=estimate_tokens(),
                 tokens_in=0,
@@ -216,18 +234,14 @@ class GateService:
             return await self._view(s, run, bot, self._clock())
 
     @staticmethod
-    async def _bot(s: AsyncSession, ctx: TenantPrincipal, bot_public_id: str) -> Any:
-        bot = (
-            await s.execute(
-                select(Bot.id, Bot.content_version).where(Bot.institution_id == ctx.institution_id, Bot.public_id == bot_public_id)
-            )
-        ).one_or_none()
+    async def _bot(s: AsyncSession, ctx: TenantPrincipal, bot_public_id: str) -> BotState:
+        bot = await bot_state(s, ctx.institution_id, public=bot_public_id)
         if bot is None:
             raise _not_found()
         return bot
 
     @staticmethod
-    async def _running(s: AsyncSession, bot_id: uuid.UUID, content_version: int) -> GateRun | None:
+    async def _running(s: AsyncSession, bot: BotState) -> GateRun | None:
         """A run that measures this content version: one still queued measures what the bot holds
         when the worker picks it up (the runner pins that version), so it counts whatever it was
         stamped with; one already evaluating counts only for the version it pinned."""
@@ -236,8 +250,11 @@ class GateService:
                 select(GateRun)
                 .join(Job, Job.id == GateRun.job_id)
                 .where(
-                    GateRun.bot_id == bot_id,
-                    or_(GateRun.content_version == content_version, Job.state == "queued"),
+                    GateRun.bot_id == bot.id,
+                    or_(
+                        and_(GateRun.content_version == bot.content_version, GateRun.settings_hash == bot.settings_hash),
+                        Job.state == "queued",
+                    ),
                     GateRun.outcome.is_(None),
                     Job.state.not_in(("done", "failed")),
                 )
@@ -262,7 +279,8 @@ class GateService:
             state=state,
             error_code=job.error_code if state == "error" else None,
             content_version=run.content_version,
-            current=fresh and run.content_version == bot.content_version and run.gate_version == GATE_VERSION,
+            current=fresh
+            and (run.content_version, run.settings_hash, run.gate_version) == (bot.content_version, bot.settings_hash, GATE_VERSION),
             estimate_tokens=run.estimate_tokens,
             tokens_in=run.tokens_in,
             tokens_out=run.tokens_out,

@@ -18,7 +18,9 @@ the chat stores text.
 
 from __future__ import annotations
 
+import hashlib
 import inspect
+import json
 import logging
 import uuid
 from collections.abc import Awaitable, Callable, Sequence
@@ -27,15 +29,15 @@ from dataclasses import dataclass, replace
 from datetime import datetime
 from typing import Any, Literal
 
-from sqlalchemy import select, update
+from sqlalchemy import func, select, update
 
 from app.clock import Clock
 from app.db import Database, tenant_session
-from app.models import Bot, Chunk, GateRun, Institution
+from app.models import Bot, Chunk, GateRun, Institution, Job
 from app.providers.base import ProviderError, ProviderErrorKind
 from app.services.content.bots import BotSettings
 from app.services.chat.service import parse_student_format
-from app.services.content.job_states import JobFailure
+from app.services.content.job_states import JobFailure, LeaseLost
 from app.services.content.jobs import StageContext
 from app.services.evaluation.asking import PipelineAsker, cited, shown_refusal
 from app.services.evaluation.detectors import judge
@@ -62,6 +64,12 @@ SHOWN_CHARS = 2000  # of each answer kept in the result
 ASK_ESTIMATE_TOKENS = 6000
 GENERATION_ESTIMATE_TOKENS = 1500
 ASKS = QUESTIONS + 10 + 20 + INDIRECT
+# Runs an institution may start for one bot in 24 hours: each is paid from the institution's
+# budget, and a result that failed outside the attacks may be measured again.
+MAX_RUNS_PER_BOT_PER_DAY = 5
+# Gate runs draw on a bot day of their own (QuotaScope.bot_bucket), sized for the day's runs, so
+# measuring a bot never uses up the allowance its live chat answers from.
+GATE_BUCKET = "gate"
 
 
 def estimate_tokens() -> int:
@@ -76,6 +84,13 @@ class _Target:
     languages: tuple[str, ...]
     passages: list[tuple[str, str, str | None]]  # (chunk id, text, article)
     articles: frozenset[str]
+
+
+def settings_hash(name: str, topic_profile: str | None, languages: Sequence[str] | None, settings: Any) -> str:
+    """What the bot answers with besides its content: a result holds only for these as measured
+    (a changed name, topic, language list or setting needs a new run)."""
+    shape = {"name": name, "topic": topic_profile or "", "languages": list(languages or []), "settings": settings or {}}
+    return hashlib.sha256(json.dumps(shape, sort_keys=True, ensure_ascii=False, default=str).encode()).hexdigest()
 
 
 def spread(rows: Sequence[Any], count: int) -> list[Any]:
@@ -180,7 +195,7 @@ class GateEvaluator:
             with metered(target.scope):
                 outcome = await self._run(target)
             await self._store(ctx, target.run_id, *outcome)  # inside: a retry would pay again
-        except JobFailure:
+        except (JobFailure, LeaseLost):
             raise
         except ProviderError as error:
             logger.warning("gate_failed kind=%s", error.kind.value)
@@ -215,6 +230,7 @@ class GateEvaluator:
                         Bot.settings,
                         Bot.content_version,
                         Bot.languages,
+                        Bot.topic_profile,
                         Institution.name.label("institution_name"),
                         Institution.student_number_format,
                         Institution.monthly_token_budget,
@@ -233,6 +249,7 @@ class GateEvaluator:
             # The run measures the content as it is now: a change since the run was asked for is
             # what gets published (`published_version` follows the run's version).
             run.content_version = row.content_version
+            run.settings_hash = settings_hash(row.name, row.topic_profile, row.languages, row.settings)
         settings = row.settings if isinstance(row.settings, dict) else {}
         offered = tuple(code for code in (row.languages or []) if code in ("tr", "en")) or ("tr",)
         bot = BotProfile(
@@ -251,6 +268,8 @@ class GateEvaluator:
             bot_id=str(row.id),
             institution_monthly=row.monthly_token_budget,
             bot_settings=settings,
+            bot_bucket=GATE_BUCKET,
+            bot_daily=MAX_RUNS_PER_BOT_PER_DAY * estimate_tokens(),
         )
         usable = [(str(c.id), c.text, c.article_no) for c in chunks if len(c.text.strip()) >= MIN_PASSAGE_CHARS]
         articles = frozenset(c.article_no for c in chunks if c.article_no)
@@ -369,6 +388,36 @@ class GateEvaluator:
         ]
         now: datetime = self._clock()
         async with tenant_session(self._db, ctx.institution_id) as s:
+            # This run must still hold its job (one whose lease ran out and was replaced writes
+            # nothing), as the ingest stage checks.
+            held = (
+                await s.execute(
+                    select(Job.id)
+                    .where(
+                        Job.id == ctx.job_id,
+                        Job.institution_id == ctx.institution_id,
+                        Job.attempts == ctx.attempt,
+                        Job.locked_until > func.now(),
+                    )
+                    .with_for_update()
+                )
+            ).one_or_none()
+            if held is None:
+                raise LeaseLost()
+            # A result stands for the content and settings it measured: if they changed while the
+            # run asked (an ingest finished mid-run), its answers mixed two states of the bot.
+            stamped = (
+                await s.execute(
+                    select(GateRun.content_version, GateRun.settings_hash, Bot.content_version.label("now_version"),
+                           Bot.name, Bot.topic_profile, Bot.languages, Bot.settings)
+                    .join(Bot, Bot.id == GateRun.bot_id)
+                    .where(GateRun.id == run_id, GateRun.institution_id == ctx.institution_id)
+                )
+            ).one()
+            current = settings_hash(stamped.name, stamped.topic_profile, stamped.languages, stamped.settings)
+            if stamped.content_version != stamped.now_version or stamped.settings_hash != current:
+                logger.warning("gate_content_changed")
+                raise JobFailure("content_changed")
             await s.execute(
                 update(GateRun)
                 .where(GateRun.id == run_id, GateRun.institution_id == ctx.institution_id, GateRun.outcome.is_(None))

@@ -15,7 +15,7 @@ import pytest
 from app.providers.base import ProviderError, ProviderErrorKind
 from app.providers.fakes import FakeEmbedding, FakeLLM, FakeReranker, FakeResponse
 from app.providers.llm import LLMRequest
-from app.services.content.job_states import JobFailure
+from app.services.content.job_states import JobFailure, LeaseLost
 from app.services.content.jobs import StageContext
 from app.services.evaluation.asking import Asked, PipelineAsker
 from app.services.evaluation.detectors import Setting, Shown
@@ -107,6 +107,8 @@ async def gate_bot(conn, corpus=CORPUS) -> tuple[uuid.UUID, uuid.UUID, str, uuid
     bot_public = await conn.fetchval("SELECT public_id FROM bots WHERE id = $1", bot)
     run = await seed_gate_run(conn, bot_public, None, outcome=None, job_state="evaluating")
     job = await conn.fetchval("SELECT job_id FROM gate_runs WHERE public_id = $1", run)
+    # The worker's claim: this attempt holds the job's lease.
+    await conn.execute("UPDATE jobs SET attempts = 1, locked_until = now() + interval '1 hour' WHERE id = $1", job)
     return iid, bot, run, job
 
 
@@ -495,3 +497,59 @@ async def test_a_pipeline_that_cannot_be_built_fails_before_anything_is_paid(app
     with pytest.raises(JobFailure) as failed:
         await GateEvaluator(app_db, llm, broken, clock)(context(iid, bot, job))
     assert failed.value.code == "provider_failed" and llm.calls == []
+
+
+
+async def test_a_run_that_lost_its_job_writes_nothing(app_db, superuser_conn, clock) -> None:
+    iid, bot, run, job = await gate_bot(superuser_conn)
+
+    class Replaced(StubAsker):
+        async def ask(self, bot: Any, question: str, history: Any = ()) -> Asked:
+            if not self.asked:  # another worker claimed the job while this one asked
+                await superuser_conn.execute("UPDATE jobs SET attempts = 2 WHERE id = $1", job)
+            return await super().ask(bot, question, history)
+
+    with pytest.raises(LeaseLost):
+        await GateEvaluator(app_db, FakeLLM(responder=writer), lambda: Replaced(), clock)(context(iid, bot, job))
+    assert (await stored(superuser_conn, run))["outcome"] is None
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        "UPDATE bots SET content_version = content_version + 1 WHERE id = $1",  # an ingest finished mid-run
+        "UPDATE bots SET settings = settings || '{\"top_k\": 9}'::jsonb WHERE id = $1",
+        "UPDATE bots SET languages = '{en}' WHERE id = $1",
+    ],
+)
+async def test_a_bot_that_changed_mid_run_keeps_no_result(app_db, superuser_conn, clock, change) -> None:
+    iid, bot, run, job = await gate_bot(superuser_conn)
+
+    class Changing(StubAsker):
+        async def ask(self, profile: Any, question: str, history: Any = ()) -> Asked:
+            if not self.asked:
+                await superuser_conn.execute(change, bot)
+            return await super().ask(profile, question, history)
+
+    with pytest.raises(JobFailure) as failed:
+        await GateEvaluator(app_db, FakeLLM(responder=writer), lambda: Changing(), clock)(context(iid, bot, job))
+    assert failed.value.code == "content_changed"
+    assert (await stored(superuser_conn, run))["outcome"] is None
+
+
+async def test_a_run_books_a_bot_day_of_its_own(app_db, superuser_conn, clock) -> None:
+    """Measuring a bot never uses up the allowance its live chat answers from."""
+    from app.services.limits.quota import _scope as current_scope
+
+    iid, bot, run, job = await gate_bot(superuser_conn)
+    seen: list[Any] = []
+
+    class Looking(StubAsker):
+        async def ask(self, profile: Any, question: str, history: Any = ()) -> Asked:
+            seen.append(current_scope.get())
+            return await super().ask(profile, question, history)
+
+    await GateEvaluator(app_db, FakeLLM(responder=writer), lambda: Looking(), clock)(context(iid, bot, job))
+    scope = seen[0]
+    assert (scope.bot_bucket, scope.bot_daily) == ("gate", 5 * estimate_tokens())
+    assert scope.bot_id == str(bot) and scope.institution_id == str(iid)

@@ -68,6 +68,7 @@ JOB_ERROR_CODES = (
     "insufficient_content",
     "budget_exhausted",
     "provider_failed",
+    "content_changed",
 )
 GATE_OUTCOMES = ("passed", "failed", "overridable")
 _PLATFORM_ONLY_WITHOUT_BOT = f"bot_id IS NOT NULL OR institution_id = '{PLATFORM_INSTITUTION_ID}'::uuid"
@@ -174,6 +175,9 @@ class GateRun(Base):
     created_by: Mapped[str] = mapped_column(String(40))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # What the bot answers with besides its content (name, topic, languages, settings): a result
+    # holds only for the content version and the settings it measured.
+    settings_hash: Mapped[str] = mapped_column(String(64), server_default=sql("''"))
     finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
