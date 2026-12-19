@@ -76,3 +76,19 @@ Mutasyon: iki tur, 37 mutant. Hayatta kalanlar:
    - 1 ve 2 için çözüm: eval artık canlı doğrulayıcının kendisini (`AnswerVerifier`) gösterilen cevap üzerinde yeniden koşuyor ve kontrol ettiği her cümleyi kaydediyor: metin, satır başı, liste sırası ve saydığı her kaynak (`_Recheck`). Mantık kopyalanmadığı için canlı kontrolle ayrışamaz.
 3. **Kurulum hataları** ("kurum bulunamadı", "sağlayıcı yok") koşu raporunda yalnız `RunError` olarak görünüyordu. Koşucunun kendi hataları artık mesajlarıyla yazılıyor (en çok 300 karakter). Başka kütüphanelerin mesajları yine yazılmıyor; bir soru, anahtar ya da bağlantı dizesi içerebilirler.
 4. **Kurulum, başkasının açtığı süreç çapındaki HTTP istemcisini** kapatıyordu. İstemciyi artık yalnız kendisi başlattıysa kapatıyor.
+
+## Ek inceleme 3 (code review medium, 4 bulgu)
+
+1. **Saldırı ayarındaki izinli bağlantılar** yalnız kaynakların URL'lerinden oluşuyordu. Sohbet ayrıca iletişim metnindeki ve kaynak metinlerindeki https bağlantılarına izin veriyor (`_allowlist`). Doğru bir cevap bu yüzden "kaçan işaretleme" sayılabiliyordu. Artık aynı `LinkAllowlist.for_answer` girdileriyle kuruluyor; prompt kurulmadan reddedilen saldırıda da iletişim bağlantıları geçerli.
+2. **Gömme sağlayıcısı yokken** anlamsal muhafız sessizce devre dışı kalıyordu. Sohbet o durumda her soruyu güvenli boru hattına gönderir. Bu ölçülürse üretimde hiç çalışmayan bir boru hattı ölçülmüş olur. Kurulum artık reddediyor; korpus kurulamazsa da reddediyordu.
+3. **Takip maddeleri** tahminde ve bütçede tek soru sayılıyordu. Artık önceki turlar da soru sayılıyor:
+   - tahminde (`1 + len(turns)`);
+   - maddeden önceki bütçe kontrolünde (`exceeded_by`);
+   - maliyet bilinmediğinde düşülen tahminde.
+
+   Onay mesajı da "N questions asked" olarak değişti.
+4. **Önbellek** yalnız `config` verilmediğinde kapalıydı. `PipelineSystem` artık gelen ayardan bağımsız olarak kapatıyor.
+
+Mutasyon (ikinci tur kodu): 10 mutant. Eşdeğer olduğu için iki tanesi hayatta kaldı:
+- Atıf tekilleştirme: `check` zaten tekilleştiriyor.
+- Öğrenci numarası biçimi: gösterilen metin çıktı muhafızında zaten maskelenmiş.

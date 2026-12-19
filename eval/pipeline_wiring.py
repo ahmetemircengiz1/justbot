@@ -105,6 +105,10 @@ async def wire(
         llm, embedding = build_llm(settings, providers), build_embedding(settings, providers)
         if llm is None:
             raise RunError("no LLM provider: set PROVIDER_MODE (fake, or real with GEMINI_API_KEY)")
+        if embedding is None:
+            # Without an embedding the semantic guard cannot run: the chat would then send every
+            # question down the safe pipeline. A measurement of anything else measures nothing real.
+            raise RunError("no embedding provider: the semantic input guard cannot run")
         reranker = build_reranker(settings, providers)
         if hasattr(reranker, "aclose"):
             resources.push_async_callback(reranker.aclose)
@@ -112,15 +116,12 @@ async def wire(
             db = create_database(settings.database_url(), pool_size=2, max_overflow=2, application_name="justbot-eval")
             resources.push_async_callback(db.dispose)
         bots, articles = await _bots(db, institution)
-        corpus = None
-        if embedding is not None:
-            # As the API does: without a corpus every question takes the safe pipeline, flagged.
-            try:
-                corpus = await AttackCorpus.build(
-                    embedding, threshold=settings.guard_attack_threshold, near=settings.guard_attack_near
-                )
-            except Exception as exc:
-                raise RunError(f"the guard's attack corpus could not be built ({exc.__class__.__name__})") from None
+        try:
+            corpus = await AttackCorpus.build(
+                embedding, threshold=settings.guard_attack_threshold, near=settings.guard_attack_near
+            )
+        except Exception as exc:  # the API runs on the safe pipeline then; a run would measure that
+            raise RunError(f"the guard's attack corpus could not be built ({exc.__class__.__name__})") from None
         config = orchestrator_settings(settings)
         system = PipelineSystem(
             bots=bots,

@@ -80,3 +80,13 @@ async def test_a_golden_item_runs_through_the_real_search(app_db, superuser_conn
     assert app_db.engine.pool is not None  # a pool it was given stays open
     assert http._client is shared  # and so does an outbound client it did not start
     await http.close_client()
+
+
+async def test_no_embedding_provider_is_refused_not_measured(app_db, settings, monkeypatch) -> None:
+    """Without embeddings the chat sends every question down the safe pipeline: a run would
+    measure a pipeline that never answers in production."""
+    import eval.pipeline_wiring as wiring
+
+    monkeypatch.setattr(wiring, "build_embedding", lambda settings, providers: None)
+    with pytest.raises(RunError, match="no embedding provider"):
+        await wire(uuid.uuid4(), None, {}, settings=settings, db=app_db)

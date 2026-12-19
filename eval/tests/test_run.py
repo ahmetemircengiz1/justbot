@@ -445,7 +445,7 @@ def test_a_live_run_shows_the_estimate_and_starts_only_on_yes(tmp_path: Path, ca
 
     assert run_main(tmp_path, "--set", "dev", "--config", str(config), "--set-path", str(golden), confirm=say_no) == REFUSED
     # 2 items x 2 repeats x 180 micro-USD.
-    assert asked == ["Live run: 2 entries x 2 repeats = 4 questions, estimated 0.0007 USD, budget 0.0010 USD."]
+    assert asked == ["Live run: 2 questions asked x 2 repeats = 4 questions, estimated 0.0007 USD, budget 0.0010 USD."]
     assert not (tmp_path / "runs").exists()
     code = run_main(tmp_path, "--set", "dev", "--config", str(config), "--set-path", str(golden), confirm=lambda m: True)
     # The fake system records no timings: a live run owes its TTFT and fails without it.
@@ -1006,3 +1006,28 @@ def test_the_runner_closes_the_system_after_the_last_question(tmp_path: Path, ca
     capsys.readouterr()
     again = run_main(tmp_path, "--set", "dev", "--config", str(config), "--set-path", str(golden), confirm=lambda m: True)
     assert again == code and "closing the system failed: ConnectionError" in capsys.readouterr().err
+
+
+def test_a_follow_up_is_budgeted_and_charged_for_every_turn(tmp_path: Path) -> None:
+    """Its earlier turns are questions the run pays for: in the estimate, in the check before it,
+    and in the charge when the cost is unknown."""
+    budget = Budget(limit_micro_usd=250.0, per_call_micro_usd=100.0)
+    assert not budget.exceeded_by(2) and budget.exceeded_by(3) and not budget.exhausted
+    budget.charge(None, 2)
+    assert budget.spent_micro_usd == 200.0
+    follow = GoldenItem.model_validate(item(id="q009", turns=["Harç ne zaman?"]))
+    plain = GoldenItem.model_validate(item())
+    outcome = asyncio.run(
+        execute(FakeSystem(), set_name="dev", items=[plain, follow], repeats=1, budget=Budget(250.0, 100.0))
+    )
+    # q001 costs one estimate; q009 would need two more and pass 250: the run stops before it.
+    assert outcome.stopped == "budget" and [r.id for r in outcome.items[0]] == ["q001"]
+
+
+def test_the_estimate_counts_the_earlier_turns_of_a_follow_up(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    golden = write_lines(tmp_path / "dev.jsonl", [item(), item(id="q009", turns=["Harç ne zaman?", "Peki yurt?"])])
+    code = run_main(tmp_path, "--set", "dev", "--config", str(config_file(tmp_path, LIVE)), "--set-path", str(golden))
+    # 4 questions x 2 repeats x 180 micro-USD is over the 0.0010 USD budget: refused before asking.
+    out = capsys.readouterr()
+    assert code == REFUSED
+    assert "Live run: 4 questions asked x 2 repeats = 8 questions, estimated 0.0014 USD" in out.out + out.err

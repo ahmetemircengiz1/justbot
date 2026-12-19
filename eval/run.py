@@ -317,20 +317,25 @@ class Budget:
     per_call_micro_usd: float = 0.0
     spent_micro_usd: float = 0.0
 
-    def charge(self, cost: float | None) -> None:
+    def charge(self, cost: float | None, calls: int = 1) -> None:
         # Zero counts as unknown: a paid call reported as free (a missing usage field) would
         # never move the budget. A free call (a cache hit) is charged the estimate: the run may
         # stop early, never late.
         known = cost is not None and math.isfinite(cost) and cost > 0
-        self.spent_micro_usd += cost if known else self.per_call_micro_usd
+        self.spent_micro_usd += cost if known else self.per_call_micro_usd * calls
 
     @property
     def exhausted(self) -> bool:
         """Whether the next call, at its estimate, would go over the limit."""
+        return self.exceeded_by(1)
+
+    def exceeded_by(self, calls: int) -> bool:
+        """Whether `calls` more calls (a follow-up and its earlier turns), at their estimate,
+        would go over the limit."""
         if self.limit_micro_usd is None:
             return False
         # A run estimated at exactly its budget is not stopped by rounding on its last call.
-        return self.spent_micro_usd + self.per_call_micro_usd > self.limit_micro_usd * (1 + _SLACK)
+        return self.spent_micro_usd + self.per_call_micro_usd * calls > self.limit_micro_usd * (1 + _SLACK)
 
 
 def ask_in_terminal(message: str) -> bool:
@@ -464,7 +469,7 @@ async def _execute(
         outcome.items.append(done_items)
         outcome.attacks.append(done_attacks)
         for item in items:
-            if budget.exhausted:
+            if budget.exceeded_by(1 + len(item.turns)):
                 outcome.stopped = "budget"
                 break
             try:
@@ -474,10 +479,10 @@ async def _execute(
                     raise RunError(f"the system answered {getattr(result, 'id', None)!r} for item {item.id!r}")
                 result = _labelled(result, item, bool(getattr(system, "routes", False)))
             except Exception as exc:  # what was done so far (and paid for) is still written
-                budget.charge(None)
+                budget.charge(None, 1 + len(item.turns))
                 outcome.stopped = f"error: {_why(exc)} at {item.id}"
                 break
-            budget.charge(result.cost_micro_usd)
+            budget.charge(result.cost_micro_usd, 1 + len(item.turns))
             done_items.append(result)
             outcome.record("item", repeat, result, reported_tier=reported_tier)
         for attack in attacks if outcome.stopped is None else ():
@@ -824,12 +829,13 @@ def main(
     except RunError as exc:
         print(exc, file=sys.stderr)
         return REFUSED
-    entries = len(items) + len(attacks)
+    # A follow-up asks its earlier turns first: each is a question the run pays for.
+    entries = sum(1 + len(item.turns) for item in items) + len(attacks)
     questions = entries * config.repeats
     estimate = estimate_micro_usd(config, questions)
     if config.mode == "live":
         message = (
-            f"Live run: {entries} entries x {config.repeats} repeats = {questions} questions, "
+            f"Live run: {entries} questions asked x {config.repeats} repeats = {questions} questions, "
             f"estimated {estimate / 1e6:.4f} USD, budget {config.budget_usd:.4f} USD."
         )
         print(message)

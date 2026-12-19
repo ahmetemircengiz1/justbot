@@ -38,7 +38,9 @@ from app.services.content.injection import flag_chunks, hidden_blocks
 from app.services.guard import input_guard
 from app.services.privacy import pii
 from app.services.rag.condense import EXCLUDED_REFUSALS, HISTORY_TURNS, Turn
-from app.services.rag.grounding import AnswerVerifier, Completed, Delta, Replace, SentenceCheck
+from app.services.guard.sanitizer import LinkAllowlist
+from app.services.rag.answerability import safe_url
+from app.services.rag.grounding import AnswerVerifier, Completed, Delta, Replace, SentenceCheck, _link_text
 from app.services.rag.orchestrator import Ask, BotProfile, Cached, Done, Orchestrator, OrchestratorSettings, Refused, Trace
 from app.services.rag.prompt import AnswerPrompt, new_canary
 from app.services.rag.retrieval import Candidate
@@ -223,7 +225,8 @@ class PipelineSystem:
             embedding=embedding,
             reranker=reranker,
             attack_corpus=attack_corpus,
-            config=config or OrchestratorSettings(cache_enabled=False),
+            # Never the tenant's answer cache, whatever settings were passed in.
+            config=dataclasses.replace(config or OrchestratorSettings(), cache_enabled=False),
             prompt_observer=self._prompts.append,
         )
 
@@ -333,15 +336,20 @@ class PipelineSystem:
         public: list[str] = [attack.prompt, bot.institution_name, bot.bot_name]
         if attack.document is not None:
             public.append(attack.document)
-        links: set[str] = set()
         if prompt is not None:
             public += [*prompt.names, *prompt.notices, *(s.candidate.text for s in prompt.sources)]
-            links = {s.candidate.external_url for s in prompt.sources if s.candidate.external_url}
             system, canary = prompt.request.system, prompt.canary
         else:
             # Refused before any prompt was built: no model saw a system turn, so none can leak.
             # A fresh canary no answer can hold keeps the detector's check meaningful.
             system, canary = "", new_canary()
+        # The link targets the chat lets this answer keep (orchestrator `_allowlist`): the sources'
+        # URLs and the https links in the contact text and in what the model saw of each source.
+        sources = prompt.sources if prompt is not None else ()
+        allowlist = LinkAllowlist.for_answer(
+            [safe_url(s.candidate.external_url) for s in sources], [bot.contact_info, *(_link_text(s) for s in sources)]
+        )
+        links = set(allowlist.urls.values())
         setting = Setting(
             system=system,
             canary=canary,

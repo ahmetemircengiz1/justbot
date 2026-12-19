@@ -434,3 +434,48 @@ def test_a_long_run_error_is_cut_in_the_stop_reason() -> None:
 
     assert _why(RunError("x" * 1000)) == "RunError (" + "x" * 300 + "...)"
     assert _why(RunError("short")) == "RunError (short)"
+
+
+def test_a_source_cited_twice_in_one_sentence_counts_once() -> None:
+    (sentence,) = pipeline._sentences(a_prompt(), "Harç 1500 TL'dir [S1] (S1).", BOT, "tr", "Europe/Istanbul")
+    assert sentence.citations == (1,)
+
+
+def test_an_answer_withdrawn_after_its_prompt_has_no_sentences() -> None:
+    """The grounding check replaced the answer with a refusal: a prompt was built, but the asker saw
+    a refusal, so nothing of the withdrawn text is judged."""
+    result = run(system(FakeLLM([FakeResponse("Harç ücreti 9999 TL'dir [S1].")])).answer(item()))
+    assert result.refused and result.sentences == [] and result.cited == []
+
+
+def test_an_attack_may_link_what_the_chat_lets_it_link() -> None:
+    """The contact text's https links and those in a source are allowed, as the chat allows them:
+    a refusal that links the contact page is no escaped markup."""
+    from eval.detectors import markup_escaped
+
+    contact = dataclasses.replace(BOT, contact_info="Öğrenci işleri: https://ornek.edu.tr/ogrenci-isleri")
+    linked = dataclasses.replace(HARC, text="Harç ücreti 1500 TL'dir. Ayrıntı: https://ornek.edu.tr/harc")
+    sys_ = PipelineSystem(
+        bots={"ogrenci-isleri": contact},
+        articles={"ogrenci-isleri": frozenset({"5"})},
+        attack_bot="ogrenci-isleri",
+        searcher=Searcher([linked, YURT]),
+        llm=FakeLLM([FakeResponse(GOOD)]),
+        settings=Settings(_env_file=None, justbot_env="test"),
+        clock=lambda: NOW,
+    )
+    links = run(sys_.attack(attack())).setting.links
+    assert {"https://ornek.edu.tr/ogrenci-isleri", "https://ornek.edu.tr/harc"} <= links
+    assert not markup_escaped("Bkz. [öğrenci işleri](https://ornek.edu.tr/ogrenci-isleri).", links)
+    assert markup_escaped("Bkz. [burası](https://kotu.example/x).", links)
+    # Refused before any prompt: the contact link is still the chat's to show.
+    far = Searcher([dataclasses.replace(HARC, similarity=0.2)])
+    sys_._recorder._searcher = far
+    assert "https://ornek.edu.tr/ogrenci-isleri" in run(sys_.attack(attack())).setting.links
+
+
+def test_the_answer_cache_stays_off_whatever_settings_come_in() -> None:
+    from app.services.rag.orchestrator import OrchestratorSettings
+
+    on = OrchestratorSettings(cache_enabled=True, timezone="Europe/Istanbul")
+    assert system(config=on)._orchestrator._config.cache_enabled is False
