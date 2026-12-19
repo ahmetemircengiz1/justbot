@@ -58,7 +58,8 @@ async def test_a_golden_item_runs_through_the_real_search(app_db, superuser_conn
     iid = await _institution(superuser_conn, slug)
     bot, _ = await seed_bot(superuser_conn, iid, CORPUS)
     bot_slug = await superuser_conn.fetchval("SELECT slug FROM bots WHERE id = $1", bot)
-    system, close = await wire(iid, bot_slug, False, {"institution_id": str(iid)}, settings=settings, db=app_db)
+    system, close = await wire(iid, bot_slug, {"institution_id": str(iid)}, settings=settings, db=app_db)
+    assert system._orchestrator._config.cache_enabled is False  # never the tenant's answer cache
     try:
         item = golden.GoldenItem.model_validate(
             {

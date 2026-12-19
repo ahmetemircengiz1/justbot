@@ -85,7 +85,6 @@ async def _bots(db: Any, institution_id: uuid.UUID) -> tuple[dict[str, BotProfil
 async def wire(
     institution: uuid.UUID,
     attack_bot: str | None,
-    cache: bool,
     parameters: dict[str, object],
     *,
     settings: Settings | None = None,
@@ -132,7 +131,8 @@ async def wire(
             embedding=embedding,
             reranker=reranker,
             attack_corpus=corpus,
-            config=OrchestratorSettings(**{**config.__dict__, "cache_enabled": cache and config.cache_enabled}),
+            # Never the tenant's answer cache: no evaluation answer may be served to a user.
+            config=OrchestratorSettings(**{**config.__dict__, "cache_enabled": False}),
             parameters=parameters,
         )
     except BaseException:

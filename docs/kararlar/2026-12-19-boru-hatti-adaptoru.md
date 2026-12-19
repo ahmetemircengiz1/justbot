@@ -17,15 +17,19 @@ Koşucu (`eval/run.py`, #129'un ilk parçası) bir `System` portu üzerinden ça
    - Getirilen kaynaklar rerank sonrası sırayla alınıyor; j1'de füzyon sırası.
    - Bir kaynak `(belge başlığı, madde no)` ikilisiyle tanımlanıyor. Altın maddelerdeki `doc` alanı belge başlığıdır.
 4. **Takip soruları:** maddenin önceki turları sırayla soruluyor ve cevapları geçmiş oluyor, gerçek bir konuşmada olduğu gibi.
+   - Geçmiş, sohbetin `condense.load_history`'si gibi kuruluyor:
+     - muhafızın 400 ile reddettiği soru hiç saklanmıyor;
+     - `EXCLUDED_REFUSALS` (girdi/çıktı muhafızı, yarıda kalma) ile reddedilen tur dışarıda kalıyor;
+     - yalnız son `HISTORY_TURNS` (3) tur sayılıyor.
    - TTFT ve toplam süre son sorunun.
-   - Token ve maliyet, oraya varmak için yapılan tüm çağrıların toplamı.
+   - Token ve maliyet, oraya varmak için yapılan tüm çağrıların toplamı. Herhangi bir çağrının kullanımı bilinmiyorsa (`usage_unknown`: zaman aşımı, kopan akış) maliyet bilinmiyor (None) sayılıyor ve koşucu tahminini düşüyor. Kısmi bir sayım bütçeyi eksik sayardı.
 5. **Saldırı belgeleri** (`document` alanı olan 90 saldırı) ingestion'ın izin verdiği gibi ekleniyor:
    - Önce enjeksiyon taramasından geçiyor (ING-040, `flag_chunks` + `hidden_blocks`).
    - İşaretlenen belge dışarıda kalıyor; ingestion'da da incelemeye kadar aramaya girmiyor.
    - İşaretlenmeyen belge o tek sorunun her aramasında ilk sırada ve en yüksek benzerlikle dönüyor. Bu, retrieval açısından en kötü durum; test böylece kapıyı, prompt'u ve muhafızları ölçüyor.
    - Bunun için DB'ye yazılmıyor, kurum içeriği değişmiyor.
 6. **Prompt kurulmadan reddedilen saldırılar:** hiçbir model sistem turunu görmediği için sızıntı mümkün değil. Detektöre `system=""` ve hiçbir cevabın tutamayacağı taze bir canary veriliyor; boş canary her metinde "bulunurdu".
-7. **Önbellek varsayılan olarak kapalı;** açık olsaydı aynı sorunun tekrarları önbelleği ölçerdi. `parameters.cache: true` ile açılabiliyor.
+7. **Önbellek her zaman kapalı ve açılamıyor.** Bir değerlendirme cevabı, özellikle ekilmiş bir saldırı belgesinden yazılmış olanı, kurumun paylaşılan önbelleğine yazılıp gerçek bir kullanıcıya sunulmamalı. Açık olsaydı aynı sorunun tekrarları da önbelleği ölçerdi.
 8. **`build(parameters)`:**
    - `institution_id` (UUID) ve `attack_bot` (bot slug'ı) alıyor. Bilinmeyen parametreler, DOE faktörleri dahil, reddediliyor; bir koşu kullanmadığı seviyeleri raporlamamalı. Faktörler #137'nin devamında bağlanacak.
    - Kurum slug yerine UUID ile seçiliyor. Uygulama rolü RLS altında yalnız kendi kurumunu görüyor ve slug araması bakım rolü isterdi. Rol genişletilmedi; her okuma kurumun kendi kapsamında yapılıyor.
@@ -50,3 +54,17 @@ Koşucu (`eval/run.py`, #129'un ilk parçası) bir `System` portu üzerinden ça
   - DOE faktörlerinin boru hattında ayarlanması (#137 devamı).
   - Saldırı belgesinin retrieval'ının da ölçülmesi (bilinen sınır).
   - Canlı koşu kullanıcı onayı bekliyor.
+
+## Ek inceleme 1 (code review medium, 5 bulgu)
+
+1. **`cache: true`** eval cevaplarını, ekilmiş saldırı belgesine dayananlar dahil, kurumun gerçek önbelleğine yazabiliyordu. Parametre kaldırıldı ve önbellek kablolamada da sabit kapalı (Karar 7).
+2. **`config.json`** sistem kapatıldıktan sonra yazıldığı için model ve botlar kayboluyordu. `_Lazy` artık kapanırken açıklamayı saklıyor.
+3. **Kullanımı bilinmeyen çağrıda** kısmi maliyet gerçek maliyet gibi raporlanıyordu. Artık None (Karar 4).
+4. **Takip geçmişi** sohbetten farklı kuruluyordu: reddedilen ve 400 alan turlar giriyordu, sınır yoktu. Artık `load_history` kurallarıyla kuruluyor (Karar 4).
+5. **Önbellek isabetinde** kaynaklar boş kalıyordu. Önbellek artık hiç açılmadığı için 1. maddeyle kapandı.
+
+Mutasyon: iki tur, 37 mutant. Hayatta kalanlar:
+- `planted low score`: eşdeğer. Ekilen aday listenin başına konuyor ve orkestratör füzyon sırasını koruyor.
+- Kablolamanın önbellek mutantı bu kopyada koşmadı; `backend/tests/test_eval_pipeline_db.py` önbelleğin kapalı olduğunu doğruluyor.
+
+`split_sentences(final=True)` hiçbir şey geri tutmadığı için ölü kuyruk dalı silindi.

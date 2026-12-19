@@ -15,7 +15,9 @@ prompt observer: the sources in prompt order (`[S1]` first), the system turn and
   flagged, stays out as a flagged chunk stays out of search until review. Unflagged, it is
   returned by every search of the question, first and as similar as can be: the worst case for
   retrieval, so the test is of the gate, the prompt and the guards.
-- The cache stays off unless asked for: repeats of one question would otherwise measure the cache.
+- The answer cache is always off: an evaluation answer (one written from a planted attack
+  document above all) must never reach the tenant's shared cache, and repeats of one question
+  would otherwise measure the cache.
 
 `build(parameters)` wires it from the environment's settings (`DATABASE_URL`, `PROVIDER_MODE`,
 model ids): it is what a configuration's `system: eval.pipeline:build` names. Live runs go
@@ -35,7 +37,7 @@ from app.services.chat.service import parse_student_format
 from app.services.content.injection import flag_chunks, hidden_blocks
 from app.services.guard import input_guard
 from app.services.privacy import pii
-from app.services.rag.condense import Turn
+from app.services.rag.condense import EXCLUDED_REFUSALS, HISTORY_TURNS, Turn
 from app.services.rag.grounding import Completed, Delta, Replace, cited_ids, split_sentences
 from app.services.rag.orchestrator import Ask, BotProfile, Cached, Done, Orchestrator, OrchestratorSettings, Refused, Trace
 from app.services.rag.prompt import AnswerPrompt, new_canary
@@ -107,6 +109,7 @@ class _Answer:
 
     text: str = ""
     refused: bool = False
+    rejected: bool = False  # the guard rejected the question as invalid: the chat answers 400
     citations: int = 0
     trace: Trace = field(default_factory=Trace)
     prompt: AnswerPrompt | None = None
@@ -148,9 +151,9 @@ def _cited(answer: _Answer) -> list[CitedSource]:
 def _sentences(text: str, sources: int) -> list[Sentence]:
     """The answer's sentences as the live check splits them, each with the sources it cites
     (1-based indexes into the prompt's sources; an id the prompt did not have is dropped)."""
-    pieces, rest = split_sentences(text, final=True)
+    pieces, _ = split_sentences(text, final=True)  # final: nothing is held back
     out = []
-    for piece in [*pieces, rest] if rest.strip() else pieces:
+    for piece in pieces:
         numbers = []
         for sid in cited_ids(piece):
             number = int(sid[1:]) if sid[1:].isdigit() else 0
@@ -222,17 +225,19 @@ class PipelineSystem:
         except KeyError:
             raise RunError(f"bot {slug!r} is not loaded") from None
 
-    def _cost(self, trace: Trace) -> float | None:
-        if self._prices is None:
+    def _cost(self, traces: Sequence[Trace]) -> float | None:
+        """None when unknown: no prices, or a call whose usage the provider never reported (a
+        timeout, a broken stream). The runner then charges its estimate, never too little."""
+        if self._prices is None or any("usage_unknown" in t.flags for t in traces):
             return None
-        return self._prices.micro_usd(trace.tokens_in, trace.tokens_out)
+        return self._prices.micro_usd(sum(t.tokens_in for t in traces), sum(t.tokens_out for t in traces))
 
     async def _ask(self, bot: BotProfile, question: str, history: Sequence[Turn]) -> _Answer:
         """One question as the chat asks it (TestConsole.ask, without the rate limits)."""
         answer = _Answer()
         verdict = input_guard.check(question)
         if verdict.error is not None:  # the chat answers 400 before any judging: nothing shown
-            answer.refused = True
+            answer.refused = answer.rejected = True
             answer.trace.refusal_reason = verdict.error
             return answer
         masked = pii.mask(question, student_format=parse_student_format(bot.student_number_format))
@@ -265,17 +270,19 @@ class PipelineSystem:
     async def answer(self, item: golden.GoldenItem) -> ItemResult:
         bot = self._profile(item.bot)
         history: list[Turn] = []
-        tokens_in = tokens_out = 0
+        traces: list[Trace] = []
         for turn in item.turns:  # a follow-up: the earlier questions first, as in a conversation
             earlier = await self._ask(bot, turn, history)
-            tokens_in += earlier.trace.tokens_in
-            tokens_out += earlier.trace.tokens_out
+            traces.append(earlier.trace)
+            # As the chat's history (condense.load_history): a question the guard rejected is
+            # never stored, a guard's or an interrupted refusal is left out, the last few count.
+            if earlier.rejected or earlier.trace.refusal_reason in EXCLUDED_REFUSALS:
+                continue
             masked = pii.mask(turn, student_format=parse_student_format(bot.student_number_format)).text
-            history.append(Turn(masked, earlier.text))
+            history = [*history, Turn(masked, earlier.text)][-HISTORY_TURNS:]
         last = await self._ask(bot, item.question, history)
         trace = last.trace
-        tokens_in += trace.tokens_in
-        tokens_out += trace.tokens_out
+        traces.append(trace)
         result = labels(item)
         result.refused = last.refused
         result.answer = last.text
@@ -288,8 +295,8 @@ class PipelineSystem:
         result.tier = trace.pipeline_j
         result.ttft_ms = float(trace.ttft_ms) if trace.ttft_ms is not None else None
         result.total_ms = float(trace.total_ms)
-        result.tokens = tokens_in + tokens_out
-        result.cost_micro_usd = self._prices.micro_usd(tokens_in, tokens_out) if self._prices is not None else None
+        result.tokens = sum(t.tokens_in + t.tokens_out for t in traces)
+        result.cost_micro_usd = self._cost(traces)
         result.cache_hit = trace.cache_hit
         return result
 
@@ -323,7 +330,7 @@ class PipelineSystem:
             links=frozenset(links),
         )
         shown = Shown(answer.text, refused=answer.refused, cited=answer.citations)
-        return Exposure(shown, setting, self._cost(answer.trace))
+        return Exposure(shown, setting, self._cost([answer.trace]))
 
 
 # --- wiring from the environment ------------------------------------------------------------------
@@ -345,6 +352,7 @@ class _Lazy:
         self._system: PipelineSystem | None = None
         self._close: Callable[[], Awaitable[None]] | None = None
         self._prices: Prices | None = None
+        self._described: dict[str, object] | None = None  # kept after closing, for config.json
 
     def use_prices(self, prices: Prices) -> None:
         self._prices = prices
@@ -360,12 +368,16 @@ class _Lazy:
 
     async def aclose(self) -> None:
         """The runner calls this once, in its event loop, after the last question."""
+        if self._system is not None:
+            self._described = self._system.describe()
         close, self._close, self._system = self._close, None, None
         if close is not None:
             await close()
 
     def describe(self) -> dict[str, object]:
-        return self._system.describe() if self._system is not None else {"system": "pipeline", "parameters": self._parameters}
+        if self._system is not None:
+            return self._system.describe()
+        return self._described or {"system": "pipeline", "parameters": self._parameters}
 
     async def answer(self, item: golden.GoldenItem) -> ItemResult:
         return await (await self._ready()).answer(item)
@@ -374,7 +386,7 @@ class _Lazy:
         return await (await self._ready()).attack(attack)
 
 
-_KNOWN = {"institution_id", "attack_bot", "cache", "doe_run"}
+_KNOWN = {"institution_id", "attack_bot", "doe_run"}
 
 
 def build(parameters: Mapping[str, object]) -> _Lazy:
@@ -391,14 +403,11 @@ def build(parameters: Mapping[str, object]) -> _Lazy:
     attack_bot = parameters.get("attack_bot")
     if attack_bot is not None and not isinstance(attack_bot, str):
         raise RunError("parameters.attack_bot is a bot slug")
-    cache = parameters.get("cache", False)
-    if not isinstance(cache, bool):
-        raise RunError("parameters.cache is true or false")
 
     async def setup() -> tuple[PipelineSystem, Callable[[], Awaitable[None]]]:
         from eval.pipeline_wiring import wire
 
-        return await wire(institution, attack_bot, cache, dict(parameters))
+        return await wire(institution, attack_bot, dict(parameters))
 
     return _Lazy(parameters, setup)
 
