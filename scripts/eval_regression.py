@@ -97,19 +97,24 @@ def at_ref(ref: str, path: str = BASELINE_PATH) -> str | None:
 
 
 def accepted_drops(base: str, head: str = "HEAD") -> dict[str, str]:
-    """The metrics whose drop a decision record of this change accepts, with the record's path."""
-    changed = subprocess.run(
-        ["git", "diff", "--name-only", "--diff-filter=AM", f"{base}...{head}", "--", DECISIONS],
+    """The metrics whose drop this change accepts, with the decision record's path. Only lines
+    the change adds count: an accepted-drop line already on the base accepted an earlier drop,
+    and editing its record must not make it accept a new one."""
+    diff = subprocess.run(
+        ["git", "diff", "-U0", "--no-color", "--no-ext-diff", f"{base}...{head}", "--", DECISIONS],
         cwd=ROOT, capture_output=True, text=True, encoding="utf-8",
     )
-    if changed.returncode != 0:
+    if diff.returncode != 0:
         raise GateError(f"cannot list the decision records changed since {base}")
     accepted: dict[str, str] = {}
-    for path in (line for line in changed.stdout.splitlines() if line.endswith(".md")):
-        shown = subprocess.run(["git", "show", f"{head}:{path}"], cwd=ROOT, capture_output=True, text=True, encoding="utf-8")
-        for match in _ACCEPTED.finditer(shown.stdout if shown.returncode == 0 else ""):
-            for name in re.findall(r"`([a-z0-9_.]+)`", match.group(1)):
-                accepted.setdefault(name, path)
+    path = None
+    for line in diff.stdout.splitlines():
+        if line.startswith("+++ "):
+            path = line[6:] if line.startswith("+++ b/") and line.endswith(".md") else None
+        elif line.startswith("+") and path is not None:
+            for match in _ACCEPTED.finditer(line[1:]):
+                for name in re.findall(r"`([a-z0-9_.]+)`", match.group(1)):
+                    accepted.setdefault(name, path)
     return accepted
 
 
@@ -171,12 +176,21 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--current", type=Path, required=True)
     parser.add_argument("--base-ref", required=True, help="the base branch's ref (origin/main, or the push's parent)")
     parser.add_argument("--committed", type=Path, help="the baseline file this change commits")
+    parser.add_argument(
+        "--fallback-ref", help="where the baseline is read when the base ref has none (origin/main, for a base cut before it)"
+    )
     args = parser.parse_args(argv)
     try:
         current = read(args.current)
-        text = at_ref(args.base_ref)
-        baseline = None if text is None else parse(text, f"{args.base_ref}:{BASELINE_PATH}")
-        report = compare(current, baseline, base=args.base_ref, accepted=accepted_drops(args.base_ref))
+        source = args.base_ref
+        text = at_ref(source)
+        if text is None and args.fallback_ref:
+            source = args.fallback_ref
+            text = at_ref(source)
+        baseline = None if text is None else parse(text, f"{source}:{BASELINE_PATH}")
+        report = compare(current, baseline, base=source, accepted=accepted_drops(args.base_ref))
+        if source != args.base_ref:
+            report.notes.append(f"{args.base_ref} has no baseline; compared with {source}")
         if args.committed is not None:
             committed = read(args.committed) if args.committed.exists() else None
             if (problem := committed_matches(current, committed)) is not None:

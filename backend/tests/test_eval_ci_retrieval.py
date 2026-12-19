@@ -12,7 +12,10 @@ import uuid
 from pathlib import Path
 
 import pytest
+from sqlalchemy import text
+from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
+from app.db import Database
 from app.providers.fakes import FakeEmbedding
 from app.services.rag.query import prepare_query
 from app.services.rag.retrieval import HybridSearcher
@@ -32,7 +35,21 @@ def chunk_id(key: str) -> uuid.UUID:
     return uuid.uuid5(NAMESPACE, key)
 
 
+@pytest.fixture
+async def exact_db(pg):
+    """The application role without index scans: the vector arm reads every chunk instead of
+    the approximate HNSW graph, whose shape depends on what earlier tests inserted, so the
+    ranks are the same in any test order."""
+    engine = create_async_engine(
+        pg.app_url, pool_size=1, max_overflow=0, connect_args={"server_settings": {"enable_indexscan": "off"}}
+    )
+    yield Database(engine=engine, sessions=async_sessionmaker(engine, expire_on_commit=False))
+    await engine.dispose()
+
+
 async def ranks(app_db, superuser_conn) -> list[dict[str, object]]:
+    async with app_db.engine.connect() as conn:
+        assert (await conn.execute(text("SHOW enable_indexscan"))).scalar_one() == "off"
     iid = await _institution(superuser_conn)
     bot, ids = await seed_bot(superuser_conn, iid, CORPUS, chunk_ids=chunk_id)
     assert await rebuild_vocabulary(app_db, iid, bot)
@@ -44,8 +61,8 @@ async def ranks(app_db, superuser_conn) -> list[dict[str, object]]:
     return rows
 
 
-async def test_the_retrieval_ranks_of_the_ci_evaluation(app_db, superuser_conn) -> None:
-    rows = await ranks(app_db, superuser_conn)
+async def test_the_retrieval_ranks_of_the_ci_evaluation(exact_db, superuser_conn) -> None:
+    rows = await ranks(exact_db, superuser_conn)
     assert len(rows) == len(QUESTIONS) == 50
     # The acceptance of RAG-030 holds on these ranks too: they are the same search.
     assert sum(1 for r in rows if r["rank"] is not None and r["rank"] <= 20) >= 0.95 * len(rows)

@@ -108,7 +108,7 @@ jobs:
             echo "::notice::main has no regression gate yet; this change's own gate runs"
             cp scripts/eval_regression.py "$gate"
           fi
-          python "$gate" --current "$RUNNER_TEMP/eval-ci.json" --base-ref "$base" --committed eval/baselines/ci.json
+          python "$gate" --current "$RUNNER_TEMP/eval-ci.json" --base-ref "$base" --fallback-ref origin/main --committed eval/baselines/ci.json
 
   eval:
     name: Eval tests (metrics, sets; fake providers only)

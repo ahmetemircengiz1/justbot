@@ -175,3 +175,35 @@ def test_only_a_record_this_change_adds_or_edits_accepts_a_drop(tmp_path: Path, 
     }
     assert run_gate(tmp_path, monkeypatch, fallen) == 0
     assert run_gate(tmp_path, monkeypatch, {**fallen, "quality.retrieval.mrr": 0.5}) == 1  # not named
+
+
+def test_editing_an_old_record_does_not_accept_a_new_drop(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _repo(tmp_path, BASE)
+    records = tmp_path / "docs" / "kararlar"
+    records.mkdir(parents=True)
+    old = records / "2026-01-01-eski.md"
+    old.write_text("# Eski\n\nKabul edilen düşüş: `security.injection_scan`\n", encoding="utf-8")
+    _commit(tmp_path, "an old record on the base")
+    subprocess.run(["git", "checkout", "-q", "-b", "change"], cwd=tmp_path, check=True)
+    old.write_text("# Eski karar\n\nKabul edilen düşüş: `security.injection_scan`\n", encoding="utf-8")
+    _commit(tmp_path, "a typo fixed in the old record")
+    assert gate.accepted_drops("main") == {}
+    assert run_gate(tmp_path, monkeypatch, {**BASE, "security.injection_scan": 0.9}) == 1
+    # A line the change adds to the same record does accept it.
+    with old.open("a", encoding="utf-8") as out:
+        out.write("\n## Ek\nKabul edilen düşüş: `security.injection_scan`\n")
+    _commit(tmp_path, "a new acceptance")
+    assert gate.accepted_drops("main") == {"security.injection_scan": "docs/kararlar/2026-01-01-eski.md"}
+
+
+def test_a_base_without_a_baseline_is_compared_with_the_fallback(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys) -> None:
+    _repo(tmp_path, BASE)
+    subprocess.run(["git", "checkout", "-q", "-b", "old-feature"], cwd=tmp_path, check=True)
+    subprocess.run(["git", "rm", "-q", "eval/baselines/ci.json"], cwd=tmp_path, check=True)
+    _commit(tmp_path, "a branch cut before the baseline")
+    monkeypatch.setattr(gate, "ROOT", tmp_path)
+    (tmp_path / "current.json").write_text(doc({**BASE, "security.injection_scan": 0.5}), encoding="utf-8")
+    args = ["--current", str(tmp_path / "current.json"), "--base-ref", "old-feature"]
+    assert gate.main(args) == 0  # no fallback: nothing to compare
+    assert gate.main([*args, "--fallback-ref", "main"]) == 1
+    assert "old-feature has no baseline; compared with main" in capsys.readouterr().out
