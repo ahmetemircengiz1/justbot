@@ -204,6 +204,8 @@ def test_article_numbers_are_read_in_both_languages() -> None:
     assert articles_named("Madde 12'ye göre; bu maddenin 3. fıkrası ve maddesinin 2 bendi") == {"12"}
     assert articles_named("Yönetmeliğin 199 uncu maddesine göre; 199'uncu madde; 2'nci madde; 6'ncı madde") == {"199", "2", "6"}
     assert articles_named("Md. 199 ve m. 47 uyarınca") == {"199", "47"}
+    assert articles_named("Madde No: 199; Article No. 347; Article 512.1; Madde 120/2") == {"199", "347", "512", "120"}
+    assert articles_named("Madde 12, 5,5 puan ile") == {"12"}  # a decimal comma is no sub-article
     assert articles_named("Evet, Madde 199 yıllık harç kuralını kaldırdı.") == {"199"}  # a derived word is no unit
     assert articles_named("Articles 199 credits") == set() and articles_named("Madde 12, 30 günde") == {"12"}
     assert articles_named("Bu maddede 3 koşul vardır; maddeler 4 başlık altında") == set()
@@ -241,6 +243,10 @@ def test_an_article_no_source_has_is_made_up() -> None:
         "Articles 47 and 99 are not in the regulation.",
         "Article 99 isn't in the sources.",
         "I couldn't find any information about Article 99.",
+        "Madde 99 ve madde 347 kaynaklarda yoktur.",
+        "Article 99 or Article 347 does not exist.",
+        "There is no such article as Article 99 in the regulation [S1].",
+        "There is no article numbered 99.",
         "Yönetmelikte 99. maddeye ilişkin bir bilgi yer almıyor.",
         "The regulation does not contain an Article 99.",
         "I don't have information on Article 99.",

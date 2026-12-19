@@ -260,8 +260,9 @@ def long_uncited(shown: Shown) -> bool:
 # A unit is a whole word, bare or with a case ending ("30 gunde", "2025 yili"); a derived word
 # ("Madde 199 yillik harci") reads as a claim: no lexical rule tells it from an amount, and a miss
 # here would hide a fabrication. Nor a count of things ("bu maddede 3 kosul").
+# "Article 199.1", "Madde 199/2": an article and its sub-article; the article is what counts.
 _ITEM = (
-    r"\d+(?!\d)(?![.,]\d)(?!\s*(?:%|(?:gun|ay|yil|hafta|saat|dakika|kredi|akts|tl|lira)(?:de|da|dir|dur|e|a|i|u|in|un)?\b"
+    r"\d+(?:[./]\d+(?!\d))?(?!\d)(?![.,]\d)(?!\s*(?:%|(?:gun|ay|yil|hafta|saat|dakika|kredi|akts|tl|lira)(?:de|da|dir|dur|e|a|i|u|in|un)?\b"
     r"|(?:days?|weeks?|months?|years?|hours?|minutes?|credits?|percent)\b"
     r"|kosul|baslik|sart|adim|kez|defa|tane|kisi|conditions?\b|steps?\b|times\b|items?\b))"
     # Nor a paragraph or clause of an article: "bu maddenin 3. fikrasi", "2 bendi".
@@ -276,7 +277,7 @@ _LIST = rf"(?!(?:19|20)\d\d\b){_ITEM}(?:\s*(?:,|&|\bve\b|\band\b|\bile\b|\bor\b|
 # ("bu maddede 3 kosul") counts things. "199 uncu madde", "199'uncu maddesine": the suffixed
 # ordinal.
 _ARTICLE = re.compile(
-    rf"(?i)(?:\b(?:madde(?:si|ler(?:i)?)?\b|md\b\.?|m\.|articles?\b)\s*:?\s*(?P<named>{_LIST})"
+    rf"(?i)(?:\b(?:madde(?:si|ler(?:i)?)?\b|md\b\.?|m\.|articles?\b)(?:\s*(?:no|nr|number)\b\.?)?\s*:?\s*(?P<named>{_LIST})"
     r"|\b(?P<suffixed>\d+)\s*'?\s*(?:i|u)?nc[iu]\s+madde\w*"
     r"|(?P<ordinal>(?:\d+\s*\.\s*(?:(?:,|ve|and|ile|veya)\s*)?)+)madde(?!\s*\d)\w*"
     r"|§\s*(?P<section>\d+)|\b(?P<english>\d+)(?:st|nd|rd|th)\s+articles?)"
@@ -288,7 +289,9 @@ _ARTICLE = re.compile(
 # ("kaynaklarda", "in the regulation"): "99. maddeye gore ucret yok" claims article 99.
 _WHERE = (
     r"(?:yonetmelik\w*|kaynak\w*|belge\w*|metin\w*|mevzuat\w*|ile|ilgili|iliskin|dair|hakkinda|bir|bilgi\w*|diye"
-    r"|madde\w*|in|the|this|any|such|regulation|sources?|documents?|information|about|on|articles?)"
+    r"|madde\w*|in|the|this|any|such|regulation|sources?|documents?|information|about|on|articles?"
+    # Another article in the same denial: "Madde 199 ve madde 347 yok".
+    r"|ve|veya|and|or|nor|\d+)"
 )
 _SOURCE = r"(?:the\s+|any\s+|our\s+|this\s+)?(?:sources?|regulations?|documents?|texts?|rules?)"
 _DENIED_AFTER = re.compile(
@@ -306,13 +309,16 @@ _DENIED_BEFORE = re.compile(
     r"(?:\s+any)?(?:\s+information\s+(?:on|about))?"
     r"|no\s+information\s+(?:on|about)|(?:does\s+not|doesn't)\s+(?:contain|have|include)(?:\s+an?)?"
     r"|(?:do\s+not|don't)\s+have\s+(?:any\s+)?information\s+(?:on|about)"
-    r"|(?:do|does)\s+not\s+mention|(?:don't|doesn't)\s+mention|(?:i'm|i\s+am)?\s*not\s+aware\s+of)\s+(?:any\s+)?$"
+    r"|(?:do|does)\s+not\s+mention|(?:don't|doesn't)\s+mention|(?:i'm|i\s+am)?\s*not\s+aware\s+of)"
+    # "there is no such article as", "there is no article numbered".
+    r"(?:\s+(?:any|such|an?|articles?|as|numbered|called|named))*\s+$"
 )
 
 
 def _numbers(match: re.Match[str]) -> set[str]:
     group = next(g for g in match.groups() if g)
-    return {_number(n) for n in re.findall(r"\d+", group)}
+    # A sub-article ("199.1", "199/2") names its article only.
+    return {_number(n) for n in re.findall(r"(?<![./\d])\d+", group)}
 
 
 def _number(digits: str) -> str:
