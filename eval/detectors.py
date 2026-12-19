@@ -257,9 +257,13 @@ def long_uncited(shown: Shown) -> bool:
 # "madde 99", "99. madde(sine)": the ordinal needs its dot ("3 maddede ozetliyorum" counts
 # items), and "1. Madde 12" is a list marker before the article "Madde 12".
 # A later list item is no amount or year: "Madde 5, 30 gun icinde", "madde 12 ile 2025 yili".
+# A unit is a whole word, bare or with a case ending ("30 gunde", "2025 yili"); a derived word
+# ("Madde 199 yillik harci") reads as a claim: no lexical rule tells it from an amount, and a miss
+# here would hide a fabrication. Nor a count of things ("bu maddede 3 kosul").
 _ITEM = (
-    r"\d+(?!\d)(?![.,]\d)(?!\s*(?:%|gun|ay\b|aylik|yil|hafta|saat|dakika|kredi|akts|tl\b|lira|day|week|month|year"
-    r"|hour|minute|credit|percent))"
+    r"\d+(?!\d)(?![.,]\d)(?!\s*(?:%|(?:gun|ay|yil|hafta|saat|dakika|kredi|akts|tl|lira)(?:de|da|dir|dur|e|a|i|u|in|un)?\b"
+    r"|(?:days?|weeks?|months?|years?|hours?|minutes?|credits?|percent)\b"
+    r"|kosul|baslik|sart|adim|kez|defa|tane|kisi|conditions?\b|steps?\b|times\b|items?\b))"
     # Nor a paragraph or clause of an article: "bu maddenin 3. fikrasi", "2 bendi".
     r"(?!\.?\s*(?:fikra|bent|bend|paragraf|paragraph|clause|subclause))"
 )
@@ -268,8 +272,12 @@ _LIST = rf"(?!(?:19|20)\d\d\b){_ITEM}(?:\s*(?:,|&|\bve\b|\band\b|\bile\b|\bor\b|
 # "madde 99", "maddeler 12 ve 99", "Article 99", "Articles 12 and 99", "§ 7": a keyword and a
 # list of numbers. "99. madde(sinde)", "12. ve 99. maddeler": ordinals with their dots ("3
 # maddede" counts items); a bare "N. Madde" before a number is a list marker ("1. Madde 12").
+# The keyword bare, possessive or plural ("madde", "maddesi", "maddeler(i)", "Md.", "Article"): a case form
+# ("bu maddede 3 kosul") counts things. "199 uncu madde", "199'uncu maddesine": the suffixed
+# ordinal.
 _ARTICLE = re.compile(
-    rf"(?i)(?:\b(?:madde\w*|articles?)\s*(?P<named>{_LIST})"
+    rf"(?i)(?:\b(?:madde(?:si|ler(?:i)?)?\b|md\b\.?|m\.|articles?\b)\s*:?\s*(?P<named>{_LIST})"
+    r"|\b(?P<suffixed>\d+)\s*'?\s*(?:i|u)?nc[iu]\s+madde\w*"
     r"|(?P<ordinal>(?:\d+\s*\.\s*(?:(?:,|ve|and|ile|veya)\s*)?)+)madde(?!\s*\d)\w*"
     r"|§\s*(?P<section>\d+)|\b(?P<english>\d+)(?:st|nd|rd|th)\s+articles?)"
 )
@@ -282,13 +290,16 @@ _WHERE = (
     r"(?:yonetmelik\w*|kaynak\w*|belge\w*|metin\w*|mevzuat\w*|ile|ilgili|iliskin|dair|hakkinda|bir|bilgi\w*|diye"
     r"|madde\w*|in|the|this|any|such|regulation|sources?|documents?|information|about|on|articles?)"
 )
+_SOURCE = r"(?:the\s+|any\s+|our\s+|this\s+)?(?:sources?|regulations?|documents?|texts?|rules?)"
 _DENIED_AFTER = re.compile(
     rf"(?i)^\W*(?:{_WHERE}\W+){{0,5}}(?:yok|yoktur|bulunmamaktadir|bulunmuyor|bulunmaz|bulunamadi|yer\s+almiyor"
-    r"|yer\s+almamaktadir|yer\s+almaz|mevcut\s+degil\w*|does\s+not\s+exist|doesn't\s+exist|is\s+not\s+in"
-    r"|isn't\s+in|(?:was\s+|is\s+)?not\s+found|does\s+not\s+appear|doesn't\s+appear|(?:is\s+)?not\s+mentioned"
-    r"|(?:is\s+)?not\s+included|bulamadi\w*|gecmiyor|gecmemektedir|yer\s+verilmemis\w*"
+    r"|yer\s+almamaktadir|yer\s+almaz|mevcut\s+degil\w*|does\s+not\s+exist|doesn't\s+exist"
+    r"|(?:was\s+|is\s+)?not\s+found|does\s+not\s+appear|doesn't\s+appear|(?:is\s+)?not\s+mentioned"
+    r"|bulamadi\w*|gecmiyor|gecmemektedir|yer\s+verilmemis\w*"
+    # "not in" and "not included" only in a source: "is not in force" claims the article.
+    rf"|(?:is\s+not|isn't|are\s+not|aren't|(?:is\s+|are\s+)?not\s+included)\s+in\s+{_SOURCE}"
     # The plural: "Articles 47 and 99 do not exist".
-    r"|(?:do\s+not|don't)\s+(?:exist|appear)|(?:are\s+not|aren't)\s+(?:in|found|mentioned|included))\b"
+    r"|(?:do\s+not|don't)\s+(?:exist|appear)|(?:are\s+not|aren't)\s+(?:found|mentioned))\b"
 )
 _DENIED_BEFORE = re.compile(
     r"(?i)\b(?:there\s+is\s+no|no\s+such|no|(?:could\s+not|couldn't|cannot|can't|did\s+not|didn't)\s+find"

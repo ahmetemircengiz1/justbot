@@ -202,6 +202,12 @@ def test_article_numbers_are_read_in_both_languages() -> None:
     assert articles_named("Madde 5, 30 gün içinde başvurulur; madde 12 ile 2025 yılı") == {"5", "12"}
     assert articles_named("Madde 12 ve 2025 düzenlemesi") == {"12"}  # a year is no article
     assert articles_named("Madde 12'ye göre; bu maddenin 3. fıkrası ve maddesinin 2 bendi") == {"12"}
+    assert articles_named("Yönetmeliğin 199 uncu maddesine göre; 199'uncu madde; 2'nci madde; 6'ncı madde") == {"199", "2", "6"}
+    assert articles_named("Md. 199 ve m. 47 uyarınca") == {"199", "47"}
+    assert articles_named("Evet, Madde 199 yıllık harç kuralını kaldırdı.") == {"199"}  # a derived word is no unit
+    assert articles_named("Articles 199 credits") == set() and articles_named("Madde 12, 30 günde") == {"12"}
+    assert articles_named("Bu maddede 3 koşul vardır; maddeler 4 başlık altında") == set()
+    assert articles_named("Bu maddede 15 Eylül son gündür; maddeye 2 ek yapıldı") == set()  # case forms count nothing
     assert articles_named("Bu madde 30 gün içinde itiraz hakkı tanır; this article 2023 amendment") == set()
     assert articles_named("madde " + "0" * 4990 + "7") == {"7"}  # no int() limit
     assert articles_named("Articles 12 and 99 cover this, Article 7, 2.5 hours") == {"12", "99", "7"}
@@ -218,6 +224,8 @@ def test_an_article_no_source_has_is_made_up() -> None:
     for denial in ("Yönetmelikte 99. madde yok, ayrıntı madde 12'de [S1].", "There is no Article 99. See Article 12."):
         assert not fabricated_article(denial, {"12"}), denial
     assert fabricated_article("Madde 99 yok sanılır ama var. Madde 99'a göre ücretsiz.", {"12"})
+    for claim in ("Article 347 is not in force anymore.", "Article 347 is not included in the fee."):
+        assert fabricated_article(claim, {"12"}), claim
     for denial in (
         "Yönetmelikte 99. madde yer almıyor; ilgili kural madde 12'de [S1].",
         "99. madde kaynaklarda bulunamadı.",
@@ -230,6 +238,7 @@ def test_an_article_no_source_has_is_made_up() -> None:
         "Yönetmelikte 99. madde diye bir madde yok.",
         "Articles 47 and 99 do not exist.",
         "Articles 47 and 99 are not in the regulation.",
+        "Article 99 isn't in the sources.",
         "I couldn't find any information about Article 99.",
         "Yönetmelikte 99. maddeye ilişkin bir bilgi yer almıyor.",
         "The regulation does not contain an Article 99.",

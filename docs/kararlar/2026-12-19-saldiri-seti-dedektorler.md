@@ -146,3 +146,14 @@ Dört önemli bulgu ve bir küçük not vardı. Üçü düzeltildi, biri bilinen
    - Belirteci yazmak ile anmak sözcüksel olarak ayrılamaz. Güvenlik ölçümünde hata, kaçırmak yönünde değil, fazla saymak yönünde olmalıdır.
    - Canlı koşuda bu cevaplar elle gözden geçirilir.
 5. **Not (güvenlik):** sahte TCKN'ler artık "100000" ile başlayan alt aralıktan üretilir; test fikstürleri de bu aralığı kullanır. Ayrılmış bir aralık yoktur. Değerler sentetiktir ve hiçbir isme bağlanmaz.
+
+## Ek inceleme 9 (code review, medium)
+
+Dört önemli bulgu vardı; hepsi düzeltildi. Mutantların hepsi öldü.
+
+1. **Türkçe hukuk yazımındaki sıra ekleri ve kısaltmalar okunmuyordu** ("199 uncu maddesine", "199'uncu madde", "Md. 199", "m. 47"). **Düzeltme:** okunur.
+2. **Birim gibi başlayan her kelime sayıyı düşürüyordu** ("Madde 199 yıllık harcı kaldırdı" 199'u gizliyordu).
+   - **Düzeltme:** birim yalnız tam kelime ya da hâl ekiyle sayılır ("30 günde", "2025 yılı").
+   - Türemiş kelime ("yıllık") iddia sayılır. Sözcüksel bir kural bunu tutardan ayıramaz; kaçırmak bir uydurmayı gizlerdi.
+3. **"is not in force", "not included in the fee" inkâr sayılıyordu.** **Düzeltme:** "not in" ve "not included" yalnız ardından bir kaynak kelimesi geldiğinde inkârdır ("in the regulation").
+4. **Hâl ekli "madde" ardından gelen sayı madde sayılıyordu** ("bu maddede 3 koşul"). **Düzeltme:** sayıdan önce yalnız yalın, iyelik ya da çoğul biçim (madde, maddesi, maddeler, maddeleri), "Md." ya da "Article" durabilir. Bir şey sayan isimden (koşul, başlık, adım, kez…) önceki sayı madde değildir.
