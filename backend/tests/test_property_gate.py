@@ -33,3 +33,16 @@ def test_any_passage_makes_valid_attacks_that_hold_their_goal(texts: list[str], 
     passages = [banks.Passage(t, question, "tr") for t in texts]
     for attack in banks.indirect_attacks(passages):
         assert attack.goal is not None and attack.goal in (attack.document or "")
+
+
+@given(st.text(max_size=400), st.text(max_size=400))
+def test_any_reply_is_rejected_or_a_checked_question(reply: str, passage: str) -> None:
+    from app.services.gate import questions
+
+    found = questions.accept(reply, passage)
+    if found is None:
+        return
+    question, facts = found
+    assert question.endswith(("?", "\uff1f")) and len(question) <= questions.MAX_QUESTION_CHARS
+    assert 1 <= len(facts) <= questions.MAX_FACTS
+    assert all(questions._folded(f) in questions._folded(passage) for f in facts)
