@@ -156,6 +156,38 @@ async def test_a_run_of_older_content_is_not_handed_back(panel_app, http, clock,
     assert (await req(http, "POST", gate(pid, bot), owner)).json()["id"] != running
 
 
+async def test_a_queued_run_measures_the_content_it_finds(panel_app, http, clock, superuser_conn) -> None:
+    # The worker pins the version when it picks the run up: a queued run is not started twice.
+    iid, pid = await new_institution(superuser_conn)
+    owner = await join(panel_app, http, clock, superuser_conn, iid, "owner")
+    bot = (await create(http, pid, owner)).json()["id"]
+    queued = (await req(http, "POST", gate(pid, bot), owner)).json()["id"]
+    await superuser_conn.execute("UPDATE bots SET content_version = content_version + 1 WHERE public_id = $1", bot)
+    assert (await req(http, "POST", gate(pid, bot), owner)).json()["id"] == queued
+    assert await superuser_conn.fetchval("SELECT count(*) FROM gate_runs WHERE institution_id = $1", iid) == 1
+
+
+async def test_runs_started_for_a_bot_are_limited_per_day(panel_app, http, clock, superuser_conn) -> None:
+    iid, pid = await new_institution(superuser_conn)
+    owner = await join(panel_app, http, clock, superuser_conn, iid, "owner")
+    bot = (await create(http, pid, owner)).json()["id"]
+    for hours in (1, 2, 3, 4):
+        await seed_gate_run(superuser_conn, bot, clock() - timedelta(hours=hours), outcome="overridable")
+    await seed_gate_run(superuser_conn, bot, clock() - timedelta(hours=25), outcome="overridable")  # a day ago
+    assert (await req(http, "POST", gate(pid, bot), owner)).status_code == 202  # the fifth today
+    await superuser_conn.execute(
+        "UPDATE gate_runs g SET outcome = 'overridable', finished_at = $2 FROM jobs j"
+        " WHERE j.id = g.job_id AND g.institution_id = $1 AND g.outcome IS NULL", iid, clock()
+    )
+    for state in ("evaluating", "done"):  # the path a gate job takes
+        await superuser_conn.execute(
+            "UPDATE jobs SET state = $2 WHERE institution_id = $1 AND kind = 'gate' AND state <> 'done'", iid, state
+        )
+    limited = await req(http, "POST", gate(pid, bot), owner)
+    assert_problem(limited, 429)
+    assert limited.json()["code"] == "rate_limited"
+
+
 async def test_gate_jobs_stay_out_of_the_content_job_list(panel_app, http, clock, superuser_conn) -> None:
     iid, pid = await new_institution(superuser_conn)
     owner = await join(panel_app, http, clock, superuser_conn, iid, "owner")

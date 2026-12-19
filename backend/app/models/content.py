@@ -119,7 +119,7 @@ class BotStatusChange(Base):
         ForeignKeyConstraint(["bot_id", "institution_id"], ["bots.id", "bots.institution_id"], ondelete="CASCADE"),
         CheckConstraint(_in("status", STATUS_CHANGES), name="status"),
         ForeignKeyConstraint(
-            ["gate_run_id", "institution_id"], ["gate_runs.id", "gate_runs.institution_id"], ondelete="CASCADE",
+            ["gate_run_id", "institution_id"], ["gate_runs.id", "gate_runs.institution_id"],
             name="fk_bot_status_changes_gate_run",
         ),
         # A publish through a passed gate needs no reason (migration 023).
@@ -162,7 +162,7 @@ class GateRun(Base):
     public_id: Mapped[str] = mapped_column(String(40), unique=True)
     institution_id: Mapped[uuid.UUID] = _institution_fk()
     bot_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True))
-    job_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("jobs.id", ondelete="CASCADE"))
+    job_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("jobs.id"))
     content_version: Mapped[int] = mapped_column(Integer)
     gate_version: Mapped[int] = mapped_column(Integer)
     estimate_tokens: Mapped[int] = mapped_column(BigInteger)

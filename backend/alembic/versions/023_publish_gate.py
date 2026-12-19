@@ -95,7 +95,9 @@ CREATE TABLE IF NOT EXISTS gate_runs (
         REFERENCES institutions (id) ON DELETE CASCADE,
     CONSTRAINT fk_gate_runs_bot_id_institution_id_bots FOREIGN KEY (bot_id, institution_id)
         REFERENCES bots (id, institution_id) ON DELETE CASCADE,
-    CONSTRAINT fk_gate_runs_job_id_jobs FOREIGN KEY (job_id) REFERENCES jobs (id) ON DELETE CASCADE,
+    -- NO ACTION, not CASCADE: removing a job must not take the run, and with it the publish
+    -- history that points at it (deleting the bot still removes all three in one statement).
+    CONSTRAINT fk_gate_runs_job_id_jobs FOREIGN KEY (job_id) REFERENCES jobs (id),
     CONSTRAINT ck_gate_runs_outcome CHECK (outcome IS NULL OR outcome IN ('passed', 'failed', 'overridable')),
     CONSTRAINT ck_gate_runs_tokens CHECK (estimate_tokens >= 0 AND tokens_in >= 0 AND tokens_out >= 0),
     CONSTRAINT ck_gate_runs_finished CHECK ((outcome IS NULL) OR (finished_at IS NOT NULL))
@@ -119,7 +121,7 @@ ALTER TABLE bot_status_changes ADD COLUMN IF NOT EXISTS gate_run_id uuid;
 ALTER TABLE bot_status_changes ADD COLUMN IF NOT EXISTS override boolean NOT NULL DEFAULT false;
 ALTER TABLE bot_status_changes DROP CONSTRAINT IF EXISTS fk_bot_status_changes_gate_run;
 ALTER TABLE bot_status_changes ADD CONSTRAINT fk_bot_status_changes_gate_run FOREIGN KEY (gate_run_id, institution_id)
-    REFERENCES gate_runs (id, institution_id) ON DELETE CASCADE;
+    REFERENCES gate_runs (id, institution_id); -- NO ACTION: a publish record outlives nothing it points at
 ALTER TABLE bot_status_changes ALTER COLUMN reason DROP NOT NULL;
 ALTER TABLE bot_status_changes DROP CONSTRAINT IF EXISTS ck_bot_status_changes_reason;
 ALTER TABLE bot_status_changes ADD CONSTRAINT ck_bot_status_changes_reason CHECK (
@@ -136,14 +138,20 @@ DOWNGRADE = (
     r"""
 ALTER TABLE bot_status_changes DROP CONSTRAINT IF EXISTS ck_bot_status_changes_override;
 ALTER TABLE bot_status_changes DROP CONSTRAINT IF EXISTS ck_bot_status_changes_reason;
+-- Both tables FORCE row level security, which binds the owner too: lifted for these two
+-- statements only, inside the migration's transaction (as 010 does).
+ALTER TABLE bot_status_changes NO FORCE ROW LEVEL SECURITY;
 UPDATE bot_status_changes SET reason = 'Yayın kapısından geçti.' WHERE reason IS NULL;
+ALTER TABLE bot_status_changes FORCE ROW LEVEL SECURITY;
 ALTER TABLE bot_status_changes ALTER COLUMN reason SET NOT NULL;
 ALTER TABLE bot_status_changes ADD CONSTRAINT ck_bot_status_changes_reason CHECK (char_length(reason) BETWEEN 10 AND 500);
 ALTER TABLE bot_status_changes DROP CONSTRAINT IF EXISTS fk_bot_status_changes_gate_run;
 ALTER TABLE bot_status_changes DROP COLUMN IF EXISTS override;
 ALTER TABLE bot_status_changes DROP COLUMN IF EXISTS gate_run_id;
 DROP TABLE IF EXISTS gate_runs;
+ALTER TABLE jobs NO FORCE ROW LEVEL SECURITY;
 DELETE FROM jobs WHERE kind = 'gate';
+ALTER TABLE jobs FORCE ROW LEVEL SECURITY;
 """
     + _TRANSITION % ""
     + f"""

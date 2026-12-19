@@ -88,3 +88,13 @@ Değerlendirme puanlaması (`eval/metrics.py`, `eval/detectors.py`) backend imaj
 4. **Kısa bir kesinti ücretli koşuyu çöpe atıyordu.** Bozuk bir cevap (ör. reranker'ın kısa zaman aşımı) koşuyu hemen düşürüyordu. Artık aynı soru 3 kez deneniyor; bütçe bittiyse beklemeden `budget_exhausted`. Tekrarlar tahmini aşabilir. Tahmin bir üst sınır değil, olağan koşunun tahmini.
 5. **Bol içerikli bot `insufficient_content` alabiliyordu.** Kabul edilen soru 30'a ulaşana dek bottan 90 pasaja kadar deneniyor (önce 45). Tahmin de buna göre büyüdü (yaklaşık 525 bin token).
 6. **Compose açıklamaları güncel değildi.** Reranker'ın eşleri artık api ve worker.
+
+## Ek inceleme 3
+
+5 bulgu.
+
+1. **Geri alma, kapı kullanılmış veritabanında kırılıyordu.** `jobs` ve `bot_status_changes` FORCE RLS altında olduğundan geri almadaki güncelleme ve silme hiçbir satır görmüyordu; sonraki NOT NULL ve CHECK adımları kırılıyordu. İki ifade, 010'daki gibi, migration içinde RLS kaldırılarak koşuyor. Test, düzeltme olmadan kırıldığı doğrulanarak eklendi.
+2. **Panelden yayın kırılıyordu.** Panel kapıyı başlatamadığından panelden yayın 409 alıyor. Bu PR **taslak** açılıyor ve panel PR'ı ile birlikte birleştirilecek (Ek inceleme 2/2).
+3. **Bir iş silinince yayın geçmişi de siliniyordu.** `gate_runs.job_id` ve `bot_status_changes.gate_run_id` CASCADE idi. Artık NO ACTION; bot silinince üçü aynı ifadede yine gidiyor.
+4. **İçerik değişince aynı sürüme iki koşu açılabiliyordu.** Kuyrukta bekleyen koşu, worker onu aldığında okuduğu sürümü ölçüyor. Bu yüzden damgası ne olursa olsun geri veriliyor; çalışmaya başlamış koşu yalnız kendi sürümü için sayılıyor.
+5. **Bir editör kurum bütçesini sınırsız harcayabiliyordu.** Bot başına 24 saatte en çok 5 koşu başlatılabiliyor (429 `rate_limited`).

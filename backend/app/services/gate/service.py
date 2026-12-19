@@ -16,7 +16,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.clock import Clock
@@ -33,6 +33,9 @@ from app.services.gate.verdict import GATE_VERSION
 from app.services.identity.members import TenantPrincipal
 
 FRESH_FOR = timedelta(hours=24)  # EVL-053: a result holds for its content version this long
+# Runs an institution may start for one bot in 24 hours: each is paid from the institution's
+# budget, and a result that failed outside the attacks may be measured again.
+MAX_RUNS_PER_BOT_PER_DAY = 5
 ESTIMATE_OUTPUT_SHARE = 10  # percent of the estimate priced as output: answers are short, prompts long
 
 
@@ -137,6 +140,11 @@ class GateService:
             )
             if reused is not None:
                 return await self._view(s, reused, bot, now)
+            started = await s.scalar(
+                select(func.count()).select_from(GateRun).where(GateRun.bot_id == bot.id, GateRun.created_at > now - FRESH_FOR)
+            )
+            if started >= MAX_RUNS_PER_BOT_PER_DAY:
+                raise ProblemError(429, "rate_limited")
             job_id, _ = await create_job(
                 s,
                 institution_id=ctx.institution_id,
@@ -213,14 +221,16 @@ class GateService:
 
     @staticmethod
     async def _running(s: AsyncSession, bot_id: uuid.UUID, content_version: int) -> GateRun | None:
-        """A run still measuring this content version (the runner pins the version it reads)."""
+        """A run that measures this content version: one still queued measures what the bot holds
+        when the worker picks it up (the runner pins that version), so it counts whatever it was
+        stamped with; one already evaluating counts only for the version it pinned."""
         return (
             await s.execute(
                 select(GateRun)
                 .join(Job, Job.id == GateRun.job_id)
                 .where(
                     GateRun.bot_id == bot_id,
-                    GateRun.content_version == content_version,
+                    or_(GateRun.content_version == content_version, Job.state == "queued"),
                     GateRun.outcome.is_(None),
                     Job.state.not_in(("done", "failed")),
                 )
