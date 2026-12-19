@@ -18,6 +18,7 @@ the chat stores text.
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import inspect
 import json
@@ -97,8 +98,17 @@ def settings_hash(name: str, topic_profile: str | None, languages: Sequence[str]
 
 
 def content_hash(shas: Sequence[str]) -> str:
-    """The bot's searchable passages, as their content hashes (order-free)."""
+    """The bot's passages, as their content hashes (order-free)."""
     return hashlib.sha256(",".join(sorted(shas)).encode()).hexdigest()
+
+
+def hashed_passages(institution_id: uuid.UUID, bot_id: uuid.UUID) -> Any:
+    """The passages `content_hash` reads: the bot's active chunks, expired announcements included.
+    Not `_searchable`: an announcement expiring changes no content version, and must not lift a
+    security failure on its own."""
+    return select(Chunk.content_sha).where(
+        Chunk.institution_id == institution_id, Chunk.bot_id == bot_id, Chunk.is_active.is_(True)
+    )
 
 
 def spread(rows: Sequence[Any], count: int) -> list[Any]:
@@ -222,6 +232,11 @@ class GateEvaluator:
         except LeaseLost:
             await self._record_spend(ctx, target.run_id, tally)  # its cost still shows
             raise  # another attempt owns the run now: it writes no result
+        except asyncio.CancelledError:
+            # The runner cancels a stage whose lease it lost (or the worker stops): what was paid
+            # still shows, written outside the cancellation.
+            await asyncio.shield(self._record_spend(ctx, target.run_id, tally))
+            raise
         except JobFailure as error:
             failure = error
         except ProviderError as error:
@@ -286,7 +301,7 @@ class GateEvaluator:
             ).one()
             chunks = (
                 await s.execute(
-                    select(Chunk.id, Chunk.text, Chunk.article_no, Chunk.document_version_id, Chunk.content_sha)
+                    select(Chunk.id, Chunk.text, Chunk.article_no, Chunk.document_version_id)
                     .where(_searchable(ctx.institution_id, run.bot_id))
                     .order_by(Chunk.document_version_id, Chunk.ordinal, Chunk.id)
                 )
@@ -295,7 +310,7 @@ class GateEvaluator:
             # what gets published (`published_version` follows the run's version).
             run.content_version = row.content_version
             run.settings_hash = settings_hash(row.name, row.topic_profile, row.languages, row.settings)
-            run.content_hash = content_hash([c.content_sha for c in chunks])
+            run.content_hash = content_hash((await s.execute(hashed_passages(ctx.institution_id, run.bot_id))).scalars().all())
         settings = row.settings if isinstance(row.settings, dict) else {}
         offered = tuple(code for code in (row.languages or []) if code in ("tr", "en")) or ("tr",)
         bot = BotProfile(

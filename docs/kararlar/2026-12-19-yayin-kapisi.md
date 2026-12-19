@@ -141,3 +141,11 @@ Değerlendirme puanlaması (`eval/metrics.py`, `eval/detectors.py`) backend imaj
 
 1. **Ödenen tokenların bir kısmı kayda geçmiyordu.** `insufficient_content`, yarıda kesilen soru üretimi ve işini kaybeden koşu harcamayı sıfır yazıyordu. Soru üretimi artık harcamayı ödendikçe koşunun sayacına ekliyor; bu durumların hepsinde harcama kaydediliyor. Yeniden başlatılıp `internal` ile biten koşu (harcaması yazılamamış) günlük sınıra sayılıyor.
 2. **Güvenlik kalması bir yeniden adlandırmayla kalkıyordu.** Ad ya da ayar değişikliği içerik sürümünü de artırıyor. Bu yüzden saldırılarda kalma artık sürüme değil, koşunun ölçtüğü **aranabilir pasajların özetine** (`content_hash`) bağlı. Yalnız pasajlar değişince kalkıyor (Ek inceleme 6/1 ve 7/1 bu yönde daraltıldı).
+
+## Ek inceleme 9
+
+3 bulgu.
+
+1. **Hiç başlamamış koşular günlük sınırı dolduruyordu.** `internal` ile biten ama hiç başlamamış koşular (worker'da kapı aşaması yokken) sınıra sayılıyordu. Artık yalnız başlamış (`started_at`) koşular sayılıyor.
+2. **Duyurunun süresi dolunca güvenlik kalması kendiliğinden kalkıyordu.** Pasaj özeti süresi dolan duyuruları dışarıda bırakıyordu. Özet artık botun etkin bütün pasajlarından, süresi dolmuş duyurular da dahil, hesaplanıyor.
+3. **İptal edilen koşunun harcaması kayboluyordu.** İş kilidi kaybedilip aşama iptal edilince harcama yazılmıyordu. Artık iptalden korunarak yazılıyor.

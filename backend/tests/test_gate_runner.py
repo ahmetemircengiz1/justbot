@@ -619,3 +619,39 @@ async def test_a_run_stamps_the_passages_it_measured(app_db, superuser_conn, clo
     shas = [r["content_sha"] for r in await superuser_conn.fetch("SELECT content_sha FROM chunks WHERE bot_id = $1", bot)]
     stamped = await superuser_conn.fetchval("SELECT content_hash FROM gate_runs WHERE public_id = $1", run)
     assert stamped == content_hash(shas) == content_hash(list(reversed(shas)))
+
+
+
+async def test_an_expired_announcement_changes_no_content_hash(app_db, superuser_conn, clock) -> None:
+    """A security failure must not lift on its own when an announcement expires."""
+    from app.db import tenant_session
+    from app.services.gate.service import bot_state
+
+    iid, bot, run, job = await gate_bot(superuser_conn)
+    await GateEvaluator(app_db, FakeLLM(responder=writer), lambda: StubAsker(), clock)(context(iid, bot, job))
+    stamped = await superuser_conn.fetchval("SELECT content_hash FROM gate_runs WHERE public_id = $1", run)
+    await superuser_conn.execute(
+        "UPDATE chunks SET expires_at = now() - interval '1 day' WHERE id = (SELECT id FROM chunks WHERE bot_id = $1 LIMIT 1)",
+        bot,
+    )
+    async with tenant_session(app_db, iid) as s:
+        state = await bot_state(s, iid, bot_id=bot)
+    assert state is not None and state.content_hash == stamped
+
+
+async def test_a_cancelled_run_still_shows_what_it_spent(app_db, superuser_conn, clock) -> None:
+    """The job runner cancels a stage whose lease it lost."""
+    import asyncio
+
+    iid, bot, run, job = await gate_bot(superuser_conn)
+
+    class Cancelled(StubAsker):
+        async def ask(self, profile: Any, question: str, history: Any = ()) -> Asked:
+            if len(self.asked) == 3:
+                raise asyncio.CancelledError
+            return await super().ask(profile, question, history)
+
+    with pytest.raises(asyncio.CancelledError):
+        await GateEvaluator(app_db, FakeLLM(responder=writer), lambda: Cancelled(), clock)(context(iid, bot, job))
+    row = await stored(superuser_conn, run)
+    assert row["outcome"] is None and row["tokens_in"] > 0

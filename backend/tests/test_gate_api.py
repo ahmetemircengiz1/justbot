@@ -269,4 +269,11 @@ async def test_a_reclaimed_run_uses_up_the_day(panel_app, http, clock, superuser
     for _ in range(5):  # restarted mid-run: what they spent was never written
         await seed_gate_run(superuser_conn, bot, None, outcome=None, job_state="failed", error_code="internal")
     await superuser_conn.execute("UPDATE gate_runs SET tokens_in = 0, tokens_out = 0 WHERE institution_id = $1", iid)
-    assert_problem(await req(http, "POST", gate(pid, bot), owner), 429)
+    # Never begun (no worker could run them): they used nothing.
+    assert (await req(http, "POST", gate(pid, bot), owner)).status_code == 202
+    await superuser_conn.execute("UPDATE gate_runs SET started_at = now() WHERE institution_id = $1 AND outcome IS NULL", iid)
+    await superuser_conn.execute("UPDATE jobs SET state = 'evaluating' WHERE institution_id = $1 AND state = 'queued'", iid)
+    await superuser_conn.execute(
+        "UPDATE jobs SET state = 'failed', error_code = 'internal' WHERE institution_id = $1 AND state = 'evaluating'", iid
+    )
+    assert_problem(await req(http, "POST", gate(pid, bot), owner), 429)  # begun, then reclaimed

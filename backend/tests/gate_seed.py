@@ -33,8 +33,7 @@ async def seed_gate_run(
     settings = bot["settings"]
     stamp = settings_hash(bot["name"], bot["topic_profile"], bot["languages"], json.loads(settings) if isinstance(settings, str) else settings)
     shas = await conn.fetch(
-        "SELECT content_sha FROM chunks WHERE bot_id = $1 AND is_active"
-        " AND (pinned OR expires_at IS NULL OR expires_at > now())",
+        "SELECT content_sha FROM chunks WHERE bot_id = $1 AND is_active",
         bot["id"],
     )
     passages = content_hash([r["content_sha"] for r in shas])

@@ -28,9 +28,7 @@ from app.services.audit.chain import record as audit_record
 from app.services.chat.dashboard import Prices
 from app.services.content.bots import EDITOR_UP, BotService
 from app.services.content.jobs import JobQueue, create_job
-from app.models import Chunk
-from app.services.gate.runner import MAX_RUNS_PER_BOT_PER_DAY, content_hash, estimate_tokens, settings_hash
-from app.services.rag.retrieval import _searchable
+from app.services.gate.runner import MAX_RUNS_PER_BOT_PER_DAY, content_hash, estimate_tokens, hashed_passages, settings_hash
 from app.services.gate.verdict import GATE_VERSION
 from app.services.identity.members import TenantPrincipal
 
@@ -81,7 +79,7 @@ async def bot_state(s: AsyncSession, institution_id: uuid.UUID, *, bot_id: uuid.
     ).one_or_none()
     if row is None:
         return None
-    shas = (await s.execute(select(Chunk.content_sha).where(_searchable(institution_id, row.id)))).scalars().all()
+    shas = (await s.execute(hashed_passages(institution_id, row.id))).scalars().all()
     return BotState(
         row.id, row.content_version, settings_hash(row.name, row.topic_profile, row.languages, row.settings), content_hash(shas)
     )
@@ -181,7 +179,11 @@ class GateService:
                     GateRun.bot_id == bot.id,
                     GateRun.created_at > now - FRESH_FOR,
                     # `internal`: a run reclaimed after a restart, whose spend was never written.
-                    or_(Job.state != "failed", GateRun.tokens_in + GateRun.tokens_out > 0, Job.error_code == "internal"),
+                    or_(
+                        Job.state != "failed",
+                        GateRun.tokens_in + GateRun.tokens_out > 0,
+                        and_(Job.error_code == "internal", GateRun.started_at.is_not(None)),
+                    ),
                 )
             )
             if started >= MAX_RUNS_PER_BOT_PER_DAY:
