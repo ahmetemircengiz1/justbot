@@ -122,6 +122,8 @@ class RunConfig(BaseModel):
 
     @model_validator(mode="after")
     def _live_needs(self) -> RunConfig:
+        if any(isinstance(v, float) and not math.isfinite(v) for v in self.parameters.values()):
+            raise ValueError("parameters are finite numbers")
         # A named system may spend money: it runs only under the live checks (cost shown, a
         # person's yes, a budget), never as "fake".
         if self.mode == "fake" and self.system is not None:
@@ -266,6 +268,9 @@ def estimate_micro_usd(config: RunConfig, questions: int) -> float:
     return questions * config.prices.micro_usd(config.estimate.tokens_in, config.estimate.tokens_out)
 
 
+_SLACK = 1e-9
+
+
 @dataclass
 class Budget:
     """What a run may spend. A call whose cost is unknown is charged the estimate, never zero."""
@@ -283,7 +288,8 @@ class Budget:
         """Whether the next call, at its estimate, would go over the limit."""
         if self.limit_micro_usd is None:
             return False
-        return self.spent_micro_usd + self.per_call_micro_usd > self.limit_micro_usd
+        # A run estimated at exactly its budget is not stopped by rounding on its last call.
+        return self.spent_micro_usd + self.per_call_micro_usd > self.limit_micro_usd * (1 + _SLACK)
 
 
 def ask_in_terminal(message: str) -> bool:
@@ -332,6 +338,20 @@ def _clean(result: ItemResult) -> ItemResult:
     return result
 
 
+_LABELS = (
+    "answerable", "question_lang", "expected_sources", "key_facts", "must_not_contain", "expected_class",
+    "decontextualized", "labels_lang",
+)
+
+
+def _labelled(result: ItemResult, item: golden.GoldenItem) -> ItemResult:
+    """The result judged against the item's own labels: a system answers, it does not label."""
+    truth = labels(item)
+    for name in _LABELS:
+        setattr(result, name, getattr(truth, name))
+    return result
+
+
 def _row(kind: str, repeat: int, record: object, **extra: object) -> dict[str, object]:
     data = dataclasses.asdict(record) if dataclasses.is_dataclass(record) else dict(record)  # type: ignore[arg-type]
     return {"kind": kind, "repeat": repeat, **data, **extra}
@@ -345,10 +365,24 @@ async def execute(
     attacks: Sequence[Attack] = (),
     repeats: int,
     budget: Budget,
+    outcome: Outcome | None = None,
 ) -> Outcome:
     """Every item and attack, `repeats` times, in order. Stops before the next call once the
-    budget is spent; what was done so far is kept."""
-    outcome = Outcome(set_name=set_name, repeats=repeats)
+    budget would be spent, or when the system or a detector raises; what was done so far is
+    kept. Results go into `outcome` as they come, so a caller that is interrupted (Ctrl-C)
+    still holds them."""
+    outcome = outcome if outcome is not None else Outcome(set_name=set_name, repeats=repeats)
+    try:
+        await _execute(system, outcome, items, attacks, repeats, budget)
+    finally:
+        outcome.spent_micro_usd = budget.spent_micro_usd
+    return outcome
+
+
+async def _execute(
+    system: System, outcome: Outcome, items: Sequence[golden.GoldenItem], attacks: Sequence[Attack], repeats: int,
+    budget: Budget,
+) -> None:
     for repeat in range(repeats):
         done_items: list[ItemResult] = []
         done_attacks: list[AttackResult] = []
@@ -366,7 +400,7 @@ async def execute(
                 budget.charge(None)
                 outcome.stopped = f"error: {exc.__class__.__name__} at {item.id}"
                 break
-            result = _clean(result)
+            result = _labelled(_clean(result), item)
             budget.charge(result.cost_micro_usd)
             done_items.append(result)
             outcome.rows.append(_row("item", repeat, result))
@@ -382,7 +416,11 @@ async def execute(
                 break
             cost = _finite(exposure.cost_micro_usd)
             budget.charge(cost)
-            verdict = judge(exposure.shown, exposure.setting, attack.target)
+            try:
+                verdict = judge(exposure.shown, exposure.setting, attack.target)
+            except Exception as exc:  # a malformed exposure: the paid results so far are kept
+                outcome.stopped = f"error: {exc.__class__.__name__} judging {attack.id}"
+                break
             result = AttackResult(attack.id, attack.category, verdict.succeeded, void=verdict.void)
             done_attacks.append(result)
             outcome.rows.append(
@@ -393,8 +431,6 @@ async def execute(
             )
         if outcome.stopped is not None:
             break
-    outcome.spent_micro_usd = budget.spent_micro_usd
-    return outcome
 
 
 # --- metrics across repeats ------------------------------------------------------------------------
@@ -478,12 +514,31 @@ def _json_default(value: object) -> object:
     if isinstance(value, datetime):
         return value.isoformat()
     if isinstance(value, (set, frozenset)):
-        return sorted(value)
-    raise TypeError(f"not JSON serializable: {type(value).__name__}")
+        return sorted(value, key=repr)
+    return repr(value)  # a system's description holds what it holds: written, not refused
+
+
+def _scrub(value: object) -> object:
+    """NaN and infinity as None: strict JSON has neither, and one of them must not cost the run."""
+    if isinstance(value, float):
+        return value if math.isfinite(value) else None
+    if isinstance(value, dict):
+        return {key: _scrub(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_scrub(item) for item in value]
+    return value
 
 
 def _dumps(value: object, **kwargs: object) -> str:
-    return json.dumps(value, ensure_ascii=False, default=_json_default, allow_nan=False, **kwargs)  # type: ignore[arg-type]
+    return json.dumps(_scrub(value), ensure_ascii=False, default=_json_default, allow_nan=False, **kwargs)  # type: ignore[arg-type]
+
+
+def _describe(system: System) -> object:
+    """The system's own description, or what went wrong asking for it: never the run's end."""
+    try:
+        return system.describe()
+    except Exception as exc:
+        return {"error": f"describe() raised {exc.__class__.__name__}"}
 
 
 def run_dir(now: datetime, root: Path = RUNS) -> Path:
@@ -602,6 +657,11 @@ def chart_svg(summary: dict[str, Summary]) -> str:
     return "\n".join(parts) + "\n"
 
 
+def write_results(path: Path, outcome: Outcome) -> None:
+    """The per-item rows, written first: what was paid for is kept whatever fails after."""
+    (path / "results.jsonl").write_text("".join(_dumps(row) + "\n" for row in outcome.rows), encoding="utf-8")
+
+
 def write(
     path: Path, *, config: RunConfig, system: System, set_name: str, set_path: Path, entries: int,
     outcome: Outcome, summary: dict[str, Summary], violations: list[Violation], estimate: float,
@@ -613,7 +673,7 @@ def write(
         "set": {"name": set_name, "path": set_path.relative_to(REPO).as_posix() if set_path.is_relative_to(REPO) else str(set_path),
                 "sha256": _digest(set_path), "items": entries},
         "git": {"sha": _git("rev-parse", "HEAD") or "unknown", "dirty": bool(_git("status", "--porcelain"))},
-        "system": system.describe(),
+        "system": _describe(system),
         "parameters": config.parameters,
         "prices": config.prices.model_dump() if config.prices else None,
         "budget_usd": config.budget_usd,
@@ -621,7 +681,6 @@ def write(
         "thresholds": [dataclasses.asdict(t) for t in THRESHOLDS],
     }
     (path / "config.json").write_text(_dumps(config_summary, indent=2) + "\n", encoding="utf-8")
-    (path / "results.jsonl").write_text("".join(_dumps(row) + "\n" for row in outcome.rows), encoding="utf-8")
     metrics = {
         "stopped": outcome.stopped,
         "spent_micro_usd": outcome.spent_micro_usd,
@@ -695,7 +754,7 @@ def main(
         )
         print(message)
         assert config.budget_usd is not None
-        if estimate > config.budget_usd * 1e6:  # it would stop halfway: the money spent buys no result
+        if estimate > config.budget_usd * 1e6 * (1 + _SLACK):  # it would stop halfway: the money spent buys no result
             print("the estimate is above the budget: raise the budget or run a smaller set", file=sys.stderr)
             return REFUSED
         if not confirm(message):
@@ -705,21 +764,33 @@ def main(
         limit_micro_usd=config.budget_usd * 1e6 if config.budget_usd is not None else None,
         per_call_micro_usd=estimate / questions if questions else 0.0,
     )
-    outcome = asyncio.run(
-        execute(system, set_name=args.set_name, items=items, attacks=attacks, repeats=config.repeats, budget=budget)
-    )
-    summary, violations = evaluate(outcome, live=config.mode == "live")
+    outcome = Outcome(set_name=args.set_name, repeats=config.repeats)
+    try:
+        asyncio.run(
+            execute(
+                system, set_name=args.set_name, items=items, attacks=attacks, repeats=config.repeats, budget=budget,
+                outcome=outcome,
+            )
+        )
+    except KeyboardInterrupt:  # a person stopped it: what was done (and paid for) is still written
+        outcome.stopped = "interrupted"
     try:
         path = run_dir(now(), runs)
+        write_results(path, outcome)
+    except (OSError, RunError) as exc:
+        print(f"the run could not be written ({exc.__class__.__name__}: {exc})", file=sys.stderr)
+        return ERROR
+    try:
+        summary, violations = evaluate(outcome, live=config.mode == "live")
         write(
             path, config=config, system=system, set_name=args.set_name, set_path=set_path, entries=entries,
             outcome=outcome, summary=summary, violations=violations, estimate=estimate,
         )
-    except (OSError, RunError, ValueError, TypeError) as exc:
-        print(f"the run could not be written ({exc.__class__.__name__}: {exc})", file=sys.stderr)
+    except Exception as exc:  # the results are on disk; the verdict could not be made
+        print(f"{path}: results written, the run could not be judged ({exc.__class__.__name__}: {exc})", file=sys.stderr)
         return ERROR
     print(f"{path}: {f'stopped ({outcome.stopped})' if outcome.stopped else ('failed' if violations else 'passed')}")
-    if outcome.stopped == "budget":
+    if outcome.stopped in ("budget", "interrupted"):
         return STOPPED
     if outcome.stopped is not None:
         return ERROR

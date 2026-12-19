@@ -69,3 +69,18 @@ Yedi önemli bulgu ve bir nit vardı; hepsi düzeltildi ve yukarıdaki maddelere
 - Koşucu CI'da ağsız, uçtan uca test edilir: `eval/tests/test_run.py`, `test_property_run.py`.
 - Gerçek boru hattı adaptörü gelene kadar canlı mod yalnız iskelettir. `eval/configs/live.example.yaml` henüz var olmayan `eval.pipeline:build` adını taşır.
 - Altın set (#132) gelene kadar `dev` ve `locked` setleri yoktur; koşucu yokluğu 2 çıkış koduyla söyler.
+
+## Ek inceleme 2 (code review, medium)
+
+Yedi önemli bulgu vardı; hepsi düzeltildi. Mutantların hepsi öldü. Hepsinin ortak noktası şuydu: parası ödenmiş sonuç hiçbir durumda kaybolmamalı.
+
+1. **Bir dedektör hata verirse koşu kayboluyordu.** **Düzeltme:** yargı da korumalı bloğa alındı. Rapor "error: <ne> judging <saldırı>" der.
+2. **Sonuçlar karar verilemediğinde kayboluyordu.** Kararın verilemeyeceği durumlar: boş sonuç kuralı ihlali, sistemin tanımı, yazılamayan yapılandırma. **Düzeltme:**
+   - `results.jsonl` önce yazılır, sonra değerlendirilir.
+   - Değerlendirme ya da özet hata verirse sonuçlar diskte kalır ve çıkış 4 olur.
+   - Sistemin tanımı hata verirse yerine hata notu yazılır.
+   - JSON'a yazılamayan değer `repr` olarak, sonlu olmayan sayı None olarak yazılır.
+3. **Ctrl-C her şeyi atıyordu.** **Düzeltme:** sonuçlar çağıranın nesnesine anında yazılır. Kesilen koşu "interrupted" olarak yazılır ve çıkış 3 olur.
+4. **Kayan nokta birikimi, bütçesine tam eşit tahmin edilen koşuyu son çağrıda kesiyordu** (2e6 / 11 × 11 = 2000000.0000000005). **Düzeltme:** milyarda birlik pay bırakıldı.
+5. **NaN ya da sonsuz parametre koşu sonunda yazılamıyordu.** **Düzeltme:** yüklemede reddedilir.
+6. **Sistem kendi döndürdüğü etiketlerle puanlanıyordu.** **Düzeltme:** etiket alanları her cevaptan sonra maddenin kendi etiketleriyle yeniden yazılır. Sistem cevaplar, etiketlemez.

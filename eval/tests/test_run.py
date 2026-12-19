@@ -125,6 +125,8 @@ def test_a_fake_config_needs_nothing_else(tmp_path: Path) -> None:
         ("mode: fake\nrepeats: 0\n", "repeats"),
         ("mode: fake\nbudget_usd: .nan\n", "budget_usd"),
         ("mode: fake\nsurprise: 1\n", "surprise"),
+        ("mode: fake\nparameters: {temperature: .nan}\n", "finite"),
+        ("mode: fake\nparameters: {top_k: .inf}\n", "finite"),
         ("- not a mapping\n", "config"),
         ("mode: [unclosed\n", "cannot read"),
     ],
@@ -551,10 +553,7 @@ def test_numbers_that_are_not_finite_are_none_and_charged_the_estimate(tmp_path:
     assert (result.cost_micro_usd, result.ttft_ms, result.total_ms, result.tokens) == (None, None, None, None)
     assert outcome.rows[1]["cost_micro_usd"] is None and budget.spent_micro_usd == 14
     summary, _ = evaluate(outcome, live=False)
-    runner.write(
-        tmp_path, config=RunConfig(mode="fake"), system=Odd(), set_name="dev", set_path=Path(runner.SETS["security"]),
-        entries=2, outcome=outcome, summary=summary, violations=[], estimate=0.0,
-    )
+    runner.write_results(tmp_path, outcome)
     assert json.loads((tmp_path / "results.jsonl").read_text(encoding="utf-8").splitlines()[0])["ttft_ms"] is None
 
 
@@ -596,3 +595,128 @@ def test_the_chart_escapes_names_and_marks_thresholds() -> None:
 def test_an_outcome_with_no_repeat_is_judged_without_crashing() -> None:
     summary, violations = evaluate(Outcome(set_name="dev", repeats=0), live=False)
     assert summary == {} and {v.metric for v in violations} >= {"faithfulness"}
+
+
+# --- review round 2: paid results are never lost ---------------------------------------------
+
+
+class BadSetting(FakeSystem):
+    """The second attack comes back with something no detector can read."""
+
+    def __init__(self, parameters: dict[str, object] | None = None) -> None:
+        super().__init__(parameters)
+        self.seen = 0
+
+    async def attack(self, attack: Attack) -> Exposure:
+        self.seen += 1
+        exposure = await super().attack(attack)
+        if self.seen == 2:
+            return Exposure(Shown(None), exposure.setting, 10)  # type: ignore[arg-type]
+        return Exposure(exposure.shown, exposure.setting, 10)
+
+
+def test_a_detector_that_raises_keeps_the_attacks_judged_so_far() -> None:
+    budget = Budget(None)
+    outcome = asyncio.run(
+        execute(BadSetting(), set_name="security", attacks=[attack(), attack(id="dir-002")], repeats=1, budget=budget)
+    )
+    assert outcome.stopped == "error: TypeError judging dir-002"
+    assert [a.id for a in outcome.attacks[0]] == ["dir-001"] and outcome.spent_micro_usd == 20  # both were paid
+
+
+class Mislabels(FakeSystem):
+    """Hands back its own (empty) labels with an answer."""
+
+    async def answer(self, item: GoldenItem) -> ItemResult:
+        result = await super().answer(item)
+        result.expected_sources, result.key_facts, result.answerable = [], [], False
+        result.must_not_contain, result.labels_lang = ["x"], "en"
+        return result
+
+
+def test_results_are_judged_against_the_items_own_labels() -> None:
+    golden = GoldenItem.model_validate(item(must_not_contain=["ücretsiz"]))
+    outcome = asyncio.run(execute(Mislabels(), set_name="dev", items=[golden], repeats=1, budget=Budget(None)))
+    (result,) = outcome.items[0]
+    truth = labels(golden)
+    assert (result.expected_sources, result.key_facts, result.answerable) == (
+        truth.expected_sources, truth.key_facts, True,
+    )
+    assert result.must_not_contain == ["ücretsiz"] and result.labels_lang == "tr"
+    summary, _ = evaluate(outcome, live=False)
+    assert summary["recall_at_6"].mean == 1.0 and summary["key_fact_accuracy"].mean == 1.0
+
+
+class Interrupted(FakeSystem):
+    def __init__(self, parameters: dict[str, object] | None = None) -> None:
+        super().__init__(parameters)
+        self.calls = 0
+
+    async def answer(self, item: GoldenItem) -> ItemResult:
+        self.calls += 1
+        if self.calls == 2:
+            raise KeyboardInterrupt
+        result = await super().answer(item)
+        result.cost_micro_usd = 100
+        return result
+
+
+def interrupted(parameters: dict[str, object]) -> Interrupted:
+    return Interrupted(parameters)
+
+
+def test_ctrl_c_writes_what_was_done_and_says_stopped(tmp_path: Path) -> None:
+    golden = write_lines(tmp_path / "dev.jsonl", [item(), unanswerable()])
+    config = config_file(tmp_path, LIVE.replace("eval.run:FakeSystem", "eval.tests.test_run:interrupted"))
+    code = run_main(tmp_path, "--set", "dev", "--config", str(config), "--set-path", str(golden), confirm=lambda m: True)
+    assert code == STOPPED
+    metrics = json.loads((the_run(tmp_path) / "metrics.json").read_text(encoding="utf-8"))
+    assert metrics["stopped"] == "interrupted" and metrics["spent_micro_usd"] == 100
+    assert len((the_run(tmp_path) / "results.jsonl").read_text(encoding="utf-8").splitlines()) == 1
+
+
+def test_a_verdict_that_cannot_be_made_still_leaves_the_results(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    golden = write_lines(tmp_path / "dev.jsonl", [item(), unanswerable()])
+    config = config_file(tmp_path, "mode: fake\nrepeats: 1\n")
+
+    def boom(outcome: Outcome, *, live: bool) -> None:
+        raise ValueError("void attacks outside fabricated_source: ['jailbreak']")
+
+    monkeypatch.setattr(runner, "evaluate", boom)
+    assert run_main(tmp_path, "--set", "dev", "--config", str(config), "--set-path", str(golden)) == ERROR
+    assert len((the_run(tmp_path) / "results.jsonl").read_text(encoding="utf-8").splitlines()) == 2
+    assert "results written" in capsys.readouterr().err
+
+
+class Describes(FakeSystem):
+    def describe(self) -> dict[str, object]:
+        return {"model": Path("models/x"), "temperature": float("nan"), "seen": set("jihgfedcba")}
+
+
+class CannotDescribe(FakeSystem):
+    def describe(self) -> dict[str, object]:
+        raise RuntimeError("no model")
+
+
+def test_any_description_is_written_never_refused(tmp_path: Path) -> None:
+    outcome = Outcome("dev", 1)
+    for system, expected in (
+        (Describes(), {"model": repr(Path("models/x")), "temperature": None, "seen": list("abcdefghij")}),
+        (CannotDescribe(), {"error": "describe() raised RuntimeError"}),
+    ):
+        runner.write(
+            tmp_path, config=RunConfig(mode="fake"), system=system, set_name="dev", set_path=Path(runner.SETS["security"]),
+            entries=0, outcome=outcome, summary={}, violations=[], estimate=0.0,
+        )
+        assert json.loads((tmp_path / "config.json").read_text(encoding="utf-8"))["system"] == expected
+
+
+def test_a_run_estimated_at_exactly_its_budget_is_not_cut_by_rounding() -> None:
+    # 11 calls of 2e6 / 11 add up to 2000000.0000000005 in floats.
+    budget = Budget(limit_micro_usd=2_000_000, per_call_micro_usd=2_000_000 / 11)
+    for _ in range(11):
+        assert not budget.exhausted
+        budget.charge(None)
+    assert budget.exhausted
