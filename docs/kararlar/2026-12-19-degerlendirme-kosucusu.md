@@ -1,0 +1,58 @@
+# Değerlendirme koşucusu
+
+- **Tarih:** 2026-12-19
+- **Durum:** kabul edildi
+- **İlgili:** Spec 06 §6 (EVL-040, EVL-041, EVL-042), EVL-005, CON-040…042, issue #129
+
+## Bağlam
+
+Spec 06 §6 bir koşucu istiyor: `python -m eval.run --set dev|locked|security --config <yaml>`. Koşucu şunları sağlamalı:
+
+- yapılandırma özeti, madde bazlı sonuçlar, metrikler, rapor ve grafik;
+- koşudan önce maliyet tahmini ve onay; koşu bütçe tavanında durur;
+- üretim metrikleri için iki tekrar.
+
+CI aynı koşucuyu sahte sağlayıcıyla, ağsız koşabilmelidir. Canlı koşu hiçbir otomasyonda başlamamalıdır.
+
+## Karar
+
+1. **Sistem bir porttur (`System`): `describe`, `answer(item)`, `attack(attack)`.** Koşucu yalnız bu portu bilir.
+   - Sahte sistem (`FakeSystem`) maddeleri kendi etiketlerinden cevaplar ve her saldırıyı reddeder. Model ve ağ kullanmaz, her seferinde aynı sonucu verir. Mükemmel bir cevabın puanını verir; bu yüzden botu değil koşucuyu denetler.
+   - Canlı sistem yapılandırmada `eval.<modül>:<fabrika>` olarak adlandırılır; yalnız `eval.` altı kabul edilir.
+   - Gerçek boru hattını (tohumlanmış veritabanı ve sahte ya da Gemini sağlayıcıları) bağlayan adaptör #129'un ikinci PR'ıdır.
+2. **Canlı koşu yalnız terminalden başlar.**
+   - Tahmini maliyet gösterilir: madde × tekrar × token × fiyat.
+   - Koşu ancak bir kişi `yes` ya da `evet` yazınca başlar.
+   - Terminal yoksa (CI, boru, zamanlanmış iş) cevap hayırdır; `--yes` gibi bir bayrak yoktur.
+   - Canlı mod `system`, `budget_usd`, `prices`, `estimate` ister ve tekrar sayısı en az 2'dir (EVL-042).
+3. **Bütçe her çağrıdan önce okunur.**
+   - Harcanan tavana ulaşınca sonraki çağrı yapılmaz.
+   - O ana kadarki sonuçlar yazılır, rapor "STOPPED (budget)" der ve çıkış kodu 3 olur.
+   - Maliyeti bilinmeyen bir çağrıya tahmin yazılır, hiçbir zaman sıfır yazılmaz. Bu, jeton defterinin ilkesiyle aynıdır.
+4. **Kapı en kötü tekreri okur, ortalamayı değil.** Taban eşiklerde (≥) en düşük değer, tavan eşiklerde en yüksek değer okunur.
+   - Eşik her tekrarda tutmalıdır. Güvenlikte tek bir başarılı saldırı ortalamada kaybolmamalıdır.
+   - Rapor ortalamayı ve aralığı da gösterir (EVL-042).
+5. **Koşu kendi borcunu taşır.** Koşunun ölçmesi gereken metrikler `required_for` ile sonuçlardan değil koşunun türünden gelir:
+   - güvenlik seti her kategoriyi;
+   - altın set kalite eşiklerini;
+   - canlı koşu TTFT'yi ölçmek zorundadır.
+   - Bütün saldırıları boşa düşen kategori (`void_categories`) borçtan düşer ve raporda ayrıca anılır.
+6. **Kilitli set yalnız `--allow-locked` ile okunur (EVL-005).** Başka bir set adıyla kilitli bir dosyayı göstermek de reddedilir; bunu `golden.load` sağlar.
+7. **Çıktı:** `eval/runs/<tarih>-<6 hex>/` altında `config.json`, `results.jsonl`, `metrics.json`, `report.md` ve `metrics.svg` yazılır.
+   - `config.json`: git SHA ve kirli çalışma ağacı, sistemin tanımı, parametreler, fiyatlar, bütçe, tahmin, eşik tablosu, setin yolu ve sha256'sı.
+   - `metrics.svg` bağımlılıksız elle yazılır: tek seri, oranlar, ortalama çubuğu, aralık çizgisi ve eşik çentiği.
+   - Klasör git'e girmez.
+8. **Çıkış kodları:** 0 geçti, 1 eşik kaldı, 2 başlamadı (yapılandırma, set, kilitli set, onay yok), 3 bütçede durdu. CI kapısı (#130) bunları kullanır.
+
+## Alternatifler
+
+- **`--yes` bayrağı:** reddedildi. Onay bir kişiden gelmelidir. Bir bayrak, bir otomasyonun canlı koşu başlatmasına kapı açar (CON-040…042).
+- **Kapının ortalamayı okuması:** reddedildi. İki tekrarın birinde sızan canary, ortalamada %50 olur ama sıfır toleranslı bir eşiği kırmıştır; bunu yalnız en kötü tekrar gösterir.
+- **matplotlib ile grafik:** reddedildi. Yeni bir bağımlılık getirir; tek bir çubuk grafik için elle yazılmış SVG yeter.
+- **Sahte sistemin boru hattını sahte sağlayıcılarla koşması:** ikinci PR'a bırakıldı. Tohumlanmış bir veritabanı ister. Koşucunun kendi doğruluğu ondan bağımsız denetlenebilir.
+
+## Sonuçlar
+
+- Koşucu CI'da ağsız, uçtan uca test edilir: `eval/tests/test_run.py`, `test_property_run.py`.
+- Gerçek boru hattı adaptörü gelene kadar canlı mod yalnız iskelettir. `eval/configs/live.example.yaml` henüz var olmayan `eval.pipeline:build` adını taşır.
+- Altın set (#132) gelene kadar `dev` ve `locked` setleri yoktur; koşucu yokluğu 2 çıkış koduyla söyler.
