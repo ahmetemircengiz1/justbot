@@ -98,10 +98,14 @@ jobs:
           # A pull request compares with its base branch; a push to main with main before it.
           if [ "$EVENT_NAME" = "pull_request" ]; then base="origin/$BASE_REF"; else base="HEAD^"; fi
           python -m eval.ci --retrieval "$RUNNER_TEMP/eval-ranks.json" --out "$RUNNER_TEMP/eval-ci.json"
-          # The gate runs from the base branch's copy, so a PR cannot loosen it.
+          # The gate's rules come from the base branch (or main, for a base cut before the gate);
+          # the change's own copy runs only while main has none (the change that adds it).
           gate="$RUNNER_TEMP/eval_regression.py"
-          if ! git show "$base:scripts/eval_regression.py" > "$gate" 2>/dev/null; then
-            echo "::notice::the base branch has no regression gate yet; this change's own gate runs"
+          if git show "$base:scripts/eval_regression.py" > "$gate" 2>/dev/null; then :
+          elif git show "origin/main:scripts/eval_regression.py" > "$gate" 2>/dev/null; then
+            echo "::notice::the base branch has no regression gate; main's runs"
+          else
+            echo "::notice::main has no regression gate yet; this change's own gate runs"
             cp scripts/eval_regression.py "$gate"
           fi
           python "$gate" --current "$RUNNER_TEMP/eval-ci.json" --base-ref "$base" --committed eval/baselines/ci.json

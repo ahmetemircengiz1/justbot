@@ -8,11 +8,16 @@ Compares this run's metrics (`python -m eval.ci`) with the baseline on the base 
   - a metric the baseline has may not disappear.
 With no baseline at the base ref, the gate says so and passes.
 
+A drop is accepted only by a decision record (EVL-020: no threshold is loosened without one): a
+`docs/kararlar/*.md` file this change adds or edits names the metric on an accepted-drop line
+(`ACCEPTED_LABEL`, then the metric in backticks), so that the reason is reviewed with the change.
+
 The baseline the PR itself commits must equal this run (`--committed`), so that once merged it
 is main's last run; a PR that changes a metric updates it (`python -m eval.ci ... --write-baseline`).
 
-CI runs this from a copy of the BASE branch, with the base branch's baseline, so a PR can
-loosen neither the gate nor what it compares against.
+CI runs this from a copy of the BASE branch and reads the base branch's baseline, so the rules
+and the numbers compared against are not the change's own. The measurement (`eval/ci.py`) and
+the workflow step are reviewed in the change like any code.
 
 Usage:
     python scripts/eval_regression.py --current METRICS.json --base-ref REF [--committed PATH]
@@ -36,6 +41,9 @@ VERSION = 1
 QUALITY_DROP = 0.02  # Spec 06 section 4: more than 2 points fails
 SAME = 1e-9  # rounding: the metric files hold six decimals
 _NAME = re.compile(r"^(quality|security)(\.[a-z0-9_]+)+$")
+DECISIONS = "docs/kararlar/"
+ACCEPTED_LABEL = "Kabul edilen düşüş:"
+_ACCEPTED = re.compile(re.escape(ACCEPTED_LABEL) + r"\s*((?:`[a-z0-9_.]+`[\s,]*)+)")
 
 
 class GateError(Exception):
@@ -88,8 +96,32 @@ def at_ref(ref: str, path: str = BASELINE_PATH) -> str | None:
     return shown.stdout if shown.returncode == 0 else None
 
 
-def compare(current: dict[str, float], baseline: dict[str, float] | None, *, base: str = "the base") -> Report:
+def accepted_drops(base: str, head: str = "HEAD") -> dict[str, str]:
+    """The metrics whose drop a decision record of this change accepts, with the record's path."""
+    changed = subprocess.run(
+        ["git", "diff", "--name-only", "--diff-filter=AM", f"{base}...{head}", "--", DECISIONS],
+        cwd=ROOT, capture_output=True, text=True, encoding="utf-8",
+    )
+    if changed.returncode != 0:
+        raise GateError(f"cannot list the decision records changed since {base}")
+    accepted: dict[str, str] = {}
+    for path in (line for line in changed.stdout.splitlines() if line.endswith(".md")):
+        shown = subprocess.run(["git", "show", f"{head}:{path}"], cwd=ROOT, capture_output=True, text=True, encoding="utf-8")
+        for match in _ACCEPTED.finditer(shown.stdout if shown.returncode == 0 else ""):
+            for name in re.findall(r"`([a-z0-9_.]+)`", match.group(1)):
+                accepted.setdefault(name, path)
+    return accepted
+
+
+def compare(
+    current: dict[str, float],
+    baseline: dict[str, float] | None,
+    *,
+    base: str = "the base",
+    accepted: dict[str, str] | None = None,
+) -> Report:
     report = Report()
+    accepted = accepted or {}
     if baseline is None:
         report.notes.append(f"no baseline at {base} ({BASELINE_PATH}): nothing to compare; once merged, this run is the baseline")
         report.rows = [(name, None, value) for name, value in sorted(current.items())]
@@ -99,12 +131,20 @@ def compare(current: dict[str, float], baseline: dict[str, float] | None, *, bas
         report.rows.append((name, before, now))
         if now is None:
             report.problems.append(f"{name}: in the baseline but not measured (a metric may not disappear)")
-        elif before is None:
+            continue
+        if before is None:
             report.notes.append(f"{name}: new metric ({now:.4f})")
-        elif name.startswith("security.") and now < before - SAME:
-            report.problems.append(f"{name}: fell from {before:.4f} to {now:.4f} (no security metric may fall)")
+            continue
+        if name.startswith("security.") and now < before - SAME:
+            why = "no security metric may fall"
         elif name.startswith("quality.") and before - now > QUALITY_DROP + SAME:
-            report.problems.append(f"{name}: fell from {before:.4f} to {now:.4f} (more than {QUALITY_DROP * 100:.0f} points)")
+            why = f"more than {QUALITY_DROP * 100:.0f} points"
+        else:
+            continue
+        if name in accepted:
+            report.notes.append(f"{name}: fell from {before:.4f} to {now:.4f}, accepted by {accepted[name]}")
+        else:
+            report.problems.append(f"{name}: fell from {before:.4f} to {now:.4f} ({why}; a decision record may accept it)")
     return report
 
 
@@ -136,7 +176,7 @@ def main(argv: list[str] | None = None) -> int:
         current = read(args.current)
         text = at_ref(args.base_ref)
         baseline = None if text is None else parse(text, f"{args.base_ref}:{BASELINE_PATH}")
-        report = compare(current, baseline, base=args.base_ref)
+        report = compare(current, baseline, base=args.base_ref, accepted=accepted_drops(args.base_ref))
         if args.committed is not None:
             committed = read(args.committed) if args.committed.exists() else None
             if (problem := committed_matches(current, committed)) is not None:

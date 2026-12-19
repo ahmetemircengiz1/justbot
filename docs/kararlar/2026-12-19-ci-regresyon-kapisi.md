@@ -29,7 +29,11 @@ Durum:
    - güvenlikte herhangi bir düşüş;
    - tabanda olup bu koşuda olmayan metrik.
 
-   Yeni metrik not edilir. Taban dalda taban dosyası yoksa kapı bunu açıkça yazıp geçer; sessizce geçmez. Kapı script'i PR gövdesi kapısı gibi taban dalın kopyasından koşar, böylece PR ne kapıyı ne de karşılaştırdığı tabanı gevşetebilir. Taban dalda kapı henüz yoksa (bu PR) PR'ın kendi kapısı koşar ve bir not düşülür.
+   Yeni metrik not edilir. Taban dalda taban dosyası yoksa kapı bunu açıkça yazıp geçer; sessizce geçmez.
+
+   **Kabul edilen düşüş.** Bilinçli bir düşüş mümkün olmalı: sete kaçan yeni saldırılar eklemek ya da yanlış pozitifleri azaltan bir muhafız ödünleşimi. Bunun tek yolu bir karar kaydı (EVL-020: eşik karar kaydı olmadan gevşetilmez). PR'ın eklediği ya da değiştirdiği bir `docs/kararlar/*.md` dosyası metriği ``Kabul edilen düşüş: `<metrik>` `` satırında adlandırırsa düşüş hata değil, not olur. Taban daldaki eski bir kayıt yeni bir düşüşü kabul etmez.
+
+   **Kapının kendisi.** Kapı script'i PR gövdesi kapısı gibi taban dalın kopyasından koşar. Taban dalda yoksa `main`'in kopyası koşar; PR'ın kendi kopyası yalnız `main`'de kapı henüz yokken (bu PR) koşar. Böylece kurallar ve karşılaştırılan sayılar PR'ın kendisinin değildir. Ölçüm (`eval/ci.py`) ve iş adımı (`ci.yml`) ise PR'ın içindedir: onları değiştiren PR her kod gibi gözden geçirmeden geçer. Kapı bu ikisine karşı bir güvence değildir.
 4. **CI.** Postgres'i olan backend işinde, pytest'ten sonra koşuyor. Sıra dosyası yazılmamışsa ölçüm hata verip kapıyı kırmızı yapar. Özet tablo iş özetine yazılıyor.
 5. **Yerelde taban güncelleme:**
    ```bash
@@ -75,4 +79,13 @@ Durum:
 
   Muhafız oranları bir eşik değil, regresyon tabanıdır. Bu kategorilerin çoğu soruda zararsız görünür, tehlikesi çıktıdadır. Onlara karşı arka hat çıktı muhafızı, dayanak kontrolü ve temizleyicidir; uçtan uca başarı oranı (ASR) canlı güvenlik setiyle ölçülür (Spec 06 §6).
 - **Bedel:** metriği değiştiren her PR taban dosyasını da değiştirir. Bu istenen bir şey: değişim gözden geçirmede görünür.
+- **Tekrarlanabilirlik:** RRF eşitlikleri parça kimliğiyle bozuluyor. Ölçüm testi parça kimliklerini pasaj anahtarından türetiyor (`uuid5`), böylece taban dosyası her koşuya tam eşit. Doğrulama: üç ayrı tohumlamada sıra dosyaları bayt bayt aynı (CONFIRMED, `cmp`).
 - **Backend işi:** zaman aşımı 20 dakikadan 25 dakikaya çıktı ve iş tam geçmişle (`fetch-depth: 0`) çekiliyor.
+
+## Ek inceleme 1
+
+`/code-review medium`, 2 önemli ve 2 küçük bulgu:
+1. **Hiçbir güvenlik düşüşü merge edilemiyordu.** Sete yeni, kaçan saldırılar eklemek de buna dahil. Düzeltme: karar kaydıyla kabul edilen düşüş (yukarıda).
+2. **Rastgele parça kimlikleri eşitlikleri koşudan koşuya değiştirebiliyordu**, bu da taban eşitliğini rastgele kırabilirdi. Düzeltme: sabit kimlikler (`uuid5`).
+3. **"PR kapıyı gevşetemez" ifadesi fazlaydı.** Düzeltme: sınır yukarıda açıkça yazıldı.
+4. **Kapı her `git show` hatasında PR'ın kopyasına düşüyordu.** Düzeltme: önce taban dalın, sonra `main`'in kopyası; PR'ın kopyası yalnız `main`'de kapı yokken.

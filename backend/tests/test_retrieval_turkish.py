@@ -39,7 +39,9 @@ async def _institution(conn) -> uuid.UUID:
     return iid
 
 
-async def seed_bot(conn, iid: uuid.UUID, corpus: dict[str, tuple[str, str]], *, title: str = "Lisans Yönetmeliği"):
+async def seed_bot(
+    conn, iid: uuid.UUID, corpus: dict[str, tuple[str, str]], *, title: str = "Lisans Yönetmeliği", chunk_ids=None
+):
     """A bot with one document whose chunks are the corpus passages; returns (bot id, key -> chunk id)."""
     bot, source, document, version = (uuid.uuid4() for _ in range(4))
     await conn.execute(
@@ -67,7 +69,9 @@ async def seed_bot(conn, iid: uuid.UUID, corpus: dict[str, tuple[str, str]], *, 
         header = f"{title} > {heading}"
         searchable = f"{header}\n{body}"
         vector = "[" + ",".join(f"{v:.6f}" for v in EMBEDDING.vector(searchable)) + "]"
-        chunk = uuid.uuid4()
+        # Fixed ids when given: a tie between two chunks is broken by id, so a measurement that
+        # must repeat exactly (the CI evaluation) seeds the same ids every run.
+        chunk = chunk_ids(key) if chunk_ids is not None else uuid.uuid4()
         await conn.execute(
             "INSERT INTO chunks (id, institution_id, bot_id, document_version_id, ordinal, heading_path, context_header,"
             " text, text_folded, token_count, content_sha, tier, is_active, embedding, embedding_model)"

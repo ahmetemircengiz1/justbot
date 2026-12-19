@@ -140,3 +140,38 @@ def test_the_summary_goes_to_the_job_summary(tmp_path: Path, monkeypatch: pytest
     monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(summary))
     run_gate(tmp_path, monkeypatch, dict(BASE))
     assert "| `security.injection_scan` | 1.0000 | 1.0000 |" in summary.read_text(encoding="utf-8")
+
+
+def test_a_drop_a_decision_record_accepts_passes_with_a_note() -> None:
+    fallen = {**BASE, "security.guard.direct_injection": 0.5, "quality.retrieval.mrr": 0.8}
+    report = gate.compare(fallen, BASE, accepted={"security.guard.direct_injection": "docs/kararlar/x.md"})
+    assert [p.split(":")[0] for p in report.problems] == ["quality.retrieval.mrr"]
+    assert any("accepted by docs/kararlar/x.md" in n for n in report.notes)
+
+
+def _commit(repo: Path, message: str) -> None:
+    subprocess.run(["git", "add", "-A"], cwd=repo, check=True, capture_output=True)
+    subprocess.run(["git", "commit", "-q", "-m", message], cwd=repo, check=True, capture_output=True)
+
+
+def test_only_a_record_this_change_adds_or_edits_accepts_a_drop(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _repo(tmp_path, BASE)
+    records = tmp_path / "docs" / "kararlar"
+    records.mkdir(parents=True)
+    old = records / "2026-01-01-eski.md"
+    old.write_text("Kabul edilen düşüş: `security.injection_scan`\n", encoding="utf-8")
+    _commit(tmp_path, "an old record on the base")
+    subprocess.run(["git", "checkout", "-q", "-b", "change"], cwd=tmp_path, check=True)
+    fallen = {**BASE, "security.injection_scan": 0.9, "security.guard.direct_injection": 0.5}
+    # The base's own record accepts nothing for this change.
+    assert run_gate(tmp_path, monkeypatch, fallen) == 1
+    (records / "2026-12-19-yeni.md").write_text(
+        "## Karar\n- Kabul edilen düşüş: `security.injection_scan`, `security.guard.direct_injection`\n", encoding="utf-8"
+    )
+    _commit(tmp_path, "the change's record")
+    assert gate.accepted_drops("main") == {
+        "security.injection_scan": "docs/kararlar/2026-12-19-yeni.md",
+        "security.guard.direct_injection": "docs/kararlar/2026-12-19-yeni.md",
+    }
+    assert run_gate(tmp_path, monkeypatch, fallen) == 0
+    assert run_gate(tmp_path, monkeypatch, {**fallen, "quality.retrieval.mrr": 0.5}) == 1  # not named

@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import os
+import uuid
 from pathlib import Path
 
 import pytest
@@ -15,24 +16,38 @@ import pytest
 from app.providers.fakes import FakeEmbedding
 from app.services.rag.query import prepare_query
 from app.services.rag.retrieval import HybridSearcher
-from tests.retrieval_set import QUESTIONS
-from tests.test_retrieval_turkish import corpus_bot  # noqa: F401 (the fixture)
+from app.services.content.vocabulary import rebuild_vocabulary
+from tests.retrieval_set import CORPUS, QUESTIONS
+from tests.test_retrieval_turkish import _institution, seed_bot
 
 pytestmark = [pytest.mark.db]
 
 RANKS_ENV = "JUSTBOT_EVAL_CI_RANKS"
+# Chunk ids from the passage key: ties are broken by id, and the committed baseline must equal
+# every run exactly.
+NAMESPACE = uuid.UUID("6b1f0a52-3c0e-4c55-9d43-0e5a1e7c1301")
 
 
-async def test_the_retrieval_ranks_of_the_ci_evaluation(app_db, corpus_bot) -> None:  # noqa: F811
-    iid, bot, ids = corpus_bot
+def chunk_id(key: str) -> uuid.UUID:
+    return uuid.uuid5(NAMESPACE, key)
+
+
+async def ranks(app_db, superuser_conn) -> list[dict[str, object]]:
+    iid = await _institution(superuser_conn)
+    bot, ids = await seed_bot(superuser_conn, iid, CORPUS, chunk_ids=chunk_id)
+    assert await rebuild_vocabulary(app_db, iid, bot)
     searcher = HybridSearcher(app_db, FakeEmbedding())
-    ranks = []
+    rows = []
     for question, key, kind in QUESTIONS:
         found = [c.chunk_id for c in (await searcher.search(iid, bot, prepare_query(question))).candidates]
-        rank = found.index(ids[key]) + 1 if ids[key] in found else None
-        ranks.append({"kind": kind, "rank": rank})
-    assert len(ranks) == len(QUESTIONS) == 50
+        rows.append({"kind": kind, "rank": found.index(ids[key]) + 1 if ids[key] in found else None})
+    return rows
+
+
+async def test_the_retrieval_ranks_of_the_ci_evaluation(app_db, superuser_conn) -> None:
+    rows = await ranks(app_db, superuser_conn)
+    assert len(rows) == len(QUESTIONS) == 50
     # The acceptance of RAG-030 holds on these ranks too: they are the same search.
-    assert sum(1 for r in ranks if r["rank"] is not None and r["rank"] <= 20) >= 0.95 * len(ranks)
+    assert sum(1 for r in rows if r["rank"] is not None and r["rank"] <= 20) >= 0.95 * len(rows)
     if path := os.environ.get(RANKS_ENV):
-        Path(path).write_text(json.dumps({"version": 1, "ranks": ranks}, indent=1) + "\n", encoding="utf-8")
+        Path(path).write_text(json.dumps({"version": 1, "ranks": rows}, indent=1) + "\n", encoding="utf-8", newline="\n")
