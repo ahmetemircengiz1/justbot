@@ -23,12 +23,12 @@ from app.models import Bot, Chunk, Institution
 from app.providers import build_embedding, build_llm, build_providers, build_reranker
 from app.services import http
 from app.services.content.bots import BotSettings
-from app.services.guard.attacks import AttackCorpus
+from app.services.guard.attacks import AttackCorpus, load_attacks
 from app.services.rag.orchestrator import BotProfile, OrchestratorSettings, orchestrator_settings
 from app.services.rag.retrieval import HybridSearcher, SearchSettings, search_settings
 
-from eval.pipeline import PipelineSystem
-from eval.run import RunError
+from eval.pipeline import PipelineSystem, embedding_tokens, watched
+from eval.run import Estimate, Prices, RunError
 
 logger = logging.getLogger(__name__)
 
@@ -45,6 +45,22 @@ def eval_search_settings(settings: Settings) -> SearchSettings:
         query_embeddings_per_minute=EVAL_EMBEDDINGS_PER_MINUTE,
         query_embeddings_per_bot_per_minute=EVAL_EMBEDDINGS_PER_MINUTE,
     )
+
+
+def paid_embeddings(embedding: Any, prices: Prices | None, estimate: Estimate | None) -> None:
+    """A paid embedding provider runs only priced and estimated: its tokens are in each answer's
+    cost, and the guard's attack corpus, embedded once before the first question, is in the
+    estimate's setup, so the budget the person confirmed covers both."""
+    if embedding is None or embedding.free:
+        return
+    if prices is None or prices.embedding_usd_per_mtok is None:
+        raise RunError("the embedding provider is paid: set prices.embedding_usd_per_mtok")
+    corpus = embedding_tokens(load_attacks())
+    if estimate is None or estimate.embedding_tokens <= 0 or estimate.setup_embedding_tokens < corpus:
+        raise RunError(
+            "the embedding provider is paid: set estimate.embedding_tokens (per question) and "
+            f"estimate.setup_embedding_tokens (at least {corpus}, the guard's attack corpus)"
+        )
 
 
 async def _bots(
@@ -108,6 +124,8 @@ async def wire(
     *,
     settings: Settings | None = None,
     db: Any = None,
+    prices: Prices | None = None,
+    estimate: Estimate | None = None,
 ) -> tuple[PipelineSystem, Callable[[], Awaitable[None]]]:
     """The system and the callable that closes what it opened. `settings` and `db` are the
     environment's and a new pool unless given (a test passes its own; a given pool stays open)."""
@@ -128,6 +146,8 @@ async def wire(
             # Without an embedding the semantic guard cannot run: the chat would then send every
             # question down the safe pipeline. A measurement of anything else measures nothing real.
             raise RunError("no embedding provider: the semantic input guard cannot run")
+        embedding = watched(embedding)
+        paid_embeddings(embedding, prices, estimate)  # before the corpus is embedded
         reranker = build_reranker(settings, providers)
         if hasattr(reranker, "aclose"):
             resources.push_async_callback(reranker.aclose)

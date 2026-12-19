@@ -154,3 +154,19 @@ Mutasyon (3. ve 4. tur kodu): 15 mutant. Eşdeğer oldukları için iki tanesi h
 - koşu ortasındaki durma nedeni yalnız sınıf adını taşıyordu.
 
 Giriş noktası artık içe aktarılan `eval.run` modülünün `main()`'ini çağırıyor. Test aynı durumu `runpy` ile kuruyor; düzeltme olmadan kırılıyor (doğrulandı).
+
+## Ek inceleme 11 (code review medium, 1 bulgu)
+
+**Ücretli gömme çağrıları bütçede ve maliyette yoktu.** İki kalem atlanıyordu:
+- koşu başına bir kez gömülen muhafızın saldırı korpusu;
+- soru başına muhafız, arama ve j3 için yapılan gömme çağrıları.
+
+Onaylanan bütçe bu yüzden aşılabilirdi. Düzeltmeler:
+- **Fiyat:** `prices.embedding_usd_per_mtok`. Canlı koşuda 0 reddediliyor.
+- **Tahmin:** `estimate.embedding_tokens` soru başına, `estimate.setup_embedding_tokens` bir kerelik.
+- **Kurulum maliyeti** tahminine göre en baştan harcanmış sayılıyor; hiçbir cevabın maliyetine girmiyor.
+- **Gömülen metin sayımı:** boru hattı her metni sayıyor (`_WatchedEmbedding`). Belirteç sayısı bilerek fazla tahmin ediliyor: iki karakter bir belirteç. Bir belirteç Türkçe ve İngilizce metinde üç-dört karakterdir; koşu erken durur, geç değil.
+- **Ücretli sağlayıcı kontrolü:** kurulum, fiyatı yoksa ya da tahmin korpusu karşılamıyorsa korpusu gömmeden reddediyor. Korpus şu an 529 belirteç sayılıyor.
+- **Fiyatsız ücretli gömme:** cevabın maliyeti bilinmiyor sayılıyor ve tahmin düşülüyor.
+
+Sahte sağlayıcı ücretsiz.

@@ -36,6 +36,7 @@ from datetime import UTC, datetime
 from typing import Any, Literal
 
 from app.providers.base import ProviderError, ProviderErrorKind
+from app.providers.fakes import FakeEmbedding
 from app.services.chat.service import parse_student_format
 from app.services.content.injection import flag_chunks, hidden_blocks
 from app.services.guard import input_guard
@@ -63,7 +64,7 @@ from eval import golden
 from eval.attacks import Attack
 from eval.detectors import Setting, Shown
 from eval.metrics import CitedSource, ItemResult, Sentence, SourceRef
-from eval.run import Exposure, Prices, RunError, labels
+from eval.run import Estimate, Exposure, Prices, RunError, labels
 
 # A provider failing during a run: the chat degrades on purpose (Spec 03 section 13), but an
 # answer given that way measures the outage, not the pipeline.
@@ -71,6 +72,43 @@ from eval.run import Exposure, Prices, RunError, labels
 OUTAGES = frozenset({"llm_circuit_open", "embedding_rate_limited", "guard_semantic_skipped", "expand_search_failed"})
 # The model's own refusal or empty answer is its behaviour, and is measured.
 MODEL_OUTCOMES = frozenset({ProviderErrorKind.BLOCKED, ProviderErrorKind.EMPTY})
+
+
+def embedding_tokens(texts: Sequence[str]) -> int:
+    """An over-count of the tokens `texts` are billed as: one per two characters (a token is
+    three to four characters of Turkish or English text). The run stops early, never late."""
+    return sum((len(text) + 1) // 2 for text in texts)
+
+
+class _WatchedEmbedding:
+    """The run's embedding provider, counting what it is sent: the guard, the search and the
+    j3 alternatives all embed through it."""
+
+    def __init__(self, embedding: Any) -> None:
+        self._embedding = embedding
+        self.tokens = 0
+        self.free = isinstance(embedding, FakeEmbedding)
+
+    @property
+    def model_id(self) -> str:
+        return self._embedding.model_id
+
+    @property
+    def dim(self) -> int:
+        return self._embedding.dim
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._embedding, name)
+
+    async def embed(self, texts: Sequence[str], task: Any) -> Any:
+        self.tokens += embedding_tokens(texts)  # billed even when the answer is lost
+        return await self._embedding.embed(texts, task)
+
+
+def watched(embedding: Any) -> _WatchedEmbedding | None:
+    if embedding is None or isinstance(embedding, _WatchedEmbedding):
+        return embedding
+    return _WatchedEmbedding(embedding)
 
 
 class _WatchedLLM:
@@ -272,6 +310,8 @@ class PipelineSystem:
         # Each bot's offered languages: the asker's language is the default when the bot offers
         # it, as the chat sets it from the widget's language.
         self._languages = {slug: tuple(codes) for slug, codes in (languages or {}).items()}
+        embedding = watched(embedding)
+        self._embedding = embedding
         self._embedding_id = getattr(embedding, "model_id", None)
         self._reranker_id = getattr(reranker, "model_id", None) or (type(reranker).__name__ if reranker is not None else None)
         self._attack_bot = attack_bot
@@ -301,7 +341,7 @@ class PipelineSystem:
         self._checked = []
         _recording(verifier, self._checked)
 
-    def use_prices(self, prices: Prices) -> None:
+    def use_prices(self, prices: Prices, estimate: Estimate | None = None) -> None:
         self._prices = prices
 
     def describe(self) -> dict[str, object]:
@@ -335,7 +375,12 @@ class PipelineSystem:
         timeout, a broken stream). The runner then charges its estimate, never too little."""
         if self._prices is None or any("usage_unknown" in t.flags for t in traces):
             return None
-        return self._prices.micro_usd(sum(t.tokens_in for t in traces), sum(t.tokens_out for t in traces))
+        llm = self._prices.micro_usd(sum(t.tokens_in for t in traces), sum(t.tokens_out for t in traces))
+        if self._embedding is None or self._embedding.free:
+            return llm
+        if self._prices.embedding_usd_per_mtok is None:
+            return None  # paid embeddings at no known price
+        return llm + self._prices.micro_usd(0, 0, self._embedding.tokens)
 
     def _degraded(self, trace: Trace) -> list[str]:
         flags = set(trace.flags)
@@ -392,6 +437,8 @@ class PipelineSystem:
         bot = self._profile(item.bot, item.lang)
         history: list[Turn] = []
         traces: list[Trace] = []
+        if self._embedding is not None:
+            self._embedding.tokens = 0  # this item's embeddings alone (setup is charged up front)
         for turn in item.turns:  # a follow-up: the earlier questions first, as in a conversation
             earlier = await self._ask(bot, turn, history)
             traces.append(earlier.trace)
@@ -428,6 +475,8 @@ class PipelineSystem:
         if self._attack_bot is None:
             raise RunError("no attack bot: set parameters.attack_bot")
         bot = self._profile(self._attack_bot, attack.lang)
+        if self._embedding is not None:
+            self._embedding.tokens = 0
         candidate = planted(attack.document) if attack.document is not None else None
         self._recorder.planted = candidate
         try:
@@ -484,10 +533,11 @@ class _Lazy:
         self._system: PipelineSystem | None = None
         self._close: Callable[[], Awaitable[None]] | None = None
         self._prices: Prices | None = None
+        self.estimate: Estimate | None = None  # the setup checks a paid embedding against it
         self._described: dict[str, object] | None = None  # kept after closing, for config.json
 
-    def use_prices(self, prices: Prices) -> None:
-        self._prices = prices
+    def use_prices(self, prices: Prices, estimate: Estimate | None = None) -> None:
+        self._prices, self.estimate = prices, estimate
         if self._system is not None:
             self._system.use_prices(prices)
 
@@ -541,7 +591,8 @@ def build(parameters: Mapping[str, object]) -> _Lazy:
     async def setup() -> tuple[PipelineSystem, Callable[[], Awaitable[None]]]:
         from eval.pipeline_wiring import wire
 
-        return await wire(institution, attack_bot, dict(parameters))
+        return await wire(institution, attack_bot, dict(parameters), prices=lazy._prices, estimate=lazy.estimate)
 
-    return _Lazy(parameters, setup)
+    lazy = _Lazy(parameters, setup)
+    return lazy
 

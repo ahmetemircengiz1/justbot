@@ -678,3 +678,91 @@ def test_a_parameter_the_pipeline_does_not_read_is_refused(extra) -> None:
     """A DOE row the pipeline ignored would be reported as run with its levels."""
     with pytest.raises(RunError, match="cannot set"):
         pipeline.build({"institution_id": str(uuid.uuid4()), **extra})
+
+
+class PaidEmbedding:
+    """A stand-in for a paid provider: not a FakeEmbedding, so the run must price it."""
+
+    model_id = "paid-embedding-1"
+    dim = 768
+
+    def __init__(self) -> None:
+        from app.providers.fakes import FakeEmbedding
+
+        self._fake = FakeEmbedding()
+        self.dim = self._fake.dim
+
+    async def embed(self, texts, task):
+        return await self._fake.embed(texts, task)
+
+
+def test_paid_embeddings_are_in_each_answers_cost() -> None:
+    """Every text the pipeline embeds for a question is charged, at an over-count of its tokens."""
+    from app.services.guard.attacks import AttackCorpus
+
+    priced = Prices(input_usd_per_mtok=1.0, output_usd_per_mtok=2.0, embedding_usd_per_mtok=100.0)
+    paid = PaidEmbedding()
+    corpus = run(AttackCorpus.build(paid, threshold=0.99, near=0.98))
+
+    class Embedding(Searcher):
+        """Embeds the question through the system's provider, as HybridSearcher does."""
+
+        async def question_vector(self, bot_id, query):
+            (vector,) = await self.embedding.embed([query.text], None)
+            return list(vector), []
+
+    searcher = Embedding()
+    sys_ = system(searcher=searcher, embedding=paid, attack_corpus=corpus)
+    searcher.embedding = sys_._embedding
+    sys_.use_prices(priced)
+    run(sys_._embedding.embed(["önceki bir şey"], None))  # setup's: not this item's
+    sent: list[str] = []
+    embed = sys_._embedding._embedding.embed
+
+    async def spy(texts, task):
+        sent.extend(texts)
+        return await embed(texts, task)
+
+    sys_._embedding._embedding.embed = spy
+    result = run(sys_.answer(item()))
+    llm = priced.micro_usd(result.tokens or 0, 0)  # an upper bound on the LLM part
+    assert sent, "the question was embedded"
+    expected = pipeline.embedding_tokens(sent) * 100.0
+    assert sys_._embedding.tokens == pipeline.embedding_tokens(sent)
+    assert result.cost_micro_usd is not None and result.cost_micro_usd >= expected
+    assert result.cost_micro_usd <= expected + llm * 2
+
+
+def test_paid_embeddings_without_a_price_are_an_unknown_cost() -> None:
+    sys_ = system(embedding=PaidEmbedding())
+    sys_.use_prices(Prices(input_usd_per_mtok=1.0, output_usd_per_mtok=2.0))
+    assert run(sys_.answer(item())).cost_micro_usd is None
+    free = system(embedding=__import__("app.providers.fakes", fromlist=["FakeEmbedding"]).FakeEmbedding())
+    free.use_prices(Prices(input_usd_per_mtok=1.0, output_usd_per_mtok=2.0))
+    assert run(free.answer(item())).cost_micro_usd is not None
+
+
+def test_the_token_count_is_an_over_count() -> None:
+    assert pipeline.embedding_tokens(["abcd", "abc", ""]) == 2 + 2 + 0
+    assert pipeline.embedding_tokens(["Öğrenci işleri nerede?"]) >= len("Öğrenci işleri nerede?") / 4
+
+
+def test_a_paid_embedding_runs_only_priced_and_estimated() -> None:
+    from eval.pipeline_wiring import paid_embeddings
+    from eval.run import Estimate
+    from app.services.guard.attacks import load_attacks
+
+    paid = pipeline.watched(PaidEmbedding())
+    corpus = pipeline.embedding_tokens(load_attacks())
+    prices = Prices(input_usd_per_mtok=1.0, output_usd_per_mtok=2.0, embedding_usd_per_mtok=0.15)
+    enough = Estimate(tokens_in=3000, tokens_out=300, embedding_tokens=200, setup_embedding_tokens=corpus)
+    paid_embeddings(paid, prices, enough)
+    with pytest.raises(RunError, match="embedding_usd_per_mtok"):
+        paid_embeddings(paid, Prices(input_usd_per_mtok=1.0, output_usd_per_mtok=2.0), enough)
+    with pytest.raises(RunError, match=f"at least {corpus}"):
+        paid_embeddings(paid, prices, enough.model_copy(update={"setup_embedding_tokens": corpus - 1}))
+    with pytest.raises(RunError, match="estimate.embedding_tokens"):
+        paid_embeddings(paid, prices, enough.model_copy(update={"embedding_tokens": 0}))
+    from app.providers.fakes import FakeEmbedding
+
+    paid_embeddings(pipeline.watched(FakeEmbedding()), None, None)  # a fake costs nothing

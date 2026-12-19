@@ -11,6 +11,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 import pytest
+from pydantic import ValidationError
 
 from eval import run as runner
 from eval.attacks import Attack
@@ -32,6 +33,7 @@ from eval.run import (
     build_system,
     chart_svg,
     estimate_micro_usd,
+    setup_micro_usd,
     evaluate,
     execute,
     gate,
@@ -1073,3 +1075,46 @@ def test_the_command_line_reports_a_pipeline_error_as_a_run_error(
     out = capsys.readouterr()
     assert "cannot set: top_k" in out.out + out.err, out.out + out.err
     assert exit_.value.code == REFUSED
+
+
+def test_the_setup_is_estimated_and_charged_up_front() -> None:
+    config = RunConfig.model_validate(
+        {
+            "mode": "live", "system": "eval.run:FakeSystem", "budget_usd": 1.0,
+            "prices": {"input_usd_per_mtok": 1.0, "output_usd_per_mtok": 2.0, "embedding_usd_per_mtok": 0.5},
+            "estimate": {"tokens_in": 100, "tokens_out": 10, "embedding_tokens": 40, "setup_embedding_tokens": 1000},
+        }
+    )
+    assert setup_micro_usd(config) == 500.0
+    assert estimate_micro_usd(config, 10) == pytest.approx(500.0 + 10 * (100 + 20 + 20))
+
+
+def test_a_zero_embedding_price_is_refused_in_a_live_run() -> None:
+    with pytest.raises(ValidationError, match="above zero"):
+        RunConfig.model_validate(
+            {
+                "mode": "live", "system": "eval.run:FakeSystem", "budget_usd": 1.0,
+                "prices": {"input_usd_per_mtok": 1.0, "output_usd_per_mtok": 2.0, "embedding_usd_per_mtok": 0},
+                "estimate": {"tokens_in": 100, "tokens_out": 10},
+            }
+        )
+
+
+def test_a_live_run_starts_with_its_setup_spent(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import eval.run as module
+
+    seen: list[float] = []
+    real = module.execute
+
+    async def spy(system, **kwargs):
+        seen.append(kwargs["budget"].spent_micro_usd)
+        return await real(system, **kwargs)
+
+    monkeypatch.setattr(module, "execute", spy)
+    golden = write_lines(tmp_path / "dev.jsonl", [item()])
+    config = config_file(tmp_path, LIVE.replace("estimate: {tokens_in: 1000, tokens_out: 200}",
+                                                "estimate: {tokens_in: 1000, tokens_out: 200, setup_embedding_tokens: 100}")
+                         .replace("prices: {input_usd_per_mtok: 0.1, output_usd_per_mtok: 0.4}",
+                                  "prices: {input_usd_per_mtok: 0.1, output_usd_per_mtok: 0.4, embedding_usd_per_mtok: 1.0}"))
+    run_main(tmp_path, "--set", "dev", "--config", str(config), "--set-path", str(golden), confirm=lambda m: True)
+    assert seen == [100.0]

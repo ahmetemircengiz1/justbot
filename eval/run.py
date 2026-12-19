@@ -92,9 +92,12 @@ class Prices(BaseModel):
 
     input_usd_per_mtok: float = Field(ge=0, allow_inf_nan=False)
     output_usd_per_mtok: float = Field(ge=0, allow_inf_nan=False)
+    # The embedding model's price; a system that embeds with a paid provider requires it.
+    embedding_usd_per_mtok: float | None = Field(default=None, ge=0, allow_inf_nan=False)
 
-    def micro_usd(self, tokens_in: float, tokens_out: float) -> float:
-        return tokens_in * self.input_usd_per_mtok + tokens_out * self.output_usd_per_mtok
+    def micro_usd(self, tokens_in: float, tokens_out: float, embedding_tokens: float = 0) -> float:
+        embedding = embedding_tokens * self.embedding_usd_per_mtok if embedding_tokens else 0.0
+        return tokens_in * self.input_usd_per_mtok + tokens_out * self.output_usd_per_mtok + embedding
 
 
 class Estimate(BaseModel):
@@ -104,6 +107,10 @@ class Estimate(BaseModel):
 
     tokens_in: int = Field(ge=0, le=1_000_000)
     tokens_out: int = Field(ge=0, le=1_000_000)
+    # Embedded per question (the guard, the search, j3's alternatives), and once before the first
+    # (a system's own setup, such as the guard's attack corpus).
+    embedding_tokens: int = Field(default=0, ge=0, le=1_000_000)
+    setup_embedding_tokens: int = Field(default=0, ge=0, le=100_000_000)
 
 
 class RunConfig(BaseModel):
@@ -139,6 +146,8 @@ class RunConfig(BaseModel):
             # nothing: the budget would never stop it.
             if min(self.prices.input_usd_per_mtok, self.prices.output_usd_per_mtok) <= 0:
                 raise ValueError("a live run needs prices above zero")
+            if self.prices.embedding_usd_per_mtok == 0:
+                raise ValueError("a live run needs prices above zero (leave the embedding price out if nothing is embedded)")
             if min(self.estimate.tokens_in, self.estimate.tokens_out) <= 0:
                 raise ValueError("a live run needs token estimates above zero")
         return self
@@ -292,18 +301,26 @@ def build_system(config: RunConfig) -> System:
     # The configuration's prices turn a system's token counts into each call's cost.
     use_prices = getattr(system, "use_prices", None)
     if config.prices is not None and use_prices is not None:
-        use_prices(config.prices)
+        use_prices(config.prices, config.estimate)
     return system
 
 
 # --- cost ------------------------------------------------------------------------------------------
 
 
-def estimate_micro_usd(config: RunConfig, questions: int) -> float:
-    """What a run of `questions` questions (items x repeats) is expected to cost."""
+def setup_micro_usd(config: RunConfig) -> float:
+    """What the system's setup is expected to cost, once, before the first question."""
     if config.prices is None or config.estimate is None:
         return 0.0
-    return questions * config.prices.micro_usd(config.estimate.tokens_in, config.estimate.tokens_out)
+    return config.prices.micro_usd(0, 0, config.estimate.setup_embedding_tokens)
+
+
+def estimate_micro_usd(config: RunConfig, questions: int) -> float:
+    """What a run of `questions` questions (items x repeats) is expected to cost, setup included."""
+    if config.prices is None or config.estimate is None:
+        return 0.0
+    e = config.estimate
+    return setup_micro_usd(config) + questions * config.prices.micro_usd(e.tokens_in, e.tokens_out, e.embedding_tokens)
 
 
 _SLACK = 1e-9
@@ -857,9 +874,13 @@ def main(
     except Exception as exc:  # a factory that cannot build its system starts nothing
         print(f"system {config.system!r} could not be built ({exc.__class__.__name__})", file=sys.stderr)
         return ERROR
+    setup = setup_micro_usd(config)
     budget = Budget(
         limit_micro_usd=config.budget_usd * 1e6 if config.budget_usd is not None else None,
-        per_call_micro_usd=estimate / questions if questions else 0.0,
+        per_call_micro_usd=(estimate - setup) / questions if questions else 0.0,
+        # Charged up front, at its estimate: the system pays it before the first question, and
+        # no answer's cost includes it.
+        spent_micro_usd=setup,
     )
     try:  # the directory comes first: nothing is asked that could not be written
         path = run_dir(now(), runs)
