@@ -41,12 +41,13 @@ async def test_the_bots_of_an_institution_load_by_slug(app_db, superuser_conn) -
     bot, _ = await seed_bot(superuser_conn, iid, CORPUS)
     bot_slug = await superuser_conn.fetchval("SELECT slug FROM bots WHERE id = $1", bot)
     await superuser_conn.execute("UPDATE chunks SET article_no = split_part(split_part(text, ' ', 2), ' ', 1) WHERE bot_id = $1", bot)
-    bots, articles = await _bots(app_db, iid)
+    bots, articles, languages = await _bots(app_db, iid)
+    assert languages[bot_slug][0] == bots[bot_slug].default_language
     assert list(bots) == [bot_slug] and bots[bot_slug].bot_id == bot and bots[bot_slug].institution_id == iid
     assert bots[bot_slug].institution_name == "Eval Üniversitesi"
     assert {"5", "12", "44"} <= articles[bot_slug]
     with pytest.raises(RunError, match="not found"):
-        await _bots(app_db, uuid.uuid4())
+        await _bots(app_db, uuid.uuid4())  # unseen from this scope: RLS
     empty = f"eval-{uuid.uuid4().hex[:8]}"
     empty_id = await _institution(superuser_conn, empty)
     with pytest.raises(RunError, match="no bots"):

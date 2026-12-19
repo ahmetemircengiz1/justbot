@@ -32,7 +32,9 @@ from eval.run import RunError
 logger = logging.getLogger(__name__)
 
 
-async def _bots(db: Any, institution_id: uuid.UUID) -> tuple[dict[str, BotProfile], dict[str, frozenset[str]]]:
+async def _bots(
+    db: Any, institution_id: uuid.UUID
+) -> tuple[dict[str, BotProfile], dict[str, frozenset[str]], dict[str, tuple[str, ...]]]:
     """The institution's bots by slug, and the article numbers each bot's active chunks have.
     Everything is read in the institution's own scope (RLS): the run needs no wider role."""
     async with tenant_session(db, institution_id) as s:
@@ -47,6 +49,7 @@ async def _bots(db: Any, institution_id: uuid.UUID) -> tuple[dict[str, BotProfil
         raise RunError(f"institution {institution_id} not found")
     bots: dict[str, BotProfile] = {}
     articles: dict[str, frozenset[str]] = {}
+    languages: dict[str, tuple[str, ...]] = {}
     async with tenant_session(db, row.id) as s:
         found = (
             await s.execute(
@@ -58,6 +61,7 @@ async def _bots(db: Any, institution_id: uuid.UUID) -> tuple[dict[str, BotProfil
         for bot in found:
             settings = bot.settings if isinstance(bot.settings, dict) else {}
             offered = [code for code in (bot.languages or []) if code in ("tr", "en")] or ["tr"]
+            languages[bot.slug] = tuple(offered)
             bots[bot.slug] = BotProfile(
                 institution_id=row.id,
                 bot_id=bot.id,
@@ -79,7 +83,7 @@ async def _bots(db: Any, institution_id: uuid.UUID) -> tuple[dict[str, BotProfil
             articles[bot.slug] = frozenset(str(n) for n in numbers)
     if not bots:
         raise RunError(f"institution {institution_id} has no bots")
-    return bots, articles
+    return bots, articles, languages
 
 
 async def wire(
@@ -115,7 +119,7 @@ async def wire(
         if db is None:
             db = create_database(settings.database_url(), pool_size=2, max_overflow=2, application_name="justbot-eval")
             resources.push_async_callback(db.dispose)
-        bots, articles = await _bots(db, institution)
+        bots, articles, languages = await _bots(db, institution)
         try:
             corpus = await AttackCorpus.build(
                 embedding, threshold=settings.guard_attack_threshold, near=settings.guard_attack_near
@@ -127,6 +131,7 @@ async def wire(
             bots=bots,
             articles=articles,
             attack_bot=attack_bot,
+            languages=languages,
             searcher=HybridSearcher(db, embedding, search_settings(settings)),
             llm=llm,
             db=db,

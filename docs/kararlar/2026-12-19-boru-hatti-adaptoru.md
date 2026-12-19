@@ -100,3 +100,17 @@ Mutasyon (ikinci tur kodu): 10 mutant. Eşdeğer olduğu için iki tanesi hayatt
 1. **Reddedilen önceki turun geçmişe giren hâli** yalnız ret mesajıydı. Sohbet ise `refusal_text` saklıyor: mesaj, iletişim bilgisi ve önerilen belge başlıkları. Artık aynısı saklanıyor.
 2. **`config.json`'daki `set.items`** soru sayısını, yani turlar dahil sayıyı yazıyordu. Artık setteki madde sayısını yazıyor; soru sayısı yalnız tahminde ve onay mesajında kullanılıyor.
 3. **Cümleler gösterilen metin üzerinde yeniden okunuyordu** (Ek inceleme 2). O metin temizlenmiş ve maskelenmiş, yeniden okuma ayrışabilir. Artık canlı doğrulayıcının kendi kontrolleri `verifier_observer` ile kaydediliyor (Karar 2). Önceki yeniden okuma (`_Recheck`) kaldırıldı.
+
+## Ek inceleme 5 (code review medium, 3 bulgu)
+
+1. **`config.json`'daki sistem açıklaması** prompt sürümünü vermiyordu. Artık şunları veriyor:
+   - boru hattının kurabileceği her cevap prompt'u ve sürümü (`answer`, `answer_conflict`, `answer_update`);
+   - LLM, embedding ve reranker kimlikleri.
+
+   Her cevabın kendi prompt'u izinde yazılı.
+2. **Takip geçmişindeki önceki cevap** sohbetin sakladığı gibi değildi. Sohbet cevabı maskeleyip 8000 karakterle kesiyor (`_store_answer`); eval de artık öyle yapıyor. Ret de iletişim bilgisiyle birlikte maskeli giriyor.
+3. **Sorunun dili:** bot o dili sunuyorsa sorunun dili varsayılan dil oluyor; sohbet bunu widget'ın dilinden ayarlıyor. Önceden her madde botun ilk diliyle soruluyordu. Bu yüzden kısa bir İngilizce soru, tespit emin olmadığında Türkçe cevaplanabiliyordu. Saldırılar için de aynısı geçerli ("mixed" bir dil değil).
+
+Mutasyon (3. ve 4. tur kodu): 15 mutant. Eşdeğer oldukları için iki tanesi hayatta kaldı:
+- Yeniden denemede eski cümlelerin kalması: yeniden deneme yalnız hiçbir şey gösterilmemişken oluyor ve o denemede cümle kontrol edilmemiş oluyor.
+- Soru başına sıfırlama: reddedilen sorunun cümleleri kullanılmıyor.

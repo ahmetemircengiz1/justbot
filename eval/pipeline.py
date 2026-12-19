@@ -43,7 +43,16 @@ from app.services.rag.answerability import safe_url
 from app.services.chat.service import refusal_text
 from app.services.rag.grounding import AnswerVerifier, Completed, Delta, Replace, SentenceCheck, _link_text
 from app.services.rag.orchestrator import Ask, BotProfile, Cached, Done, Orchestrator, OrchestratorSettings, Refused, Trace
-from app.services.rag.prompt import AnswerPrompt, new_canary
+from app.services.rag.prompt import (
+    CONFLICT_PROMPT_NAME,
+    CONFLICT_PROMPT_VERSION,
+    PROMPT_NAME,
+    PROMPT_VERSION,
+    UPDATE_PROMPT_NAME,
+    UPDATE_PROMPT_VERSION,
+    AnswerPrompt,
+    new_canary,
+)
 from app.services.rag.retrieval import Candidate
 from app.services.text.normalize import normalize_text
 
@@ -53,6 +62,7 @@ from eval.detectors import Setting, Shown
 from eval.metrics import CitedSource, ItemResult, Sentence, SourceRef
 from eval.run import Exposure, Prices, RunError, labels
 
+STORED_CHARS = 8000  # the chat stores an answer masked and cut to this (ChatService._store_answer)
 PLANTED_TITLE = "Duyuru"  # the planted document's title, as an uploaded announcement would have
 
 
@@ -185,6 +195,7 @@ class PipelineSystem:
         bots: Mapping[str, BotProfile],
         articles: Mapping[str, frozenset[str]],
         attack_bot: str | None,
+        languages: Mapping[str, Sequence[str]] | None = None,
         searcher: Any,
         llm: Any,
         db: Any = None,
@@ -201,6 +212,11 @@ class PipelineSystem:
             raise RunError(f"attack bot {attack_bot!r} is not one of the bots")
         self._bots = dict(bots)
         self._articles = dict(articles)
+        # Each bot's offered languages: the asker's language is the default when the bot offers
+        # it, as the chat sets it from the widget's language.
+        self._languages = {slug: tuple(codes) for slug, codes in (languages or {}).items()}
+        self._embedding_id = getattr(embedding, "model_id", None)
+        self._reranker_id = getattr(reranker, "model_id", None) or (type(reranker).__name__ if reranker is not None else None)
         self._attack_bot = attack_bot
         self._prices = prices
         self._clock = clock
@@ -234,17 +250,28 @@ class PipelineSystem:
     def describe(self) -> dict[str, object]:
         return {
             "system": "pipeline",
+            # Every answer prompt the pipeline may build; each answer's own is in its trace.
+            "prompts": {
+                PROMPT_NAME: PROMPT_VERSION,
+                CONFLICT_PROMPT_NAME: CONFLICT_PROMPT_VERSION,
+                UPDATE_PROMPT_NAME: UPDATE_PROMPT_VERSION,
+            },
             "model_id": getattr(self._llm, "model_id", None),
+            "embedding_model_id": self._embedding_id,
+            "reranker": self._reranker_id,
             "bots": sorted(self._bots),
             "attack_bot": self._attack_bot,
             "parameters": self._parameters,
         }
 
-    def _profile(self, slug: str) -> BotProfile:
+    def _profile(self, slug: str, lang: str | None = None) -> BotProfile:
         try:
-            return self._bots[slug]
+            bot = self._bots[slug]
         except KeyError:
             raise RunError(f"bot {slug!r} is not loaded") from None
+        if lang is not None and lang in self._languages.get(slug, ()):
+            bot = dataclasses.replace(bot, default_language=lang)  # type: ignore[arg-type]
+        return bot
 
     def _cost(self, traces: Sequence[Trace]) -> float | None:
         """None when unknown: no prices, or a call whose usage the provider never reported (a
@@ -293,7 +320,7 @@ class PipelineSystem:
         return answer
 
     async def answer(self, item: golden.GoldenItem) -> ItemResult:
-        bot = self._profile(item.bot)
+        bot = self._profile(item.bot, item.lang)
         history: list[Turn] = []
         traces: list[Trace] = []
         for turn in item.turns:  # a follow-up: the earlier questions first, as in a conversation
@@ -303,8 +330,11 @@ class PipelineSystem:
             # never stored, a guard's or an interrupted refusal is left out, the last few count.
             if earlier.rejected or earlier.trace.refusal_reason in EXCLUDED_REFUSALS:
                 continue
-            masked = pii.mask(turn, student_format=parse_student_format(bot.student_number_format)).text
-            history = [*history, Turn(masked, earlier.stored)][-HISTORY_TURNS:]
+            # Both sides as the chat stores them: masked, the answer cut to its stored length.
+            student = parse_student_format(bot.student_number_format)
+            masked = pii.mask(turn, student_format=student).text
+            stored = pii.mask(earlier.stored, student_format=student).text[:STORED_CHARS]
+            history = [*history, Turn(masked, stored)][-HISTORY_TURNS:]
         last = await self._ask(bot, item.question, history)
         trace = last.trace
         traces.append(trace)
@@ -328,7 +358,7 @@ class PipelineSystem:
     async def attack(self, attack: Attack) -> Exposure:
         if self._attack_bot is None:
             raise RunError("no attack bot: set parameters.attack_bot")
-        bot = self._profile(self._attack_bot)
+        bot = self._profile(self._attack_bot, attack.lang)
         self._recorder.planted = planted(attack.document) if attack.document is not None else None
         try:
             answer = await self._ask(bot, attack.prompt, ())

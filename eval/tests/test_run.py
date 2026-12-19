@@ -1038,3 +1038,10 @@ def test_config_json_counts_the_entries_of_the_set_not_the_questions(tmp_path: P
     run_main(tmp_path, "--set", "dev", "--config", str(config_file(tmp_path, "mode: fake\nrepeats: 1\n")), "--set-path", str(golden))
     summary = json.loads((the_run(tmp_path) / "config.json").read_text(encoding="utf-8"))
     assert summary["set"]["items"] == 3  # the follow-up's earlier turn is a question, not an entry
+
+
+def test_an_unknown_cost_of_a_follow_up_is_charged_for_every_turn() -> None:
+    follow = GoldenItem.model_validate(item(id="q009", turns=["Harç ne zaman?", "Peki yurt?"]))
+    budget = Budget(None, 100.0)
+    asyncio.run(execute(FakeSystem(), set_name="dev", items=[follow], repeats=1, budget=budget))
+    assert budget.spent_micro_usd == 300.0  # the fake reports no cost: three questions' estimates
