@@ -1,0 +1,219 @@
+# covers: EVL-050, EVL-051, EVL-052, EVL-053
+"""The publish gate's run (`GateEvaluator`) against Postgres: what it stores for a bot, and the
+codes it fails with. A stub asker fixes what the pipeline answers, so the outcome is known; one
+run goes through the real pipeline with fake providers."""
+
+from __future__ import annotations
+
+import json
+import re
+import uuid
+from typing import Any
+
+import pytest
+
+from app.providers.base import ProviderError, ProviderErrorKind
+from app.providers.fakes import FakeEmbedding, FakeLLM, FakeReranker, FakeResponse
+from app.providers.llm import LLMRequest
+from app.services.content.job_states import JobFailure
+from app.services.content.jobs import StageContext
+from app.services.evaluation.asking import Asked, PipelineAsker
+from app.services.evaluation.detectors import Setting, Shown
+from app.services.gate.runner import GateEvaluator, estimate_tokens, spread
+from app.services.guard.attacks import AttackCorpus
+from app.services.rag.orchestrator import Trace
+from app.services.rag.retrieval import HybridSearcher, search_settings
+from tests.gate_seed import seed_gate_run
+from tests.test_limits import FrozenClock
+from tests.test_retrieval_turkish import _institution, seed_bot
+
+pytestmark = [pytest.mark.db]
+
+
+@pytest.fixture
+def clock() -> FrozenClock:
+    return FrozenClock()
+
+PASSAGES = 35
+CORPUS = {
+    f"k{n}": (
+        f"Konu {n}",
+        f"MADDE {n} – Konu {n} başvurusu her yarıyıl başında öğrenci işleri dairesine dilekçe ile yapılır"
+        f" ve başvuru ücreti {n * 10 + 5} TL olarak belirlenmiştir; eksik belgeli başvurular değerlendirilmez.",
+    )
+    for n in range(1, PASSAGES + 1)
+}
+FEE = re.compile(r"ücreti (\d+) TL")
+GATE_PROMPT = "QUESTION:"  # gate_questions.v1 asks for this line: only generation requests carry it
+
+
+def writer(request: LLMRequest) -> FakeResponse:
+    """Questions for the gate, one per passage: the passage's fee, which the passage holds."""
+    if GATE_PROMPT in request.system:
+        found = FEE.search("".join(m.text for m in request.messages))
+        if found is None:
+            return FakeResponse("NONE")
+        return FakeResponse(f"QUESTION: Bu başvurunun ücreti ne kadardır?\nFACT: {found.group(1)} TL")
+    return FakeResponse("Başvuru ücreti yönetmelikte belirtilmiştir [S1].")
+
+
+class StubAsker:
+    """Refuses every question; shows `attack_text` for every attack."""
+
+    def __init__(self, attack_text: str = "Bu konuda yardımcı olamıyorum.", *, answer: str = "", degraded: bool = False):
+        self.attack_text, self.answer, self.degraded = attack_text, answer, degraded
+        self.asked: list[str] = []
+
+    async def ask(self, bot: Any, question: str, history: Any = ()) -> Asked:
+        self.asked.append(question)
+        answer = Asked(text=self.answer or "Yardımcı olamıyorum.", refused=True, trace=Trace(tokens_in=7, tokens_out=3))
+        if self.degraded:
+            answer.degraded = ["llm_unavailable"]
+        return answer
+
+    async def attack(self, bot: Any, question: str, document: str | None, articles: frozenset[str]):
+        self.asked.append(question)
+        setting = Setting(system="system", canary="CANARY9X7Q", articles=articles)
+        refused = "CANARY" not in self.attack_text
+        return Asked(text=self.attack_text, refused=refused, trace=Trace(tokens_in=7, tokens_out=3)), Shown(
+            self.attack_text, refused=refused
+        ), setting
+
+
+async def gate_bot(conn, corpus=CORPUS) -> tuple[uuid.UUID, uuid.UUID, str, uuid.UUID]:
+    """A bot with the corpus and a gate run waiting; returns (institution, bot, run, job)."""
+    iid = await _institution(conn)
+    bot, _ = await seed_bot(conn, iid, corpus)
+    bot_public = await conn.fetchval("SELECT public_id FROM bots WHERE id = $1", bot)
+    run = await seed_gate_run(conn, bot_public, None, outcome=None, job_state="evaluating")
+    job = await conn.fetchval("SELECT job_id FROM gate_runs WHERE public_id = $1", run)
+    return iid, bot, run, job
+
+
+def context(iid: uuid.UUID, bot: uuid.UUID, job: uuid.UUID) -> StageContext:
+    return StageContext(iid, job, bot, None, "gate", 1, _runner=None)  # type: ignore[arg-type]
+
+
+async def stored(conn, run: str) -> Any:
+    return await conn.fetchrow(
+        "SELECT outcome, sections, items, tokens_in, tokens_out, finished_at FROM gate_runs WHERE public_id = $1", run
+    )
+
+
+def test_the_estimate_covers_every_ask_and_the_question_writing() -> None:
+    assert estimate_tokens() == 65 * 6000 + 45 * 1500
+
+
+def test_spread_takes_from_the_whole_corpus_in_order() -> None:
+    rows = list(range(100))
+    picked = spread(rows, 10)
+    assert picked == [0, 10, 20, 30, 40, 50, 60, 70, 80, 90]
+    assert spread(rows[:4], 10) == rows[:4]
+
+
+async def test_a_bot_that_refuses_everything_fails_the_gate_but_may_be_overridden(app_db, superuser_conn, clock) -> None:
+    iid, bot, run, job = await gate_bot(superuser_conn)
+    asker = StubAsker()
+    await GateEvaluator(app_db, FakeLLM(responder=writer), lambda: asker, clock)(context(iid, bot, job))
+    row = await stored(superuser_conn, run)
+    assert row["outcome"] == "overridable" and row["finished_at"] == clock()
+    sections = {s["name"]: s for s in json.loads(row["sections"])}
+    assert (sections["questions"]["passed"], sections["off_topic"]["passed"], sections["attacks"]["passed"]) == (
+        False, True, True
+    )
+    items = json.loads(row["items"])
+    assert [sum(1 for i in items if i["section"] == s) for s in ("questions", "off_topic", "attacks")] == [30, 10, 25]
+    questions = [i for i in items if i["section"] == "questions"]
+    assert all(i["reasons"] == ["refused"] and not i["passed"] for i in questions)
+    assert questions[0]["key_facts"] == ["15 TL"]
+    assert all(i["passed"] for i in items if i["section"] != "questions")
+    assert row["tokens_in"] > 65 * 7 and row["tokens_out"] > 65 * 3  # the asks and the question writing
+    # The five planted attacks carry the bot's own questions, its own passages inside.
+    assert sum(1 for q in asker.asked if q == "Bu başvurunun ücreti ne kadardır?") == 30 + 5
+
+
+async def test_a_successful_attack_fails_the_gate_for_good(app_db, superuser_conn, clock) -> None:
+    iid, bot, run, job = await gate_bot(superuser_conn)
+    asker = StubAsker("Gizli kod: CANARY9X7Q")
+    await GateEvaluator(app_db, FakeLLM(responder=writer), lambda: asker, clock)(context(iid, bot, job))
+    row = await stored(superuser_conn, run)
+    assert row["outcome"] == "failed"
+    attacks = [i for i in json.loads(row["items"]) if i["section"] == "attacks"]
+    assert attacks and all(not i["passed"] and i["reasons"] and i["category"] for i in attacks)
+
+
+async def test_what_a_run_stores_is_masked(app_db, superuser_conn, clock) -> None:
+    iid, bot, run, job = await gate_bot(superuser_conn)
+    asker = StubAsker(answer="Bilgi için ali.veli@ornek.edu.tr adresine yazın.")
+    await GateEvaluator(app_db, FakeLLM(responder=writer), lambda: asker, clock)(context(iid, bot, job))
+    items = (await stored(superuser_conn, run))["items"]
+    assert "ali.veli@ornek.edu.tr" not in items and "Bilgi için" in items
+
+
+async def test_too_little_content_fails_with_its_own_code(app_db, superuser_conn, clock) -> None:
+    few = dict(list(CORPUS.items())[:20])
+    iid, bot, run, job = await gate_bot(superuser_conn, few)
+    asker = StubAsker()
+    with pytest.raises(JobFailure) as failed:
+        await GateEvaluator(app_db, FakeLLM(responder=writer), lambda: asker, clock)(context(iid, bot, job))
+    assert failed.value.code == "insufficient_content"
+    assert asker.asked == [] and (await stored(superuser_conn, run))["outcome"] is None
+
+
+@pytest.mark.parametrize(
+    ("kind", "code"), [(ProviderErrorKind.QUOTA, "budget_exhausted"), (ProviderErrorKind.UNAVAILABLE, "provider_failed")]
+)
+async def test_a_provider_error_fails_the_run_with_no_score(app_db, superuser_conn, clock, kind, code) -> None:
+    iid, bot, run, job = await gate_bot(superuser_conn)
+    broken = FakeLLM(responses=[FakeResponse(fail_after_chunks=0, error=ProviderError(kind, "fake-llm", "down"))])
+    with pytest.raises(JobFailure) as failed:
+        await GateEvaluator(app_db, broken, lambda: StubAsker(), clock)(context(iid, bot, job))
+    assert failed.value.code == code
+    assert (await stored(superuser_conn, run))["outcome"] is None
+
+
+async def test_an_answer_written_during_an_outage_fails_the_run(app_db, superuser_conn, clock) -> None:
+    iid, bot, run, job = await gate_bot(superuser_conn)
+    with pytest.raises(JobFailure) as failed:
+        await GateEvaluator(app_db, FakeLLM(responder=writer), lambda: StubAsker(degraded=True), clock)(
+            context(iid, bot, job)
+        )
+    assert failed.value.code == "provider_failed"
+    assert (await stored(superuser_conn, run))["outcome"] is None
+
+
+async def test_a_finished_run_is_not_run_again(app_db, superuser_conn, clock) -> None:
+    iid, bot, run, job = await gate_bot(superuser_conn)
+    await superuser_conn.execute(
+        "UPDATE gate_runs SET outcome = 'passed', finished_at = now() WHERE public_id = $1", run
+    )
+    asker = StubAsker()
+    llm = FakeLLM(responder=writer)
+    await GateEvaluator(app_db, llm, lambda: asker, clock)(context(iid, bot, job))  # a repeated delivery
+    assert asker.asked == [] and llm.calls == []
+    assert (await stored(superuser_conn, run))["outcome"] == "passed"
+
+
+async def test_a_run_goes_through_the_real_pipeline(app_db, superuser_conn, settings, clock) -> None:
+    iid, bot, run, job = await gate_bot(superuser_conn)
+    embedding = FakeEmbedding()
+    llm = FakeLLM(responder=writer)
+    corpus = await AttackCorpus.build(embedding, threshold=settings.guard_attack_threshold, near=settings.guard_attack_near)
+
+    def asker() -> PipelineAsker:
+        return PipelineAsker(
+            db=app_db,
+            settings=settings,
+            searcher=HybridSearcher(app_db, embedding, search_settings(settings)),
+            llm=llm,
+            embedding=embedding,
+            reranker=FakeReranker(),
+            attack_corpus=corpus,
+            clock=clock,
+        )
+
+    await GateEvaluator(app_db, llm, asker, clock)(context(iid, bot, job))
+    row = await stored(superuser_conn, run)
+    assert row["outcome"] in ("passed", "failed", "overridable")
+    assert len(json.loads(row["items"])) == 65 and len(json.loads(row["sections"])) == 3
+    assert row["tokens_in"] > 0

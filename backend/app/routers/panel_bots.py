@@ -74,8 +74,17 @@ class BotPatch(BaseModel):
 class StatusIn(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    # Until the publish gate (M8) an owner says why a bot goes live or stops.
+    # Why an owner stops a bot.
     reason: Reason
+
+
+class PublishIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    # A publish goes through the publish gate (Spec 06 section 7): passed, a reason is optional;
+    # an override of a failed gate (never of failed attacks) needs one.
+    reason: Reason | None = None
+    override: bool = False
 
 
 class DeleteIn(BaseModel):
@@ -136,8 +145,10 @@ async def update_bot(request: Request, bot_id: BotId, body: BotPatch, ctx: Edito
 
 
 @router.post("/{institution_id}/bots/{bot_id}/publish", responses=ERRORS)
-async def publish_bot(request: Request, bot_id: BotId, body: StatusIn, ctx: OwnerRecentMfa) -> BotOut:
-    view = await request.app.state.bots.set_status(ctx, bot_id, "published", body.reason, ip_hash=_ip_hash(request))
+async def publish_bot(request: Request, bot_id: BotId, body: PublishIn, ctx: OwnerRecentMfa) -> BotOut:
+    view = await request.app.state.bots.set_status(
+        ctx, bot_id, "published", body.reason, override=body.override, ip_hash=_ip_hash(request)
+    )
     return bot_out(view)
 
 

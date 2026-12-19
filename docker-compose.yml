@@ -221,7 +221,8 @@ services:
     cpus: 1.0
     # `egress` is for provider calls (Gemini) once real adapters land; the crawler gets its own network (SEC-081).
     # `sandbox` reaches only the parser (ARC-010).
-    networks: [backend, egress, sandbox]
+    # rerank: the publish gate (#131) asks through the reranker as the chat does.
+    networks: [backend, egress, sandbox, rerank]
     depends_on:
       migrate:
         condition: service_completed_successfully

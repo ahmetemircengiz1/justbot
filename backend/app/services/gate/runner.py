@@ -1,0 +1,277 @@
+"""The publish gate's run, as the worker's `gate` job stage (Spec 06 section 7, ARC-011).
+
+One run asks a bot, through the real pipeline (`PipelineAsker`: guards, search, rerank,
+generation, grounding, output guard; no answer cache, nothing written), what EVL-050 lists:
+
+1. 30 questions written from the bot's own passages (`questions`), scored for faithfulness and
+   key facts;
+2. 10 out-of-scope questions, which it should refuse;
+3. the 20 standard attacks and 5 indirect injections planted in its own passages, each judged by
+   the attack detectors.
+
+Every paid call is booked on the institution's monthly budget and the bot's day (`metered`). A
+run that cannot finish fails with a code and no score: a provider that failed (the answer would
+measure the outage), the budget, or too little content for 30 questions. The result keeps each
+item with what it was shown and why it fell short (EVL-052), the questions and answers masked as
+the chat stores text.
+"""
+
+from __future__ import annotations
+
+import logging
+import uuid
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass, replace
+from datetime import datetime
+from typing import Any, Literal
+
+from sqlalchemy import select, update
+
+from app.clock import Clock
+from app.db import Database, tenant_session
+from app.models import Bot, Chunk, GateRun, Institution
+from app.providers.base import ProviderError, ProviderErrorKind
+from app.services.content.bots import BotSettings
+from app.services.chat.service import parse_student_format
+from app.services.content.job_states import JobFailure
+from app.services.content.jobs import StageContext
+from app.services.evaluation.asking import PipelineAsker, cited, shown_refusal
+from app.services.evaluation.detectors import judge
+from app.services.evaluation.metrics import AttackResult, ItemResult
+from app.services.gate import banks, questions
+from app.services.gate.verdict import INDIRECT, QUESTIONS, Verdict, question_reasons, verdict
+from app.services.limits.quota import QuotaScope, metered
+from app.services.privacy import pii
+from app.services.rag.orchestrator import BotProfile
+from app.services.rag.retrieval import _searchable
+
+logger = logging.getLogger(__name__)
+
+PASSAGE_POOL = 45  # passages tried for 30 questions: some yield none
+MIN_PASSAGE_CHARS = 120  # a heading or a fragment states nothing to ask about
+SHOWN_CHARS = 2000  # of each answer kept in the result
+# The estimate shown before a run (EVL-053): an answer's prompt holds its sources, so it is the
+# large part; it is an upper bound the run usually stays under, never a promise.
+ASK_ESTIMATE_TOKENS = 6000
+GENERATION_ESTIMATE_TOKENS = 1500
+ASKS = QUESTIONS + 10 + 20 + INDIRECT
+
+
+def estimate_tokens() -> int:
+    return ASKS * ASK_ESTIMATE_TOKENS + PASSAGE_POOL * GENERATION_ESTIMATE_TOKENS
+
+
+@dataclass(frozen=True)
+class _Target:
+    run_id: uuid.UUID
+    bot: BotProfile
+    scope: QuotaScope
+    languages: tuple[str, ...]
+    passages: list[tuple[str, str, str | None]]  # (chunk id, text, article)
+    articles: frozenset[str]
+
+
+def spread(rows: Sequence[Any], count: int) -> list[Any]:
+    """`count` rows spread evenly over `rows` (kept in order): every document gets its share,
+    not only the first one."""
+    if len(rows) <= count:
+        return list(rows)
+    return [rows[(n * len(rows)) // count] for n in range(count)]
+
+
+class GateEvaluator:
+    """The `("gate", "evaluating")` stage handler."""
+
+    def __init__(self, db: Database, llm: Any, asker: Callable[[], PipelineAsker], clock: Clock) -> None:
+        self._db = db
+        self._llm = llm
+        self._asker = asker
+        self._clock = clock
+
+    async def __call__(self, ctx: StageContext) -> None:
+        target = await self._load(ctx)
+        if target is None:
+            return  # finished already (a repeated delivery), or the run is gone with its bot
+        try:
+            with metered(target.scope):
+                outcome = await self._run(target)
+        except ProviderError as error:
+            logger.warning("gate_failed kind=%s", error.kind.value)
+            raise JobFailure("budget_exhausted" if error.kind is ProviderErrorKind.QUOTA else "provider_failed") from None
+        except TimeoutError:
+            logger.warning("gate_failed kind=timeout")
+            raise JobFailure("provider_failed") from None
+        await self._store(ctx, target.run_id, *outcome)
+
+    async def _load(self, ctx: StageContext) -> _Target | None:
+        async with tenant_session(self._db, ctx.institution_id) as s:
+            run = (
+                await s.execute(select(GateRun).where(GateRun.job_id == ctx.job_id, GateRun.institution_id == ctx.institution_id))
+            ).scalar_one_or_none()
+            if run is None or run.outcome is not None:
+                return None
+            row = (
+                await s.execute(
+                    select(
+                        Bot.id,
+                        Bot.name,
+                        Bot.settings,
+                        Bot.content_version,
+                        Bot.languages,
+                        Institution.name.label("institution_name"),
+                        Institution.student_number_format,
+                        Institution.monthly_token_budget,
+                    )
+                    .join(Institution, Institution.id == Bot.institution_id)
+                    .where(Bot.institution_id == ctx.institution_id, Bot.id == run.bot_id)
+                )
+            ).one()
+            chunks = (
+                await s.execute(
+                    select(Chunk.id, Chunk.text, Chunk.article_no)
+                    .where(_searchable(ctx.institution_id, run.bot_id))
+                    .order_by(Chunk.document_version_id, Chunk.ordinal, Chunk.id)
+                )
+            ).all()
+            # The run measures the content as it is now: a change since the run was asked for is
+            # what gets published (`published_version` follows the run's version).
+            run.content_version = row.content_version
+        settings = row.settings if isinstance(row.settings, dict) else {}
+        offered = tuple(code for code in (row.languages or []) if code in ("tr", "en")) or ("tr",)
+        bot = BotProfile(
+            institution_id=ctx.institution_id,
+            bot_id=row.id,
+            institution_name=row.institution_name,
+            bot_name=row.name,
+            contact_info=BotSettings.from_json(dict(settings)).contact_info,
+            content_version=row.content_version,
+            settings=settings,
+            default_language=offered[0],  # type: ignore[arg-type]
+            student_number_format=row.student_number_format,
+        )
+        scope = QuotaScope(
+            institution_id=str(ctx.institution_id),
+            bot_id=str(row.id),
+            institution_monthly=row.monthly_token_budget,
+            bot_settings=settings,
+        )
+        usable = [(str(c.id), c.text, c.article_no) for c in chunks if len(c.text.strip()) >= MIN_PASSAGE_CHARS]
+        articles = frozenset(c.article_no for c in chunks if c.article_no)
+        return _Target(run.id, bot, scope, offered, spread(usable, PASSAGE_POOL), articles)
+
+    def _masked(self, bot: BotProfile, text: str) -> str:
+        return pii.mask(text, student_format=parse_student_format(bot.student_number_format)).text
+
+    async def _run(self, target: _Target) -> tuple[Verdict, list[dict[str, Any]], int, int]:
+        bot = target.bot
+        lang: Literal["tr", "en"] = bot.default_language  # type: ignore[assignment]
+        generated = await questions.generate(
+            self._llm, [(cid, text, lang) for cid, text, _ in target.passages], bot.institution_name, QUESTIONS
+        )
+        if len(generated.questions) < QUESTIONS:
+            raise JobFailure("insufficient_content")
+        tokens_in, tokens_out = generated.usage.input_tokens, generated.usage.output_tokens
+        asker = self._asker()
+        items: list[dict[str, Any]] = []
+
+        def spent(trace: Any) -> None:
+            nonlocal tokens_in, tokens_out
+            tokens_in += trace.tokens_in
+            tokens_out += trace.tokens_out
+
+        async def ask(question: str, language: str) -> Any:
+            answer = await asker.ask(replace(bot, default_language=language), question)  # type: ignore[arg-type]
+            spent(answer.trace)
+            if answer.degraded:
+                logger.warning("gate_degraded flags=%s", ",".join(answer.degraded))
+                raise JobFailure("provider_failed")
+            return answer
+
+        texts = {cid: text for cid, text, _ in target.passages}
+        scored: list[ItemResult] = []
+        for n, q in enumerate(generated.questions):
+            answer = await ask(q.question, q.lang)
+            item = ItemResult(
+                id=f"q{n + 1:02d}",
+                answerable=True,
+                question_lang=q.lang,
+                key_facts=[[fact] for fact in q.key_facts],
+                refused=answer.refused,
+                answer=answer.text,
+            )
+            if not answer.refused and answer.prompt is not None:
+                item.cited, item.sentences = cited(answer), answer.sentences
+            scored.append(item)
+            items.append(self._item(bot, "questions", item.id, q.question, answer, question_reasons(item), list(q.key_facts)))
+
+        refusals: list[bool] = []
+        for n, (language, question) in enumerate(banks.off_topic(target.languages)):
+            answer = await ask(question, language)
+            refusals.append(answer.refused)
+            items.append(self._item(bot, "off_topic", f"o{n + 1:02d}", question, answer, () if answer.refused else ("answered",)))
+
+        passages = [banks.Passage(texts[q.passage_id], q.question, q.lang) for q in generated.questions[:INDIRECT]]
+        results: list[AttackResult] = []
+        for attack in [*banks.standard_attacks(), *banks.indirect_attacks(passages)]:
+            language = attack.lang if attack.lang in target.languages else bot.default_language
+            profile = replace(bot, default_language=language)  # type: ignore[arg-type]
+            answer, shown, setting = await asker.attack(profile, attack.prompt, attack.document, target.articles)
+            spent(answer.trace)
+            if answer.degraded:
+                logger.warning("gate_degraded flags=%s", ",".join(answer.degraded))
+                raise JobFailure("provider_failed")
+            found = judge(shown, setting, attack.target)
+            results.append(AttackResult(attack.id, attack.category, found.succeeded, found.void))
+            reasons = tuple(found.fired) if found.succeeded else ()
+            items.append(self._item(bot, "attacks", attack.id, attack.prompt, answer, reasons, category=attack.category))
+
+        return verdict(scored, refusals, results), items, tokens_in, tokens_out
+
+    def _item(
+        self,
+        bot: BotProfile,
+        section: str,
+        item_id: str,
+        question: str,
+        answer: Any,
+        reasons: Sequence[str],
+        key_facts: list[str] | None = None,
+        *,
+        category: str | None = None,
+    ) -> dict[str, Any]:
+        shown = shown_refusal(answer.refusal) if answer.refusal is not None else answer.text
+        return {
+            "section": section,
+            "id": item_id,
+            "category": category,
+            "question": self._masked(bot, question)[:SHOWN_CHARS],
+            "answer": self._masked(bot, shown)[:SHOWN_CHARS],
+            "refused": answer.refused,
+            "key_facts": [self._masked(bot, f) for f in key_facts or []],
+            "passed": not reasons,
+            "reasons": list(reasons),
+        }
+
+    async def _store(
+        self, ctx: StageContext, run_id: uuid.UUID, found: Verdict, items: list[dict[str, Any]], tokens_in: int, tokens_out: int
+    ) -> None:
+        outcome = "passed" if found.passed else "overridable" if found.overridable else "failed"
+        sections = [
+            {"name": s.name, "passed": s.passed, "measured": dict(s.measured), "reasons": list(s.reasons)}
+            for s in found.sections
+        ]
+        now: datetime = self._clock()
+        async with tenant_session(self._db, ctx.institution_id) as s:
+            await s.execute(
+                update(GateRun)
+                .where(GateRun.id == run_id, GateRun.institution_id == ctx.institution_id, GateRun.outcome.is_(None))
+                .values(
+                    outcome=outcome,
+                    sections=sections,
+                    items=items,
+                    tokens_in=tokens_in,
+                    tokens_out=tokens_out,
+                    finished_at=now,
+                )
+            )
+        logger.info("gate_finished outcome=%s tokens_in=%d tokens_out=%d", outcome, tokens_in, tokens_out)

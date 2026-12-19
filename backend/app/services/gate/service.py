@@ -1,0 +1,220 @@
+"""The publish gate in the panel (Spec 06 section 7, Spec 05 section 6.1): its estimate, starting
+a run, reading the result, and the run a publish may go through.
+
+- An editor or the owner sees the token estimate before starting (EVL-053) and starts a run; a
+  run for the same bot, content version and gate version finished in the last 24 hours, or one
+  still running, is returned instead of a new one.
+- A publish needs a run of the bot's current content version, finished in the last 24 hours:
+  passed, it publishes; failed outside the attacks, an owner may override it with a reason;
+  failed in the attacks, nothing publishes (EVL-052).
+"""
+
+from __future__ import annotations
+
+import uuid
+from dataclasses import dataclass
+from datetime import datetime, timedelta
+from typing import Any
+
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.clock import Clock
+from app.db import Database, tenant_session
+from app.errors import ProblemError
+from app.ids import public_id, uuid7
+from app.models import Bot, GateRun, Job
+from app.services.audit.chain import record as audit_record
+from app.services.chat.dashboard import Prices
+from app.services.content.bots import EDITOR_UP, BotService
+from app.services.content.jobs import JobQueue, create_job
+from app.services.gate.runner import estimate_tokens
+from app.services.gate.verdict import GATE_VERSION
+from app.services.identity.members import TenantPrincipal
+
+FRESH_FOR = timedelta(hours=24)  # EVL-053: a result holds for its content version this long
+ESTIMATE_OUTPUT_SHARE = 10  # percent of the estimate priced as output: answers are short, prompts long
+
+
+@dataclass(frozen=True)
+class GateEstimate:
+    tokens: int
+    micro_usd: int | None  # None while the price list is not set
+
+
+@dataclass(frozen=True)
+class GateRunView:
+    id: str
+    state: str  # queued | running | passed | failed | overridable | error
+    error_code: str | None
+    content_version: int
+    current: bool  # of the bot's current content version, and fresh: a publish may use it
+    estimate_tokens: int
+    tokens_in: int
+    tokens_out: int
+    sections: list[dict[str, Any]]
+    items: list[dict[str, Any]]
+    created_at: datetime
+    finished_at: datetime | None
+
+
+def _not_found() -> ProblemError:
+    return ProblemError(404, "not_found")
+
+
+async def usable_run(s: AsyncSession, bot_id: uuid.UUID, content_version: int, now: datetime) -> GateRun | None:
+    """The newest finished run a publish of this content version may go through."""
+    return (
+        await s.execute(
+            select(GateRun)
+            .where(
+                GateRun.bot_id == bot_id,
+                GateRun.content_version == content_version,
+                GateRun.gate_version == GATE_VERSION,
+                GateRun.outcome.is_not(None),
+                GateRun.finished_at > now - FRESH_FOR,
+            )
+            .order_by(GateRun.finished_at.desc(), GateRun.id.desc())
+            .limit(1)
+        )
+    ).scalar_one_or_none()
+
+
+class GateService:
+    def __init__(self, db: Database, clock: Clock, queue: JobQueue | None, prices: Prices | None = None) -> None:
+        self._db = db
+        self._clock = clock
+        self._queue = queue
+        self._prices = prices or Prices()
+
+    def estimate(self) -> GateEstimate:
+        tokens = estimate_tokens()
+        output = tokens * ESTIMATE_OUTPUT_SHARE // 100
+        return GateEstimate(tokens, self._prices.cost(tokens - output, output))
+
+    async def estimate_for(self, ctx: TenantPrincipal, bot_public_id: str) -> GateEstimate:
+        async with tenant_session(self._db, ctx.institution_id, user_id=ctx.user_id) as s:
+            await BotService._lock(s, ctx, EDITOR_UP)
+            await self._bot(s, ctx, bot_public_id)
+        return self.estimate()
+
+    async def start(self, ctx: TenantPrincipal, bot_public_id: str, *, ip_hash: str | None) -> GateRunView:
+        if self._queue is None:
+            raise ProblemError(503, "unavailable")
+        now = self._clock()
+        async with tenant_session(self._db, ctx.institution_id, user_id=ctx.user_id) as s:
+            await BotService._lock(s, ctx, EDITOR_UP)  # also serializes two starts of one institution
+            bot = await self._bot(s, ctx, bot_public_id)
+            reused = await usable_run(s, bot.id, bot.content_version, now) or await self._running(s, bot.id)
+            if reused is not None:
+                return await self._view(s, reused, bot, now)
+            job_id, _ = await create_job(
+                s,
+                institution_id=ctx.institution_id,
+                bot_id=bot.id,
+                kind="gate",
+                document_version_id=None,
+                created_by=ctx.user_id,
+                now=now,
+            )
+            run = GateRun(
+                id=uuid7(),
+                public_id=public_id("gate"),
+                institution_id=ctx.institution_id,
+                bot_id=bot.id,
+                job_id=job_id,
+                content_version=bot.content_version,
+                gate_version=GATE_VERSION,
+                estimate_tokens=estimate_tokens(),
+                tokens_in=0,
+                tokens_out=0,
+                sections=[],
+                items=[],
+                created_by=ctx.user_public_id,
+                created_at=now,
+            )
+            s.add(run)
+            await s.flush()
+            await audit_record(
+                s,
+                institution_id=ctx.institution_id,
+                actor_type="user",
+                actor_id=ctx.user_public_id,
+                action="bot.gate_started",
+                target=bot_public_id,
+                metadata={"content_version": bot.content_version},
+                ip_hash=ip_hash,
+            )
+            view = await self._view(s, run, bot, now)
+        await self._queue.enqueue(ctx.institution_id, job_id)  # after commit: the worker sees the row
+        return view
+
+    async def latest(self, ctx: TenantPrincipal, bot_public_id: str) -> GateRunView | None:
+        async with tenant_session(self._db, ctx.institution_id, user_id=ctx.user_id) as s:
+            await BotService._lock(s, ctx, EDITOR_UP)
+            bot = await self._bot(s, ctx, bot_public_id)
+            run = (
+                await s.execute(
+                    select(GateRun).where(GateRun.bot_id == bot.id).order_by(GateRun.created_at.desc(), GateRun.id.desc()).limit(1)
+                )
+            ).scalar_one_or_none()
+            return None if run is None else await self._view(s, run, bot, self._clock())
+
+    async def get(self, ctx: TenantPrincipal, bot_public_id: str, run_public_id: str) -> GateRunView:
+        async with tenant_session(self._db, ctx.institution_id, user_id=ctx.user_id) as s:
+            await BotService._lock(s, ctx, EDITOR_UP)
+            bot = await self._bot(s, ctx, bot_public_id)
+            run = (
+                await s.execute(select(GateRun).where(GateRun.bot_id == bot.id, GateRun.public_id == run_public_id))
+            ).scalar_one_or_none()
+            if run is None:
+                raise _not_found()
+            return await self._view(s, run, bot, self._clock())
+
+    @staticmethod
+    async def _bot(s: AsyncSession, ctx: TenantPrincipal, bot_public_id: str) -> Any:
+        bot = (
+            await s.execute(
+                select(Bot.id, Bot.content_version).where(Bot.institution_id == ctx.institution_id, Bot.public_id == bot_public_id)
+            )
+        ).one_or_none()
+        if bot is None:
+            raise _not_found()
+        return bot
+
+    @staticmethod
+    async def _running(s: AsyncSession, bot_id: uuid.UUID) -> GateRun | None:
+        return (
+            await s.execute(
+                select(GateRun)
+                .join(Job, Job.id == GateRun.job_id)
+                .where(GateRun.bot_id == bot_id, GateRun.outcome.is_(None), Job.state.not_in(("done", "failed")))
+                .order_by(GateRun.created_at.desc())
+                .limit(1)
+            )
+        ).scalar_one_or_none()
+
+    @staticmethod
+    async def _view(s: AsyncSession, run: GateRun, bot: Any, now: datetime) -> GateRunView:
+        job = (await s.execute(select(Job.state, Job.error_code).where(Job.id == run.job_id))).one()
+        if run.outcome is not None:
+            state = run.outcome
+        elif job.state == "failed":
+            state = "error"
+        else:
+            state = "running" if job.state == "evaluating" else "queued"
+        fresh = run.finished_at is not None and run.finished_at > now - FRESH_FOR
+        return GateRunView(
+            id=run.public_id,
+            state=state,
+            error_code=job.error_code if state == "error" else None,
+            content_version=run.content_version,
+            current=fresh and run.content_version == bot.content_version and run.gate_version == GATE_VERSION,
+            estimate_tokens=run.estimate_tokens,
+            tokens_in=run.tokens_in,
+            tokens_out=run.tokens_out,
+            sections=list(run.sections or []),
+            items=list(run.items or []),
+            created_at=run.created_at,
+            finished_at=run.finished_at,
+        )

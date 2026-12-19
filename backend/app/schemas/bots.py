@@ -61,10 +61,11 @@ def bot_out(view: BotView) -> BotOut:
 
 class StatusChangeOut(BaseModel):
     status: Literal["published", "paused"]
-    reason: str
+    reason: str | None
     content_version: int
     actor_id: str
     created_at: datetime
+    gate: Literal["passed", "overridden"] | None = None
 
 
 class StatusChangesOut(BaseModel):
@@ -80,6 +81,7 @@ def status_changes_out(views: list[StatusChangeView]) -> StatusChangesOut:
                 content_version=v.content_version,
                 actor_id=v.actor_id,
                 created_at=v.created_at,
+                gate=v.gate,  # type: ignore[arg-type]
             )
             for v in views
         ]

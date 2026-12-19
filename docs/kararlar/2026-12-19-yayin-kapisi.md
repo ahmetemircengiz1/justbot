@@ -63,3 +63,5 @@ Değerlendirme puanlaması (`eval/metrics.py`, `eval/detectors.py`) backend imaj
 - Soru üretimi yeni bir prompt. Kalitesi sahte sağlayıcıyla ölçülemez: **OPEN**, canlı değerlendirmede ölçülecek (CON-040; kullanıcıya "Canlı testleri koşmak ister misiniz?").
 - Elle yayınlama kalkıyor, gerekçeli aşmaya dönüşüyor. Kapıdan önce yayınlanmış botlar etkilenmiyor; yalnız yeni yayınlama kapı istiyor.
 - Panel (sonuçlar, aşma) ayrı bir PR'da geliyor; bu PR backend'i getiriyor.
+- Worker artık sohbetin boru hattını kuruyor: reranker'a ulaşmak için `rerank` ağına katıldı (`docker-compose.yml`). LLM, embedding ya da kota defteri yoksa kapı aşaması kurulmuyor; o işler `internal` koduyla bitiyor, worker yine açılıyor.
+- Koşu, başladığı anda botun içerik sürümünü yeniden okuyor; sonuç ölçtüğü sürüme yazılıyor. Ölçümden sonra içerik değişirse yayın yeni koşu istiyor.
