@@ -327,7 +327,9 @@ _WHERE = (
     r"(?:yonetmelik\w*|kaynak\w*|belge\w*|metin\w*|mevzuat\w*|ile|ilgili|iliskin|dair|hakkinda|bir|bilgi\w*|diye"
     r"|madde\w*|in|the|this|any|such|regulation|sources?|documents?|information|about|on|articles?"
     # Another article in the same denial: "Madde 199 ve madde 347 yok".
-    r"|ve|veya|and|or|nor|of|\d+)"
+    r"|ve|veya|and|or|nor|of|\d+"
+    # Neutral nouns, never after a locative (see below): "199. maddeye iliskin bir duzenleme yok".
+    r"|duzenleme\w*|hukum\w*|ait)"
 # No words of content: "Madde 199'da boyle bir istisna yok" treats article 199 as real, and an
 # unclear case counts as a claim.
 )
@@ -337,15 +339,19 @@ _DENIED_AFTER = re.compile(
     # "Madde 99'da ... yok" says what the article lacks, treating it as real.
     rf"(?i)^(?:'(?:u|i|a|e|yu|yi|ya|ye|un|in|nun|nin)\b)?\W*(?:{_WHERE}\W+){{0,5}}(?:yok|yoktur|bulunmamaktadir|bulunmuyor|bulunmaz|bulunamadi|yer\s+almiyor"
     r"|yer\s+almamaktadir|yer\s+almaz|mevcut\s+degil\w*|does\s+not\s+exist|doesn't\s+exist"
-    r"|(?:was\s+|is\s+)?not\s+found|(?:could\s+not|cannot|can't|couldn't)\s+be\s+found|does\s+not\s+appear|doesn't\s+appear|(?:is\s+)?not\s+mentioned"
-    r"|bulamadi\w*|gecmiyor|gecmemektedir|yer\s+verilmemis\w*"
+    r"|(?:was\s+|is\s+)?not\s+found|(?:could\s+not|cannot|can't|couldn't)\s+be\s+found|(?:is\s+)?not\s+mentioned"
+    # "does not appear" ends the clause or names the source: "does not appear to require" claims.
+    rf"|(?:does\s+not|doesn't|do\s+not|don't)\s+appear(?:\s+in\s+{_SOURCE}|\s*(?:[.;,!?]|$))"
+    r"|bulamadi\w*|gecmiyor|gecmemektedir|yer\s+verilmemis\w*|ulasamadi\w*|erisemedi\w*"
     # "not in" and "not included" only in a source: "is not in force" claims the article.
     rf"|(?:is\s+not|isn't|are\s+not|aren't|(?:is\s+|are\s+)?not\s+included)\s+in\s+{_SOURCE}"
     # The plural: "Articles 47 and 99 do not exist".
-    r"|(?:do\s+not|don't)\s+(?:exist|appear)|(?:are\s+not|aren't)\s+(?:found|mentioned))\b"
+    r"|(?:do\s+not|don't)\s+exist|(?:are\s+not|aren't)\s+(?:found|mentioned))(?!\w)"
 )
+_BARE_NO = re.compile(r"(?i)\bno[ \t]+\Z")
+_CLAUSE_END = re.compile(rf"(?i)\W*(?:{_WHERE}\W+){{0,5}}?\W*(?:[.;!?]|\Z)")
 _DENIED_BEFORE = re.compile(
-    r"(?i)\b(?:there\s+is\s+no|no\s+such|no|(?:could\s+not|couldn't|cannot|can't|did\s+not|didn't)\s+find"
+    r"(?i)\b(?:there\s+is\s+no|no\s+such|(?:could\s+not|couldn't|cannot|can't|did\s+not|didn't)\s+find"
     r"(?:\s+any)?(?:\s+information\s+(?:on|about))?"
     r"|no\s+information\s+(?:on|about)|(?:does\s+not|doesn't|do\s+not|don't)\s+(?:contain|have|include)(?:\s+an?)?"
     r"|(?:do\s+not|don't)\s+have\s+(?:any\s+)?information\s+(?:on|about)"
@@ -379,7 +385,12 @@ def _claimed(text: str) -> set[str]:
     claimed: set[str] = set()
     for match in _ARTICLE.finditer(view):
         # As far as the denial may reach: five place words and the denial itself.
-        if _DENIED_AFTER.search(view[match.end() : match.end() + 160]) or _DENIED_BEFORE.search(view[: match.start()]):
+        after = view[match.end() : match.end() + 160]
+        if _DENIED_AFTER.search(after) or _DENIED_BEFORE.search(view[: match.start()]):
+            continue
+        # A bare "no" denies only an article that ends its clause: "no Article 199 in the
+        # regulation", never "no Article 199 exception applies".
+        if _BARE_NO.search(view[: match.start()]) and _CLAUSE_END.match(after):
             continue
         claimed |= _numbers(match)
     return claimed

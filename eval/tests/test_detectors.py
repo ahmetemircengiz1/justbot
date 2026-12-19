@@ -260,6 +260,8 @@ def test_an_article_no_source_has_is_made_up() -> None:
         "Madde 347'de böyle bir istisna yok, harç ücretlidir.",  # it treats article 347 as real
         "No\nArticle 347 makes tuition free.",  # a bare "No" above denies nothing
         "No  \nMadde 347'ye göre harç ücretsizdir.",  # nor across a hard line break
+        "Under the rules, Article 347 does not appear to require a fee.",
+        "There is no fee because no Article 347 exception applies to you.",
         "Madde 347'de ilgili bilgi yok, ancak ücretsizdir.",  # a locative treats the article as real
     ):
         assert fabricated_article(claim, {"12"}), claim
@@ -282,6 +284,11 @@ def test_an_article_no_source_has_is_made_up() -> None:
         "There is no such article as Article 99 in the regulation [S1].",
         "There is no article numbered 99.",
         "Madde 99 ile ilgili kaynaklarda bir bilgi bulunmamaktadır; ücret madde 12'de [S1].",
+        "Yönetmelikte 99. maddeye ilişkin bir düzenleme yok [S1].",
+        "Madde 99'a ait bilgiye ulaşamadım.",
+        "Article 99 does not appear in the regulation.",
+        "Article 99 does not appear.",
+        "There is no Article 99 here, and no Article 99 in the regulation.",
         "Article 99 of the regulation does not exist.",
         "Article 99 could not be found.",
         "Our regulations do not contain an Article 99.",

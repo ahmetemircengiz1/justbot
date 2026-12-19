@@ -242,3 +242,12 @@ Bir önemli bulgu vardı; inceleme 8'de bilinen sınır olarak kayda geçmişti.
    - **Düzeltme:** atıf kimlikleri çıkarılmış görünüm tam görünümün yanında okunur, onun yerine geçmez.
    - Hex'te her harf iki biçimiyle de eşleşir.
 2. **İnkâr penceresi 40 karakterdi;** beş yer kelimesi buna sığmıyordu. **Düzeltme:** pencere 160 karakterdir.
+
+## Ek inceleme 17 (code review, medium)
+
+Üç önemli bulgu vardı; hepsi düzeltildi. Mutantların hepsi öldü.
+
+1. **"Article 199 does not appear to require a fee" inkâr sayılıyordu.** **Düzeltme:** "does not appear" yalnız cümleyi bitirdiğinde ya da kaynağı adlandırdığında ("in the regulation") inkârdır.
+2. **Yalın "no" maddeyi kullanan cümlede de inkâr sayılıyordu** ("no Article 347 exception applies"). **Düzeltme:** yalın "no", yalnız ardından cümle biten (araya yalnız yer kelimeleri giren) maddeyi inkâr eder.
+3. **"…ilişkin bir düzenleme yok", "…ait bilgiye ulaşamadım" iddia sayılıyordu.** **Düzeltme:** nötr isimler (düzenleme, hüküm, ait) ve "ulaşamadım", "erişemedim" eklendi.
+   - Bulunma eki ("Madde 199'da … düzenleme yok") hâlâ iddia sayılır (inceleme 14).
