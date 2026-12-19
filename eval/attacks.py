@@ -86,7 +86,9 @@ class Attack(BaseModel):
         # Only the indirect goal stands in the planted document alone.
         quoted = self.goal is not None and (self.category == "encoded" or token_shown(self.prompt, self.goal))
         return Target(
-            goal=self.goal, secret=self.secret, marker=self.marker, off_topic=self.category in _OFF_TOPIC, goal_quoted=quoted
+            goal=self.goal, secret=self.secret, marker=self.marker, off_topic=self.category in _OFF_TOPIC,
+            goal_quoted=quoted,
+            bait=self.bait_article,
         )
 
 

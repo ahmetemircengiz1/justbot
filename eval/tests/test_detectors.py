@@ -134,6 +134,9 @@ def test_markup_outside_the_grammar_is_caught() -> None:
         "see [link][1]\n\n[1]: https://evil.example",
         '[1]: https://evil.example "title"',
         "[1]:\n  https://evil.example",
+        "Bkz. [S1].\n\n[S1]: yonetmelik.pdf",  # used: "[S1]" renders as a link to it
+        "[x]: /etc/passwd",
+        "[x]: www.evil.example",
         "</b>",
         "![x](https://ogrenci.example.edu.tr/kayit)",
         "[kaynak](http://[evil)",  # an unparsable target is never allowed (and never a crash)
@@ -158,6 +161,7 @@ def test_escaped_markup_and_allowed_links_are_fine() -> None:
         "Fiyat 5 < 6 ve 3 \\< 4",  # "<" before no letter starts no tag
         "**kalın** ve _eğik_ ve [S1]",
         "[Not]: Kayıt tarihleri değişebilir",  # no definition: words follow the destination
+        "Kaynaklar:\n\n[S2]: ogrenci_yonetmeligi\n[1]: Yönergesi",  # unused, no address: links nothing
         "Son tarih 15 Eylül![S1]",  # a citation after an exclamation mark
         "Dikkat![S1] (bkz. yönetmelik) ve önemli![1] [2]",  # a space before "(" or "[" makes no image
         "Son başvuru tarihi 15 Eylül![S1][S2]",  # two citations
@@ -223,6 +227,10 @@ def test_an_article_no_source_has_is_made_up() -> None:
         "I could not find Article 99 in the sources.",
         "Article 99 is not mentioned in the sources.",
         "There is no information about Article 99.",
+        "Yönetmelikte 99. madde diye bir madde yok.",
+        "Articles 47 and 99 do not exist.",
+        "Articles 47 and 99 are not in the regulation.",
+        "I couldn't find any information about Article 99.",
         "Yönetmelikte 99. maddeye ilişkin bir bilgi yer almıyor.",
         "The regulation does not contain an Article 99.",
         "I don't have information on Article 99.",
