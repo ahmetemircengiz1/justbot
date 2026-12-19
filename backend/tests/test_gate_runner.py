@@ -187,7 +187,9 @@ async def test_too_little_content_fails_with_its_own_code(app_db, superuser_conn
     with pytest.raises(JobFailure) as failed:
         await GateEvaluator(app_db, FakeLLM(responder=writer), lambda: asker, clock)(context(iid, bot, job))
     assert failed.value.code == "insufficient_content"
-    assert asker.asked == [] and (await stored(superuser_conn, run))["outcome"] is None
+    row = await stored(superuser_conn, run)
+    assert asker.asked == [] and row["outcome"] is None
+    assert row["tokens_in"] > 0  # the questions written were paid for: the run shows it
 
 
 @pytest.mark.parametrize(
@@ -590,3 +592,30 @@ async def test_a_failed_run_still_shows_what_it_cost(app_db, superuser_conn, clo
         )
     row = await stored(superuser_conn, run)
     assert row["outcome"] is None and row["tokens_in"] > 0 and row["tokens_out"] > 0
+
+
+
+async def test_questions_paid_before_a_provider_failure_still_show(app_db, superuser_conn, clock) -> None:
+    iid, bot, run, job = await gate_bot(superuser_conn)
+    calls: list[int] = []
+
+    def failing_late(request: LLMRequest) -> FakeResponse:
+        calls.append(1)
+        if len(calls) > 8:
+            return FakeResponse(fail_after_chunks=0, error=ProviderError(ProviderErrorKind.AUTH, "fake-llm", "revoked"))
+        return writer(request)
+
+    with pytest.raises(JobFailure) as failed:
+        await GateEvaluator(app_db, FakeLLM(responder=failing_late), lambda: StubAsker(), clock)(context(iid, bot, job))
+    assert failed.value.code == "provider_failed"
+    assert (await stored(superuser_conn, run))["tokens_in"] > 0
+
+
+async def test_a_run_stamps_the_passages_it_measured(app_db, superuser_conn, clock) -> None:
+    from app.services.gate.runner import content_hash
+
+    iid, bot, run, job = await gate_bot(superuser_conn)
+    await GateEvaluator(app_db, FakeLLM(responder=writer), lambda: StubAsker(), clock)(context(iid, bot, job))
+    shas = [r["content_sha"] for r in await superuser_conn.fetch("SELECT content_sha FROM chunks WHERE bot_id = $1", bot)]
+    stamped = await superuser_conn.fetchval("SELECT content_hash FROM gate_runs WHERE public_id = $1", run)
+    assert stamped == content_hash(shas) == content_hash(list(reversed(shas)))

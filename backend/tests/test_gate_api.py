@@ -143,7 +143,10 @@ async def test_a_security_failure_holds_until_the_content_changes(panel_app, htt
     assert refused.json()["code"] == "gate_security_failed"
 
     await superuser_conn.execute("UPDATE bots SET content_version = content_version + 1 WHERE public_id = $1", bot)
-    assert (await req(http, "POST", gate(pid, bot), owner)).json()["id"] != failed  # new content: measured afresh
+    assert (await req(http, "POST", gate(pid, bot), owner)).json()["id"] == failed  # a new version, the same passages
+    # Other passages (as if a document changed): measured afresh.
+    await superuser_conn.execute("UPDATE gate_runs SET content_hash = 'other' WHERE public_id = $1", failed)
+    assert (await req(http, "POST", gate(pid, bot), owner)).json()["id"] != failed
 
 
 async def test_a_run_of_older_content_is_not_handed_back(panel_app, http, clock, superuser_conn) -> None:
@@ -240,4 +243,30 @@ async def test_a_run_that_failed_after_paying_uses_up_the_day(panel_app, http, c
     bot = (await create(http, pid, owner)).json()["id"]
     for _ in range(5):  # each spent tokens before it failed (the seed books 10 + 5)
         await seed_gate_run(superuser_conn, bot, None, outcome=None, job_state="failed", error_code="content_changed")
+    assert_problem(await req(http, "POST", gate(pid, bot), owner), 429)
+
+
+
+async def test_a_security_failure_is_not_lifted_by_renaming_the_bot(panel_app, http, clock, superuser_conn) -> None:
+    # covers: EVL-052
+    iid, pid = await new_institution(superuser_conn)
+    owner = await join(panel_app, http, clock, superuser_conn, iid, "owner")
+    bot = (await create(http, pid, owner)).json()["id"]
+    failed = await seed_gate_run(superuser_conn, bot, clock() - timedelta(hours=1), outcome="failed")
+    renamed = await req(http, "PATCH", f"/{pid}/bots/{bot}", owner, {"name": "Yeni Ad Botu"})
+    assert renamed.status_code == 200, renamed.text
+    again = (await req(http, "POST", gate(pid, bot), owner)).json()
+    assert (again["id"], again["state"], again["current"]) == (failed, "failed", True)
+    await seed_gate_run(superuser_conn, bot, clock())  # a pass of the renamed bot lifts nothing
+    refused = await req(http, "POST", f"/{pid}/bots/{bot}/publish", owner, {})
+    assert refused.json()["code"] == "gate_security_failed"
+
+
+async def test_a_reclaimed_run_uses_up_the_day(panel_app, http, clock, superuser_conn) -> None:
+    iid, pid = await new_institution(superuser_conn)
+    owner = await join(panel_app, http, clock, superuser_conn, iid, "owner")
+    bot = (await create(http, pid, owner)).json()["id"]
+    for _ in range(5):  # restarted mid-run: what they spent was never written
+        await seed_gate_run(superuser_conn, bot, None, outcome=None, job_state="failed", error_code="internal")
+    await superuser_conn.execute("UPDATE gate_runs SET tokens_in = 0, tokens_out = 0 WHERE institution_id = $1", iid)
     assert_problem(await req(http, "POST", gate(pid, bot), owner), 429)

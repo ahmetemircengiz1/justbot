@@ -134,3 +134,10 @@ Değerlendirme puanlaması (`eval/metrics.py`, `eval/detectors.py`) backend imaj
 2. **Sorular botun ilk belgelerinden geliyordu.** Havuz artık belgeler arasında sırayla dolaşıyor. Üretim 30 kabulde dursa da sorular ve dolaylı saldırılar bütün belgelerden geliyor.
 3. **Başarısız koşu maliyetini göstermiyordu.** Başarısız koşu o ana dek harcadığı tokenları gösteriyor (en iyi çaba). Token harcamış başarısız koşu günlük 5'lik sınıra sayılıyor; hiç harcamadan bitenler sayılmıyor.
 4. **Botun cevaplamadığı dildeki pasajlar soruları düşürüyordu.** Bu pasajlar havuza hiç girmiyor; anahtar bilgileri cevapla hiç eşleşemezdi. Geriye 30 sorudan az kalırsa koşu `insufficient_content` ile bitiyor (Ek inceleme 1/7'deki bilinen sınır kalktı).
+
+## Ek inceleme 8
+
+2 bulgu.
+
+1. **Ödenen tokenların bir kısmı kayda geçmiyordu.** `insufficient_content`, yarıda kesilen soru üretimi ve işini kaybeden koşu harcamayı sıfır yazıyordu. Soru üretimi artık harcamayı ödendikçe koşunun sayacına ekliyor; bu durumların hepsinde harcama kaydediliyor. Yeniden başlatılıp `internal` ile biten koşu (harcaması yazılamamış) günlük sınıra sayılıyor.
+2. **Güvenlik kalması bir yeniden adlandırmayla kalkıyordu.** Ad ya da ayar değişikliği içerik sürümünü de artırıyor. Bu yüzden saldırılarda kalma artık sürüme değil, koşunun ölçtüğü **aranabilir pasajların özetine** (`content_hash`) bağlı. Yalnız pasajlar değişince kalkıyor (Ek inceleme 6/1 ve 7/1 bu yönde daraltıldı).

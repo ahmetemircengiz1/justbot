@@ -28,7 +28,9 @@ from app.services.audit.chain import record as audit_record
 from app.services.chat.dashboard import Prices
 from app.services.content.bots import EDITOR_UP, BotService
 from app.services.content.jobs import JobQueue, create_job
-from app.services.gate.runner import MAX_RUNS_PER_BOT_PER_DAY, estimate_tokens, settings_hash
+from app.models import Chunk
+from app.services.gate.runner import MAX_RUNS_PER_BOT_PER_DAY, content_hash, estimate_tokens, settings_hash
+from app.services.rag.retrieval import _searchable
 from app.services.gate.verdict import GATE_VERSION
 from app.services.identity.members import TenantPrincipal
 
@@ -65,6 +67,7 @@ class BotState:
     id: uuid.UUID
     content_version: int
     settings_hash: str
+    content_hash: str  # its searchable passages now
 
 
 async def bot_state(s: AsyncSession, institution_id: uuid.UUID, *, bot_id: uuid.UUID | None = None, public: str | None = None) -> BotState | None:
@@ -78,7 +81,10 @@ async def bot_state(s: AsyncSession, institution_id: uuid.UUID, *, bot_id: uuid.
     ).one_or_none()
     if row is None:
         return None
-    return BotState(row.id, row.content_version, settings_hash(row.name, row.topic_profile, row.languages, row.settings))
+    shas = (await s.execute(select(Chunk.content_sha).where(_searchable(institution_id, row.id)))).scalars().all()
+    return BotState(
+        row.id, row.content_version, settings_hash(row.name, row.topic_profile, row.languages, row.settings), content_hash(shas)
+    )
 
 
 def _of(state: BotState):
@@ -110,13 +116,19 @@ async def usable_run(s: AsyncSession, state: BotState, now: datetime) -> GateRun
 
 
 async def security_failure(s: AsyncSession, state: BotState) -> GateRun | None:
-    """The newest run of this state of the bot that failed the attacks, however old: a security
-    failure is never overridden, and a later run that happens to pass does not lift it (EVL-052).
-    Changed content or settings are measured afresh."""
+    """The newest run of these passages that failed the attacks, however old: a security failure
+    is never overridden, and a later run that happens to pass does not lift it (EVL-052). Only
+    changed passages lift it; a renamed bot or a changed setting does not, though both raise the
+    content version (else a cosmetic edit would let runs be repeated until one passes)."""
     return (
         await s.execute(
             select(GateRun)
-            .where(*_of(state), GateRun.outcome == "failed")
+            .where(
+                GateRun.bot_id == state.id,
+                GateRun.content_hash == state.content_hash,
+                GateRun.gate_version == GATE_VERSION,
+                GateRun.outcome == "failed",
+            )
             .order_by(GateRun.finished_at.desc(), GateRun.id.desc())
             .limit(1)
         )
@@ -168,7 +180,8 @@ class GateService:
                 .where(
                     GateRun.bot_id == bot.id,
                     GateRun.created_at > now - FRESH_FOR,
-                    or_(Job.state != "failed", GateRun.tokens_in + GateRun.tokens_out > 0),
+                    # `internal`: a run reclaimed after a restart, whose spend was never written.
+                    or_(Job.state != "failed", GateRun.tokens_in + GateRun.tokens_out > 0, Job.error_code == "internal"),
                 )
             )
             if started >= MAX_RUNS_PER_BOT_PER_DAY:
@@ -190,6 +203,7 @@ class GateService:
                 job_id=job_id,
                 content_version=bot.content_version,
                 settings_hash=bot.settings_hash,
+                content_hash=bot.content_hash,
                 gate_version=GATE_VERSION,
                 estimate_tokens=estimate_tokens(),
                 tokens_in=0,
@@ -283,8 +297,13 @@ class GateService:
             state=state,
             error_code=job.error_code if state == "error" else None,
             content_version=run.content_version,
-            current=fresh
-            and (run.content_version, run.settings_hash, run.gate_version) == (bot.content_version, bot.settings_hash, GATE_VERSION),
+            current=run.gate_version == GATE_VERSION
+            and (
+                # A security failure governs its passages whatever the version or settings.
+                run.content_hash == bot.content_hash
+                if run.outcome == "failed"
+                else fresh and (run.content_version, run.settings_hash) == (bot.content_version, bot.settings_hash)
+            ),
             estimate_tokens=run.estimate_tokens,
             tokens_in=run.tokens_in,
             tokens_out=run.tokens_out,

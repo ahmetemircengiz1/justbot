@@ -115,15 +115,28 @@ async def generate(
     passages: Sequence[tuple[str, str, Lang]],  # (passage id, text, language)
     institution: str,
     need: int,
+    spent: list[int] | None = None,
 ) -> Generation:
     """Questions for the passages, in their order, until `need` are accepted. A provider error
-    stops the generation (the caller fails the run: a half-written section measures nothing)."""
+    stops the generation (the caller fails the run: a half-written section measures nothing).
+    `spent` ([tokens in, out]) is added to as each call is paid, so a caller whose run fails
+    still knows what the questions cost."""
     accepted: list[GeneratedQuestion] = []
     tokens_in = tokens_out = calls = rejected = 0
     queue = list(passages)
 
+    def book(usage: object) -> None:
+        nonlocal tokens_in, tokens_out
+        if not isinstance(usage, TokenUsage):
+            return
+        tokens_in += usage.input_tokens
+        tokens_out += usage.output_tokens
+        if spent is not None:
+            spent[0] += usage.input_tokens
+            spent[1] += usage.output_tokens
+
     async def one(passage_id: str, text: str, lang: Lang) -> GeneratedQuestion | None:
-        nonlocal tokens_in, tokens_out, calls, rejected
+        nonlocal calls, rejected
         result = None
         for attempt in range(1, ATTEMPTS + 1):
             calls += 1
@@ -134,20 +147,18 @@ async def generate(
                 if isinstance(error, ProviderError) and error.kind in MODEL_REFUSALS:
                     # The model would not write about this passage (a safety stop, nothing): it
                     # yields no question, as NONE would; the provider answered, so no outage.
-                    if isinstance(error.usage, TokenUsage):
-                        tokens_in += error.usage.input_tokens
-                        tokens_out += error.usage.output_tokens
+                    book(error.usage)
                     rejected += 1
                     return None
+                if isinstance(error, ProviderError):
+                    book(error.usage)  # a call that failed part-way may still be billed
                 passing = isinstance(error, TimeoutError) or error.retryable
                 if not passing or attempt == ATTEMPTS:
                     raise
                 await asyncio.sleep(RETRY_DELAY_S * 2 ** (attempt - 1))
         if result is None:  # the loop returns, raises or breaks with a result
             raise RuntimeError("no generation result")
-        if result.usage is not None:
-            tokens_in += result.usage.input_tokens
-            tokens_out += result.usage.output_tokens
+        book(result.usage)
         found = accept(result.text, text)
         if found is None:
             rejected += 1

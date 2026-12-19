@@ -178,6 +178,9 @@ class GateRun(Base):
     # What the bot answers with besides its content (name, topic, languages, settings): a result
     # holds only for the content version and the settings it measured.
     settings_hash: Mapped[str] = mapped_column(String(64), server_default=sql("''"))
+    # The searchable passages it measured: a security failure holds for these, however the
+    # content version moves (a rename raises the version, it changes no passage).
+    content_hash: Mapped[str] = mapped_column(String(64), server_default=sql("''"))
     finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 

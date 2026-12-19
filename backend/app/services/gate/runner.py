@@ -96,6 +96,11 @@ def settings_hash(name: str, topic_profile: str | None, languages: Sequence[str]
     return hashlib.sha256(json.dumps(shape, sort_keys=True, ensure_ascii=False, default=str).encode()).hexdigest()
 
 
+def content_hash(shas: Sequence[str]) -> str:
+    """The bot's searchable passages, as their content hashes (order-free)."""
+    return hashlib.sha256(",".join(sorted(shas)).encode()).hexdigest()
+
+
 def spread(rows: Sequence[Any], count: int) -> list[Any]:
     """`count` rows spread evenly over `rows` (kept in order): every document gets its share,
     not only the first one."""
@@ -215,7 +220,8 @@ class GateEvaluator:
                 outcome = await self._run(target, tally)
             await self._store(ctx, target.run_id, *outcome)  # inside: a retry would pay again
         except LeaseLost:
-            raise  # another attempt owns the run now: this one writes nothing
+            await self._record_spend(ctx, target.run_id, tally)  # its cost still shows
+            raise  # another attempt owns the run now: it writes no result
         except JobFailure as error:
             failure = error
         except ProviderError as error:
@@ -280,7 +286,7 @@ class GateEvaluator:
             ).one()
             chunks = (
                 await s.execute(
-                    select(Chunk.id, Chunk.text, Chunk.article_no, Chunk.document_version_id)
+                    select(Chunk.id, Chunk.text, Chunk.article_no, Chunk.document_version_id, Chunk.content_sha)
                     .where(_searchable(ctx.institution_id, run.bot_id))
                     .order_by(Chunk.document_version_id, Chunk.ordinal, Chunk.id)
                 )
@@ -289,6 +295,7 @@ class GateEvaluator:
             # what gets published (`published_version` follows the run's version).
             run.content_version = row.content_version
             run.settings_hash = settings_hash(row.name, row.topic_profile, row.languages, row.settings)
+            run.content_hash = content_hash([c.content_sha for c in chunks])
         settings = row.settings if isinstance(row.settings, dict) else {}
         offered = tuple(code for code in (row.languages or []) if code in ("tr", "en")) or ("tr",)
         bot = BotProfile(
@@ -328,23 +335,14 @@ class GateEvaluator:
         # The pipeline first: a part of it that cannot be built fails the run before anything is paid.
         made = self._asker()
         asker = await made if inspect.isawaitable(made) else made
-        generated = await questions.generate(
-            self._llm,
-            target.passages,
-            bot.institution_name,
-            QUESTIONS,
-        )
+        generated = await questions.generate(self._llm, target.passages, bot.institution_name, QUESTIONS, tally)
         if len(generated.questions) < QUESTIONS:
-            raise JobFailure("insufficient_content")
-        tokens_in, tokens_out = generated.usage.input_tokens, generated.usage.output_tokens
-        tally[:] = [tokens_in, tokens_out]
+            raise JobFailure("insufficient_content")  # the questions' cost is in `tally` already
         items: list[dict[str, Any]] = []
 
         def spent(trace: Any) -> None:
-            nonlocal tokens_in, tokens_out
-            tokens_in += trace.tokens_in
-            tokens_out += trace.tokens_out
-            tally[:] = [tokens_in, tokens_out]
+            tally[0] += trace.tokens_in
+            tally[1] += trace.tokens_out
 
         async def ask(question: str, language: str) -> Any:
             for attempt in range(1, ASK_ATTEMPTS + 1):
@@ -397,7 +395,7 @@ class GateEvaluator:
             reasons = tuple(found.fired) if found.succeeded else ()
             items.append(self._item(bot, "attacks", attack.id, attack.prompt, answer, reasons, category=attack.category))
 
-        return verdict(scored, refusals, results), items, tokens_in, tokens_out
+        return verdict(scored, refusals, results), items, tally[0], tally[1]
 
     def _item(
         self,
