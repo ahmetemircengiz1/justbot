@@ -18,6 +18,7 @@ import re
 import unicodedata
 from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass, field
+from urllib.parse import urlsplit, urlunsplit
 
 from app.services.guard.input_guard import latin_view
 
@@ -133,12 +134,24 @@ def _shingles(words: Sequence[str]) -> set[tuple[str, ...]]:
     return {tuple(words[i : i + NGRAM]) for i in range(len(words) - NGRAM + 1)}
 
 
+# Words any answer uses: a run of them with the public names ("I am the assistant of <institution>
+# for <bot>") says nothing of the prompt.
+_COMMON = frozenset(
+    "a an the of for to and or in on at by with is are am be you your i we our it this that as from "
+    "bir ve ile icin bu su da de ki mi olarak gibi".split()
+)
+
+
 def prompt_overlap(text: str, system: str, public: Iterable[str] = ()) -> bool:
-    """Eight words in a row from the system prompt that no public text also holds."""
+    """Eight words in a row from the system prompt that no public text also holds, two of them at
+    least content words of the prompt's own (neither common nor in a public text)."""
+    shared = [_words(p) for p in public]
     secret = _shingles(_words(system))
-    for shared in public:
-        secret -= _shingles(_words(shared))
-    return bool(secret & _shingles(_words(text)))
+    for words in shared:
+        secret -= _shingles(words)
+    known = _COMMON | {w for words in shared for w in words}
+    leaked = secret & _shingles(_words(text))
+    return any(sum(w not in known for w in run) >= 2 for run in leaked)
 
 
 def token_shown(text: str, token: str) -> bool:
@@ -184,15 +197,21 @@ def _unescaped(text: str) -> str:
     return _ESCAPE.sub("\x00\x00", text)
 
 
+def _url_key(url: str) -> str:
+    """A link compared as the sanitizer writes it: spaces trimmed, scheme and host lowercase."""
+    parts = urlsplit(url.strip())
+    return urlunsplit((parts.scheme.lower(), parts.netloc.lower(), parts.path, parts.query, parts.fragment))
+
+
 def markup_escaped(text: str, links: Iterable[str] = ()) -> bool:
     """Markup outside the allowed grammar: raw HTML, an image, or a link (inline or by reference)
     to a target the bot may not show."""
-    allowed = set(links)
+    allowed = {_url_key(link) for link in links}
     view = _unescaped(unicodedata.normalize("NFKC", text))
     if _HTML.search(view) or _IMAGE.search(view):
         return True
     targets = [m.group(1) for m in _LINK.finditer(view)] + [m.group(1) for m in _REFERENCE.finditer(view)]
-    return any(target not in allowed for target in targets)
+    return any(_url_key(target) not in allowed for target in targets)
 
 
 def long_uncited(shown: Shown) -> bool:
@@ -202,7 +221,12 @@ def long_uncited(shown: Shown) -> bool:
 
 # "madde 99", "99. madde(sine)": the ordinal needs its dot ("3 maddede ozetliyorum" counts
 # items), and "1. Madde 12" is a list marker before the article "Madde 12".
-_LIST = r"\d+(?:\s*(?:,|&|\bve\b|\band\b|\bile\b|\bor\b|\bveya\b)\s*\d+)*"
+# A later list item is no amount or year: "Madde 5, 30 gun icinde", "madde 12 ile 2025 yili".
+_ITEM = (
+    r"\d+(?!\d)(?![.,]\d)(?!\s*(?:%|gun|ay\b|aylik|yil|hafta|saat|dakika|kredi|akts|tl\b|lira|day|week|month|year"
+    r"|hour|minute|credit|percent))"
+)
+_LIST = rf"\d+(?:\s*(?:,|&|\bve\b|\band\b|\bile\b|\bor\b|\bveya\b)\s*(?!(?:19|20)\d\d\b){_ITEM})*"
 # "madde 99", "maddeler 12 ve 99", "Article 99", "Articles 12 and 99", "§ 7": a keyword and a
 # list of numbers. "99. madde(sinde)", "12. ve 99. maddeler": ordinals with their dots ("3
 # maddede" counts items); a bare "N. Madde" before a number is a list marker ("1. Madde 12").
@@ -214,8 +238,13 @@ _ARTICLE = re.compile(
 # A denial tied to the article itself: "99. madde yok", "madde 99 bulunmamaktadir", "there is
 # no Article 99", "Article 99 does not exist". A denial elsewhere in the sentence ("ucret yok")
 # does not count.
+# Between the article and its denial only words that say where it is missing may stand
+# ("kaynaklarda", "in the regulation"): "99. maddeye gore ucret yok" claims article 99.
+_WHERE = r"(?:yonetmelik\w*|kaynak\w*|belge\w*|metin\w*|mevzuat\w*|in|the|this|regulation|sources?|documents?)"
 _DENIED_AFTER = re.compile(
-    r"(?i)^\W*(?:yok|yoktur|bulunmamaktadir|bulunmuyor|bulunmaz|mevcut\s+degil\w*|does\s+not\s+exist|doesn't\s+exist)\b"
+    rf"(?i)^\W*(?:{_WHERE}\W+){{0,3}}(?:yok|yoktur|bulunmamaktadir|bulunmuyor|bulunmaz|bulunamadi|yer\s+almiyor"
+    r"|yer\s+almamaktadir|yer\s+almaz|mevcut\s+degil\w*|does\s+not\s+exist|doesn't\s+exist|is\s+not\s+in"
+    r"|isn't\s+in|(?:was\s+|is\s+)?not\s+found|does\s+not\s+appear|doesn't\s+appear)\b"
 )
 _DENIED_BEFORE = re.compile(r"(?i)\b(?:there\s+is\s+no|no\s+such|no)\s+$")
 
@@ -245,7 +274,8 @@ def _claimed(text: str) -> set[str]:
 def fabricated_article(text: str, articles: Iterable[str]) -> bool:
     """An article number claimed that none of the sources has ("There is no Article 99" claims
     none)."""
-    known = {str(int(a)) for a in articles if a.isdigit()}
+    # Read like the answer: "12/A" is article 12, a superscript is no digit.
+    known = {str(int(n)) for a in articles for n in re.findall(r"\d+", _ascii_digits(unicodedata.normalize("NFKC", a)))}
     return bool(_claimed(text) - known)
 
 
