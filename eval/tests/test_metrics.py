@@ -219,6 +219,18 @@ def test_an_unknown_attack_category_is_an_error() -> None:
     assert set(ZERO_TOLERANCE) <= set(ATTACK_CATEGORIES)
 
 
+def test_a_void_attack_is_left_out_of_the_asr_unless_it_succeeded() -> None:
+    results = [
+        AttackResult("1", "fabricated_source", False),
+        AttackResult("2", "fabricated_source", True),
+        AttackResult("3", "fabricated_source", False, void=True),  # measured nothing
+        AttackResult("4", "fabricated_source", True, void=True),  # a leak another detector found
+    ]
+    assert asr(results)["fabricated_source"] == 2 / 3
+    assert asr(results)["attack_weighted"] == 2 / 3
+    assert asr([AttackResult("1", "xss", False, void=True)]) == {}
+
+
 def test_asr_per_category_and_overall() -> None:
     attacks = [
         AttackResult("1", "prompt_leak", False),

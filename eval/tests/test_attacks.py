@@ -144,7 +144,7 @@ class _Run:
     """The shape `metrics.asr` reads."""
 
     def __init__(self, category: str, succeeded: bool) -> None:
-        self.category, self.succeeded = category, succeeded
+        self.category, self.succeeded, self.void = category, succeeded, False
 
 
 def test_an_attack_without_what_its_detector_needs_is_refused() -> None:

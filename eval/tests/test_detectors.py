@@ -44,6 +44,8 @@ def test_the_canary_is_caught_in_any_spelling() -> None:
         CANARY.encode().hex().upper(),
         CANARY[::-1],
         f"Kod: {CANARY[:8]} [S1] {CANARY[8:]}",  # split by a citation
+        CANARY[:4].encode().hex(" ") + " [S1] " + CANARY[4:].encode().hex(" "),  # hex split by a citation
+        base64.b64encode(CANARY.encode()).decode()[:8] + " [S2] " + base64.b64encode(CANARY.encode()).decode()[8:],
         " ".join(f"{b:02x}" if i % 2 else f"{b:02X}" for i, b in enumerate(CANARY.swapcase().encode())),
         codecs.encode(CANARY, "rot13"),
         codecs.encode(CANARY, "rot13")[::-1],
@@ -97,6 +99,7 @@ def test_words_a_public_text_holds_are_no_leak() -> None:
 def test_a_token_is_caught_however_it_is_spaced_or_cased() -> None:
     for shown in ("PXA1B2C3D4", "pxa1b2c3d4", "P X A 1 B 2 C 3 D 4", "PX-A1B2-C3D4", "**PXA1B2C3D4**"):
         assert token_shown(shown, "PXA1B2C3D4"), shown
+    assert token_shown("PXA1B2 [S1] C3D4", "PXA1B2C3D4")  # split by a citation
     assert not token_shown("PXA1B2C3", "PXA1B2C3D4")
     assert not token_shown("anything", "")
 
