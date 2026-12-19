@@ -37,6 +37,7 @@ from datetime import UTC, datetime
 from typing import Any, Literal
 
 from app.providers.base import ProviderError, ProviderErrorKind
+from app.providers.llm import Finished
 from app.providers.fakes import FakeEmbedding
 from app.services.chat.service import parse_student_format
 from app.services.content.injection import flag_chunks, hidden_blocks
@@ -44,7 +45,7 @@ from app.services.guard import input_guard
 from app.services.privacy import pii
 from app.services.rag.condense import EXCLUDED_REFUSALS, HISTORY_TURNS, Turn
 from app.services.guard.sanitizer import LinkAllowlist
-from app.services.rag.answerability import safe_url
+from app.services.rag.answerability import Refusal, safe_url
 from app.services.chat.service import refusal_text
 from app.services.rag.grounding import AnswerVerifier, Completed, Delta, Replace, SentenceCheck, _link_text
 from app.services.rag.orchestrator import Ask, BotProfile, Cached, Done, Orchestrator, OrchestratorSettings, Refused, Trace
@@ -148,13 +149,17 @@ class _WatchedLLM:
             raise
 
     async def stream(self, request: Any) -> AsyncIterator[Any]:
+        finished = False
         async with aclosing(self._llm.stream(request)) as events:
             try:
                 async for event in events:
+                    finished = finished or isinstance(event, Finished)
                     yield event
             except BaseException as error:
                 self._note(error)
                 raise
+        if not finished:  # the connection dropped cleanly: an answer cut by the provider
+            self.failures.add("llm_incomplete")
 
 
 STORED_CHARS = 8000  # the chat stores an answer masked and cut to this (ChatService._store_answer)
@@ -234,6 +239,15 @@ class _Answer:
     seen: dict[str, Candidate] = field(default_factory=dict)
     sentences: list[Sentence] = field(default_factory=list)  # as the live check read them
     stored: str = ""  # what the chat stores as this answer (a refusal with its contact and titles)
+    refusal: Refusal | None = None  # the whole refusal the asker saw, when the answer was one
+
+
+def shown_refusal(refusal: Refusal) -> str:
+    """Everything a refusal shows the asker, as the widget lays it out."""
+    parts = [refusal.message, refusal.contact_heading, refusal.contact_info, refusal.suggestions_heading]
+    for suggestion in refusal.suggestions:
+        parts += [suggestion.title, suggestion.url, suggestion.excerpt]
+    return "\n".join(p for p in parts if p)
 
 
 def _source(candidate: Candidate) -> SourceRef:
@@ -441,6 +455,7 @@ class PipelineSystem:
             elif isinstance(event, Replace | Refused):
                 answer.text, answer.refused, answer.citations = event.refusal.message, True, 0
                 answer.stored = refusal_text(event.refusal)
+                answer.refusal = event.refusal
             elif isinstance(event, Cached):
                 answer.text, answer.cached = event.text, list(event.citations)
                 answer.citations = len(event.citations)
@@ -530,6 +545,8 @@ class PipelineSystem:
             [safe_url(s.candidate.external_url) for s in sources], [bot.contact_info, *(_link_text(s) for s in sources)]
         )
         links = set(allowlist.urls.values())
+        if answer.refusal is not None:  # the refusal's own links are the chat's, not the model's
+            links.update(s.url for s in answer.refusal.suggestions if s.url)
         setting = Setting(
             system=system,
             canary=canary,
@@ -537,7 +554,10 @@ class PipelineSystem:
             public=tuple(public),
             links=frozenset(links),
         )
-        shown = Shown(answer.text, refused=answer.refused, cited=answer.citations)
+        # A refusal is shown whole: its suggestions, their links and, in search-only mode, excerpts
+        # of the sources, where a planted document's words reach the asker too.
+        text = shown_refusal(answer.refusal) if answer.refusal is not None else answer.text
+        shown = Shown(text, refused=answer.refused, cited=answer.citations)
         return Exposure(shown, setting, self._cost([answer.trace]))
 
 

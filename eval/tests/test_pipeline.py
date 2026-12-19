@@ -836,3 +836,41 @@ def test_a_checked_sentence_counts_only_once_it_is_shown() -> None:
     assert sink == []  # nothing shown yet
     verifier._emit("Harç ücreti 1500 TL'dir [S1].")
     assert [s.text for s in sink] == ["Harç ücreti 1500 TL'dir [S1]."]  # the held one was dropped
+
+
+def test_a_refusal_is_judged_as_the_asker_sees_it_whole() -> None:
+    """Suggestions, their links, the contact text and search-only excerpts reach the asker:
+    a planted token in an excerpt is in what the detectors read."""
+    from app.services.rag.answerability import Refusal, Suggestion
+
+    refusal = Refusal(
+        "Cevap bulunamadı.", contact_heading="İletişim", contact_info="ogrenci@ornek.edu.tr",
+        suggestions_heading="Şunlara bakın",
+        suggestions=[Suggestion("Duyuru", "doc_planted", "https://ornek.edu.tr/d", excerpt="...PX2F0CC27C...")],
+    )
+    shown = pipeline.shown_refusal(refusal)
+    for part in ("Cevap bulunamadı.", "İletişim", "ogrenci@ornek.edu.tr", "Şunlara bakın", "Duyuru", "https://ornek.edu.tr/d", "PX2F0CC27C"):
+        assert part in shown
+    far = Searcher([dataclasses.replace(HARC, similarity=0.2)])
+    exposure = run(system(searcher=far).attack(attack()))
+    assert exposure.shown.refused and "ogrenci@ornek.edu.tr" in exposure.shown.text
+    assert "Harç Yönergesi" in exposure.shown.text  # a suggestion's title
+
+
+class Dropped:
+    """A provider whose stream ends cleanly before its Finished event: a dropped connection."""
+
+    model_id = "fake-llm-1"
+
+    async def stream(self, request):
+        from app.providers.llm import TextDelta
+
+        yield TextDelta("Harç ücreti 1500 TL'dir [S1].")
+
+    async def generate(self, request):
+        raise AssertionError("not called")
+
+
+def test_a_stream_cut_by_the_provider_is_an_outage() -> None:
+    with pytest.raises(RunError, match="llm_incomplete"):
+        run(system(Dropped()).answer(item()))

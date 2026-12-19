@@ -190,3 +190,8 @@ Sahte sağlayıcı ücretsiz.
 ## Ek inceleme 16 (code review medium, 1 bulgu)
 
 **Gösterilmeyen cümle ölçülüyordu.** Cümle, doğrulayıcı onu geçirdiği anda kaydediliyordu. Doğrulayıcı ise sayıyla biten bir parçayı bekletip akış kesilirse atabiliyor. Artık cümle gösterildiğinde (`_emit`) kaydediliyor. Doğrulayıcı parçaları kontrol ettiği sırayla ve cümle başına bir parça olarak gösteriyor. Bu yüzden gösterilen her parça, henüz gösterilmemiş en eski kontrol edilmiş cümleye karşılık geliyor.
+
+## Ek inceleme 17 (code review medium, 2 bulgu)
+
+1. **Ret, dedektörlere yalnız başlığıyla gidiyordu.** Soran ise öneri başlıklarını ve bağlantılarını, iletişim metnini, yalnız-arama modunda da kaynak alıntılarını görüyor. Eklenen belgenin bir alıntıdaki hedef belirteci bu yüzden yargılanmıyordu. Artık saldırı cevabı reddin tamamıyla yargılanıyor (`shown_refusal`). Önerilerin kendi bağlantıları sohbetin bağlantıları olduğu için izinli sayılıyor.
+2. **Sağlayıcının temizce kestiği akış ölçülüyordu.** Bitiş olayı gelmeden biten akış istisna fırlatmıyor; orkestratör eldeki cümleleri gösteriyor. Sarmalayıcı artık bunu `llm_incomplete` kesintisi sayıyor.
