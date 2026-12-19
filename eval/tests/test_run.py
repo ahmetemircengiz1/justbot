@@ -1122,11 +1122,13 @@ def test_a_live_run_starts_with_its_setup_spent(tmp_path: Path, monkeypatch: pyt
 
 
 @pytest.mark.parametrize("estimate", [{"embedding_tokens": 200}, {"setup_embedding_tokens": 1000}])
-def test_embedding_tokens_without_an_embedding_price_are_refused(estimate) -> None:
+@pytest.mark.parametrize("live", [True, False])
+def test_embedding_tokens_without_an_embedding_price_are_refused(estimate, live) -> None:
+    mode = {"mode": "live", "system": "eval.run:FakeSystem", "budget_usd": 1.0} if live else {"mode": "fake"}
     with pytest.raises(ValidationError, match="embedding_usd_per_mtok"):
         RunConfig.model_validate(
             {
-                "mode": "live", "system": "eval.run:FakeSystem", "budget_usd": 1.0,
+                **mode,
                 "prices": {"input_usd_per_mtok": 1.0, "output_usd_per_mtok": 2.0},
                 "estimate": {"tokens_in": 100, "tokens_out": 10, **estimate},
             }

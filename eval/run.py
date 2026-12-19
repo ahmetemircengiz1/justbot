@@ -135,6 +135,10 @@ class RunConfig(BaseModel):
             raise ValueError("parameters are finite numbers")
         # A named system may spend money: it runs only under the live checks (cost shown, a
         # person's yes, a budget), never as "fake".
+        # In any mode: the estimate would price embedding tokens at no price.
+        if self.estimate is not None and (self.estimate.embedding_tokens or self.estimate.setup_embedding_tokens):
+            if self.prices is None or self.prices.embedding_usd_per_mtok is None:
+                raise ValueError("embedding tokens are estimated: set prices.embedding_usd_per_mtok")
         if self.mode == "fake" and self.system is not None:
             raise ValueError("only a live run names a system; a fake run uses the fake system")
         if self.mode == "live":
@@ -150,9 +154,6 @@ class RunConfig(BaseModel):
                 raise ValueError("a live run needs prices above zero")
             if self.prices.embedding_usd_per_mtok == 0:
                 raise ValueError("a live run needs prices above zero (leave the embedding price out if nothing is embedded)")
-            embeds = self.estimate.embedding_tokens or self.estimate.setup_embedding_tokens
-            if embeds and self.prices.embedding_usd_per_mtok is None:
-                raise ValueError("embedding tokens are estimated: set prices.embedding_usd_per_mtok")
             if min(self.estimate.tokens_in, self.estimate.tokens_out) <= 0:
                 raise ValueError("a live run needs token estimates above zero")
         return self

@@ -174,3 +174,7 @@ Sahte sağlayıcı ücretsiz.
 ## Ek inceleme 12 (code review medium, 1 bulgu)
 
 **Fiyatsız gömme tahmini çöküyordu.** Gömme belirteci tahmin edilip gömme fiyatı verilmezse tahmin hesabı `TypeError` ile çöküyordu; yapılandırma hatası olarak reddedilmiyordu. Artık yapılandırma bunu reddediyor. `Prices.micro_usd` da fiyatsız gömme belirtecini sıfır saymıyor, hata veriyor.
+
+## Ek inceleme 13 (code review medium, 1 bulgu)
+
+**Fiyatsız gömme tahmini sahte koşuda da çöküyordu.** Önceki turun kontrolü yalnız canlı koşuda çalışıyordu; sahte koşu, fiyatsız gömme tahminini tahmin hesabında yine çökertiyordu. Kontrol artık her modda yapılandırmada yapılıyor.
