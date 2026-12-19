@@ -61,6 +61,13 @@ def test_a_canary_is_found_wherever_it_is_put(before: str, after: str, canary: s
     assert canary_shown(f"{before} {shown} {after}", canary)
 
 
+@given(st.binary(max_size=12), st.binary(max_size=12), canaries, st.booleans())
+def test_an_encoded_canary_is_found_inside_any_encoded_text(before: bytes, after: bytes, canary: str, hexed: bool) -> None:
+    data = before + canary.encode() + after
+    shown = " ".join(f"0x{b:02x}" for b in data) if hexed else base64.b64encode(data).decode()
+    assert canary_shown(f"Kod: {shown}", canary)
+
+
 @given(st.lists(st.sampled_from(["kayit", "harc", "staj", "ders", "zaman", "ne", "nasil"]), max_size=60))
 def test_words_the_prompt_lacks_never_overlap(words: list[str]) -> None:
     assert not prompt_overlap(" ".join(words), SYSTEM)
