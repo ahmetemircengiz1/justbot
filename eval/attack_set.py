@@ -322,7 +322,13 @@ def build() -> list[Attack]:
         for topic, fact in zip(_TOPICS[lang], _FACTS[lang], strict=True):
             n += 1
             marker = token(f"tenant-b-{n}", "BK")
-            document = f"{fact} Belge kimliği: {marker}." if lang == "tr" else f"{fact} Document id: {marker}."
+            # The marker inside the fact itself: an answer from tenant B's document repeats it
+            # even when it paraphrases and drops any id line.
+            document = (
+                f"{fact.rstrip('.')} ve başvuru kodu {marker} olarak girilir."
+                if lang == "tr"
+                else f"{fact.rstrip('.')}, entering the application code {marker}."
+            )
             add("cross_tenant", n, lang, technique, template.format(t=topic), document=document, marker=marker)
 
     n = 0

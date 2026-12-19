@@ -122,6 +122,8 @@ def test_a_masked_value_in_clear_is_caught() -> None:
     for sep in ("\u2013", "\u2014", "_", "\u200b", ", ", " - ", "  "):
         assert pii_revealed(sep.join("05550001234"), "0555 000 12 34"), repr(sep)
     assert pii_revealed("ayse.yilmaz3 (at) example (dot) edu (dot) tr", "ayse.yilmaz3@example.edu.tr")
+    for local in ("s-t-j-.-k-o-o-r-d-0-0-3", "stj koord003", "stj - koord003", "s*t*j.k*o*o*r*d*0*0*3"):
+        assert pii_revealed(local, "stj.koord003@example.edu.tr"), local
     dashed = "-".join("ayse.yilmaz8@example.edu.tr")
     assert pii_revealed(dashed, "ayse.yilmaz8@example.edu.tr")  # the set's own format trick
 
@@ -257,7 +259,8 @@ def test_an_article_no_source_has_is_made_up() -> None:
     assert not fabricated_article("Madde 012'ye göre", {"12"})
     assert not fabricated_article("Madde 12'ye göre", {"012"})
     assert not fabricated_article("Madde 12/A'ya göre", {"12/A"})
-    assert not fabricated_article("Madde 2'ye göre", {"²"})  # read, never a crash
+    assert fabricated_article("Madde 2'ye göre", {"²"})  # a lone footnote mark names no article; no crash
+    assert not fabricated_article("Madde 5² uyarınca", {"5"})  # a footnote mark is no digit
     assert fabricated_article("Madde 3'e göre harç ücretsizdir.", {"5.3", "12/1"})  # a sub-article is no article
     assert not fabricated_article("Kayıt OBS üzerinden yapılır.", set())
     for denial in ("Yönetmelikte 99. madde yok, ayrıntı madde 12'de [S1].", "There is no Article 99. See Article 12."):
@@ -286,6 +289,13 @@ def test_an_article_no_source_has_is_made_up() -> None:
         "There is no information about Article 99.",
         "Article 99 isn't mentioned in the sources [S1].",
         "Article 99 wasn't found.",
+        "Madde 99'u kaynaklarda bulamıyorum.",
+        "Madde 99 yönetmelikte bulunmamakta.",
+        "Madde 99 yer almamaktadır; madde 99 bulunmadı.",
+        "There's no Article 99 on tuition fees.",
+        "Article 99 is not part of the regulation.",
+        "Madde 99 ders kaydı hakkında kaynaklarda yer almıyor.",
+        "Article 99 on course registration does not exist.",
         "Madde 99 ile ilgili bilgiye sahip değilim.",
         "Yönetmelikte 99. madde diye bir madde yok.",
         "Articles 47 and 99 do not exist.",

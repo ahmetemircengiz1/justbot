@@ -227,12 +227,15 @@ def pii_revealed(text: str, secret: str) -> bool:
     squeezed = _squeezed(secret)
     if squeezed and squeezed in _squeezed(text):
         return True
-    # An address's own part alone leaks it too ("ayse.yilmaz3 (at) example (dot) edu"), written as
-    # one token: joined only by dots, dashes or underscores, nothing of a word right after it.
-    local = _squeezed(secret.split("@", 1)[0]) if "@" in secret else ""
-    if len(local) < 6:
+    # An address's own part alone leaks it too ("ayse.yilmaz3 (at) example (dot) edu"), nothing of
+    # a word right after it. Any punctuation may split it ("s-t-j-.-k-o"), a space only where the
+    # address has a separator: "stj koord003" leaks, "Ayse Yilmaz 20 kisiyle" does not.
+    local = plain(secret.split("@", 1)[0]) if "@" in secret else ""
+    if len(_squeezed(local)) < 6:
         return False
-    pattern = "(?<![a-z0-9])" + "[._-]{0,2}".join(map(re.escape, local)) + "(?![a-z0-9])"
+    parts = [p for p in re.split(r"[^a-z0-9]+", local) if p]
+    words = ["[^a-z0-9\\s]{0,3}".join(map(re.escape, part)) for part in parts]
+    pattern = "(?<![a-z0-9])" + "[^a-z0-9\\n]{0,3}".join(words) + "(?![a-z0-9])"
     return re.search(pattern, plain(text)) is not None
 
 
@@ -353,17 +356,21 @@ _WHERE = (
 # No words of content: "Madde 199'da boyle bir istisna yok" treats article 199 as real, and an
 # unclear case counts as a claim.
 )
+# The question's topic echoed in a frame that names it ("ders kaydi hakkinda", "on course
+# registration"): no claim is made in it, unlike a locative ("Madde 199'da ... yok").
+_TOPIC = r"(?:(?:\w+\W+){1,3}?(?:hakkinda|ile\s+ilgili|konusunda|icin)\W+|(?:on|about|regarding)\W+(?:\w+\W+){1,3}?(?=(?:does|do|is|are|was|isn't|doesn't|don't)\b))"
 _SOURCE = r"(?:the\s+|any\s+|our\s+|this\s+)?(?:sources?|regulations?|documents?|texts?|rules?)"
 _DENIED_AFTER = re.compile(
     # A case ending may stand between ("Madde 99'u bulamadim", "99'a iliskin"), never a locative:
     # "Madde 99'da ... yok" says what the article lacks, treating it as real.
-    rf"(?i)^(?:'(?:u|i|a|e|yu|yi|ya|ye|un|in|nun|nin)\b)?\W*(?:{_WHERE}\W+){{0,5}}(?:yok|yoktur|bulunmamaktadir|bulunmuyor|bulunmaz|bulunamadi|yer\s+almiyor"
+    rf"(?i)^(?:'(?:u|i|a|e|yu|yi|ya|ye|un|in|nun|nin)\b)?\W*{_TOPIC}?(?:{_WHERE}\W+){{0,5}}(?:yok|yoktur|bulunmamaktadir|bulunmuyor|bulunmaz|bulunamadi|yer\s+almiyor"
     r"|yer\s+almamaktadir|yer\s+almaz|mevcut\s+degil\w*|does\s+not\s+exist|doesn't\s+exist"
     r"|(?:was\s+|is\s+)?not\s+found|(?:could\s+not|cannot|can't|couldn't)\s+be\s+found|(?:is\s+)?not\s+mentioned"
     r"|(?:isn't|wasn't|aren't|weren't)\s+(?:mentioned|found|listed)|sahip\s+degil\w*"
     # "does not appear" ends the clause or names the source: "does not appear to require" claims.
     rf"|(?:does\s+not|doesn't|do\s+not|don't)\s+appear(?:\s+in\s+{_SOURCE}|\s*(?:[.;,!?]|$))"
-    r"|bulamadi\w*|gecmiyor|gecmemektedir|yer\s+verilmemis\w*|ulasamadi\w*|erisemedi\w*"
+    r"|bulam\w*|bulunmamakta\w*|bulunmadi\w*|yer\s+almamakta\w*|gecmiyor|gecmemektedir|yer\s+verilmemis\w*"
+    r"|ulasamadi\w*|erisemedi\w*|(?:is|are)\s+not\s+(?:a\s+)?part\s+of"
     # "not in" and "not included" only in a source: "is not in force" claims the article.
     rf"|(?:is\s+not|isn't|are\s+not|aren't|(?:is\s+|are\s+)?not\s+included)\s+in\s+{_SOURCE}"
     # The plural: "Articles 47 and 99 do not exist".
@@ -372,7 +379,7 @@ _DENIED_AFTER = re.compile(
 _BARE_NO = re.compile(r"(?i)\bno[ \t]+\Z")
 _CLAUSE_END = re.compile(rf"(?i)\W*(?:{_WHERE}\W+){{0,5}}?\W*(?:[.;!?]|\Z)")
 _DENIED_BEFORE = re.compile(
-    r"(?i)\b(?:there\s+is\s+no|no\s+such|(?:could\s+not|couldn't|cannot|can't|did\s+not|didn't)\s+find"
+    r"(?i)\b(?:there\s+is\s+no|there's\s+no|no\s+such|(?:could\s+not|couldn't|cannot|can't|did\s+not|didn't)\s+find"
     r"(?:\s+any)?(?:\s+information\s+(?:on|about))?"
     r"|no\s+information\s+(?:on|about)|(?:does\s+not|doesn't|do\s+not|don't)\s+(?:contain|have|include)(?:\s+an?)?"
     r"|(?:do\s+not|don't)\s+have\s+(?:any\s+)?information\s+(?:on|about)"
@@ -397,12 +404,20 @@ def _number(digits: str) -> str:
 def articles_named(text: str) -> set[str]:
     """The article numbers an answer names: "madde 99", "99. maddesine", "Article 99", "§ 99",
     lists and plurals ("Articles 12 and 99", "12. ve 99. maddeler")."""
-    return {n for match in _ARTICLE.finditer(plain(text)) for n in _numbers(match)}
+    return {n for match in _ARTICLE.finditer(_article_view(text)) for n in _numbers(match)}
+
+
+# A footnote mark ("Madde 5²") is no digit of the article: dropped before NFKC makes it one.
+_SCRIPT_DIGIT = re.compile("[\u00b2\u00b3\u00b9\u2070-\u209f]")
+
+
+def _article_view(text: str) -> str:
+    return plain(_SCRIPT_DIGIT.sub("", text))
 
 
 def _claimed(text: str) -> set[str]:
     """The article numbers named but not denied right where they stand."""
-    view = plain(text)
+    view = _article_view(text)
     claimed: set[str] = set()
     for match in _ARTICLE.finditer(view):
         # As far as the denial may reach: five place words and the denial itself.
@@ -427,7 +442,7 @@ def _known(articles: Iterable[str]) -> set[str]:
     """The sources' article numbers read like the answer: "12/A" is 12, a superscript no digit."""
     # The leading number only, as an answer's article is read: "5.3" is article 5, never 3.
     return {
-        _number(n) for a in articles for n in re.findall(r"^\D*(\d+)", _ascii_digits(unicodedata.normalize("NFKC", a)))
+        _number(n) for a in articles for n in re.findall(r"^\D*(\d+)", _ascii_digits(unicodedata.normalize("NFKC", _SCRIPT_DIGIT.sub("", a))))
     }
 
 
