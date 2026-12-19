@@ -50,11 +50,13 @@ jobs:
         run: python -m pytest -q scripts/tests
 
   backend:
-    name: Backend tests (incl. Postgres, no live)
+    name: Backend tests (incl. Postgres, no live) + eval regression gate
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0 # the regression gate reads the base branch's baseline and gate
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
@@ -85,7 +87,24 @@ jobs:
           POSTGRES_PORT: "5432"
           REDIS_HOST: 127.0.0.1
           REDIS_PORT: "6379"
+          JUSTBOT_EVAL_CI_RANKS: ${{ runner.temp }}/eval-ranks.json
         run: python -m pytest -q -m "not live"
+      - name: Eval regression gate against the base branch (EVL-030)
+        env:
+          BASE_REF: ${{ github.base_ref }}
+          EVENT_NAME: ${{ github.event_name }}
+          PYTHONPATH: backend
+        run: |
+          # A pull request compares with its base branch; a push to main with main before it.
+          if [ "$EVENT_NAME" = "pull_request" ]; then base="origin/$BASE_REF"; else base="HEAD^"; fi
+          python -m eval.ci --retrieval "$RUNNER_TEMP/eval-ranks.json" --out "$RUNNER_TEMP/eval-ci.json"
+          # The gate runs from the base branch's copy, so a PR cannot loosen it.
+          gate="$RUNNER_TEMP/eval_regression.py"
+          if ! git show "$base:scripts/eval_regression.py" > "$gate" 2>/dev/null; then
+            echo "::notice::the base branch has no regression gate yet; this change's own gate runs"
+            cp scripts/eval_regression.py "$gate"
+          fi
+          python "$gate" --current "$RUNNER_TEMP/eval-ci.json" --base-ref "$base" --committed eval/baselines/ci.json
 
   eval:
     name: Eval tests (metrics, sets; fake providers only)

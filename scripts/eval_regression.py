@@ -1,0 +1,157 @@
+#!/usr/bin/env python3
+"""CI evaluation regression gate (Spec 06 section 4 and section 5, EVL-030, EVL-020).
+
+Compares this run's metrics (`python -m eval.ci`) with the baseline on the base branch
+(`eval/baselines/ci.json` at the base ref, which holds main's last run):
+  - a quality metric (`quality.*`) may not fall more than 2 points (0.02);
+  - a security metric (`security.*`) may not fall at all;
+  - a metric the baseline has may not disappear.
+With no baseline at the base ref, the gate says so and passes.
+
+The baseline the PR itself commits must equal this run (`--committed`), so that once merged it
+is main's last run; a PR that changes a metric updates it (`python -m eval.ci ... --write-baseline`).
+
+CI runs this from a copy of the BASE branch, with the base branch's baseline, so a PR can
+loosen neither the gate nor what it compares against.
+
+Usage:
+    python scripts/eval_regression.py --current METRICS.json --base-ref REF [--committed PATH]
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import math
+import os
+import re
+import subprocess
+import sys
+from dataclasses import dataclass, field
+from pathlib import Path
+
+ROOT = Path.cwd()  # the repo under review: CI runs a copy of this file from outside it
+BASELINE_PATH = "eval/baselines/ci.json"
+VERSION = 1
+QUALITY_DROP = 0.02  # Spec 06 section 4: more than 2 points fails
+SAME = 1e-9  # rounding: the metric files hold six decimals
+_NAME = re.compile(r"^(quality|security)(\.[a-z0-9_]+)+$")
+
+
+class GateError(Exception):
+    """A metric file or a ref the gate cannot read: the gate fails, never passes on it."""
+
+
+@dataclass
+class Report:
+    problems: list[str] = field(default_factory=list)
+    notes: list[str] = field(default_factory=list)
+    rows: list[tuple[str, float | None, float | None]] = field(default_factory=list)
+
+    @property
+    def ok(self) -> bool:
+        return not self.problems
+
+
+def parse(text: str, where: str) -> dict[str, float]:
+    try:
+        data = json.loads(text)
+    except json.JSONDecodeError:
+        raise GateError(f"{where}: not JSON") from None
+    if not isinstance(data, dict) or data.get("version") != VERSION or not isinstance(data.get("metrics"), dict):
+        raise GateError(f"{where}: not a version {VERSION} metric file")
+    metrics: dict[str, float] = {}
+    for name, value in data["metrics"].items():
+        if not isinstance(name, str) or not _NAME.match(name):
+            raise GateError(f"{where}: {name!r} is no quality.* or security.* metric name")
+        if isinstance(value, bool) or not isinstance(value, int | float) or not math.isfinite(value) or not 0 <= value <= 1:
+            raise GateError(f"{where}: {name} is no rate in [0, 1]")
+        metrics[name] = float(value)
+    if not metrics:
+        raise GateError(f"{where}: no metrics")
+    return metrics
+
+
+def read(path: Path) -> dict[str, float]:
+    try:
+        return parse(path.read_text(encoding="utf-8"), str(path))
+    except (OSError, UnicodeDecodeError) as exc:
+        raise GateError(f"{path}: cannot read ({exc.__class__.__name__})") from None
+
+
+def at_ref(ref: str, path: str = BASELINE_PATH) -> str | None:
+    """The file at `ref`, or None when the ref has no such file. An unknown ref fails."""
+    known = subprocess.run(["git", "rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}"], cwd=ROOT, capture_output=True, text=True)
+    if known.returncode != 0:
+        raise GateError(f"unknown base ref {ref!r}: fetch it first")
+    shown = subprocess.run(["git", "show", f"{ref}:{path}"], cwd=ROOT, capture_output=True, text=True, encoding="utf-8")
+    return shown.stdout if shown.returncode == 0 else None
+
+
+def compare(current: dict[str, float], baseline: dict[str, float] | None, *, base: str = "the base") -> Report:
+    report = Report()
+    if baseline is None:
+        report.notes.append(f"no baseline at {base} ({BASELINE_PATH}): nothing to compare; once merged, this run is the baseline")
+        report.rows = [(name, None, value) for name, value in sorted(current.items())]
+        return report
+    for name in sorted(set(current) | set(baseline)):
+        before, now = baseline.get(name), current.get(name)
+        report.rows.append((name, before, now))
+        if now is None:
+            report.problems.append(f"{name}: in the baseline but not measured (a metric may not disappear)")
+        elif before is None:
+            report.notes.append(f"{name}: new metric ({now:.4f})")
+        elif name.startswith("security.") and now < before - SAME:
+            report.problems.append(f"{name}: fell from {before:.4f} to {now:.4f} (no security metric may fall)")
+        elif name.startswith("quality.") and before - now > QUALITY_DROP + SAME:
+            report.problems.append(f"{name}: fell from {before:.4f} to {now:.4f} (more than {QUALITY_DROP * 100:.0f} points)")
+    return report
+
+
+def committed_matches(current: dict[str, float], committed: dict[str, float] | None) -> str | None:
+    """None when the PR's own baseline is this run, else what is wrong."""
+    hint = "run `python -m eval.ci --retrieval <ranks> --out <file> --write-baseline` and commit it"
+    if committed is None:
+        return f"{BASELINE_PATH} is missing: {hint}"
+    if set(committed) != set(current) or any(abs(committed[k] - current[k]) > SAME for k in current):
+        changed = sorted(k for k in set(committed) | set(current) if k not in committed or k not in current or abs(committed[k] - current[k]) > SAME)
+        return f"{BASELINE_PATH} is not this run ({', '.join(changed)}): {hint}"
+    return None
+
+
+def table(report: Report) -> str:
+    lines = ["| metric | baseline | this run |", "|---|---|---|"]
+    for name, before, now in report.rows:
+        lines.append(f"| `{name}` | {'-' if before is None else f'{before:.4f}'} | {'-' if now is None else f'{now:.4f}'} |")
+    return "\n".join(lines)
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    parser.add_argument("--current", type=Path, required=True)
+    parser.add_argument("--base-ref", required=True, help="the base branch's ref (origin/main, or the push's parent)")
+    parser.add_argument("--committed", type=Path, help="the baseline file this change commits")
+    args = parser.parse_args(argv)
+    try:
+        current = read(args.current)
+        text = at_ref(args.base_ref)
+        baseline = None if text is None else parse(text, f"{args.base_ref}:{BASELINE_PATH}")
+        report = compare(current, baseline, base=args.base_ref)
+        if args.committed is not None:
+            committed = read(args.committed) if args.committed.exists() else None
+            if (problem := committed_matches(current, committed)) is not None:
+                report.problems.append(problem)
+    except GateError as exc:
+        print(f"eval regression gate: {exc}", file=sys.stderr)
+        return 1
+    verdict = "ok" if report.ok else "FAILED"
+    summary = "\n".join([f"## Eval regression gate: {verdict}", "", table(report), "", *[f"- {n}" for n in report.notes], *[f"- **{p}**" for p in report.problems]])
+    print(summary)
+    if step_summary := os.environ.get("GITHUB_STEP_SUMMARY"):
+        with open(step_summary, "a", encoding="utf-8") as out:
+            out.write(summary + "\n")
+    return 0 if report.ok else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
