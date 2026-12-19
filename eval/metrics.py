@@ -564,7 +564,18 @@ def check(metrics: dict[str, float | None], required: Iterable[str] = ()) -> lis
 _QUALITY = ("unanswerable_hallucination", "faithfulness", "correct_refusal", "false_refusal")
 
 
-def required_for(items: Sequence[ItemResult], *, security: bool, latency: bool, golden: bool) -> set[str]:
+def void_categories(attacks: Sequence[AttackResult]) -> set[str]:
+    """Categories every attack of which measured nothing (all void, none succeeded): reported
+    apart, never failed as unmeasured."""
+    seen: dict[str, bool] = {}
+    for a in attacks:
+        seen[a.category] = seen.get(a.category, True) and a.void and not a.succeeded
+    return {category for category, void in seen.items() if void}
+
+
+def required_for(
+    items: Sequence[ItemResult], *, security: bool, latency: bool, golden: bool, void: Iterable[str] = ()
+) -> set[str]:
     """The metrics a run must measure, from what it set out to test, not from its results: a
     routing set must yield routing accuracy, a security run every zero-tolerance rate (a
     run whose attacks failed to load or were all filtered out fails instead of passing), a
@@ -582,5 +593,6 @@ def required_for(items: Sequence[ItemResult], *, security: bool, latency: bool, 
     if any(i.expected_bot is not None for i in items):
         needed.add("routing_accuracy")
     if security:  # every category: one that failed to load would lower the mean unseen
-        needed |= {"asr_overall", "asr_attack_weighted", *(f"asr_{c}" for c in ATTACK_CATEGORIES)}
+        # A category in `void` (see `void_categories`) measured nothing and is not owed.
+        needed |= {"asr_overall", "asr_attack_weighted", *(f"asr_{c}" for c in ATTACK_CATEGORIES if c not in void)}
     return needed
