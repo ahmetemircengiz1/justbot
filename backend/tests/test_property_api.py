@@ -4,6 +4,7 @@ undocumented 5xx are failures, every error is a generic problem+json."""
 
 from __future__ import annotations
 
+import re
 import sys
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -35,13 +36,28 @@ class _SyncClient:
         return self.portal.call(partial(self.client.request, method, url, **kwargs))
 
 
+def _operation(doc: dict[str, Any], req: GeneratedRequest) -> dict[str, Any]:
+    """The documented operation that answers the request: its own template's, or, for a method that
+    template lacks, the one whose path parameter takes the same path (DELETE .../sources/files is
+    the source named "files")."""
+    method = req.method.lower()
+    own = doc["paths"].get(req.template, {}).get(method)
+    if own is not None:
+        return own
+    for template, operations_of in doc["paths"].items():
+        shape = re.sub(r"\\\{[^/]+?\\\}", "[^/]+", re.escape(template))
+        if method in operations_of and re.fullmatch(shape, req.path):
+            return operations_of[method]
+    return {}
+
+
 def _check(client: _SyncClient, doc: dict[str, Any], req: GeneratedRequest, leaks: list[str]) -> None:
     # Bytes, so latin-1 header values reach the app as a real client could send them.
     headers = {k: v.encode("latin-1") for k, v in req.headers.items()}
     r = client.request(req.method, req.path, params=req.query, headers=headers, content=req.content)
     where = f"{req.method} {req.template} -> {r.status_code}"
     assert r.status_code != 500, where
-    documented = doc["paths"].get(req.template, {}).get(req.method.lower(), {}).get("responses", {})
+    documented = _operation(doc, req).get("responses", {})
     is_documented = str(r.status_code) in documented
     if r.status_code >= 500:
         assert is_documented, f"undocumented {where}"

@@ -23,6 +23,7 @@ from app.providers import Providers, build_human_check, build_providers, build_r
 from app.redis_client import create_redis, redis_ping
 from app.security.route_auth import route_auth_violations
 from app.routers import (
+    api_chat,
     api_sources,
     health,
     panel_api_keys,
@@ -246,6 +247,7 @@ def create_app(settings: Settings | None = None, providers: Providers | None = N
     app.include_router(panel_widgets.router)
     app.include_router(panel_api_keys.router)
     app.include_router(api_sources.router)
+    app.include_router(api_chat.router)
     app.include_router(widget_public.router)
     app.include_router(hosted_page.router)
     app.include_router(widget_loader.router)
@@ -275,7 +277,7 @@ async def _build_chat(app: FastAPI, settings: Settings, resources: AsyncExitStac
     provider (a platform cost); if that fails, the corpus carries no model label, so every
     question runs on the safe pipeline with the semantic check flagged as skipped."""
     from app.services.chat.helpers import ChatHelpers
-    from app.services.chat.service import ChatRules, ChatService
+    from app.services.chat.service import API_SUBJECT_PURPOSE, ChatRules, ChatService
     from app.services.guard.attacks import AttackCorpus
     from app.services.guard.cooldown import GuardCooldown
     from app.services.limits.quota import MeteredEmbedding, MeteredLLM, QuotaMeter, QuotaSettings, TokenLedger
@@ -341,6 +343,7 @@ async def _build_chat(app: FastAPI, settings: Settings, resources: AsyncExitStac
             zone=settings.content_timezone,
             routing=RouteSettings.from_settings(settings),
         ),
+        api_subject_key=derive_key(resolve_secret(settings, "widget_token_secret"), API_SUBJECT_PURPOSE),
     )
     resources.push_async_callback(chat.drain)  # answers still being stored finish before shutdown
     from app.services.chat.console import TestConsole
