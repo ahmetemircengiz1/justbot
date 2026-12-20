@@ -62,6 +62,15 @@ def test_what_counts_as_a_disagreement() -> None:
     assert disagreements("Kayıt 1 Eylül 2026, geç kayıt 8 Eylül 2026.", "Kayıt 3 Eylül 2026.") == []
     # No topic close enough: no fact.
     assert facts("Bu yönetmelik 12.08.2026 tarihinde yayımlandı.") == frozenset()
+    # Review round 1: years are no durations, other words after a number are no units, "try" is no
+    # currency, and "son basvuru" is one topic wherever it is written.
+    assert disagreements("2025 yılı kayıt ücreti 100 TL.", "2026 yılı kayıt ücreti 100 TL.") == []
+    assert disagreements("Staj için 2 ayrı rapor verilir.", "Staj süresi 30 gün.") == []
+    assert facts("You can try 3 times to pay the fee.") == frozenset()
+    assert disagreements("Son başvuru 15 Mart 2026.", "Son gün 20 Mart 2026.") == [
+        Disagreement("date", "son_gun", "2026-03-15", "2026-03-20")
+    ]
+    assert disagreements("Staj 2 haftadır.", "Staj süresi 3 haftalık.") == [Disagreement("duration", "staj", "14 d", "21 d")]
     assert disagreements("Mezuniyet için 240 AKTS gerekir.", "Mezuniyet için 30 AKTS gerekir.") == [
         Disagreement("count", "akts", "240 akts", "30 akts")
     ]

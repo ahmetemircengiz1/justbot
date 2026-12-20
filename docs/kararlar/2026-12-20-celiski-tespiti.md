@@ -24,3 +24,14 @@ Aynı botta bir yönetmelik "ders kaydı 15 Eylül" derken bir duyuru "22 Eylül
 
 - Konu listesi dışındaki çelişkiler kaçar (ör. bina adı). Liste panelden gelen geri bildirimle büyütülebilir.
 - "Politika" türü (izin var/yok) kural tabanlı güvenilir yakalanamadığı için yok; spec 01'deki tür listesi buna göre güncellendi.
+
+## Ek inceleme 1 (#154, `/code-review medium`): 8 bulgu, hepsi düzeltildi
+
+- "2026 yılı" süre sanılıyordu: süre sayısı en çok üç hane.
+- Süre biriminden sonra her harf kabul ediliyordu ("3 ayrı"): yalnız Türkçe ek listesi.
+- "try 3 times" tutar sanılıyordu: `try` para birimi değil; `tl` kelime başında olmalı.
+- İç içe konu kelimeleri ("son başvuru" / "başvuru") aynı ifadeye farklı konu veriyordu: üst üste binen eşleşmede uzun olan kazanır.
+- Komşu araması yalnız aramadaki parçalara bakıyordu; onay ya da inceleme bekleyen içerik sonradan açılınca çelişki hiç aranmıyordu: komşu, diğer belgelerin güncel sürümlerinden seçiliyor, panel yine yalnız ikisi de aramadaysa listeliyor.
+- Binlerce satırlık tek INSERT sürücü sınırına (32.767 parametre) takılıyordu: 500'lük gruplar.
+- Kayıt listede değilken verilen karar yazılıp 404 dönüyordu: listede olup olmadığı yazmadan önce, aynı işlemde denetleniyor.
+- Önbellekteki cevaplar çelişki durumunu bilmiyordu: yeni çelişki bulununca ve her kararda botun içerik sürümü artıyor.

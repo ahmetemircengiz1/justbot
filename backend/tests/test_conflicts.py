@@ -74,7 +74,10 @@ async def test_a_new_passage_that_disagrees_is_recorded_and_decided(panel_app, h
     assert len(await listed(http, pid, bot, viewer)) == len(found)  # members read
     assert_problem(await req(http, "POST", path, viewer, {"status": "dismissed"}), 403)
     assert_problem(await req(http, "POST", path, editor, {"status": "deleted"}), 422)
+    version = await superuser_conn.fetchval("SELECT content_version FROM bots WHERE public_id = $1", bot)
     decided = await req(http, "POST", path, editor, {"status": "resolved"})
+    # Cached answers end: whether they give both values changes (RAG-062).
+    assert await superuser_conn.fetchval("SELECT content_version FROM bots WHERE public_id = $1", bot) == version + 1
     assert decided.status_code == 200, decided.text
     assert decided.json()["status"] == "resolved" and decided.json()["resolved_at"] is not None
     assert conflict["id"] not in {c["id"] for c in await listed(http, pid, bot, editor)}
@@ -95,4 +98,7 @@ async def test_a_new_passage_that_disagrees_is_recorded_and_decided(panel_app, h
         later["document"]["id"],
     )
     assert conflict["id"] not in {c["id"] for c in await listed(http, pid, bot, editor)}
+    # Not listed, so not decided: nothing is written.
+    assert_problem(await req(http, "POST", path, editor, {"status": "dismissed"}), 404)
+    assert await superuser_conn.fetchval("SELECT status FROM conflicts WHERE public_id = $1", conflict["id"]) == "open"
     assert_problem(await req(http, "POST", f"/{pid}/bots/{bot}/conflicts/cfl_{'x' * 22}", editor, {"status": "open"}), 404)

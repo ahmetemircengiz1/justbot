@@ -53,11 +53,15 @@ _COUNT_UNITS = ("akts", "kredi", "puan", "kisi", "ogrenci", "ders", "credits", "
 _NUMBER = r"\d{1,3}(?:[.\s]\d{3})+(?:,\d{1,2})?|\d{1,9}(?:,\d{1,2})?"
 _DATE_NUMERIC = re.compile(r"(?<![\d.,])(\d{1,2})[./](\d{1,2})[./](\d{4})(?![\d.,]*\d)")
 _DATE_WORDS = re.compile(r"(?<!\d)(\d{1,2})\s+(" + "|".join(_MONTHS) + r")[a-z]*(?:\s+(\d{4}))?(?!\d)")
-_AMOUNT = re.compile(r"(?:(?:tl|try|₺)\s?(" + _NUMBER + r")|(?<![\d.,])(" + _NUMBER + r")\s?(?:tl\b|try\b|₺|lira))")
+_AMOUNT = re.compile(r"(?:(?<![a-z])(?:tl|₺)\s?(" + _NUMBER + r")|(?<![\d.,])(" + _NUMBER + r")\s?(?:tl\b|₺|lira))")
 _PERCENT = re.compile(r"(?:%\s?(\d{1,3}(?:,\d{1,2})?)|yuzde\s+(\d{1,3}(?:,\d{1,2})?)|(?<![\d.,])(\d{1,3}(?:,\d{1,2})?)\s?%)")
+# Up to three digits: "2026 yili" is a year, not a duration. Turkish endings are listed, so "3 ayri"
+# or "2 guncel" is no duration.
+_ENDINGS = r"(?:lik|luk|ligi|lugu|dir|dur|tir|tur|de|da|te|ta|u|i|un|in|unu|ini|e|a)?"
 _DURATION = re.compile(
-    r"(?<![\d.,])(\d{1,4})\s+(is gunu|gun|hafta|ay|yil|saat|dakika|days?|weeks?|months?|years?|hours?|minutes?)(?![a-z])"
-    r"|(?<![\d.,])(\d{1,4})\s+(is gunu|gun|hafta|ay|yil|saat|dakika)[a-z]{0,6}(?=[\s.,;:)]|$)"
+    r"(?<![\d.,])(\d{1,3})\s+(is gunu|gun|hafta|ay|yil|saat|dakika|days?|weeks?|months?|years?|hours?|minutes?)"
+    + _ENDINGS
+    + r"(?![a-z])"
 )
 _COUNT = re.compile(r"(?<![\d.,])(\d{1,4}(?:,\d{1,2})?)\s+(" + "|".join(_COUNT_UNITS) + r")(?![a-z])")
 _SENTENCE = re.compile(r"\n+|(?<=[!?;])\s+|(?<=[a-z)])\.\s+")
@@ -136,7 +140,7 @@ def _values(sentence: str) -> list[tuple[int, str, str]]:
         number = _number(match[1] or match[2] or match[3])
         add(match, "percent", None if number is None else f"{number}%")
     for match in _DURATION.finditer(sentence):
-        count, unit = (match[1], match[2]) if match[1] else (match[3], match[4])
+        count, unit = match[1], match[2]
         unit = unit.rstrip("s") if unit.endswith("s") and unit not in ("is gunu",) else unit
         if unit in _MINUTES_IN:
             add(match, "duration", f"{int(count) * _MINUTES_IN[unit]} min")
@@ -152,16 +156,22 @@ def _values(sentence: str) -> list[tuple[int, str, str]]:
 
 
 def _topics(sentence: str) -> list[tuple[int, str]]:
-    found = []
+    """Topic words at the start of a word; where two overlap ("son basvuru" holds "basvuru"),
+    the longer one names the topic, so one phrase gets one topic in every passage."""
+    matches = []
     for topic, words in TOPICS.items():
         for word in words:
             start = 0
             while (position := sentence.find(word, start)) >= 0:
                 before = sentence[position - 1] if position else " "
                 if not before.isalnum():  # the start of a word ("kayit", not "...kayit")
-                    found.append((position, topic))
+                    matches.append((position, position + len(word), topic))
                 start = position + 1
-    return found
+    kept: list[tuple[int, int, str]] = []
+    for start, end, topic in sorted(matches, key=lambda m: (m[0] - m[1], m[0])):
+        if all(end <= other_start or start >= other_end for other_start, other_end, _ in kept):
+            kept.append((start, end, topic))
+    return [(start, topic) for start, _, topic in kept]
 
 
 def facts(text: str) -> frozenset[Fact]:

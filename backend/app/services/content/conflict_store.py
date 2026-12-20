@@ -33,6 +33,7 @@ from app.security.cursor import CursorCodec, Position
 from app.services.content.bots import EDITOR_UP, BotService
 from app.services.content.conflicts import disagreements
 from app.services.content.documents import _bot_id
+from app.services.content.vocabulary import content_changed, lock_bot
 from app.services.identity.members import Page, TenantPrincipal, _paged
 
 logger = logging.getLogger(__name__)
@@ -40,6 +41,7 @@ logger = logging.getLogger(__name__)
 NEIGHBOURS = 5
 MIN_SIMILARITY = 0.85
 EXCERPT_CHARS = 400
+INSERT_BATCH = 500  # rows per statement, well under the driver's 32767 parameters
 
 # Bound parameters only; the nearest neighbours of each new chunk under the tenant's own rows.
 _NEAREST = text(
@@ -51,12 +53,14 @@ _NEAREST = text(
             FROM chunks c
            WHERE c.institution_id = :institution_id
              AND c.bot_id = n.bot_id
-             AND c.is_active
              AND c.embedding IS NOT NULL
-             AND c.embedding_model = n.embedding_model
-             AND c.document_version_id NOT IN (
-                 SELECT v.id FROM document_versions v WHERE v.document_id = :document_id AND v.institution_id = :institution_id
+             -- The other documents' current versions, searchable or not yet (an approval or a
+             -- review may let them in later; the panel lists only pairs that are searchable).
+             AND c.document_version_id IN (
+                 SELECT d.current_version_id FROM documents d
+                  WHERE d.institution_id = :institution_id AND d.bot_id = n.bot_id AND d.id <> :document_id
              )
+             AND c.embedding_model = n.embedding_model
            ORDER BY c.embedding <=> n.embedding
            LIMIT :neighbours
       ) o
@@ -102,11 +106,18 @@ async def find_conflicts(
                 )
         if not rows:
             return 0
-        statement = insert(Conflict).values(rows).on_conflict_do_nothing(constraint="uq_conflicts_pair")
-        added = (await s.execute(statement.returning(Conflict.id))).all()
+        await lock_bot(s, institution_id, bot_id)  # the bot row first (see vocabulary.py)
+        added = 0
+        for start in range(0, len(rows), INSERT_BATCH):
+            statement = insert(Conflict).values(rows[start : start + INSERT_BATCH])
+            statement = statement.on_conflict_do_nothing(constraint="uq_conflicts_pair").returning(Conflict.id)
+            added += len((await s.execute(statement)).all())
+        if added:
+            # Cached answers were written without them (RAG-062 asks for both values).
+            await content_changed(s, institution_id, bot_id)
     if added:
-        logger.info("conflicts_found count=%d", len(added))
-    return len(added)
+        logger.info("conflicts_found count=%d", added)
+    return added
 
 
 async def open_pairs(s: AsyncSession, institution_id: uuid.UUID, chunk_ids: Iterable[uuid.UUID]) -> list[tuple[uuid.UUID, uuid.UUID]]:
@@ -261,9 +272,12 @@ class ConflictService:
                 Conflict.bot_id == bot_id,
                 Conflict.public_id == conflict_public_id,
             )
-            current = await s.scalar(select(Conflict.status).where(*mine).with_for_update())
-            if current is None:
+            await lock_bot(s, ctx.institution_id, bot_id)  # the bot row first (see vocabulary.py)
+            # Only a listed conflict (both passages searchable) is decided; checked before writing.
+            listed = (await s.execute(_query(ctx.institution_id, bot_id).where(*mine).with_for_update(of=Conflict))).one_or_none()
+            if listed is None:
                 raise _not_found()
+            current = listed.Conflict.status
             if current != status:
                 done = status != "open"
                 await s.execute(
@@ -271,8 +285,10 @@ class ConflictService:
                     .where(*mine)
                     .values(status=status, resolved_at=now if done else None, resolved_by=ctx.user_id if done else None)
                 )
+                # Whether answers give both values changes with it (RAG-062).
+                await content_changed(s, ctx.institution_id, bot_id)
                 await BotService._audit(s, ctx, f"conflict.{status}", conflict_public_id, {"was": current}, ip_hash)
-            row = (await s.execute(_query(ctx.institution_id, bot_id).where(*mine).execution_options(populate_existing=True))).one_or_none()
-        if row is None:
-            raise _not_found()  # one of its passages left search: no longer listed
+            row = (
+                await s.execute(_query(ctx.institution_id, bot_id).where(*mine).execution_options(populate_existing=True))
+            ).one()
         return _view(row)
