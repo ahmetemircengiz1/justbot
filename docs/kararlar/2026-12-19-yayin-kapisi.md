@@ -176,3 +176,5 @@ Backend PR'ının üstüne kondu; ikisi birlikte birleştirilecek.
 
 1. **Yeni bir geçiş, aşmada yanlış hata veriyordu.** Owner eski sonucu aşarken yeni koşu geçmişse genel 400 dönüyordu. Koşu kimliği artık önce karşılaştırılıyor: 409 `gate_changed`.
 2. **İlk okuma hatasında ekran çıkmazdaydı.** Kapının durumu okunamazsa "Durumu yenile" her durumda çıkıyor.
+
+## Ek inceleme 12: bulgu yok
