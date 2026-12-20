@@ -59,6 +59,11 @@ def test_a_links_one_form_is_stable_and_inside_the_domain(link) -> None:
     assert normalize_url(url, DOMAIN) == url
 
 
+def test_a_link_too_long_to_keep_is_not_followed() -> None:
+    assert normalize_url(HOME + "a" * 1900, DOMAIN) is not None
+    assert normalize_url(HOME + "\u015f" * 400, DOMAIN) is None  # percent-encoded past 2000 characters
+
+
 def test_the_scope_of_a_target() -> None:
     scope = Scope.build(DOMAIN, [HOME + "duyurular"], ["/duyuru*"], ["/duyurular/arsiv/*"])
     assert scope.keeps(HOME + "duyuru/42") and scope.keeps("https://okul.edu.tr/duyurular")

@@ -21,13 +21,12 @@ import uuid
 from collections import deque
 from collections.abc import AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any, Protocol
 
 import httpx
 from redis.asyncio import Redis
 from sqlalchemy import func, insert, select, update
-from sqlalchemy.dialects.postgresql import distinct_on
 from sqlalchemy.dialects.postgresql import insert as upsert
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -35,10 +34,10 @@ from app.clock import Clock
 from app.db import Database, tenant_session
 from app.errors import ProblemError
 from app.ids import public_id, uuid7
-from app.models import Chunk, CrawlPage, CrawlTarget, Document, DocumentVersion, Domain, Institution, Job, Source
+from app.models import Bot, Chunk, CrawlPage, CrawlTarget, Document, DocumentVersion, Domain, Institution, Job, Source
 from app.models.crawl import MAX_TARGET_PAGES
 from app.providers.object_store import ObjectStore, new_key
-from app.services.content.bots import clean_text
+from app.services.content.bots import BotSettings, clean_text
 from app.services.content.job_states import JobFailure
 from app.services.content.jobs import JobQueue, StageContext, create_job
 from app.services.content.personal_data import scan
@@ -103,6 +102,7 @@ class _Target:
     scope: Scope
     limit: int
     elsewhere: frozenset[str]  # pages another target of the bot keeps
+    lifetime: timedelta  # an announcement's, from its publication (ING-071)
 
 
 @dataclass(frozen=True)
@@ -323,6 +323,10 @@ class CrawlRunner:
             "last_status": 200,
             "consecutive_failures": 0,
         }
+        if content.published_at is not None and content.published_at + target.lifetime <= self._clock():
+            # Already past its date: not stored, and it does not take the place of a current one.
+            await self._hide(run, url, status=200)
+            return
         if known.content_hash == content.fingerprint:
             run.counts["unchanged"] += 1
             run.kept.add(url)
@@ -522,7 +526,7 @@ class CrawlRunner:
                 answer = await self._fetcher.get(origin + "/robots.txt", run.target.domain, max_file_bytes=MAX_ROBOTS_BYTES)
                 if answer.status == 200:
                     rules = parse_robots(answer.body.decode("utf-8", "replace"))
-                elif 400 <= answer.status < 500:
+                elif 400 <= answer.status < 500 and answer.status != 429:  # 429: slow down, not "no rules"
                     rules = Robots()
             except FetchBlocked as error:
                 logger.info("crawl_robots_blocked reason=%s", error.reason)
@@ -598,6 +602,7 @@ class CrawlRunner:
             if row.verified_at is None:
                 raise JobFailure("domain_unverified")
             t = row.CrawlTarget
+            settings = await s.scalar(select(Bot.settings).where(Bot.id == t.bot_id, Bot.institution_id == ctx.institution_id))
             elsewhere = frozenset(
                 await s.scalars(
                     select(CrawlPage.url)
@@ -634,26 +639,37 @@ class CrawlRunner:
                 scope=Scope.build(row.hostname, t.start_urls, t.include_patterns, t.exclude_patterns),
                 limit=max(0, min(t.max_pages, MAX_TARGET_PAGES - len(elsewhere))),  # the bot's limit too (ING-084)
                 elsewhere=elsewhere,
+                lifetime=timedelta(days=BotSettings.from_json(settings or {}).announcement_ttl_days),
             )
         return target, known
 
     @staticmethod
     async def _lost(s: AsyncSession, institution_id: uuid.UUID, source_id: uuid.UUID) -> frozenset[uuid.UUID]:
         """Documents whose last version failed for a passing reason: read again in full, as an
-        unchanged page would otherwise stay lost. A file that cannot be read is not retried."""
-        last = (
-            select(DocumentVersion.document_id, DocumentVersion.id, DocumentVersion.status)
+        unchanged page would otherwise stay lost. Once only: when the version before it failed
+        too, the failure is taken as lasting, and a file that cannot be read is not retried."""
+        place = (
+            func.row_number()
+            .over(partition_by=DocumentVersion.document_id, order_by=DocumentVersion.version_no.desc())
+            .label("place")
+        )
+        recent = (
+            select(DocumentVersion.document_id, DocumentVersion.id, DocumentVersion.status, place)
             .join(Document, Document.id == DocumentVersion.document_id)
             .where(Document.source_id == source_id, DocumentVersion.institution_id == institution_id)
-            .ext(distinct_on(DocumentVersion.document_id))
-            .order_by(DocumentVersion.document_id, DocumentVersion.version_no.desc())
             .subquery()
         )
+        before = (
+            select(recent.c.document_id)
+            .where(recent.c.place == 2, recent.c.status == "failed")
+        )
         query = (
-            select(last.c.document_id)
-            .join(Job, Job.document_version_id == last.c.id)
+            select(recent.c.document_id)
+            .join(Job, Job.document_version_id == recent.c.id)
             .where(
-                last.c.status == "failed",
+                recent.c.place == 1,
+                recent.c.status == "failed",
+                recent.c.document_id.notin_(before),
                 Job.institution_id == institution_id,
                 Job.state == "failed",
                 Job.error_code.in_(("internal", "embedding_quota")),

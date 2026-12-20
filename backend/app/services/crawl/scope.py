@@ -23,6 +23,7 @@ MAX_ROBOTS_CHARS = 500_000
 MAX_RULES = 2000
 MAX_SITEMAP_URLS = 5000
 MAX_DELAY = 30.0
+MAX_URL = 2000
 FILE_SUFFIXES = {".pdf": "pdf", ".docx": "docx"}
 # Never pages: not worth a request each.
 _SKIPPED = frozenset(
@@ -78,7 +79,8 @@ def normalize_url(value: str, domain: str, base: str | None = None) -> str | Non
         if url.query:
             kept = [(k, v) for k, v in parse_qsl(url.query.decode("ascii", "replace"), keep_blank_values=True) if not _TRACKING.fullmatch(k)]
             url = url.copy_with(query=urlencode(kept).encode() if kept else None)
-        return str(check_url(str(url), domain))
+        out = str(check_url(str(url), domain))
+        return out if len(out) <= MAX_URL else None  # what a page row holds
     except (FetchBlocked, httpx.InvalidURL, UnicodeError, ValueError):
         return None
 

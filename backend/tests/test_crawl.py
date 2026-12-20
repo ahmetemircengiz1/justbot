@@ -258,6 +258,10 @@ async def test_a_site_that_cannot_say_what_it_allows_is_not_read(panel_app, http
     view = await listed(http, pid, bot, editor, made["id"])
     assert view["job_error"]["code"] == "site_unreachable"
 
+    # "Too many requests" for robots.txt is no permission either.
+    made = (await target(http, pid, bot, editor, name="Yavaş", start_urls=[HOME + "duyurular/burs"])).json()
+    site = WebSite({**SITE, "/robots.txt": 429})
+    assert await crawl(panel_app, superuser_conn, iid, site, made["job_id"]) == "failed"
     # No robots.txt at all (404): everything may be read.
     made = (await target(http, pid, bot, editor, name="Fakülte", start_urls=[HOME + "duyurular/ders"])).json()
     site = WebSite({**SITE, "/robots.txt": 404})
@@ -335,7 +339,9 @@ async def test_announcements_leave_search_on_day_181_unless_pinned(panel_app, ht
     site = WebSite(
         {
             "/robots.txt": 404,
-            "/duyurular": html("Duyurular", "Liste.", "/duyurular/a", "/duyurular/b"),
+            "/duyurular": html("Duyurular", "Liste.", "/duyurular/a", "/duyurular/b", "/duyurular/eski"),
+            # Past its date already: not stored, so it takes no place from a current one.
+            "/duyurular/eski": html("Eski", "Eski duyuru metni.", date="2025-01-10"),
             "/duyurular/a": html("A", "Birinci duyuru metni.", date=day),
             "/duyurular/b": html("B", "İkinci duyuru metni.", date=day),
         }
