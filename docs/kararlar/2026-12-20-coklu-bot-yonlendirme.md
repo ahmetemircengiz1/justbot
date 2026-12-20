@@ -85,4 +85,9 @@ Bilinen sınır: model değişince içerik kendiliğinden yeniden embed edilmiyo
 ## Ek inceleme 4 (medium: 2 bulgu, ikisi de düzeltildi)
 
 1. Bekleyen botun yalnız bugünkü modelle kurulmuş profili siliniyor; başka modelinki, hâlâ o modeli kullanan sunucular için duruyor.
-2. Profili yeniden kurulan bottan başka bota geçiş önerilmiyor.
+2. Profili yeniden kurulan bottan başka bota geçiş önerilmesin denmişti; Ek inceleme 5'te geri alındı.
+
+## Ek inceleme 5 (medium: 2 bulgu, ikisi de düzeltildi)
+
+1. Bot cevap veremediğinde daha uygun botu önermek RAG-112'nin kuralı; profilin hazır olmaması bunu engellemiyor. Cevap verdiyse profilsiz bottan geçiş önerilmiyor.
+2. Başka modelin profili yalnız içeriğe yetiştiği sürece duruyor; geride kaldıysa siliniyor.

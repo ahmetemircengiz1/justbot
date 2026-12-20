@@ -233,3 +233,6 @@ async def test_another_models_profile_is_left_to_the_servers_that_use_it(app_db,
     )
     assert not await ProfileBuilder(app_db, fake).build(iid, content.bot)
     assert (await stored(superuser_conn, content.bot))[2] == "old-model@768"
+    await superuser_conn.execute("UPDATE bots SET content_version = content_version + 1 WHERE id = $1", content.bot)
+    assert not await ProfileBuilder(app_db, fake).build(iid, content.bot)
+    assert await stored(superuser_conn, content.bot) == (None, None, None)  # it no longer follows the content
