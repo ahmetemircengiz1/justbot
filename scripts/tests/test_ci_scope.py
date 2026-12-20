@@ -96,6 +96,12 @@ def test_the_backend_job_covers_every_file_its_tests_read() -> None:
 
 
 @pytest.fixture
+def green_main(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(ci_scope, "runs_of", lambda sha, repository: None)
+    monkeypatch.setattr(ci_scope, "main_green", lambda reply, sha: True)
+
+
+@pytest.fixture
 def repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     import os
 
@@ -155,7 +161,7 @@ def push(repo: Path, before: str = "HEAD^1") -> set[str]:
     return set(ci_scope.decide("push", "o/r", run(repo, "rev-parse", before))[0])
 
 
-def test_a_proven_merge_runs_nothing_more_and_an_unproven_one_its_change(repo: Path, monkeypatch) -> None:
+def test_a_proven_merge_runs_nothing_more_and_an_unproven_one_its_change(repo: Path, green_main, monkeypatch) -> None:
     branch_and_merge(repo, main_moves=False)
     monkeypatch.setattr(ci_scope, "already_tested", lambda commit, repository: True)
     assert push(repo) == set()
@@ -163,7 +169,7 @@ def test_a_proven_merge_runs_nothing_more_and_an_unproven_one_its_change(repo: P
     assert push(repo) == {"panel"}
 
 
-def test_a_push_of_several_commits_counts_them_all(repo: Path, monkeypatch) -> None:
+def test_a_push_of_several_commits_counts_them_all(repo: Path, green_main, monkeypatch) -> None:
     commit(repo, "reranker/a.py")
     branch_and_merge(repo, main_moves=False)
     monkeypatch.setattr(ci_scope, "already_tested", lambda commit, repository: True)
@@ -171,7 +177,7 @@ def test_a_push_of_several_commits_counts_them_all(repo: Path, monkeypatch) -> N
 
 
 @pytest.mark.parametrize("before", ["", "0" * 40, "HEAD^1", "f" * 40])
-def test_a_push_from_an_unknown_tip_runs_everything(repo: Path, monkeypatch, before: str) -> None:
+def test_a_push_from_an_unknown_tip_runs_everything(repo: Path, green_main, monkeypatch, before: str) -> None:
     branch_and_merge(repo, main_moves=False)
     monkeypatch.setattr(ci_scope, "already_tested", lambda commit, repository: True)
     assert ci_scope.decide("push", "o/r", before)[0] == ci_scope.ALL
@@ -232,13 +238,14 @@ def a_run(number: int = 1, **over: object) -> dict[str, object]:
     ],
 )
 def test_green(runs: list[dict[str, object]], expected: bool) -> None:
-    assert ci_scope.green({"workflow_runs": runs}, "h") is expected
+    assert ci_scope.pull_request_green({"workflow_runs": runs}, "h") is expected
 
 
 @given(st.recursive(st.none() | st.booleans() | st.integers() | st.text(), lambda c: st.lists(c) | st.dictionaries(st.text(), c)))
 def test_green_refuses_any_other_reply(reply: object) -> None:
-    assert ci_scope.green(reply, "h") is False
-    assert ci_scope.green({"workflow_runs": reply}, "h") is False
+    for check in (ci_scope.pull_request_green, ci_scope.main_green):
+        assert check(reply, "h") is False
+        assert check({"workflow_runs": reply}, "h") is False
 
 
 @pytest.mark.parametrize("fails", ["exit", "json", "missing", "timeout"])
@@ -256,22 +263,43 @@ def test_an_unreachable_api_proves_nothing(repo: Path, monkeypatch, fails: str) 
         return subprocess.CompletedProcess(args, 1 if fails == "exit" else 0, "not json" if fails == "json" else "{}", "")
 
     monkeypatch.setattr(ci_scope.subprocess, "run", fake)
-    assert push(repo) >= {"panel"}
+    assert push(repo) == ci_scope.ALL
 
 
-def test_the_api_is_asked_for_the_merged_head(repo: Path, monkeypatch) -> None:
+def main_run(sha: str, number: int = 1, **over: object) -> dict[str, object]:
+    return a_run(number, head_sha=sha, event="push", head_branch="main", display_title="x") | over
+
+
+@pytest.mark.parametrize(
+    ("before_runs", "jobs"),
+    [
+        ([{}], set()),
+        ([{"event": "workflow_dispatch"}], set()),  # a full run by hand repaired main
+        ([{"conclusion": "failure"}, {"event": "workflow_dispatch"}], set()),
+        ([{"conclusion": "failure"}], set(ci_scope.JOBS)),  # failed, or never started (no minutes left)
+        ([{"status": "in_progress", "conclusion": None}], set(ci_scope.JOBS)),
+        ([{"event": "workflow_dispatch", "head_branch": "feat/x"}], set(ci_scope.JOBS)),
+        ([{"event": "pull_request"}], set(ci_scope.JOBS)),
+        ([], set(ci_scope.JOBS)),
+    ],
+)
+def test_fewer_jobs_need_a_green_main_before(repo: Path, monkeypatch, before_runs, jobs: set[str]) -> None:
+    """Else a broken job disappears behind the next unrelated merge."""
     head = branch_and_merge(repo, main_moves=False)
+    before = run(repo, "rev-parse", "HEAD^1")
+    runs = {head: [a_run(head_sha=head)], before: [main_run(before, i, **over) for i, over in enumerate(before_runs)]}
     real, asked = subprocess.run, []
 
     def fake(args, **kwargs):
         if args[0] != "gh":
             return real(args, **kwargs)
         asked.append(args[2])
-        return subprocess.CompletedProcess(args, 0, json.dumps({"workflow_runs": [a_run(head_sha=head)]}), "")
+        sha = re.search(r"head_sha=([0-9a-f]{40})", args[2])[1]
+        return subprocess.CompletedProcess(args, 0, json.dumps({"workflow_runs": runs[sha]}), "")
 
     monkeypatch.setattr(ci_scope.subprocess, "run", fake)
-    assert push(repo) == set()
-    assert len(asked) == 1 and f"head_sha={head}" in asked[0] and asked[0].startswith("repos/o/r/")
+    assert push(repo) == jobs
+    assert asked and all(a.startswith("repos/o/r/actions/workflows/ci.yml/") for a in asked)
 
 
 def test_main_writes_every_job(repo: Path, monkeypatch, tmp_path: Path) -> None:

@@ -33,6 +33,10 @@ Kullanıcı ödeme yapmak istemiyor, CI'ın çalışmasını istiyor.
 3. **Birleştikten sonra yeniden koşulan PR:** fark boş çıkıp testsiz yeşil oluyordu. Artık bütün işler koşar.
 4. **gitleaks imajı** digest ile sabitlendi ve depoyu salt okunur bağlıyor.
 
+### Ek inceleme 2
+
+1 bulgu, düzeltildi: bir birleşmede kalan (ya da kota bittiği için hiç başlamayan) iş, sonraki ilgisiz birleşmenin yeşil koşusunun arkasında kayboluyordu. `main` artık yalnız önceki koşusu yeşilse daha az iş koşar; değilse hepsini. Elle tam koşu da eklendi (`workflow_dispatch`).
+
 ## Alternatifler
 
 - **Ücretli plan ya da harcama limiti:** kullanıcı istemedi.
@@ -44,6 +48,6 @@ Kullanıcı ödeme yapmak istemiyor, CI'ın çalışmasını istiyor.
 ## Sonuçlar
 
 - Aynı kurallar Aralık ayının koşularına geriye dönük uygulandığında CI 1.867 dakikadan 869 dakikaya iniyor (%53). PR gate (93 dakika) aynı kaldı.
-- `main` kırmızıyken yeşil görünen bir sonraki koşu onu düzeltmiş sayılmaz; CON-013'ün "main kırmızıysa merge durur" kuralı bu yüzden daha da önemli.
+- `main` koşusu bitmeden yeni bir birleştirme yapılırsa bütün işler koşar; birleştirmeler sırayla yapılırsa dakika korunur.
 - Yeni bir klasör, tabloya eklenene kadar bütün işleri koşturur.
 - Sonraki aday: backend testlerini hızlandırmak (koşu başına ~11 dakika).

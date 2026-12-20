@@ -7,7 +7,7 @@ listed: they always run. Every doubt runs more, never less:
 - a path no rule knows runs every job, and so does a change to CI itself;
 - a diff that cannot be read runs every job;
 - `main` skips the jobs only when the pull request's green run is proven to have tested this
-  exact tree (`already_tested`).
+  exact tree (`already_tested`), and runs fewer jobs only on top of a green main.
 
 The scope is always the diff against main, also for a pull request stacked on another branch:
 its base can be changed to main later without a new run.
@@ -91,8 +91,8 @@ def merged_head(commit: str) -> str | None:
     """The pull request head with exactly the tree of this merge commit, if any.
 
     That needs a head that already held main's tip. A run of it against main then tested this tree:
-    GitHub tests the merge of the head with main, which is the head's own tree (`green` checks that
-    the run was against main)."""
+    GitHub tests the merge of the head with main, which is the head's own tree (`pull_request_green`
+    checks that the run was against main)."""
     parents = git("rev-list", "--parents", "-n", "1", commit).split()[1:]
     if len(parents) != 2:
         return None
@@ -102,33 +102,45 @@ def merged_head(commit: str) -> str | None:
     return head if git("rev-parse", f"{commit}^{{tree}}") == git("rev-parse", f"{head}^{{tree}}") else None
 
 
-def green(runs: object, head: str) -> bool:
+def newest_run(reply: object, sha: str, events: tuple[str, ...]) -> dict[str, object] | None:
+    """The newest run of `sha`, if it passed. An older green one is not enough."""
+    found = reply.get("workflow_runs") if isinstance(reply, dict) else None
+    if not isinstance(found, list):
+        return None
+    own = [r for r in found if isinstance(r, dict) and r.get("head_sha") == sha and r.get("event") in events]
+    if not own or not all(isinstance(r.get("run_number"), int) for r in own):
+        return None
+    newest = max(own, key=lambda r: r["run_number"])
+    return newest if newest.get("status") == "completed" and newest.get("conclusion") == "success" else None
+
+
+def pull_request_green(reply: object, head: str) -> bool:
     """Whether the newest pull request run of `head` passed and was against main.
 
-    An older green run is not enough, nor is a run against another base (a stacked pull request):
-    it tested the merge with that branch. `run-name` in ci.yml keeps the base the run had; the
-    API's own base field follows a later change of it. A branch name holds no space."""
-    found = runs.get("workflow_runs") if isinstance(runs, dict) else None
-    if not isinstance(found, list):
-        return False
-    own = [r for r in found if isinstance(r, dict) and r.get("head_sha") == head and r.get("event") == "pull_request"]
-    if not own or not all(isinstance(r.get("run_number"), int) for r in own):
-        return False
-    newest = max(own, key=lambda r: r["run_number"])
-    return (
-        newest.get("status") == "completed"
-        and newest.get("conclusion") == "success"
-        and str(newest.get("display_title")).startswith("CI (main) ")
-    )
+    A run against another base (a stacked pull request) tested the merge with that branch.
+    `run-name` in ci.yml keeps the base the run had; the API's own base field follows a later change
+    of it. A branch name holds no space."""
+    run = newest_run(reply, head, ("pull_request",))
+    return run is not None and str(run.get("display_title")).startswith("CI (main) ")
+
+
+def main_green(reply: object, sha: str) -> bool:
+    """Whether main's newest run of `sha` passed (a full run started by hand counts)."""
+    run = newest_run(reply, sha, ("push", "workflow_dispatch"))
+    return run is not None and run.get("head_branch") == "main"
+
+
+def runs_of(sha: str, repository: str) -> object:
+    if not re.fullmatch(r"[\w.-]+/[\w.-]+", repository):
+        return None
+    query = f"repos/{repository}/actions/workflows/ci.yml/runs?head_sha={sha}&per_page=100"
+    res = subprocess.run(["gh", "api", query], cwd=ROOT, capture_output=True, text=True, encoding="utf-8", timeout=60)
+    return json.loads(res.stdout) if res.returncode == 0 else None
 
 
 def already_tested(commit: str, repository: str) -> bool:
     head = merged_head(commit)
-    if head is None or not re.fullmatch(r"[\w.-]+/[\w.-]+", repository):
-        return False
-    query = f"repos/{repository}/actions/workflows/ci.yml/runs?head_sha={head}&event=pull_request&per_page=100"
-    res = subprocess.run(["gh", "api", query], cwd=ROOT, capture_output=True, text=True, encoding="utf-8", timeout=60)
-    return res.returncode == 0 and green(json.loads(res.stdout), head)
+    return head is not None and pull_request_green(runs_of(head, repository), head)
 
 
 def decide(event: str, repository: str, before: str = "") -> tuple[frozenset[str], str]:
@@ -141,6 +153,10 @@ def decide(event: str, repository: str, before: str = "") -> tuple[frozenset[str
         if event == "push":
             if not re.fullmatch(r"[0-9a-f]{40}", before) or git("merge-base", before, "HEAD") != before:
                 return ALL, "main's tip before the push is unknown"
+            # Less than everything is enough only on top of a main that passed: a job that failed, or
+            # never started, on an earlier push would otherwise disappear behind a green run.
+            if not main_green(runs_of(before, repository), before):
+                return ALL, "main had no green run before this push"
             if git("rev-parse", "HEAD^1") == before and already_tested("HEAD", repository):
                 return NONE, "the pull request's green run tested this exact tree"
             return scope(changed_files(before, "HEAD")), "the pushed change"
