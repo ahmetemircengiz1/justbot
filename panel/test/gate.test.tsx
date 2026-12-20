@@ -47,12 +47,12 @@ function server(role: "owner" | "editor" | "viewer", gate: () => unknown, extra:
     [`GET ${BOT}`]: () => json(200, bot),
     [`PATCH ${BOT}`]: () => json(200, bot),
     [`GET ${BOT}/status-changes`]: () => json(200, { items: history }),
-    [`GET ${BOT}/gate`]: () => json(200, gate()),
+    [`GET ${BOT}/gate`]: () => json(200, { startable: false, ...(gate() as object) }),
     [`GET ${BOT}/gate/estimate`]: () => json(200, { tokens: 525_000, micro_usd: 1_250_000 }),
     [`POST ${BOT}/publish`]: (call) => {
-      const body = call.body as { reason?: string; override?: boolean };
+      const body = call.body as { reason?: string; override_run_id?: string };
       Object.assign(bot, { status: "published", published_version: 3 });
-      history.unshift({ status: "published", reason: body.reason ?? null, gate: body.override ? "overridden" : "passed", content_version: 3, actor_id: "usr_x", created_at: "2026-12-16T10:00:00Z" });
+      history.unshift({ status: "published", reason: body.reason ?? null, gate: body.override_run_id ? "overridden" : "passed", content_version: 3, actor_id: "usr_x", created_at: "2026-12-16T10:00:00Z" });
       return json(200, bot);
     },
     ...extra,
@@ -75,7 +75,7 @@ describe("running the gate", () => {
   it("shows the cost first, starts a run, and leaves publishing closed until there is a result", async () => {
     const user = userEvent.setup();
     let run: unknown = null;
-    const s = server("owner", () => ({ run, governing: null }), {
+    const s = server("owner", () => ({ run, governing: null, startable: run === null }), {
       [`POST ${BOT}/gate`]: () => {
         run = gateRun({ state: "queued", sections: [], items: [], finished_at: null, current: false });
         return json(202, run);
@@ -94,15 +94,43 @@ describe("running the gate", () => {
   });
 
   it("does not let a run start while its cost is unknown (EVL-053)", async () => {
-    const s = server("editor", () => ({ run: null, governing: null }), { [`GET ${BOT}/gate/estimate`]: () => problem(503, "unavailable", "Şu an kullanılamıyor.") });
+    const s = server("editor", () => ({ run: null, governing: null, startable: true }), { [`GET ${BOT}/gate/estimate`]: () => problem(503, "unavailable", "Şu an kullanılamıyor.") });
     open(s);
     const button = (await screen.findByRole("button", { name: "Kapıyı çalıştır" })) as HTMLButtonElement;
     expect(button.disabled).toBe(true);
+    const retry = await screen.findByRole("button", { name: "Yeniden dene" }, { timeout: 10_000 });
+    s.routes[`GET ${BOT}/gate/estimate`] = () => json(200, { tokens: 525_000, micro_usd: null });
+    await userEvent.setup().click(retry);
+    await waitFor(() => expect(button.disabled).toBe(false));
+  }, 15_000);
+
+  it("offers a new run while an old one still measures the bot as it was", async () => {
+    const s = server("editor", () => ({ run: gateRun({ state: "running", sections: [], items: [], finished_at: null }), governing: null, startable: true }));
+    open(s);
+    expect(await screen.findByText(/değişiklikten önceki hâlini ölçüyor/)).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Kapıyı çalıştır" })).toBeTruthy();
   });
+
+  it("can be refreshed by hand when reading a run in progress fails", async () => {
+    const user = userEvent.setup();
+    let down = false;
+    let run = gateRun({ state: "running", sections: [], items: [], finished_at: null });
+    const s = server("editor", () => ({ run, governing: null }));
+    const read = s.routes[`GET ${BOT}/gate`]!;
+    s.routes[`GET ${BOT}/gate`] = (call) => (down ? problem(503, "unavailable", "Şu an kullanılamıyor.") : read(call));
+    open(s);
+    await screen.findByText(/Kapı çalışıyor/);
+    down = true;
+    const refresh = await screen.findByRole("button", { name: "Durumu yenile" }, { timeout: 15_000 });
+    down = false;
+    run = gateRun();
+    await user.click(refresh);
+    expect(await screen.findByText("Geçti")).toBeTruthy();
+  }, 20_000);
 
   it("says why a run did not finish, and shows the server's refusal of a new one", async () => {
     const user = userEvent.setup();
-    const s = server("editor", () => ({ run: gateRun({ state: "error", error_code: "insufficient_content", sections: [], items: [], finished_at: null }), governing: null }), {
+    const s = server("editor", () => ({ run: gateRun({ state: "error", error_code: "insufficient_content", sections: [], items: [], finished_at: null }), governing: null, startable: true }), {
       [`POST ${BOT}/gate`]: () => problem(429, "rate_limited", "Çok fazla istek."),
     });
     open(s);
@@ -124,7 +152,7 @@ describe("running the gate", () => {
   it("reads the result again after the settings are saved: they decide whether it still holds", async () => {
     const user = userEvent.setup();
     let saved = false;
-    const s = server("editor", () => ({ run: gateRun({ current: !saved }), governing: saved ? null : gateRun() }), {});
+    const s = server("editor", () => ({ run: gateRun({ current: !saved }), governing: saved ? null : gateRun(), startable: saved }), {});
     const patch = s.routes[`PATCH ${BOT}`]!;
     s.routes[`PATCH ${BOT}`] = (call) => {
       saved = true;
@@ -179,7 +207,7 @@ describe("the result and what it allows (EVL-052)", () => {
     await user.type(screen.getByLabelText("Gerekçe"), REASON);
     await user.click(screen.getByRole("button", { name: "Yine de yayınla" }));
     expect(await screen.findByText("Bot yayına alındı.")).toBeTruthy();
-    expect(calls(s, "POST", `${BOT}/publish`)[0]!.body).toEqual({ reason: REASON, override: true });
+    expect(calls(s, "POST", `${BOT}/publish`)[0]!.body).toEqual({ reason: REASON, override_run_id: gateRun().id });
     expect(await screen.findByText(/kapı gerekçeyle aşıldı/)).toBeTruthy();
   });
 

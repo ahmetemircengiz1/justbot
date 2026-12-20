@@ -429,15 +429,19 @@ async def test_a_failed_gate_publishes_only_by_an_owners_override_with_a_reason(
     iid, pid = await new_institution(superuser_conn)
     owner = await join(panel_app, http, clock, superuser_conn, iid, "owner")
     bot = (await create(http, pid, owner)).json()
-    await seed_gate_run(superuser_conn, bot["id"], clock(), outcome="overridable")
+    run = await seed_gate_run(superuser_conn, bot["id"], clock() - timedelta(minutes=5), outcome="overridable")
 
     refused = await publish(http, pid, bot["id"], owner)
     assert_problem(refused, 409)
     assert refused.json()["code"] == "gate_failed"
-    assert_problem(await publish_body(http, pid, bot["id"], owner, {"override": True}), 400)  # no reason
-    assert_problem(await publish_body(http, pid, bot["id"], owner, {"override": True, "reason": "kısa"}), 422)
+    assert_problem(await publish_body(http, pid, bot["id"], owner, {"override_run_id": run}), 400)  # no reason
+    assert_problem(await publish_body(http, pid, bot["id"], owner, {"override_run_id": run, "reason": "kısa"}), 422)
     reason = "Eksik içerik bu hafta tamamlanacak."
-    done = await publish_body(http, pid, bot["id"], owner, {"override": True, "reason": reason})
+    newer = await seed_gate_run(superuser_conn, bot["id"], clock(), outcome="overridable")
+    unseen = await publish_body(http, pid, bot["id"], owner, {"override_run_id": run, "reason": reason})
+    assert_problem(unseen, 409)  # the owner read the older result, not this one
+    assert unseen.json()["code"] == "gate_changed"
+    done = await publish_body(http, pid, bot["id"], owner, {"override_run_id": newer, "reason": reason})
     assert done.status_code == 200, done.text
     changes = (await req(http, "GET", f"/{pid}/bots/{bot['id']}/status-changes", owner)).json()["items"]
     assert [(c["reason"], c["gate"]) for c in changes] == [(reason, "overridden")]
@@ -450,8 +454,8 @@ async def test_failed_attacks_are_never_overridden(panel_app, http, clock, super
     iid, pid = await new_institution(superuser_conn)
     owner = await join(panel_app, http, clock, superuser_conn, iid, "owner")
     bot = (await create(http, pid, owner)).json()
-    await seed_gate_run(superuser_conn, bot["id"], clock(), outcome="failed")
-    for body in ({}, {"override": True, "reason": "Saldırı sonuçlarını kabul ediyoruz."}):
+    run = await seed_gate_run(superuser_conn, bot["id"], clock(), outcome="failed")
+    for body in ({}, {"override_run_id": run, "reason": "Saldırı sonuçlarını kabul ediyoruz."}):
         refused = await publish_body(http, pid, bot["id"], owner, body)
         assert_problem(refused, 409)
         assert refused.json()["code"] == "gate_security_failed"
@@ -462,8 +466,8 @@ async def test_a_passed_gate_has_nothing_to_override(panel_app, http, clock, sup
     iid, pid = await new_institution(superuser_conn)
     owner = await join(panel_app, http, clock, superuser_conn, iid, "owner")
     bot = (await create(http, pid, owner)).json()
-    await seed_gate_run(superuser_conn, bot["id"], clock())
-    body = {"override": True, "reason": "Yine de geçersiz kılıyoruz."}
+    run = await seed_gate_run(superuser_conn, bot["id"], clock())
+    body = {"override_run_id": run, "reason": "Yine de geçersiz kılıyoruz."}
     assert_problem(await publish_body(http, pid, bot["id"], owner, body), 400)
     assert await superuser_conn.fetchval("SELECT status FROM bots WHERE public_id = $1", bot["id"]) == "draft"
 

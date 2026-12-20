@@ -160,3 +160,12 @@ Backend PR'ının üstüne kondu; ikisi birlikte birleştirilecek.
 - **Yayın formu sonuca göre değişiyor.** Geçtiyse gerekçe isteğe bağlı. Saldırılar dışında kaldıysa Owner gerekçeyle aşabiliyor. Saldırılarda kaldıysa form yok. Son kararı yine sunucu veriyor.
 - **Viewer kapıyı görmüyor;** panel onun için kapı isteği de göndermiyor (API-060).
 - **Yenileme.** Koşu sürerken 5 saniyede bir, en çok 60 dakika; sonrasında elle yenileniyor.
+
+## Ek inceleme 10 (panel)
+
+4 bulgu; hepsi düzeltildi.
+
+1. **Owner görmediği bir sonucu aşabiliyordu.** Sayfa açıkken başka biri yeni koşu bitirirse aşma o yeni sonuca uygulanıyordu. Aşma isteği artık incelenen koşunun kimliğini taşıyor (`override_run_id`); başka bir koşu geçerliyse 409 `gate_changed`.
+2. **Eski içeriği ölçen koşu yeni koşuyu gizliyordu.** Yeni koşu başlatılıp başlatılamayacağını artık sunucu söylüyor (`startable`, başlatmayla aynı kural). Panel, süren koşunun sonucunun saklanmayacağını da belirtiyor.
+3. **Okuma hatasında sayfa takılıyordu.** Koşu sürerken okuma başarısız olursa "Durumu yenile" düğmesi çıkıyor.
+4. **Tahmin bir kez yüklenemezse koşu başlatılamıyordu.** Tahmin hatasının yanında "Yeniden dene" var.

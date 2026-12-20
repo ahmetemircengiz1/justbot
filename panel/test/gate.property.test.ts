@@ -2,12 +2,12 @@
 import fc from "fast-check";
 import { describe, expect, it } from "vitest";
 import { gateStatusSchema, type GateRun, type GateStatus } from "../src/api/gate";
-import { canStart, inProgress, label, publishMode, shownResult } from "../src/lib/gate";
+import { label, publishMode, shownResult } from "../src/lib/gate";
 import { gateRun } from "./fakeServer";
 
 const state = fc.constantFrom<GateRun["state"]>("queued", "running", "passed", "failed", "overridable", "error");
 const run = state.map((s) => gateRun({ state: s }) as unknown as GateRun);
-const status: fc.Arbitrary<GateStatus> = fc.record({ run: fc.option(run), governing: fc.option(run) });
+const status: fc.Arbitrary<GateStatus> = fc.record({ run: fc.option(run), governing: fc.option(run), startable: fc.boolean() });
 
 describe("the gate's result", () => {
   it("offers a plain publish only for a pass, and never any publish after failed attacks", () => {
@@ -17,17 +17,6 @@ describe("the gate's result", () => {
         expect(mode === "publish").toBe(governing?.state === "passed");
         expect(mode === "override").toBe(governing?.state === "overridable");
         expect(mode === "blocked").toBe(governing?.state === "failed");
-      }),
-    );
-  });
-
-  it("never offers a second run while one is in progress, nor one the server would answer with the old result", () => {
-    fc.assert(
-      fc.property(status, (s) => {
-        if (canStart(s)) {
-          expect(inProgress(s.run)).toBe(false);
-          expect(["passed", "failed"]).not.toContain(s.governing?.state);
-        }
       }),
     );
   });

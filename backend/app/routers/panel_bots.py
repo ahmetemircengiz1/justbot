@@ -82,9 +82,10 @@ class PublishIn(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     # A publish goes through the publish gate (Spec 06 section 7): passed, a reason is optional;
-    # an override of a failed gate (never of failed attacks) needs one.
+    # an override of a failed gate (never of failed attacks) needs one, and names the run whose
+    # result the owner read: a newer one is never overridden unseen.
     reason: Reason | None = None
-    override: bool = False
+    override_run_id: str | None = Field(default=None, min_length=1, max_length=40)
 
 
 class DeleteIn(BaseModel):
@@ -147,7 +148,7 @@ async def update_bot(request: Request, bot_id: BotId, body: BotPatch, ctx: Edito
 @router.post("/{institution_id}/bots/{bot_id}/publish", responses=ERRORS)
 async def publish_bot(request: Request, bot_id: BotId, body: PublishIn, ctx: OwnerRecentMfa) -> BotOut:
     view = await request.app.state.bots.set_status(
-        ctx, bot_id, "published", body.reason, override=body.override, ip_hash=_ip_hash(request)
+        ctx, bot_id, "published", body.reason, override_run=body.override_run_id, ip_hash=_ip_hash(request)
     )
     return bot_out(view)
 

@@ -38,6 +38,7 @@ export const gateRunSchema = z.object({
   finished_at: z.string().nullable(),
 });
 export type GateRun = z.infer<typeof gateRunSchema>;
-/** `run` is the newest; `governing` the one a publish would go through now (null: a run is needed). */
-export const gateStatusSchema = z.object({ run: gateRunSchema.nullable(), governing: gateRunSchema.nullable() });
+/** `run` is the newest; `governing` the one a publish would go through now (null: a run is needed);
+ * `startable`: a start now makes a new run instead of handing one of these back. */
+export const gateStatusSchema = z.object({ run: gateRunSchema.nullable(), governing: gateRunSchema.nullable(), startable: z.boolean() });
 export type GateStatus = z.infer<typeof gateStatusSchema>;

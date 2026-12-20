@@ -21,13 +21,6 @@ export function shownResult(status: GateStatus): GateRun | null {
   return status.run && publishMode(status.run) !== "needs_gate" ? status.run : null;
 }
 
-/** A new run only where the server would start one: it hands a fresh pass or a security failure
- * back (EVL-053, EVL-052), and a run in progress too. */
-export function canStart(status: GateStatus): boolean {
-  const mode = publishMode(status.governing);
-  return !inProgress(status.run) && (mode === "needs_gate" || mode === "override");
-}
-
 /** A code in the panel's words; an unknown one as it is (own keys only: "constructor" is none). */
 export function label(words: Readonly<Record<string, string>>, code: string): string {
   return Object.hasOwn(words, code) ? (words[code] ?? code) : code;
