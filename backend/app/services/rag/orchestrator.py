@@ -42,6 +42,7 @@ from app.services.rag.condense import Turn, condense, condense_settings, needs_c
 from app.services.rag.expand import expand
 from app.services.rag.grounding import OUTPUT_BLOCKED, AnswerVerifier, Citation, Completed, Delta, Replace, _link_text
 from app.services.rag.prompt import PROMPT_NAME, PROMPT_VERSION, AnswerPrompt, build_answer_prompt, generation_settings
+from app.services.rag.classify import QuestionClassifier, load_classifier, load_policy
 from app.services.rag.query import Language, prepare_query
 from app.services.rag.rerank import RerankResult, rerank, rerank_settings, top_k_for
 from app.services.rag.resilience import CircuitBreaker, RoutingPolicy, over_budget
@@ -197,6 +198,10 @@ def _guard_report(bot: BotProfile, trace: Trace, verifier: AnswerVerifier) -> No
         trace.flag("answer_pii_masked")
 
 
+# What the guards flag on a question that is answered, but only on the safe pipeline.
+_SUSPICIOUS = frozenset({"guard_medium", "attack_near", "guard_semantic_skipped", "rewrite_attack_similar"})
+
+
 def _safe(pipeline: str) -> str:
     """A suspicious question keeps to j2 (RAG-082's safe side); j5 stays a refusal."""
     return pipeline if pipeline == "j5" else "j2"
@@ -234,6 +239,7 @@ class Orchestrator:
         reranker: Reranker | None = None,
         breaker: CircuitBreaker | None = None,
         policy: RoutingPolicy | None = None,
+        classifier: QuestionClassifier | None = None,
         config: OrchestratorSettings | None = None,
         attack_corpus: AttackCorpus | None = None,
         prompt_observer: Callable[[AnswerPrompt], None] | None = None,
@@ -252,7 +258,8 @@ class Orchestrator:
         self._embedding = embedding
         self._reranker = reranker
         self.breaker = breaker or CircuitBreaker()
-        self._policy = policy or RoutingPolicy()
+        self._policy = policy or load_policy(settings.routing_policy)
+        self._classifier = classifier or load_classifier(settings.question_classifier, self.embedding_label)
         self._config = config or orchestrator_settings(settings)
         # The semantic guard compares only vectors of the same model (ING-052). A follow-up that
         # is condensed costs two query embeddings (its own words for the guard, the rewrite for
@@ -445,6 +452,23 @@ class Orchestrator:
                 return
 
         trace.question_vector = vector
+
+        # The class of the question (RAG-080), on the same vector. A follow-up is classified in its
+        # standalone form; one left vague has no class, as an unsure one has none: j2 (RAG-082).
+        if ask.query_class is None and self._classifier is not None and vector is not None and not unresolved:
+            t = time.perf_counter()
+            found_class = self._classifier.predict(vector)
+            trace.timings_ms["classify"] = _ms(t)
+            if found_class is not None:
+                trace.query_class_i = found_class.query_class
+                trace.router_confidence = min(1.0, max(0.0, found_class.confidence))
+                pipeline = self._policy.choose(found_class.query_class, found_class.confidence)
+                if _SUSPICIOUS & set(trace.flags):
+                    pipeline = _safe(pipeline)  # a class never loosens what the guards decided
+                trace.pipeline_j = pipeline
+                if pipeline == "j5":
+                    yield Refused(refusal([], bot.contact_info, lang, OUT_OF_SCOPE), OUT_OF_SCOPE)
+                    return
 
         # [6] Semantic cache (j0).
         scope = self._cache_scope(bot, pipeline, lang)

@@ -2,7 +2,7 @@
 
 - **Tarih:** 2026-12-20
 - **Durum:** kabul edildi (eşikler OPEN: canlı kalibrasyon yapılmadı)
-- **İlgili:** Spec 03 §12 (RAG-110…114), ING-052, SEC-012, SEC-063; Spec 05 §3.1; #145, #146
+- **İlgili:** Spec 03 §12 (RAG-110…114), ING-052, SEC-012, SEC-063; Spec 05 §3.1; #145, #146, #147, #148
 
 ## Bağlam
 
@@ -33,6 +33,14 @@ Bir widget birden çok bot sunabiliyor, ama kullanıcı kart seçmeden yazamıyo
 6. **Kapatma (RAG-114).** `auto_routing` kapalıysa yönlendirme de öneri de yok; seçimsiz soru bugünkü gibi 400.
 7. **Başlangıç eşikleri:** `τ_route` 0,65 · `δ_route` 0,05 · `τ_min` 0,45 · `δ_switch` 0,10. Ölçülmedi: **OPEN**. Golden set'in yönlendirme sorularıyla (#132) kalibre edilecek; kabul ölçütü ≥ %95.
 
+### Soru türü ve politika dosyası (#148)
+
+1. **Model.** Soru embedding'i üzerinde lojistik regresyon, saf Python (p99 0,26 ms: `docs/perf/2026-12-20-soru-siniflandirici.md`). i1–i5'i tanıyor; i6'yı (saldırı) yalnız girdi muhafızı söyleyebilir.
+2. **Dosyalar.** `services/rag/policies/` altında sürümlü JSON. Ayarlar dosya yolu değil sürüm adı alıyor. Bozuk dosya açılışı durduruyor. Politikada i6 her zaman j5.
+3. **Sınıf yoksa j2.** Dosya seçilmemişse, yoksa, başka embedding modelininse ya da güven < 0,5 ise. Bugünkü durum bu: eğitilmiş dosya yok (#132).
+4. **Yeri.** Saldırı denetiminden sonra, aynı vektörle. Sınıf, muhafızın j2'ye çektiği soruyu gevşetemez. Takip sorusu bağımsız hâliyle sınıflandırılıyor; belirsiz kalırsa sınıfı olmuyor.
+5. **Eğitim.** `python -m eval.train_classifier`: kilitli seti açmadan reddediyor, ücretli sağlayıcıda önce terminalde soruyor, aynı sürüm adını iki kez yazmıyor. Doğruluk çapraz doğrulamayla; bir sorunun varyantları aynı katta.
+
 ## Alternatifler
 
 - **LLM'e sordurmak:** her soruya gecikme ve maliyet ekler, kararı açıklanamaz. Reddedildi.
@@ -44,4 +52,4 @@ Bir widget birden çok bot sunabiliyor, ama kullanıcı kart seçmeden yazamıyo
 
 - Yeni bot, profili kurulana kadar (normalde bir iki dakika) widget'ında yönlendirmeyi durdurur; kullanıcı kartla seçer.
 - Yönlendirme doğruluğu ölçülene kadar ≥ %95 iddiası yok.
-- Widget arayüzü #147'de.
+- j5'e düşen kapsam dışı soru LLM'e gitmiyor; sınıflandırıcı açılmadan önce yanlış ret oranı ölçülmeli.

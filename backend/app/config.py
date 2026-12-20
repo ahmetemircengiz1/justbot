@@ -362,6 +362,11 @@ class Settings(BaseSettings):
     answerable_rerank_threshold: float = Field(default=0.1, ge=0.0, le=1.0)
     answerable_vector_threshold: float = Field(default=0.6, ge=0.0, le=1.0)
 
+    # Question class -> pipeline (RAG-080, RAG-081): the versions of the files in
+    # app/services/rag/policies. No classifier (the default until one is trained, #132): j2.
+    routing_policy: str = Field(default="default-v1", pattern=r"^[a-z0-9][a-z0-9-]{0,39}$")
+    question_classifier: str = Field(default="", pattern=r"^([a-z0-9][a-z0-9-]{0,39})?$")
+
     # Routing among a widget's bots (RAG-111, RAG-112): cosine similarity of the question to a bot's
     # profile. Starting values, not yet calibrated (golden set, #132; decision record
     # 2026-12-20-coklu-bot-yonlendirme); `RouteSettings` refuses a floor above the threshold.
