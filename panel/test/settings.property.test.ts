@@ -6,6 +6,12 @@ import { describe, expect, it } from "vitest";
 import { formatExample, formatProblem, grantFormSchema, settingsPatch } from "../src/api/settings";
 
 const template = fc.string({ unit: fc.constantFrom("#", "A", "2", "0", ".", "/", "-", "x", "Q"), maxLength: 40 });
+/** Templates the server accepts, built rather than filtered: few random strings hold six digits, and
+ * throwing the rest away took seconds. */
+const accepted = fc
+  .array(fc.constantFrom("#", "A", "2", "0", ".", "/", "-", "x", "Q"), { maxLength: 26 })
+  .chain((extra) => fc.shuffledSubarray([..."######", ...extra], { minLength: extra.length + 6 }))
+  .map((chars) => chars.join(""));
 const anyText = fc.oneof(template, fc.string({ maxLength: 50 }));
 
 /** The server's rule, written out independently. */
@@ -25,7 +31,8 @@ describe("the student number format", () => {
 
   it("its example matches the template it was made from", () => {
     fc.assert(
-      fc.property(template.filter((s) => serverAccepts(s)), (spec) => {
+      fc.property(accepted, (spec) => {
+        expect(serverAccepts(spec)).toBe(true);
         const example = formatExample(spec);
         expect([...example]).toHaveLength([...spec].length);
         [...spec].forEach((c, i) => {
@@ -41,7 +48,7 @@ describe("the student number format", () => {
 
 describe("the settings patch", () => {
   const current = fc.record({
-    student_number_format: fc.option(template.filter(serverAccepts), { nil: null }),
+    student_number_format: fc.option(accepted, { nil: null }),
     conversation_retention_days: fc.integer({ min: 1, max: 90 }),
     max_retention_days: fc.constant(90),
   });

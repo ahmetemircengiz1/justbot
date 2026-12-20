@@ -5,7 +5,7 @@ import type { Bot, Institution } from "../api/schemas";
 import { usePanel } from "../context";
 import type { Messages } from "../i18n";
 import { dollars, percent } from "../lib/dashboard";
-import { canStart, inProgress, label, shownResult } from "../lib/gate";
+import { inProgress, label, shownResult } from "../lib/gate";
 import { ErrorText } from "./ErrorText";
 
 const POLL_MS = 5000;
@@ -70,9 +70,9 @@ export function GateSection({
       <p role="status" className="jb-notice">
         {waiting ? (run?.state === "queued" ? t.gateQueued : t.gateRunning) : null}
       </p>
-      {waiting && gate.dataUpdatedAt >= pollUntil ? (
+      {gate.isError || (waiting && gate.dataUpdatedAt >= pollUntil) ? (
         <p>
-          {t.gateNotRefreshed}{" "}
+          {gate.isError ? null : `${t.gateNotRefreshed} `}
           <button
             type="button"
             className="jb-link"
@@ -91,9 +91,16 @@ export function GateSection({
         </p>
       ) : null}
       {status && run === null ? <p>{t.gateNone}</p> : null}
-      {status && canStart(status) ? (
+      {status?.startable ? (
         <>
+          {/* A run still measuring content that has changed since ends without a result. */}
+          {waiting ? <p className="jb-warning">{t.gateSuperseded}</p> : null}
           <ErrorText error={estimate.error ?? start.error} />
+          {estimate.error ? (
+            <button type="button" className="jb-secondary" disabled={estimate.isFetching} onClick={() => void estimate.refetch()}>
+              {t.retry}
+            </button>
+          ) : null}
           {estimate.data ? (
             <p>{t.gateEstimate(number(estimate.data.tokens), estimate.data.micro_usd === null ? null : dollars(estimate.data.micro_usd, locale))}</p>
           ) : null}

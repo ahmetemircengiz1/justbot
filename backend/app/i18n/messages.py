@@ -38,6 +38,7 @@ PROBLEM_TITLES: dict[str, dict[Lang, str]] = {
     "invalid_transition": {"tr": "Botun şu anki durumu bu değişikliğe izin vermiyor.", "en": "The bot's current status does not allow this change."},
     "gate_required": {"tr": "Yayından önce botun güncel içeriği yayın kapısından geçmeli (son 24 saat).", "en": "Before publishing, the bot's current content must go through the publish gate (last 24 hours)."},
     "gate_failed": {"tr": "Bot yayın kapısından geçemedi; yalnızca kurum sahibi gerekçe yazarak yine de yayınlayabilir.", "en": "The bot did not pass the publish gate; only an owner can still publish it, with a reason."},
+    "gate_changed": {"tr": "Bu arada yeni bir yayın kapısı sonucu çıktı; önce onu inceleyin.", "en": "A newer publish gate result came in meanwhile; read it first."},
     "gate_security_failed": {"tr": "Bot yayın kapısının güvenlik testlerinden geçemedi; bu sonuçla yayınlanamaz.", "en": "The bot failed the publish gate's security tests; it cannot be published with this result."},
     "question_empty": {"tr": "Lütfen bir soru yazın.", "en": "Please type a question."},
     "invalid_student_number_format": {

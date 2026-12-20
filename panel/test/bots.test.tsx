@@ -42,7 +42,7 @@ function server(role: "owner" | "editor" | "viewer", extra: Parameters<typeof fa
     [`GET ${BASE}`]: () => json(200, { items: [current], next_cursor: null }),
     [`GET ${BASE}/${BOT_ID}`]: () => json(200, current),
     [`GET ${BASE}/${BOT_ID}/status-changes`]: () => json(200, { items: history }),
-    [`GET ${BASE}/${BOT_ID}/gate`]: () => json(200, { run: gateRun(), governing: gateRun() }),
+    [`GET ${BASE}/${BOT_ID}/gate`]: () => json(200, { run: gateRun(), governing: gateRun(), startable: false }),
     [`GET ${BASE}/${BOT_ID}/gate/estimate`]: () => json(200, { tokens: 525_000, micro_usd: null }),
     [`PATCH ${BASE}/${BOT_ID}`]: (call) => {
       const body = call.body as Record<string, unknown>;

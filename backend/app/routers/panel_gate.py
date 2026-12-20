@@ -50,6 +50,7 @@ class GateRunOut(BaseModel):
 class LatestGateOut(BaseModel):
     run: GateRunOut | None  # the newest
     governing: GateRunOut | None  # the one a publish would go through now; None: a run is needed
+    startable: bool  # a start now makes a new run
 
 
 def _estimate_out(e: GateEstimate) -> GateEstimateOut:
@@ -90,6 +91,7 @@ async def latest_gate(request: Request, bot_id: BotId, ctx: Editor) -> LatestGat
     return LatestGateOut(
         run=None if status.run is None else _run_out(status.run),
         governing=None if status.governing is None else _run_out(status.governing),
+        startable=status.startable,
     )
 
 

@@ -65,6 +65,7 @@ class GateStatus:
 
     run: GateRunView | None
     governing: GateRunView | None
+    startable: bool  # a start now makes a new run, instead of handing one of these back
 
 
 @dataclass(frozen=True)
@@ -175,12 +176,7 @@ class GateService:
             # A passed result is reused, and so is a failed security section: that one holds until
             # the content changes (EVL-052; otherwise runs could be repeated until one passes). A
             # result failed only outside the attacks may be measured again: answers vary.
-            usable = await governing_run(s, bot, now)
-            reused = (
-                usable
-                if usable is not None and usable.outcome in ("passed", "failed")
-                else await self._running(s, bot)
-            )
+            reused = await self._reused(s, bot, await governing_run(s, bot, now))
             if reused is not None:
                 return await self._view(s, reused, bot, now)
             # Runs that measured, are measuring or spent tokens before failing; one that failed
@@ -255,13 +251,14 @@ class GateService:
                 )
             ).scalar_one_or_none()
             if run is None:
-                return GateStatus(None, None)
+                return GateStatus(None, None, startable=True)
             now = self._clock()
-            view = await self._view(s, run, bot, now)
             governing = await governing_run(s, bot, now)
+            startable = await self._reused(s, bot, governing) is None
+            view = await self._view(s, run, bot, now)
             if governing is None or governing.id == run.id:
-                return GateStatus(view, None if governing is None else view)
-            return GateStatus(view, await self._view(s, governing, bot, now))
+                return GateStatus(view, None if governing is None else view, startable)
+            return GateStatus(view, await self._view(s, governing, bot, now), startable)
 
     async def get(self, ctx: TenantPrincipal, bot_public_id: str, run_public_id: str) -> GateRunView:
         async with tenant_session(self._db, ctx.institution_id, user_id=ctx.user_id) as s:
@@ -280,6 +277,12 @@ class GateService:
         if bot is None:
             raise _not_found()
         return bot
+
+    async def _reused(self, s: AsyncSession, bot: BotState, governing: GateRun | None) -> GateRun | None:
+        """The run a start hands back: a pass or a security failure that holds, or one in progress."""
+        if governing is not None and governing.outcome in ("passed", "failed"):
+            return governing
+        return await self._running(s, bot)
 
     @staticmethod
     async def _running(s: AsyncSession, bot: BotState) -> GateRun | None:

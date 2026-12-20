@@ -351,7 +351,7 @@ function PublishSection({
   const mode = action === "pause" ? "pause" : governing === undefined ? "unknown" : publishMode(governing);
   const reasonNeeded = mode !== "publish";
   const change = useMutation({
-    mutationFn: (body: { reason?: string; override?: true }) => run(() => api.post(`${botPath(institution.id, bot.id)}/${action}`, botSchema, body)),
+    mutationFn: (body: { reason?: string; override_run_id?: string }) => run(() => api.post(`${botPath(institution.id, bot.id)}/${action}`, botSchema, body)),
     onSuccess: (saved) => {
       client.setQueryData(["bot", institution.id, bot.id], saved);
       void client.invalidateQueries({ queryKey: ["bots", institution.id] });
@@ -380,7 +380,8 @@ function PublishSection({
       return;
     }
     setError(null);
-    change.mutate(mode === "override" ? { ...parsed.data, override: true } : parsed.data);
+    // The run on this screen: the server refuses the override if another result counts by now.
+    change.mutate(mode === "override" && governing ? { ...parsed.data, override_run_id: governing.id } : parsed.data);
   };
   const cancelled = change.error instanceof ApiError && change.error.code === "step_up_cancelled";
 

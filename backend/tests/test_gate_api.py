@@ -33,7 +33,7 @@ async def test_an_editor_sees_the_estimate_and_starts_one_run(panel_app, http, c
     estimate = await req(http, "GET", gate(pid, bot, "/estimate"), editor)
     assert estimate.status_code == 200, estimate.text
     assert estimate.json()["tokens"] > 0
-    assert (await req(http, "GET", gate(pid, bot), editor)).json() == {"run": None, "governing": None}
+    assert (await req(http, "GET", gate(pid, bot), editor)).json() == {"run": None, "governing": None, "startable": True}
 
     started = await req(http, "POST", gate(pid, bot), editor)
     assert started.status_code == 202, started.text
@@ -97,6 +97,25 @@ async def test_the_run_a_publish_goes_through_is_named_apart_from_the_newest(pan
     assert await shown() == (failing, passed)  # an outage later does not take the pass away
     security = await seed_gate_run(superuser_conn, bot, clock() - timedelta(days=3), outcome="failed")
     assert await shown() == (failing, security)  # however old, it comes before the pass
+
+
+async def test_a_start_is_offered_only_when_it_would_make_a_new_run(panel_app, http, clock, superuser_conn) -> None:
+    iid, pid = await new_institution(superuser_conn)
+    owner = await join(panel_app, http, clock, superuser_conn, iid, "owner")
+    bot = (await create(http, pid, owner)).json()["id"]
+
+    async def startable() -> bool:
+        return (await req(http, "GET", gate(pid, bot), owner)).json()["startable"]
+
+    run = (await req(http, "POST", gate(pid, bot), owner)).json()["id"]
+    assert await startable() is False  # queued: it measures whatever the bot holds when it begins
+    await superuser_conn.execute(
+        "UPDATE jobs SET state = 'evaluating' WHERE id = (SELECT job_id FROM gate_runs WHERE public_id = $1)", run
+    )
+    assert await startable() is False
+    await superuser_conn.execute("UPDATE bots SET content_version = content_version + 1 WHERE public_id = $1", bot)
+    assert await startable() is True  # it measures the content before the change
+    assert (await req(http, "POST", gate(pid, bot), owner)).json()["id"] != run
 
 
 async def test_a_failed_job_shows_its_code(panel_app, http, clock, superuser_conn) -> None:

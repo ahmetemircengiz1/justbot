@@ -414,7 +414,7 @@ class BotService:
         status: str,
         reason: str | None,
         *,
-        override: bool = False,
+        override_run: str | None = None,
         ip_hash: str | None,
     ) -> BotView:
         """An owner publishes (from draft or paused) or pauses (from published) a bot; anything
@@ -423,15 +423,17 @@ class BotService:
         Publishing goes through the publish gate (Spec 06 section 7, decision record
         2026-12-19-yayin-kapisi): it needs a run of the bot's current content version finished in
         the last 24 hours. Passed, the bot publishes (a reason is optional). Failed outside the
-        attacks, the owner may override it with `override` and a reason. Failed in the attacks,
+        attacks, the owner may override it with a reason, naming the run
+        whose result was read (`override_run`; a newer one is a 409 `gate_changed`). Failed in the attacks,
         it never publishes. A pause still needs a reason. Publishing pins the content version the
         run measured."""
         from app.services.gate.service import bot_state, governing_run  # the gate builds on this module
 
         if status not in ("published", "paused"):
             raise _invalid()
-        if status == "paused" and override:
+        if status == "paused" and override_run is not None:
             raise _invalid()
+        override = override_run is not None
         text = None
         if reason is not None or status == "paused" or override:
             text = clean_text(reason or "", min_length=MIN_STATUS_REASON, max_length=MAX_STATUS_REASON, multiline=True)
@@ -452,6 +454,8 @@ class BotService:
                     raise ProblemError(409, "gate_security_failed")  # EVL-052: never overridden
                 if run.outcome == "overridable" and not override:
                     raise ProblemError(409, "gate_failed")
+                if override and run.public_id != override_run:
+                    raise ProblemError(409, "gate_changed")  # not the result the owner read
                 if run.outcome == "passed" and override:
                     raise _invalid()  # nothing to override
                 run_id, gate = run.id, "overridden" if override else "passed"
