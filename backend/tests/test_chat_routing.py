@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import json
 import logging
 
@@ -12,6 +13,7 @@ from app.providers.embedding import cosine, l2_normalize
 from app.providers.fakes import FakeEmbedding, FakeLLM, FakeResponse
 from app.services.content.embedding import embedding_label
 from app.services.limits.quota import MeteredEmbedding, MeteredLLM, QuotaMeter, QuotaSettings, TokenLedger
+from app.services.limits.tiers import Tier, address_key
 from app.services.rag.orchestrator import Orchestrator, OrchestratorSettings
 from tests.test_chat_messages import QUESTION, ask, events, published_bot
 from tests.test_orchestrator import GOOD, FakeSearcher
@@ -167,7 +169,7 @@ async def test_a_conversation_never_changes_its_bot_by_itself(panel_app, http, c
     iid, bots, token, _, searcher = await two_bots(panel_app, http, clock, superuser_conn, redis_client, 0.3, 0.9)
     first = events(await ask(http, panel_app, token, bot_id=bots[0][1]))
     conversation = first[0][1]["conversation_id"]
-    assert dict(first)["suggest_switch"] == {"bot": {"id": bots[1][1], "name": dict(first)["suggest_switch"]["bot"]["name"]}}
+    assert dict(first)["suggest_switch"]["bot"]["id"] == bots[1][1]
     assert [n for n, _ in first][-2:] == ["suggest_switch", "done"]
     second = events(await ask(http, panel_app, token, conversation_id=conversation))  # no bot named
     assert second[0][1]["bot"]["id"] == bots[0][1] and second[0][1]["conversation_id"] == conversation
@@ -222,3 +224,67 @@ async def test_a_bot_of_another_institutions_widget_is_never_offered(panel_app, 
     vector, label = fake.vector(QUESTION), embedding_label(fake)
     assert await widget_scores(panel_app.state.db, iid, foreign_widget, vector, label) == []
     assert [b.bot_id for b in await widget_scores(panel_app.state.db, other, foreign_widget, vector, label)] == [foreign]
+
+
+async def test_every_bot_is_offered_when_the_scores_say_nothing(panel_app, http, clock, superuser_conn, redis_client) -> None:
+    iid, bots, token, _, _ = await two_bots(panel_app, http, clock, superuser_conn, redis_client, 0.2, 0.3, down=True)
+    widget_public = await superuser_conn.fetchval("SELECT public_id FROM widgets WHERE institution_id = $1", iid)
+    more = [await published_bot(superuser_conn, iid, widget_public, f"Ek{n}", n) for n in (2, 3, 4)]
+    got = events(await ask(http, panel_app, token))
+    assert [c["id"] for c in dict(got)["choose_bot"]["candidates"]] == [b[1] for b in (*bots, *more)]
+
+
+async def test_no_embedding_is_paid_for_without_a_question_left(panel_app, http, clock, superuser_conn, redis_client) -> None:
+    iid, _, token, _, searcher = await two_bots(panel_app, http, clock, superuser_conn, redis_client, 0.2, 0.95)
+    await superuser_conn.execute("UPDATE widgets SET usage_limit = '{\"question_allowance\": 1}'::jsonb WHERE institution_id = $1", iid)
+    assert events(await ask(http, panel_app, token))[-1][1]["usage"]["remaining"] == 0
+    paid = list(searcher.embedded)
+    assert_problem(await ask(http, panel_app, token, "Başka soru?"), 429)
+    assert searcher.embedded == paid
+
+
+async def test_a_suggestion_carries_the_follow_up_as_it_stands_alone(panel_app, http, clock, superuser_conn, redis_client) -> None:
+    _, bots, token, llm, searcher = await two_bots(panel_app, http, clock, superuser_conn, redis_client, 0.3, 0.9)
+    first = events(await ask(http, panel_app, token, bot_id=bots[0][1]))
+    assert dict(first)["suggest_switch"]["question"] is None  # asked in full already
+    conversation = first[0][1]["conversation_id"]
+    chat = panel_app.state.chat
+
+    def responder(request):
+        return FakeResponse(QUESTION if "standalone" in request.system.lower() else GOOD)
+
+    chat.orchestrator._llm = FakeLLM(responder=responder)
+    second = events(await ask(http, panel_app, token, "Peki o ne kadar?", conversation_id=conversation))
+    assert dict(second)["suggest_switch"]["question"] == QUESTION
+
+
+async def test_a_follow_up_left_vague_suggests_no_bot(panel_app, http, clock, superuser_conn, redis_client) -> None:
+    _, bots, token, _, searcher = await two_bots(panel_app, http, clock, superuser_conn, redis_client, 0.3, 0.9)
+    conversation = events(await ask(http, panel_app, token, bot_id=bots[0][1]))[0][1]["conversation_id"]
+    breaker = panel_app.state.chat.orchestrator.breaker
+    for _ in range(4):
+        breaker.record(False)  # no condensing while the circuit is open
+    vague = "Peki o ne kadar?"
+    for (bot, _), similarity in zip(bots, (0.3, 0.9), strict=True):
+        await profile(superuser_conn, bot, similarity, vague)
+    got = events(await ask(http, panel_app, token, vague, conversation_id=conversation))
+    assert "suggest_switch" not in dict(got)
+
+
+async def test_an_address_with_no_question_left_on_any_bot_pays_for_no_embedding(panel_app, http, clock, superuser_conn, redis_client) -> None:
+    iid, bots, token, _, searcher = await two_bots(panel_app, http, clock, superuser_conn, redis_client, 0.2, 0.95)
+    chat = panel_app.state.chat
+    chat._rules = dataclasses.replace(chat._rules, allowance=dataclasses.replace(chat._rules.allowance, ip_factor=1))
+    allowance = chat._rules.allowance.for_bot({})
+
+    async def use_up(bot) -> None:
+        tier = Tier("subject_ip", f"{bot[0]}:{address_key('198.51.100.20')}", *allowance)
+        for _ in range(allowance[0]):
+            await panel_app.state.tiered_limiter.hit([tier])
+
+    await use_up(bots[0])
+    assert events(await ask(http, panel_app, token))[-1][0] == "done"  # the other bot is still open
+    paid = list(searcher.embedded)
+    await use_up(bots[1])
+    assert_problem(await ask(http, panel_app, token, "Başka soru?"), 429)
+    assert searcher.embedded == paid

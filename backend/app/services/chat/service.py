@@ -275,7 +275,7 @@ class ChatService:
             # A conversation keeps its bot (RAG-112): never routed again, whatever is asked in it.
             bot_id = await self._bound_bot(claims, conversation_id)
         elif bot_id is None:
-            found = await self._route(claims, message, language)
+            found = await self._route(claims, message, language, subject=subject, ip=ip)
             if isinstance(found, Unrouted):
                 return found
             if found is not None:
@@ -377,7 +377,7 @@ class ChatService:
         return found
 
     async def _route(
-        self, claims: SessionClaims, message: str, language: Literal["tr", "en"] | None
+        self, claims: SessionClaims, message: str, language: Literal["tr", "en"] | None, *, subject: str, ip: str
     ) -> tuple[Route, list[float] | None] | Unrouted | None:
         """The bot for a question asked without choosing one (RAG-111); None when there is nothing
         to route (one bot, or routing off: `_bot` decides). The guard and the masking come before
@@ -386,7 +386,7 @@ class ChatService:
         async with tenant_session(self._db, claims.institution_id) as s:
             row = (
                 await s.execute(
-                    select(Widget.auto_routing, Institution.student_number_format, Institution.monthly_token_budget)
+                    select(Widget.auto_routing, Widget.usage_limit, Widget.public_id, Institution.student_number_format, Institution.monthly_token_budget)
                     .join(Institution, Institution.id == Widget.institution_id)
                     .where(Widget.id == claims.widget_id, Widget.institution_id == claims.institution_id)
                 )
@@ -413,6 +413,25 @@ class ChatService:
             if not cooling:
                 await self._cooldown.record_high(scope, claims.subject_hex, now=now_s)
             return Unrouted("refused", (), lang, masked.pii_found)
+        # An asker with no question left is told so (429) before anything is paid for.
+        # The address ceiling is each bot's own, so one bot it may still ask is enough.
+        for n, bot in enumerate(bots, 1):
+            try:
+                await require_question(
+                    self._limiter,
+                    self._clock,
+                    subject=subject,
+                    ip=ip,
+                    widget_id=row.public_id,
+                    bot_id=str(bot.bot_id),
+                    allowance=self._rules.allowance.for_bot(row.usage_limit or {}),
+                    zone=self._rules.zone,
+                    ip_factor=self._rules.allowance.ip_factor,
+                )
+                break
+            except AllowanceExhausted:
+                if n == len(bots):
+                    raise
         budget = QuotaScope(
             institution_id=str(claims.institution_id),
             bot_id=str(claims.widget_id),
@@ -664,7 +683,11 @@ class ChatService:
                 raise asyncio.CancelledError
         suggested = await self._suggestion(q, trace, outcome)
         if suggested is not None:
-            yield StreamEvent("suggest_switch", {"bot": _bot_out(suggested)})
+            standalone = trace.standalone
+            if standalone is not None:  # a model's words: masked again, and only as long as a question may be
+                standalone = pii.mask(standalone, student_format=parse_student_format(q.bot.student_number_format)).text
+                standalone = standalone if len(standalone) <= MAX_MESSAGE_CHARS else None
+            yield StreamEvent("suggest_switch", {"bot": _bot_out(suggested), "question": standalone})
         yield StreamEvent(
             "done",
             {

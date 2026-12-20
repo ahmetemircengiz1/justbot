@@ -80,6 +80,7 @@ describe("routing among the widget's bots", () => {
     const { app, root, bodies, button } = mount([[meta(null), choose, done()], answered(HOUSING)]);
     await app.ask("Başvuru?");
     expect(Array.from(root.querySelectorAll(".jb-choose button")).map((b) => b.textContent)).toEqual(["Erasmus", "Yurt"]);
+    expect(root.querySelector(".jb-feedback")).toBeNull(); // nothing was answered
     expect((await axe.run(root, { rules: { "color-contrast": { enabled: false } } })).violations).toEqual([]);
     button("Yurt").click();
     await vi.waitFor(() => expect(root.querySelector(".jb-answer")?.textContent).toContain("Cevap."));
@@ -98,7 +99,7 @@ describe("routing among the widget's bots", () => {
   });
 
   it("only offers a better bot, and starts a conversation of its own with it", async () => {
-    const suggest: StreamEvent = { name: "suggest_switch", data: { bot: ERASMUS } };
+    const suggest: StreamEvent = { name: "suggest_switch", data: { bot: ERASMUS, question: null } };
     const { app, root, bodies, button } = mount([[meta(HOUSING), delta, suggest, done()], answered(HOUSING), answered(ERASMUS)], { botId: HOUSING.id });
     await app.ask("Hibe?");
     expect(root.querySelector(".jb-answer")?.textContent).toContain("Cevap.");
@@ -112,15 +113,55 @@ describe("routing among the widget's bots", () => {
   });
 
   it("puts the suggestion in place of a refusal", async () => {
-    const suggest: StreamEvent = { name: "suggest_switch", data: { bot: ERASMUS } };
+    const suggest: StreamEvent = { name: "suggest_switch", data: { bot: ERASMUS, question: null } };
     const { app, root } = mount([[meta(HOUSING), refusal, suggest, done(true)]], { botId: HOUSING.id });
     await app.ask("Hibe?");
     expect(root.querySelector(".jb-refusal")).toBeNull();
     expect(root.querySelector(".jb-switch")).not.toBeNull();
   });
 
+  it("asks the other bot a follow-up as it reads on its own", async () => {
+    const suggest: StreamEvent = { name: "suggest_switch", data: { bot: ERASMUS, question: "Erasmus başvurusu ne zaman?" } };
+    const { app, bodies, button } = mount([[meta(HOUSING), refusal, suggest, done(true)], answered(ERASMUS)], { botId: HOUSING.id });
+    await app.ask("Peki başvurusu?");
+    button(tr.switchBot).click();
+    await vi.waitFor(() => expect(bodies).toHaveLength(2));
+    expect(bodies[1]).toMatchObject({ message: "Erasmus başvurusu ne zaman?", bot_id: ERASMUS.id });
+  });
+
+  it("closes an unanswered choice when another question is asked", async () => {
+    const choose: StreamEvent = { name: "choose_bot", data: { candidates: [HOUSING, ERASMUS] } };
+    const { app, root, bodies, button } = mount([[meta(null), choose, done()], answered(HOUSING)]);
+    await app.ask("Başvuru?");
+    await app.ask("Yurt ücreti?");
+    expect(button("Erasmus").disabled).toBe(true);
+    button("Erasmus").click();
+    expect(bodies).toHaveLength(2);
+    expect(root.querySelector(".jb-answer")).not.toBeNull();
+  });
+
+  it("keeps the choice open when the next question fails", async () => {
+    const choose: StreamEvent = { name: "choose_bot", data: { candidates: [HOUSING, ERASMUS] } };
+    const busy: StreamEvent = { name: "error", data: { code: "conversation_busy", status: 409 } };
+    const { app, bodies, button } = mount([[meta(null), choose, done()], [busy], answered(ERASMUS)]);
+    await app.ask("Hibe?");
+    await app.ask("Yurt ücreti?");
+    expect(button("Erasmus").disabled).toBe(false);
+    button("Erasmus").click();
+    await vi.waitFor(() => expect(bodies).toHaveLength(3));
+    expect(bodies[2]).toMatchObject({ message: "Hibe?", bot_id: ERASMUS.id });
+  });
+
+  it("names the bot that answers when only one was left to", async () => {
+    const { app, root, bodies } = mount([answered(ERASMUS), answered(ERASMUS)]);
+    await app.ask("Hibe?");
+    expect(root.textContent).toContain(`Erasmus ${tr.answering}`);
+    await app.ask("Sonra?");
+    expect(bodies[1]).toMatchObject({ bot_id: ERASMUS.id });
+  });
+
   it("ignores a bot that is not on the widget", async () => {
-    const { app, root } = mount([[meta(HOUSING), delta, { name: "suggest_switch", data: { bot: UNKNOWN } }, done()]], { botId: HOUSING.id });
+    const { app, root } = mount([[meta(HOUSING), delta, { name: "suggest_switch", data: { bot: UNKNOWN, question: null } }, done()]], { botId: HOUSING.id });
     await app.ask("Hibe?");
     expect(root.querySelector(".jb-switch")).toBeNull();
   });
