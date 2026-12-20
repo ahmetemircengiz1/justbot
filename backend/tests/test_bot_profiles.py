@@ -216,3 +216,20 @@ async def test_an_expired_passage_of_another_model_holds_nothing_back(app_db, su
         content.chunk, literal(fake.vector("bir metin")),
     )
     assert await ProfileBuilder(app_db, fake).build(iid, content.bot)
+
+
+async def test_another_models_profile_is_left_to_the_servers_that_use_it(app_db, superuser_conn) -> None:
+    iid, _ = await new_institution(superuser_conn)
+    content = await seed_content(superuser_conn, iid, "Karisik")
+    fake = FakeEmbedding()
+    vector = literal(fake.vector("bir metin"))
+    await superuser_conn.execute(
+        "UPDATE chunks SET embedding = $2::text::vector, embedding_model = 'old-model@768', is_active = true WHERE id = $1",
+        content.chunk, vector,
+    )
+    await superuser_conn.execute(
+        "UPDATE bots SET profile_embedding = $2::text::vector, profile_model = 'old-model@768', profile_version = content_version WHERE id = $1",
+        content.bot, vector,
+    )
+    assert not await ProfileBuilder(app_db, fake).build(iid, content.bot)
+    assert (await stored(superuser_conn, content.bot))[2] == "old-model@768"

@@ -97,6 +97,8 @@ def better_bot(bots: Sequence[Scored], current: uuid.UUID, settings: RouteSettin
     own = next((b.score for b in bots if b.bot_id == current and _scored(b)), None)
     if not scored or scored[0].score is None or scored[0].score < settings.route:
         return None
+    if not all(b.known for b in bots if b.bot_id == current):
+        return None  # its profile is being rebuilt: it may well be the best match
     if own is None:  # the current bot has nothing to compare with: no claim that another is better
         return scored[0] if unanswered else None
     lead = scored[0].score - own

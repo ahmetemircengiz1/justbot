@@ -81,3 +81,8 @@ Tam koşu (6361630, üç parça): 3.979 geçti, 2 kaldı. Biri `.env.example`'da
 4. 429, en erken yenilenen botun saatini söylüyor.
 
 Bilinen sınır: model değişince içerik kendiliğinden yeniden embed edilmiyor (`reembed` işi henüz yazılmadı). O zamana dek bu botlar yönlendirilmez, seçtirilir.
+
+## Ek inceleme 4 (medium: 2 bulgu, ikisi de düzeltildi)
+
+1. Bekleyen botun yalnız bugünkü modelle kurulmuş profili siliniyor; başka modelinki, hâlâ o modeli kullanan sunucular için duruyor.
+2. Profili yeniden kurulan bottan başka bota geçiş önerilmiyor.

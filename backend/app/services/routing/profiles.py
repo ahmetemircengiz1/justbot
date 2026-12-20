@@ -105,7 +105,8 @@ class ProfileBuilder:
                 return False
             # Passages another model embedded are not comparable yet: a profile without them would
             # count as this bot's whole. Until they are embedded again it has none (an older one
-            # would no longer follow its content), and its widget asks instead of routing.
+            # would no longer follow its content), and its widget asks instead of routing. Another
+            # model's profile is left: servers still on that model use it.
             waiting = await s.scalar(
                 select(Chunk.id)
                 .where(
@@ -120,7 +121,7 @@ class ProfileBuilder:
             if waiting is not None:
                 await s.execute(
                     update(Bot)
-                    .where(Bot.id == bot_id, Bot.institution_id == institution_id, Bot.profile_model.is_not(None))
+                    .where(Bot.id == bot_id, Bot.institution_id == institution_id, Bot.profile_model == self._label)
                     .values(profile_embedding=None, profile_model=None, profile_version=None)
                 )
                 logger.warning("bot_profile_waiting bot_id=%s reason=old_embeddings", bot_id)
