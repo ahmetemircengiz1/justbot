@@ -59,6 +59,15 @@ class GateRunView:
 
 
 @dataclass(frozen=True)
+class GateStatus:
+    """The newest run, and the one a publish would go through now (`governing`): not always the
+    same, since an older security failure, or an older fresh pass, comes before a newer run."""
+
+    run: GateRunView | None
+    governing: GateRunView | None
+
+
+@dataclass(frozen=True)
 class BotState:
     """What a gate result is valid for: the bot's content version and answer settings."""
 
@@ -113,6 +122,11 @@ async def usable_run(s: AsyncSession, state: BotState, now: datetime) -> GateRun
     ).scalar_one_or_none()
 
 
+async def governing_run(s: AsyncSession, state: BotState, now: datetime) -> GateRun | None:
+    """The run that decides a publish of this state of the bot: a security failure first."""
+    return await security_failure(s, state) or await usable_run(s, state, now)
+
+
 async def security_failure(s: AsyncSession, state: BotState) -> GateRun | None:
     """The newest run of these passages that failed the attacks, however old: a security failure
     is never overridden, and a later run that happens to pass does not lift it (EVL-052). Only
@@ -161,7 +175,7 @@ class GateService:
             # A passed result is reused, and so is a failed security section: that one holds until
             # the content changes (EVL-052; otherwise runs could be repeated until one passes). A
             # result failed only outside the attacks may be measured again: answers vary.
-            usable = await security_failure(s, bot) or await usable_run(s, bot, now)
+            usable = await governing_run(s, bot, now)
             reused = (
                 usable
                 if usable is not None and usable.outcome in ("passed", "failed")
@@ -231,7 +245,7 @@ class GateService:
         await self._queue.enqueue(ctx.institution_id, job_id)  # after commit: the worker sees the row
         return view
 
-    async def latest(self, ctx: TenantPrincipal, bot_public_id: str) -> GateRunView | None:
+    async def latest(self, ctx: TenantPrincipal, bot_public_id: str) -> GateStatus:
         async with tenant_session(self._db, ctx.institution_id, user_id=ctx.user_id) as s:
             await BotService._lock(s, ctx, EDITOR_UP)
             bot = await self._bot(s, ctx, bot_public_id)
@@ -240,7 +254,14 @@ class GateService:
                     select(GateRun).where(GateRun.bot_id == bot.id).order_by(GateRun.created_at.desc(), GateRun.id.desc()).limit(1)
                 )
             ).scalar_one_or_none()
-            return None if run is None else await self._view(s, run, bot, self._clock())
+            if run is None:
+                return GateStatus(None, None)
+            now = self._clock()
+            view = await self._view(s, run, bot, now)
+            governing = await governing_run(s, bot, now)
+            if governing is None or governing.id == run.id:
+                return GateStatus(view, None if governing is None else view)
+            return GateStatus(view, await self._view(s, governing, bot, now))
 
     async def get(self, ctx: TenantPrincipal, bot_public_id: str, run_public_id: str) -> GateRunView:
         async with tenant_session(self._db, ctx.institution_id, user_id=ctx.user_id) as s:

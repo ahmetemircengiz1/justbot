@@ -86,6 +86,12 @@ button:disabled { cursor: not-allowed; opacity: 0.6; }
 .jb-status-draft { color: #4a4a4a; }
 .jb-status-published { color: #1b5e20; }
 .jb-status-paused { color: #8a5a00; }
+.jb-gate-passed, .jb-gate-ok { color: #1b5e20; }
+.jb-gate-failed, .jb-gate-bad { color: var(--jb-danger); }
+.jb-gate-overridable { color: #8a5a00; }
+.jb-gate-section { border-top: 1px solid var(--jb-line); padding: 0.25rem 0 0.75rem; }
+.jb-gate-section h4 { margin: 0.5rem 0 0.25rem; }
+.jb-gate-question { font-weight: 600; white-space: pre-wrap; overflow-wrap: anywhere; }
 .jb-history { list-style: none; padding: 0; margin: 0; }
 .jb-history li { border-top: 1px solid var(--jb-line); padding: 0.5rem 0; }
 .jb-history p { margin: 0.25rem 0 0; white-space: pre-wrap; overflow-wrap: anywhere; }

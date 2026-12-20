@@ -33,7 +33,7 @@ async def test_an_editor_sees_the_estimate_and_starts_one_run(panel_app, http, c
     estimate = await req(http, "GET", gate(pid, bot, "/estimate"), editor)
     assert estimate.status_code == 200, estimate.text
     assert estimate.json()["tokens"] > 0
-    assert (await req(http, "GET", gate(pid, bot), editor)).json() == {"run": None}
+    assert (await req(http, "GET", gate(pid, bot), editor)).json() == {"run": None, "governing": None}
 
     started = await req(http, "POST", gate(pid, bot), editor)
     assert started.status_code == 202, started.text
@@ -78,6 +78,25 @@ async def test_a_content_change_needs_a_new_run(panel_app, http, clock, superuse
     await superuser_conn.execute("UPDATE bots SET content_version = content_version + 1 WHERE public_id = $1", bot)
     assert (await req(http, "GET", gate(pid, bot, f"/{old}"), owner)).json()["current"] is False
     assert (await req(http, "POST", gate(pid, bot), owner)).json()["id"] != old
+
+
+async def test_the_run_a_publish_goes_through_is_named_apart_from_the_newest(panel_app, http, clock, superuser_conn) -> None:
+    iid, pid = await new_institution(superuser_conn)
+    owner = await join(panel_app, http, clock, superuser_conn, iid, "owner")
+    bot = (await create(http, pid, owner)).json()["id"]
+
+    async def shown() -> tuple[str | None, str | None]:
+        body = (await req(http, "GET", gate(pid, bot), owner)).json()
+        return tuple(None if body[key] is None else body[key]["id"] for key in ("run", "governing"))  # type: ignore[return-value]
+
+    stale = await seed_gate_run(superuser_conn, bot, clock() - timedelta(hours=25))
+    assert await shown() == (stale, None)  # past 24 hours: shown, but a publish needs a new run
+    passed = await seed_gate_run(superuser_conn, bot, clock() - timedelta(hours=2))
+    assert await shown() == (passed, passed)
+    failing = await seed_gate_run(superuser_conn, bot, None, outcome=None, job_state="failed", error_code="provider_failed")
+    assert await shown() == (failing, passed)  # an outage later does not take the pass away
+    security = await seed_gate_run(superuser_conn, bot, clock() - timedelta(days=3), outcome="failed")
+    assert await shown() == (failing, security)  # however old, it comes before the pass
 
 
 async def test_a_failed_job_shows_its_code(panel_app, http, clock, superuser_conn) -> None:

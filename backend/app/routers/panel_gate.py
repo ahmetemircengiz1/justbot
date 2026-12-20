@@ -48,7 +48,8 @@ class GateRunOut(BaseModel):
 
 
 class LatestGateOut(BaseModel):
-    run: GateRunOut | None
+    run: GateRunOut | None  # the newest
+    governing: GateRunOut | None  # the one a publish would go through now; None: a run is needed
 
 
 def _estimate_out(e: GateEstimate) -> GateEstimateOut:
@@ -85,8 +86,11 @@ async def start_gate(request: Request, bot_id: BotId, ctx: Editor) -> GateRunOut
 
 @router.get("/{institution_id}/bots/{bot_id}/gate", responses=ERRORS)
 async def latest_gate(request: Request, bot_id: BotId, ctx: Editor) -> LatestGateOut:
-    run = await request.app.state.gate.latest(ctx, bot_id)
-    return LatestGateOut(run=None if run is None else _run_out(run))
+    status = await request.app.state.gate.latest(ctx, bot_id)
+    return LatestGateOut(
+        run=None if status.run is None else _run_out(status.run),
+        governing=None if status.governing is None else _run_out(status.governing),
+    )
 
 
 @router.get("/{institution_id}/bots/{bot_id}/gate/{run_id}", responses=ERRORS)

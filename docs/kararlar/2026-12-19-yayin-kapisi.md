@@ -149,3 +149,14 @@ Değerlendirme puanlaması (`eval/metrics.py`, `eval/detectors.py`) backend imaj
 1. **Hiç başlamamış koşular günlük sınırı dolduruyordu.** `internal` ile biten ama hiç başlamamış koşular (worker'da kapı aşaması yokken) sınıra sayılıyordu. Artık yalnız başlamış (`started_at`) koşular sayılıyor.
 2. **Duyurunun süresi dolunca güvenlik kalması kendiliğinden kalkıyordu.** Pasaj özeti süresi dolan duyuruları dışarıda bırakıyordu. Özet artık botun etkin bütün pasajlarından, süresi dolmuş duyurular da dahil, hesaplanıyor.
 3. **İptal edilen koşunun harcaması kayboluyordu.** İş kilidi kaybedilip aşama iptal edilince harcama yazılmıyordu. Artık iptalden korunarak yazılıyor.
+
+## Panel ekranı
+
+Backend PR'ının üstüne kondu; ikisi birlikte birleştirilecek.
+
+- **Yayını belirleyen koşu ayrı dönüyor.** `GET …/gate` artık en yeni koşunun (`run`) yanında yayının dayandığı koşuyu (`governing`) da veriyor. İkisi farklı olabilir: eski bir güvenlik kalması ya da hâlâ geçerli bir geçiş, daha yeni bir koşudan önce gelir. Sıra tek yerde (`governing_run`) duruyor; yayınlama, yeni koşu ve panel aynı fonksiyonu kullanıyor.
+- **Maliyet görülmeden koşu başlamıyor (EVL-053).** Tahmin yüklenmeden "Kapıyı çalıştır" düğmesi açılmıyor.
+- **Sonuç madde madde (EVL-052).** Her maddede soru, kalma nedeni, beklenen bilgi ve botun cevabı var. Metinlerin hepsi düz metin: saldırı cevabı HTML içerebilir.
+- **Yayın formu sonuca göre değişiyor.** Geçtiyse gerekçe isteğe bağlı. Saldırılar dışında kaldıysa Owner gerekçeyle aşabiliyor. Saldırılarda kaldıysa form yok. Son kararı yine sunucu veriyor.
+- **Viewer kapıyı görmüyor;** panel onun için kapı isteği de göndermiyor (API-060).
+- **Yenileme.** Koşu sürerken 5 saniyede bir, en çok 60 dakika; sonrasında elle yenileniyor.

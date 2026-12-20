@@ -9,8 +9,9 @@ the institution row, so a role lowered a moment ago is already in force.
 That lock also serializes slug checks and the per-institution bot cap. Text
 fields are NFC-normalized and refuse control, invisible and bidirectional
 characters (a name is shown in the panel and the widget). Bots start as
-drafts; until the publish gate (M8) an owner publishes or pauses one by hand,
-with a reason kept in `bot_status_changes` (decision record 2026-12-17).
+drafts; an owner publishes one through the publish gate (Spec 06 section 7,
+decision record 2026-12-19) and pauses it with a reason; both are kept in
+`bot_status_changes`.
 """
 
 from __future__ import annotations
@@ -423,7 +424,7 @@ class BotService:
         attacks, the owner may override it with `override` and a reason. Failed in the attacks,
         it never publishes. A pause still needs a reason. Publishing pins the content version the
         run measured."""
-        from app.services.gate.service import bot_state, security_failure, usable_run  # the gate builds on this module
+        from app.services.gate.service import bot_state, governing_run  # the gate builds on this module
 
         if status not in ("published", "paused"):
             raise _invalid()
@@ -442,7 +443,7 @@ class BotService:
             run_id, gate = None, None
             if status == "published":
                 state = await bot_state(s, ctx.institution_id, bot_id=row.id)
-                run = await security_failure(s, state) or await usable_run(s, state, now)  # type: ignore[arg-type]
+                run = await governing_run(s, state, now)  # type: ignore[arg-type]
                 if run is None:
                     raise ProblemError(409, "gate_required")
                 if run.outcome == "failed":
