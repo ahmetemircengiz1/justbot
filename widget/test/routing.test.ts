@@ -140,6 +140,18 @@ describe("routing among the widget's bots", () => {
     expect(root.querySelector(".jb-answer")).not.toBeNull();
   });
 
+  it("keeps the choice open when the next question fails", async () => {
+    const choose: StreamEvent = { name: "choose_bot", data: { candidates: [HOUSING, ERASMUS] } };
+    const busy: StreamEvent = { name: "error", data: { code: "conversation_busy", status: 409 } };
+    const { app, bodies, button } = mount([[meta(null), choose, done()], [busy], answered(ERASMUS)]);
+    await app.ask("Hibe?");
+    await app.ask("Yurt ücreti?");
+    expect(button("Erasmus").disabled).toBe(false);
+    button("Erasmus").click();
+    await vi.waitFor(() => expect(bodies).toHaveLength(3));
+    expect(bodies[2]).toMatchObject({ message: "Hibe?", bot_id: ERASMUS.id });
+  });
+
   it("names the bot that answers when only one was left to", async () => {
     const { app, root, bodies } = mount([answered(ERASMUS), answered(ERASMUS)]);
     await app.ask("Hibe?");

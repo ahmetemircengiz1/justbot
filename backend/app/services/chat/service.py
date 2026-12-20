@@ -414,17 +414,24 @@ class ChatService:
                 await self._cooldown.record_high(scope, claims.subject_hex, now=now_s)
             return Unrouted("refused", (), lang, masked.pii_found)
         # An asker with no question left is told so (429) before anything is paid for.
-        await require_question(
-            self._limiter,
-            self._clock,
-            subject=subject,
-            ip=ip,
-            widget_id=row.public_id,
-            bot_id=str(claims.widget_id),
-            allowance=self._rules.allowance.for_bot(row.usage_limit or {}),
-            zone=self._rules.zone,
-            ip_factor=self._rules.allowance.ip_factor,
-        )
+        # The address ceiling is each bot's own, so one bot it may still ask is enough.
+        for n, bot in enumerate(bots, 1):
+            try:
+                await require_question(
+                    self._limiter,
+                    self._clock,
+                    subject=subject,
+                    ip=ip,
+                    widget_id=row.public_id,
+                    bot_id=str(bot.bot_id),
+                    allowance=self._rules.allowance.for_bot(row.usage_limit or {}),
+                    zone=self._rules.zone,
+                    ip_factor=self._rules.allowance.ip_factor,
+                )
+                break
+            except AllowanceExhausted:
+                if n == len(bots):
+                    raise
         budget = QuotaScope(
             institution_id=str(claims.institution_id),
             bot_id=str(claims.widget_id),

@@ -66,3 +66,9 @@ Bir widget birden çok bot sunabiliyor, ama kullanıcı kart seçmeden yazamıyo
 8. Seçim akışında, saklanmayan mesaj için geri bildirim düğmesi çıkıyordu.
 
 Tam koşu (6361630, üç parça): 3.979 geçti, 2 kaldı. Biri `.env.example`'da boş değerin ardındaki yorumdu (düzeltildi). Diğeri süre testiydi (`test_many_grouped_digits_stay_fast`); makine yükü altında kalmıştı, sonraki koşuda geçti.
+
+## Ek inceleme 2 (medium: 3 bulgu, hepsi düzeltildi)
+
+1. Yönlendirme öncesi hak kontrolü IP tavanını yanlış kimlikle okuyordu, yani hiç işlemiyordu. Artık widget'ın botlarına tek tek bakılıyor: soru hakkı olan bir bot yeter, hiçbirinde yoksa ücretli çağrıdan önce 429.
+2. Embedding modeli değişince profil, henüz yeniden embed edilmemiş parçalar olmadan kuruluyor ve güncel sayılıyordu. Eski modelden parça kaldıkça profil kurulmuyor; widget yönlendirmek yerine soruyor.
+3. Yeni soru başarısız olunca önceki sorunun bot seçimi kapalı kalıyordu; geri açılıyor.

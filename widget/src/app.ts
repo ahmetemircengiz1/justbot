@@ -444,7 +444,8 @@ export class ChatApp {
     this.say("");
     this.el.log.querySelector(".jb-welcome")?.remove();
     // The page moves on to this question: an older one no longer chooses its assistant.
-    for (const old of this.el.log.querySelectorAll<HTMLButtonElement>(".jb-choose button")) old.disabled = true;
+    const older = Array.from(this.el.log.querySelectorAll<HTMLButtonElement>(".jb-choose button:not(:disabled)"));
+    for (const choice of older) choice.disabled = true;
 
     const mine = this.make("div", "jb-turn jb-user");
     mine.append(this.make("span", "jb-visually-hidden", this.t.you + ": "), this.make("p", "jb-bubble", message));
@@ -501,6 +502,8 @@ export class ChatApp {
         this.el.input.value = message;
         this.updateCounter();
       }
+      // Nor did the page move on: the older question can still choose its assistant.
+      if (failed && !started && this.running === controller) for (const choice of older) choice.disabled = false;
       turn.el.setAttribute("aria-busy", "false"); // the finished answer is announced once
       turn.status.classList.remove("jb-busy");
       if (turn.status.textContent === this.t.searching) turn.status.textContent = "";

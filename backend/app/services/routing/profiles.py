@@ -95,10 +95,26 @@ class ProfileBuilder:
             await self._redis.delete(_LEASE_KEY.format(bot_id))
 
     async def build(self, institution_id: uuid.UUID, bot_id: uuid.UUID) -> bool:
-        """Build one bot's profile; False when it is gone, current, or changed meanwhile."""
+        """Build one bot's profile; False when it is gone, current, changed meanwhile, or holds
+        passages of another embedding model."""
         async with tenant_session(self._db, institution_id) as s:
             row = await self._read(s, institution_id, bot_id)
             if row is None or (row.profile_version == row.content_version and row.profile_model == self._label):
+                return False
+            # Passages another model embedded are not comparable yet: a profile without them would
+            # count as this bot's whole. Until they are embedded again it stays behind, and its
+            # widget asks instead of routing.
+            waiting = await s.scalar(
+                select(Chunk.id)
+                .where(
+                    Chunk.institution_id == institution_id,
+                    Chunk.bot_id == bot_id,
+                    Chunk.is_active.is_(True),
+                    Chunk.embedding_model != self._label,
+                )
+                .limit(1)
+            )
+            if waiting is not None:
                 return False
             budget = await s.scalar(select(Institution.monthly_token_budget).where(Institution.id == institution_id))
             centroid = await s.scalar(

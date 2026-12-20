@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import json
 import logging
 
@@ -12,6 +13,7 @@ from app.providers.embedding import cosine, l2_normalize
 from app.providers.fakes import FakeEmbedding, FakeLLM, FakeResponse
 from app.services.content.embedding import embedding_label
 from app.services.limits.quota import MeteredEmbedding, MeteredLLM, QuotaMeter, QuotaSettings, TokenLedger
+from app.services.limits.tiers import Tier, address_key
 from app.services.rag.orchestrator import Orchestrator, OrchestratorSettings
 from tests.test_chat_messages import QUESTION, ask, events, published_bot
 from tests.test_orchestrator import GOOD, FakeSearcher
@@ -267,3 +269,22 @@ async def test_a_follow_up_left_vague_suggests_no_bot(panel_app, http, clock, su
         await profile(superuser_conn, bot, similarity, vague)
     got = events(await ask(http, panel_app, token, vague, conversation_id=conversation))
     assert "suggest_switch" not in dict(got)
+
+
+async def test_an_address_with_no_question_left_on_any_bot_pays_for_no_embedding(panel_app, http, clock, superuser_conn, redis_client) -> None:
+    iid, bots, token, _, searcher = await two_bots(panel_app, http, clock, superuser_conn, redis_client, 0.2, 0.95)
+    chat = panel_app.state.chat
+    chat._rules = dataclasses.replace(chat._rules, allowance=dataclasses.replace(chat._rules.allowance, ip_factor=1))
+    allowance = chat._rules.allowance.for_bot({})
+
+    async def use_up(bot) -> None:
+        tier = Tier("subject_ip", f"{bot[0]}:{address_key('198.51.100.20')}", *allowance)
+        for _ in range(allowance[0]):
+            await panel_app.state.tiered_limiter.hit([tier])
+
+    await use_up(bots[0])
+    assert events(await ask(http, panel_app, token))[-1][0] == "done"  # the other bot is still open
+    paid = list(searcher.embedded)
+    await use_up(bots[1])
+    assert_problem(await ask(http, panel_app, token, "Başka soru?"), 429)
+    assert searcher.embedded == paid

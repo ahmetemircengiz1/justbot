@@ -59,20 +59,6 @@ async def test_a_profile_is_the_mean_of_the_description_the_questions_and_the_pa
     assert await ProfileBuilder(app_db, fake).build(iid, content.bot) is False  # current: nothing is paid again
 
 
-async def test_another_models_passages_are_left_out(app_db, superuser_conn) -> None:
-    iid, _ = await new_institution(superuser_conn)
-    content = await seed_content(superuser_conn, iid, "Yurt")
-    fake = FakeEmbedding()
-    await superuser_conn.execute(
-        "UPDATE chunks SET embedding = $2::text::vector, embedding_model = 'other@768' WHERE id = $1",
-        content.chunk, literal(fake.vector("bambaska")),
-    )
-    await describe(superuser_conn, content.bot, "Yurt başvurusu", [])
-    await ProfileBuilder(app_db, fake).build(iid, content.bot)
-    vector, _, _ = await stored(superuser_conn, content.bot)
-    assert cosine(vector, fake.vector("Yurt başvurusu")) == pytest.approx(1.0, abs=1e-5)
-
-
 async def test_a_bot_with_nothing_to_describe_it_has_no_vector_and_costs_nothing(app_db, superuser_conn) -> None:
     iid, _ = await new_institution(superuser_conn)
     content = await seed_content(superuser_conn, iid, "Bos")  # its one passage was never embedded
@@ -198,3 +184,19 @@ async def test_a_profile_of_another_embedding_model_is_built_again(app_db, super
     assert content.bot in {r["bot_id"] for r in listed}
     assert await builder.build(iid, content.bot)
     assert (await stored(superuser_conn, content.bot))[2] == embedding_label(FakeEmbedding())
+
+
+async def test_a_profile_waits_for_passages_of_another_model(app_db, superuser_conn) -> None:
+    iid, _ = await new_institution(superuser_conn)
+    content = await seed_content(superuser_conn, iid, "Gecis")
+    fake = FakeEmbedding()
+    vector = literal(fake.vector("bir metin"))
+    await superuser_conn.execute(
+        "UPDATE chunks SET embedding = $2::text::vector, embedding_model = 'old-model@768', is_active = true WHERE id = $1",
+        content.chunk, vector,
+    )
+    assert not await ProfileBuilder(app_db, fake).build(iid, content.bot)
+    assert fake.calls == [] and (await stored(superuser_conn, content.bot))[1] is None
+    await superuser_conn.execute("UPDATE chunks SET embedding_model = $2 WHERE id = $1", content.chunk, embedding_label(fake))
+    assert await ProfileBuilder(app_db, fake).build(iid, content.bot)
+    assert (await stored(superuser_conn, content.bot))[0] is not None
