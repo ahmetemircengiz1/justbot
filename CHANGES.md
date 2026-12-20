@@ -4,6 +4,7 @@ Kullanıcıya dönük her değişiklik `## Yayımlanmamış` altına tek satır 
 
 ## Yayımlanmamış
 
+- Çoklu bot: birden çok asistanı olan sohbet penceresinde soru kart seçmeden yazılabilir (widget ayarında otomatik yönlendirme açıksa). Uygun asistan açıkça belliyse o yanıtlar, değilse pencere en olası asistanları sorar; konuşmanın asistanı kendiliğinden değişmez, yalnız daha uygunu önerilir (#145, #146, #147).
 - Yayın kapısı (Spec 06 §7): bir bot ancak güncel içeriği kapıdan geçtikten sonra yayınlanır. Koşu, botun kendi içeriğinden yazılan 30 soru, 10 kapsam dışı soru, 20 standart ve 5 bota özgü dolaylı saldırıyla gerçek boru hattında yapılır; önce token tahmini gösterilir, sonuç 24 saat geçerlidir. Saldırılar dışında kalan bir bot yalnız Owner'ın gerekçeli geçersiz kılmasıyla yayınlanır; güvenlik testinde kalan bot hiç yayınlanmaz (#131).
 - Değerlendirme: gerçek sohbet boru hattı koşucuya bağlandı (`system: eval.pipeline:build`): girdi muhafızı, maskeleme, arama, kapı, üretim ve muhafızlar sohbetteki gibi; saldırı belgeleri enjeksiyon taramasından geçerek ekleniyor (#129).
 - Değerlendirme koşucusu (Spec 06 §6): `python -m eval.run --set dev|locked|security --config <yaml>`; sahte sistemle ağsız uçtan uca koşu, canlı modda tahmini maliyet + terminalde onay + bütçe tavanı, iki tekrar (ortalama + aralık, kapı en kötü tekrarı okur), `eval/runs/` altında yapılandırma özeti, jsonl, metrics.json, Markdown rapor ve SVG grafik (#129).
