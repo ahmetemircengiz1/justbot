@@ -202,6 +202,22 @@ def test_a_pull_request_is_measured_against_main_not_its_base(repo: Path) -> Non
     assert ci_scope.decide("pull_request", "o/r")[0] == {"panel", "backend", "reranker"}
 
 
+def test_what_main_gained_is_not_the_pull_requests_change(repo: Path) -> None:
+    run(repo, "checkout", "-q", "-b", "feat/docs")
+    commit(repo, "docs/b.md")
+    run(repo, "checkout", "-q", "main")
+    commit(repo, "reranker/a.py")
+    run(repo, "update-ref", "refs/remotes/origin/main", "HEAD")
+    run(repo, "merge", "-q", "--no-ff", "-m", "merge", "feat/docs")  # as GitHub's test merge
+    assert ci_scope.decide("pull_request", "o/r")[0] == set()
+
+
+def test_the_scope_rules_are_a_security_surface() -> None:
+    import security_surface
+
+    assert "infra" in security_surface.classes_for("scripts/ci_scope.py")
+
+
 def test_a_moved_file_counts_at_its_old_path(repo: Path) -> None:
     commit(repo, "parser/a.py", "same text " * 50)
     (repo / "docs").mkdir(exist_ok=True)

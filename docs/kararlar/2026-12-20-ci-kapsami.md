@@ -37,6 +37,10 @@ Kullanıcı ödeme yapmak istemiyor, CI'ın çalışmasını istiyor.
 
 1 bulgu, düzeltildi: bir birleşmede kalan (ya da kota bittiği için hiç başlamayan) iş, sonraki ilgisiz birleşmenin yeşil koşusunun arkasında kayboluyordu. `main` artık yalnız önceki koşusu yeşilse daha az iş koşar; değilse hepsini. Elle tam koşu da eklendi (`workflow_dispatch`).
 
+### Ek inceleme 3
+
+2 bulgu, ikisi de düzeltildi: `main`'in gerisinde kalan bir PR, `main`'in kazandığı değişikliklerin işlerini de koşuyordu (artık yalnız kendi değişikliği); `ci_scope.py` güvenlik yüzeyinde `infra` sayılmıyordu.
+
 ## Alternatifler
 
 - **Ücretli plan ya da harcama limiti:** kullanıcı istemedi.

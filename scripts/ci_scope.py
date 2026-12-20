@@ -149,7 +149,12 @@ def decide(event: str, repository: str, before: str = "") -> tuple[frozenset[str
         if event == "pull_request":
             if git("merge-base", "origin/main", "HEAD^2") == git("rev-parse", "HEAD^2"):
                 return ALL, "main already holds this head: no change is left to measure"
-            return scope(changed_files(git("merge-base", "origin/main", "HEAD^2"), "HEAD")), "the change against main"
+            # Against main, the first parent is main itself: what main gained since the branch was
+            # cut is not this change. A stacked one counts everything main does not have yet.
+            onto = git("rev-parse", "HEAD^1")
+            if git("merge-base", "origin/main", onto) != onto:
+                onto = git("merge-base", "origin/main", "HEAD^2")
+            return scope(changed_files(onto, "HEAD")), "the change against main"
         if event == "push":
             if not re.fullmatch(r"[0-9a-f]{40}", before) or git("merge-base", before, "HEAD") != before:
                 return ALL, "main's tip before the push is unknown"
