@@ -90,6 +90,7 @@ class Bot(Base):
         UniqueConstraint("institution_id", "slug"),
         CheckConstraint(_in("status", BOT_STATUSES), name="status"),
         CheckConstraint("content_version >= 0", name="content_version"),
+        CheckConstraint("profile_embedding IS NULL OR profile_model IS NOT NULL", name="profile"),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True)
@@ -107,7 +108,11 @@ class Bot(Base):
     vocabulary_version: Mapped[int] = mapped_column(Integer, server_default=sql("0"))
     published_version: Mapped[int | None] = mapped_column(Integer)
     settings: Mapped[dict[str, Any]] = mapped_column(JSONB, server_default=sql("'{}'::jsonb"))
+    # RAG-110: built by a worker (services/routing/profiles.py). The version is the content version
+    # it was built from; None once the description or the sample questions change.
     profile_embedding: Mapped[list[float] | None] = mapped_column(Vector(EMBEDDING_DIMENSIONS))
+    profile_version: Mapped[int | None] = mapped_column(Integer)
+    profile_model: Mapped[str | None] = mapped_column(String(80))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 

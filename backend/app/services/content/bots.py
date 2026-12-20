@@ -363,10 +363,12 @@ class BotService:
             if "slug" in changed:
                 await self._slug_free(s, ctx.institution_id, values["slug"], except_bot=row.id)
             if changed:
+                # The profile a question is routed by is built from these two (RAG-110).
+                stale = {"profile_version": None} if {"description", "sample_questions"} & set(changed) else {}
                 await s.execute(
                     update(Bot)
                     .where(Bot.id == row.id)
-                    .values(**{k: values[k] for k in changed}, updated_at=self._clock())
+                    .values(**{k: values[k] for k in changed}, **stale, updated_at=self._clock())
                 )
                 # What the answer prompt shows (the bot's name) or what decides whether and from
                 # what the bot answers (the topic judge, its languages, which announcements are

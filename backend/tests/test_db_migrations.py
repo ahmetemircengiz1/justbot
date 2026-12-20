@@ -147,3 +147,42 @@ def test_downgrading_023_with_gate_rows_keeps_the_publish_history(pg) -> None:
         command.upgrade(cfg, "head")
     finally:
         pg.drop_database(name)
+
+
+def test_downgrading_024_clears_the_profile_vectors(pg) -> None:
+    # covers: CON-023, ING-052 (migration 024 is reversible with built profiles present)
+    import asyncio
+
+    import asyncpg
+
+    from tests.content_seed import seed_content
+
+    name = f"justbot_mig_{secrets.token_hex(4)}"
+
+    async def sql(work):
+        conn = await asyncpg.connect(database=name, **pg.superuser)
+        try:
+            return await work(conn)
+        finally:
+            await conn.close()
+
+    async def seed(conn):
+        seeded = await seed_content(conn, PLATFORM_INSTITUTION_ID, "Mig")
+        vector = "[" + ",".join(["1"] + ["0"] * 767) + "]"
+        await conn.execute(
+            "UPDATE bots SET profile_embedding = $2::text::vector, profile_model = 'm@768' WHERE id = $1", seeded.bot, vector
+        )
+
+    async def vectors(conn):
+        return await conn.fetchval("SELECT count(*) FROM bots WHERE profile_embedding IS NOT NULL")
+
+    pg.create_database(name)
+    try:
+        cfg = pg.alembic_config(name)
+        command.upgrade(cfg, "head")
+        asyncio.run(sql(seed))
+        command.downgrade(cfg, "023")
+        assert asyncio.run(sql(vectors)) == 0
+        command.upgrade(cfg, "head")
+    finally:
+        pg.drop_database(name)
