@@ -191,12 +191,48 @@ async def test_a_profile_waits_for_passages_of_another_model(app_db, superuser_c
     content = await seed_content(superuser_conn, iid, "Gecis")
     fake = FakeEmbedding()
     vector = literal(fake.vector("bir metin"))
+    await superuser_conn.execute(  # an older profile under today's label no longer follows the content
+        "UPDATE bots SET profile_embedding = $2::text::vector, profile_model = $3, profile_version = content_version - 1 WHERE id = $1",
+        content.bot, vector, embedding_label(fake),
+    )
     await superuser_conn.execute(
         "UPDATE chunks SET embedding = $2::text::vector, embedding_model = 'old-model@768', is_active = true WHERE id = $1",
         content.chunk, vector,
     )
     assert not await ProfileBuilder(app_db, fake).build(iid, content.bot)
-    assert fake.calls == [] and (await stored(superuser_conn, content.bot))[1] is None
+    assert fake.calls == [] and await stored(superuser_conn, content.bot) == (None, None, None)
     await superuser_conn.execute("UPDATE chunks SET embedding_model = $2 WHERE id = $1", content.chunk, embedding_label(fake))
     assert await ProfileBuilder(app_db, fake).build(iid, content.bot)
     assert (await stored(superuser_conn, content.bot))[0] is not None
+
+
+async def test_an_expired_passage_of_another_model_holds_nothing_back(app_db, superuser_conn) -> None:
+    iid, _ = await new_institution(superuser_conn)
+    content = await seed_content(superuser_conn, iid, "Eski")
+    fake = FakeEmbedding()
+    await superuser_conn.execute(
+        "UPDATE chunks SET embedding = $2::text::vector, embedding_model = 'old-model@768', is_active = true,"
+        " expires_at = now() - interval '1 day' WHERE id = $1",
+        content.chunk, literal(fake.vector("bir metin")),
+    )
+    assert await ProfileBuilder(app_db, fake).build(iid, content.bot)
+
+
+async def test_another_models_profile_is_left_to_the_servers_that_use_it(app_db, superuser_conn) -> None:
+    iid, _ = await new_institution(superuser_conn)
+    content = await seed_content(superuser_conn, iid, "Karisik")
+    fake = FakeEmbedding()
+    vector = literal(fake.vector("bir metin"))
+    await superuser_conn.execute(
+        "UPDATE chunks SET embedding = $2::text::vector, embedding_model = 'old-model@768', is_active = true WHERE id = $1",
+        content.chunk, vector,
+    )
+    await superuser_conn.execute(
+        "UPDATE bots SET profile_embedding = $2::text::vector, profile_model = 'old-model@768', profile_version = content_version WHERE id = $1",
+        content.bot, vector,
+    )
+    assert not await ProfileBuilder(app_db, fake).build(iid, content.bot)
+    assert (await stored(superuser_conn, content.bot))[2] == "old-model@768"
+    await superuser_conn.execute("UPDATE bots SET content_version = content_version + 1 WHERE id = $1", content.bot)
+    assert not await ProfileBuilder(app_db, fake).build(iid, content.bot)
+    assert await stored(superuser_conn, content.bot) == (None, None, None)  # it no longer follows the content

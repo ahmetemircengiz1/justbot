@@ -370,6 +370,7 @@ class AllowanceExhausted(ProblemError):
     says when it renews, as a wall-clock time in the institution's zone."""
 
     def __init__(self, resets_at: datetime, zone: str, retry_ms: int, now: datetime) -> None:
+        self.resets_at = resets_at
         tz = _zone(zone)
         local = resets_at.astimezone(tz)
         # The time alone today; with the date on another day (a window may span days).

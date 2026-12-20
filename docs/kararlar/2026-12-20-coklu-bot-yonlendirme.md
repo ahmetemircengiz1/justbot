@@ -72,3 +72,26 @@ Tam koşu (6361630, üç parça): 3.979 geçti, 2 kaldı. Biri `.env.example`'da
 1. Yönlendirme öncesi hak kontrolü IP tavanını yanlış kimlikle okuyordu, yani hiç işlemiyordu. Artık widget'ın botlarına tek tek bakılıyor: soru hakkı olan bir bot yeter, hiçbirinde yoksa ücretli çağrıdan önce 429.
 2. Embedding modeli değişince profil, henüz yeniden embed edilmemiş parçalar olmadan kuruluyor ve güncel sayılıyordu. Eski modelden parça kaldıkça profil kurulmuyor; widget yönlendirmek yerine soruyor.
 3. Yeni soru başarısız olunca önceki sorunun bot seçimi kapalı kalıyordu; geri açılıyor.
+
+## Ek inceleme 3 (medium: 5 bulgu, hepsi düzeltildi)
+
+1. Süresi geçmiş eski parça profili sonsuza dek bekletiyordu; artık sayılmıyor.
+2. Eski modelden parçası kalan botun önceki profili siliniyor: eski vektörle yönlendirilmiyor, pencere soruyor. Bekleyen bot log'a yazılıyor.
+3. Bekleyen botlar kuyruğun başını tutuyordu; sıra artık rastgele.
+4. 429, en erken yenilenen botun saatini söylüyor.
+
+Bilinen sınır: model değişince içerik kendiliğinden yeniden embed edilmiyor (`reembed` işi henüz yazılmadı). O zamana dek bu botlar yönlendirilmez, seçtirilir.
+
+## Ek inceleme 4 (medium: 2 bulgu, ikisi de düzeltildi)
+
+1. Bekleyen botun yalnız bugünkü modelle kurulmuş profili siliniyor; başka modelinki, hâlâ o modeli kullanan sunucular için duruyor.
+2. Profili yeniden kurulan bottan başka bota geçiş önerilmesin denmişti; Ek inceleme 5'te geri alındı.
+
+## Ek inceleme 5 (medium: 2 bulgu, ikisi de düzeltildi)
+
+1. Bot cevap veremediğinde daha uygun botu önermek RAG-112'nin kuralı; profilin hazır olmaması bunu engellemiyor. Cevap verdiyse profilsiz bottan geçiş önerilmiyor.
+2. Başka modelin profili yalnız içeriğe yetiştiği sürece duruyor; geride kaldıysa siliniyor.
+
+## Ek inceleme 6 (medium: 1 bulgu, kabul edildi)
+
+Eski ve yeni embedding modeli yan yana çalışırken içeriği değişen botun eski profili, eski worker yenileyene dek silinmiş kalabilir. Bilerek böyle: o sürede pencere yönlendirmez, sorar. Alternatifi, içeriği izlemeyen vektörle yönlendirmekti.

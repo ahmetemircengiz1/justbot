@@ -87,3 +87,10 @@ def test_a_suggestion_is_never_the_current_bot_and_always_a_better_match(bots, u
 def test_contradicting_thresholds_are_refused(values) -> None:
     with pytest.raises(ValueError):
         RouteSettings(*values)
+
+
+def test_a_bot_without_a_profile_is_left_only_when_it_could_not_answer() -> None:
+    current = Scored(uuid.uuid4(), "bot_a", "A", None, known=False)
+    other = Scored(uuid.uuid4(), "bot_b", "B", 0.99)
+    assert better_bot([current, other], current.bot_id, SETTINGS, unanswered=True) is other  # RAG-112
+    assert better_bot([current, other], current.bot_id, SETTINGS, unanswered=False) is None
