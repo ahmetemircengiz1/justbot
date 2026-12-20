@@ -29,7 +29,7 @@ from app.db import Database, tenant_session
 from app.errors import ProblemError
 from app.ids import is_public_id, public_id, uuid7
 from app.models import Bot, Institution, Widget, WidgetBot
-from app.models.chat import REFUSAL_REASONS, Conversation, Message
+from app.models.chat import GAP_REFUSAL_REASONS, REFUSAL_REASONS, Conversation, Message
 from app.services.content.bots import BotSettings
 from app.services.guard import input_guard
 from app.services.guard.cooldown import GuardCooldown
@@ -53,6 +53,7 @@ from app.services.rag.answerability import Refusal
 from app.services.rag.condense import conversation_is_open, load_history
 from app.services.rag.grounding import Completed, Delta, Replace
 from app.services.rag.orchestrator import (
+    OUT_OF_SCOPE,
     Ask,
     BotProfile,
     Cached,
@@ -63,7 +64,9 @@ from app.services.rag.orchestrator import (
     counts_against_user,
     write_trace,
 )
+from app.services.rag.query import prepare_query
 from app.services.rag.resilience import ConversationBusy, ConversationLock
+from app.services.routing.router import Route, RouteSettings, Scored, better_bot, decide, widget_scores
 from app.services.widgets.sessions import SessionClaims, WidgetSessionService
 
 logger = logging.getLogger(__name__)
@@ -76,6 +79,7 @@ COOLDOWN_REFUSAL = "input_guard"
 RATE_WINDOW = timedelta(minutes=1)
 DEGRADED = "search_only"
 INTERRUPTED = "interrupted"
+ROUTE_BUCKET = "route"  # a day budget of the widget's own for routing embeddings
 
 
 @dataclass(frozen=True)
@@ -97,6 +101,20 @@ class Question:
     ip: str
     question_allowance: tuple[int, timedelta]  # spent once the conversation lock is held
     cooling: bool = False  # refused by the cooldown: nothing is spent or stored
+    route: Route | None = None  # the bot was chosen by routing (RAG-111)
+    vector: list[float] | None = None  # the question's embedding, when routing made one
+    suggests: bool = False  # the widget routes: another bot may be suggested (RAG-112, RAG-114)
+
+
+@dataclass(frozen=True)
+class Unrouted:
+    """A question no bot was chosen for: the asker picks one (`choose`), none of the widget's bots
+    covers it (`none`), or the input guard refused it (`refused`). Nothing is spent or stored."""
+
+    outcome: Literal["choose", "none", "refused"]
+    bots: tuple[Scored, ...]
+    language: Literal["tr", "en"]
+    pii_found: bool
 
 
 @dataclass
@@ -110,6 +128,7 @@ class ChatRules:
     rates: RateSettings
     allowance: AllowanceSettings
     zone: str
+    routing: RouteSettings = field(default_factory=RouteSettings)
 
 
 @dataclass
@@ -227,7 +246,7 @@ class ChatService:
         bot_id: str | None,
         conversation_id: str | None,
         language: Literal["tr", "en"] | None,
-    ) -> Question:
+    ) -> Question | Unrouted:
         self._sessions.require_chat_origin(request_origin)
         claims = await self._sessions.authenticate(token)
         if not ip:
@@ -250,6 +269,18 @@ class ChatService:
             ),
             self._rules.rates,
         )
+        route: Route | None = None
+        vector: list[float] | None = None
+        if bot_id is None and conversation_id is not None:
+            # A conversation keeps its bot (RAG-112): never routed again, whatever is asked in it.
+            bot_id = await self._bound_bot(claims, conversation_id)
+        elif bot_id is None:
+            found = await self._route(claims, message, language)
+            if isinstance(found, Unrouted):
+                return found
+            if found is not None:
+                route, vector = found
+                bot_id = route.bots[0].public_id
         widget, bot, institution = await self._bot(claims, bot_id)
         bot_tier = await self._limiter.hit([Tier("bot", str(bot.id), self._rules.rates.bot_per_minute, RATE_WINDOW)])
         if not bot_tier.allowed:
@@ -297,6 +328,9 @@ class ChatService:
             masked=masked,
             ip=ip,
             question_allowance=self._rules.allowance.for_bot(widget.usage_limit or {}),
+            route=route,
+            vector=vector,
+            suggests=widget.auto_routing,
         )
         # Logged before the cooldown check: attempts made while cooling are on record too.
         input_guard.log_decision(verdict, student_format=student_format)
@@ -323,16 +357,90 @@ class ChatService:
         level: Literal["none", "medium", "high"] = "high" if verdict.high else "medium" if verdict.medium else "none"
         return Question(**common, guard_level=level)  # type: ignore[arg-type]
 
+    async def _bound_bot(self, claims: SessionClaims, conversation_id: str) -> str:
+        """The bot of the session's own conversation; 404 for any other."""
+        if not is_public_id(conversation_id, "cnv"):
+            raise ProblemError(404, "not_found")
+        async with tenant_session(self._db, claims.institution_id) as s:
+            found = await s.scalar(
+                select(Bot.public_id)
+                .join(Conversation, (Conversation.bot_id == Bot.id) & (Conversation.institution_id == Bot.institution_id))
+                .where(
+                    Conversation.public_id == conversation_id,
+                    Conversation.institution_id == claims.institution_id,
+                    Conversation.widget_id == claims.widget_id,
+                    Conversation.anon_subject_hash == claims.subject_hex,
+                )
+            )
+        if found is None:
+            raise ProblemError(404, "not_found")
+        return found
+
+    async def _route(
+        self, claims: SessionClaims, message: str, language: Literal["tr", "en"] | None
+    ) -> tuple[Route, list[float] | None] | Unrouted | None:
+        """The bot for a question asked without choosing one (RAG-111); None when there is nothing
+        to route (one bot, or routing off: `_bot` decides). The guard and the masking come before
+        the embedding, as for any question; `prepare` runs them again for the chosen bot."""
+        assert self.orchestrator is not None
+        async with tenant_session(self._db, claims.institution_id) as s:
+            row = (
+                await s.execute(
+                    select(Widget.auto_routing, Institution.student_number_format, Institution.monthly_token_budget)
+                    .join(Institution, Institution.id == Widget.institution_id)
+                    .where(Widget.id == claims.widget_id, Widget.institution_id == claims.institution_id)
+                )
+            ).one_or_none()
+        if row is None:
+            raise ProblemError(401, "unauthorized")
+        if not row.auto_routing:
+            return None
+        bots = await widget_scores(self._db, claims.institution_id, claims.widget_id, None, None)
+        if len(bots) < 2:
+            return None
+        verdict = input_guard.check(message)
+        if verdict.error is not None:
+            raise ProblemError(400, "invalid_request")
+        student_format = parse_student_format(row.student_number_format)
+        masked = pii.mask(message, student_format=student_format)
+        lang = language or prepare_query(masked.text).language
+        # No bot yet, so the cooldown (SEC-012) is the widget's: attempts made before a choice
+        # count together.
+        scope, now_s = f"widget:{claims.widget_id}", self._clock().timestamp()
+        cooling = await self._cooldown.cooling(scope, claims.subject_hex, now=now_s)
+        if cooling or verdict.high:
+            input_guard.log_decision(verdict, student_format=student_format)
+            if not cooling:
+                await self._cooldown.record_high(scope, claims.subject_hex, now=now_s)
+            return Unrouted("refused", (), lang, masked.pii_found)
+        budget = QuotaScope(
+            institution_id=str(claims.institution_id),
+            bot_id=str(claims.widget_id),
+            institution_monthly=row.monthly_token_budget,
+            bot_bucket=ROUTE_BUCKET,
+        )
+        with metered(budget):
+            vector = await self.orchestrator.question_vector(claims.widget_id, masked.text)
+        if vector is not None:
+            bots = await widget_scores(
+                self._db, claims.institution_id, claims.widget_id, vector, self.orchestrator.embedding_label
+            )
+        route = decide(bots, self._rules.routing)
+        logger.info("chat_routed outcome=%s confidence=%s", route.outcome, route.confidence)
+        if route.outcome == "routed":
+            return route, vector
+        return Unrouted(route.outcome, route.bots, lang, masked.pii_found)
+
     async def _bot(self, claims: SessionClaims, bot_id: str | None):
         """The widget, the asked bot (on the widget and published) and the institution; 404 for
         a bot the widget does not offer. Without `bot_id` the widget's only bot; a widget with
-        several needs the choice (automatic routing is M9)."""
+        several that does not route (RAG-114) needs the choice."""
         if bot_id is not None and not is_public_id(bot_id, "bot"):
             raise ProblemError(404, "not_found")
         async with tenant_session(self._db, claims.institution_id) as s:
             widget = (
                 await s.execute(
-                    select(Widget.id, Widget.public_id, Widget.usage_limit).where(
+                    select(Widget.id, Widget.public_id, Widget.usage_limit, Widget.auto_routing).where(
                         Widget.id == claims.widget_id, Widget.institution_id == claims.institution_id
                     )
                 )
@@ -396,12 +504,16 @@ class ChatService:
 
     # --- the stream ----------------------------------------------------------------------------
 
-    async def answer(self, q: Question) -> AsyncIterator[StreamEvent]:
+    async def answer(self, q: Question | Unrouted) -> AsyncIterator[StreamEvent]:
         """The events of one question, `meta` first and `done` last; an `error` event ends the
         stream wherever it comes. `meta` comes once the question is stored and spent, so it names
         only a conversation that exists and a question that counts; a question refused by the
         cooldown starts no conversation (null)."""
         message_public = public_id("msg")
+        if isinstance(q, Unrouted):
+            for event in _unrouted_events(q, message_public):
+                yield event
+            return
         run = asyncio.current_task()
         if run is not None:  # a shutdown waits for answers still running (`drain`)
             self._pending.add(run)  # type: ignore[arg-type]
@@ -474,6 +586,16 @@ class ChatService:
             if cut:
                 raise asyncio.CancelledError
             yield self._meta(q, message_public, q.conversation_public_id)
+            if q.route is not None:
+                chosen, *others = q.route.bots
+                yield StreamEvent(
+                    "routed",
+                    {
+                        "bot": _bot_out(chosen),
+                        "confidence": q.route.confidence,
+                        "alternatives": [_bot_out(b) for b in others],
+                    },
+                )
             if q.masked.pii_found:
                 yield StreamEvent("notice", {"code": "pii_masked"})
             async with tenant_session(self._db, q.claims.institution_id) as s:
@@ -486,6 +608,7 @@ class ChatService:
                 history=tuple(history),
                 guard=input_guard.allows,
                 guard_level=q.guard_level,
+                vector=q.vector,
             )
             with metered(scope):
                 async for event in self.orchestrator.answer(q.bot, ask, now=now, trace=trace):
@@ -539,6 +662,9 @@ class ChatService:
                 cancelled = False  # the stream's own failure goes on unchanged
             if cancelled:
                 raise asyncio.CancelledError
+        suggested = await self._suggestion(q, trace, outcome)
+        if suggested is not None:
+            yield StreamEvent("suggest_switch", {"bot": _bot_out(suggested)})
         yield StreamEvent(
             "done",
             {
@@ -550,6 +676,23 @@ class ChatService:
                 "cached": outcome.cached,
             },
         )
+
+    async def _suggestion(self, q: Question, trace: Trace, outcome: _Outcome) -> Scored | None:
+        """Another bot this question clearly suits better (RAG-112); the conversation's bot never
+        changes by itself. The answer is stored by now: a failure here only drops the suggestion.
+        A refusal for another reason than want of an answer (the guards, an outage) suggests none."""
+        if not q.suggests or trace.question_vector is None or self.orchestrator is None:
+            return None
+        if outcome.refused and outcome.refusal_reason not in GAP_REFUSAL_REASONS:
+            return None
+        try:
+            bots = await widget_scores(
+                self._db, q.claims.institution_id, q.widget_id, trace.question_vector, self.orchestrator.embedding_label
+            )
+        except Exception as error:  # noqa: BLE001 - the asker has the answer already
+            logger.warning("chat_suggestion_failed error=%s", type(error).__name__)
+            return None
+        return better_bot(bots, q.bot.bot_id, self._rules.routing, unanswered=outcome.refused)
 
     async def _finish(self, q: Question, conversation_id: uuid.UUID, message_public: str, outcome: _Outcome, trace: Trace) -> None:
         logger.info(
@@ -708,10 +851,31 @@ def parse_student_format(spec: str | None):
         return None
 
 
+def _bot_out(bot: Scored) -> dict[str, str]:
+    return {"id": bot.public_id, "name": bot.name}
+
+
+def _unrouted_events(q: Unrouted, message_public: str) -> list[StreamEvent]:
+    """The whole stream of a question without a bot: no conversation exists and nothing was spent."""
+    from app.services.rag.answerability import refusal
+
+    out = [StreamEvent("meta", {"conversation_id": None, "message_id": message_public, "bot": None})]
+    if q.pii_found:
+        out.append(StreamEvent("notice", {"code": "pii_masked"}))
+    if q.outcome != "choose":
+        reason = OUT_OF_SCOPE if q.outcome == "none" else COOLDOWN_REFUSAL
+        refused = refusal([], "", q.language, reason)
+        out.append(StreamEvent("replace", {"text": refused.message, "reason": reason, "refusal": refusal_out(refused)}))
+    if q.bots:
+        out.append(StreamEvent("choose_bot", {"candidates": [_bot_out(b) for b in q.bots]}))
+    out.append(StreamEvent("done", {"usage": None, "refusal": q.outcome != "choose", "cached": False}))
+    return out
+
+
 def _cooldown_refusal(q: Question) -> Refusal:
     from app.services.rag.answerability import refusal
 
     return refusal([], q.bot.contact_info, q.language, COOLDOWN_REFUSAL)
 
 
-__all__ = ["ChatRules", "ChatService", "Question", "StreamEvent", "MAX_MESSAGE_CHARS"]
+__all__ = ["ChatRules", "ChatService", "Question", "StreamEvent", "Unrouted", "MAX_MESSAGE_CHARS"]

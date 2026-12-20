@@ -90,6 +90,9 @@ class Ask:
     # The input guard's verdict on the question (SEC-011): "high" is refused like i6 whatever the
     # class says; "medium" keeps to the safe pipeline j2 and flags the trace.
     guard_level: Literal["none", "medium", "high"] = "none"
+    # The embedding of `question_masked` when the caller has it already (it routed the question
+    # among the widget's bots): used instead of paying for it again. First questions only.
+    vector: list[float] | None = None
 
 
 @dataclass(frozen=True)
@@ -127,6 +130,9 @@ class Trace:
     refusal_reason: str | None = None
     over_budget: list[str] = field(default_factory=list)
     language: str | None = None  # the language the answer was written in, detected from the question
+    # The vector the question (a follow-up: its standalone form) was searched with, for comparing it
+    # with the widget's other bots (RAG-112). In memory only: `write_trace` does not store it.
+    question_vector: list[float] | None = field(default=None, repr=False)
 
     def flag(self, *names: str) -> None:
         for name in names:
@@ -290,6 +296,16 @@ class Orchestrator:
             trace.pipeline_j = pipeline
         return pipeline
 
+    @property
+    def embedding_label(self) -> str | None:
+        return embedding_label(self._embedding) if self._embedding is not None else None
+
+    async def question_vector(self, budget_id: uuid.UUID, question_masked: str) -> list[float] | None:
+        """The embedding a question is routed by, under the same limits as a search's
+        (`budget_id`: the widget, while no bot is chosen); None when it cannot be had now."""
+        vector, _ = await self._searcher.question_vector(budget_id, prepare_query(question_masked))
+        return vector
+
     async def answer(
         self, bot: BotProfile, ask: Ask, *, now: datetime, trace: Trace | None = None
     ) -> AsyncIterator[OrchestratorEvent]:
@@ -402,6 +418,8 @@ class Orchestrator:
         judged = original is not ... and not rewritten  # the guard's vector, already judged
         if judged:
             vector = original
+        elif ask.vector is not None and not ask.history:
+            vector = ask.vector
         else:
             t = time.perf_counter()
             vector, vector_flags = await self._searcher.question_vector(bot.bot_id, query)
@@ -425,6 +443,8 @@ class Orchestrator:
             if pipeline == "j5":
                 yield Refused(refusal([], bot.contact_info, lang, INPUT_GUARD), INPUT_GUARD)
                 return
+
+        trace.question_vector = vector
 
         # [6] Semantic cache (j0).
         scope = self._cache_scope(bot, pipeline, lang)

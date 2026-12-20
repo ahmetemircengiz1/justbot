@@ -362,6 +362,14 @@ class Settings(BaseSettings):
     answerable_rerank_threshold: float = Field(default=0.1, ge=0.0, le=1.0)
     answerable_vector_threshold: float = Field(default=0.6, ge=0.0, le=1.0)
 
+    # Routing among a widget's bots (RAG-111, RAG-112): cosine similarity of the question to a bot's
+    # profile. Starting values, not yet calibrated (golden set, #132; decision record
+    # 2026-12-20-coklu-bot-yonlendirme); `RouteSettings` refuses a floor above the threshold.
+    route_threshold: float = Field(default=0.65, ge=0.0, le=1.0)  # tau_route
+    route_margin: float = Field(default=0.05, gt=0.0, le=1.0)  # delta_route
+    route_floor: float = Field(default=0.45, ge=0.0, le=1.0)  # tau_min
+    route_switch_margin: float = Field(default=0.10, gt=0.0, le=1.0)  # delta_switch
+
     # Input guard, semantic arm (SEC-011b): cosine similarity of the question to the known attack
     # corpus. At `guard_attack_threshold` (tau_attack) a high signal (j5), from
     # `guard_attack_near` a medium one (j2 + trace flag). Starting values, calibrated on the
