@@ -68,21 +68,37 @@ _SEARCHABLE = "(c.is_active AND (c.pinned OR c.expires_at IS NULL OR c.expires_a
 # a review, an approval, a pin or a new date may bring them back) are compared too, but in places
 # of their own: they never push a searchable neighbour out. The panel lists only pairs that are
 # searchable.
-_NEAREST = text(
-    f"""
+_PAIRS = """
     SELECT n.id AS new_id, n.text AS new_text, o.id AS other_id, o.text AS other_text
       FROM chunks n
-      CROSS JOIN LATERAL (
-          ({_CANDIDATES.format(searchable=_SEARCHABLE)})
-          UNION ALL
-          ({_CANDIDATES.format(searchable="NOT " + _SEARCHABLE)})
-      ) o
+      CROSS JOIN LATERAL ({candidates}) o
      WHERE n.institution_id = :institution_id
        AND n.document_version_id = :version_id
        AND n.embedding IS NOT NULL
        AND o.distance <= :max_distance
-    """  # noqa: S608 - constant fragments only
+"""
+# Constant fragments only; every value is a bound parameter.
+_LIVE = "(" + _CANDIDATES.replace("{searchable}", _SEARCHABLE) + ")"
+_HELD = "(" + _CANDIDATES.replace("{searchable}", "NOT " + _SEARCHABLE) + ")"
+_NEAREST_LIVE_SQL = _PAIRS.replace("{candidates}", _LIVE)
+_NEAREST_SQL = _PAIRS.replace("{candidates}", _LIVE + " UNION ALL " + _HELD)
+_NEAREST_LIVE = text(_NEAREST_LIVE_SQL)
+_NEAREST = text(_NEAREST_SQL)
+# Whether the bot has any passage that is not searchable now: without one, the second filtered
+# scan would only walk the index to its limit and find nothing.
+_ANY_HELD_SQL = (
+    """
+    SELECT EXISTS (
+        SELECT 1 FROM chunks c
+         WHERE c.institution_id = :institution_id AND c.bot_id = :bot_id
+           AND c.document_version_id IN (
+               SELECT d.current_version_id FROM documents d
+                WHERE d.institution_id = :institution_id AND d.bot_id = :bot_id AND d.id <> :document_id)
+           AND NOT """
+    + _SEARCHABLE
+    + ")"
 )
+_ANY_HELD = text(_ANY_HELD_SQL)
 
 
 async def find_conflicts(
@@ -101,7 +117,10 @@ async def find_conflicts(
         # (strict: the LIMIT must keep the true nearest).
         await s.execute(text("SELECT set_config('hnsw.ef_search', :value, true)"), {"value": str(EF_SEARCH)})
         await s.execute(text("SET LOCAL hnsw.iterative_scan = strict_order"))
-        pairs = (await s.execute(_NEAREST, params)).all()
+        held = await s.scalar(
+            _ANY_HELD, {"institution_id": institution_id, "bot_id": bot_id, "document_id": document_id}
+        )
+        pairs = (await s.execute(_NEAREST if held else _NEAREST_LIVE, params)).all()
         rows = []
         for pair in pairs:
             a, b = (pair.new_id, pair.other_id) if pair.new_id < pair.other_id else (pair.other_id, pair.new_id)

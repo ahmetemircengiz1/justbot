@@ -57,3 +57,8 @@ Aynı botta bir yönetmelik "ders kaydı 15 Eylül" derken bir duyuru "22 Eylül
 
 - **Karar:** komşular iki ayrı kotadan seçiliyor: aramadaki parçalardan en yakın beş, aramada olmayanlardan (bekleyen, reddedilen, süresi geçen) en yakın beş. Geri gelebilecek parçalar da karşılaştırılıyor, ama aramadaki bir komşuyu dışarı itemiyor.
 - "iş gününe" yönelme hâli yeniden okunuyor: `ne`/`na` yalnız `u` ile biten birimden sonra ("aynı" yine ay değil).
+
+## Ek inceleme 5: 2 bulgu, hepsi düzeltildi
+
+- İyelik + yönelme ve bulunma ekleri ("10 gününe", "2 haftasına") eklendi, testleri var.
+- Aramada olmayan parçalar için ikinci tarama, botta böyle bir parça yoksa hiç çalışmıyor (önce tek bir `EXISTS` sorgusu). Ölçüm yapılmadı: OPEN; canlı veride `perf-measurement` ile ölçülecek.
