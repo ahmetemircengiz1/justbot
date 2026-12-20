@@ -47,6 +47,7 @@ from app.ids import uuid7
 from app.models import Bot, Chunk, Document, DocumentVersion, Institution, Job, Source
 from app.providers.object_store import ObjectStore, ObjectStoreError
 from app.services.content.chunking import STRATEGIES, chunk_document
+from app.services.content.conflict_store import find_conflicts
 from app.services.content.vocabulary import content_changed, lock_bot
 from app.services.limits.quota import QuotaScope, metered
 from app.services.content.embedding import EmbeddingPipeline, EmbedItem, stored_embeddings
@@ -364,6 +365,11 @@ class IngestPipeline:
             )
             await content_changed(s, ctx.institution_id, target.bot_id)
         await ctx.report(indexed=len(rows), searchable=sum(1 for row in rows if row["is_active"]))
+        if current:
+            try:  # advice for the editor (ING-061): never fails the job, search goes on without it
+                await find_conflicts(self._db, ctx.institution_id, target.bot_id, target.document_id, target.version_id)
+            except Exception as error:  # noqa: BLE001
+                logger.warning("conflict_check_failed error=%s", type(error).__name__)
 
     # --- failure hook ---------------------------------------------------------------------
 

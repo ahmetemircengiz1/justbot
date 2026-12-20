@@ -1,0 +1,26 @@
+# Çelişki tespiti: kural tabanlı, aramayı engellemeyen
+
+Tarih: 2026-12-20 · İlgili: #154 · ING-060, ING-061, RAG-062
+
+## Bağlam
+
+Aynı botta bir yönetmelik "ders kaydı 15 Eylül" derken bir duyuru "22 Eylül" diyebilir. Yönetici bunu görmeli, model de cevapta iki tarihi birden vermeli (RAG-062). Spec LLM kullanmamayı şart koşuyor.
+
+## Karar
+
+1. **Ne zaman:** belgenin yeni sürümü güncel olunca, indeksleme işleminden sonra ayrı bir işlemde. Her yeni parça, botun **başka belgelerinden** aramada olan en yakın 5 parçayla (kosinüs ≥ 0,85, aynı embedding modeli) karşılaştırılır. Bu adım hata verirse iş başarısız olmaz; yalnız log.
+2. **Ne karşılaştırılır:** tarih, para tutarı, yüzde, süre ve birimli sayı (AKTS, kredi, puan, kişi…). Her değer, aynı cümlede ona en yakın (≤ 120 karakter) **konu kelimesine** bağlanır: başvuru, son gün, kayıt, harç, ücret, burs, sınav, devam, staj, kontenjan, mezuniyet, itiraz, ortalama, AKTS, ders, dönem. Konusuz değer alınmaz.
+3. **Ne çelişki sayılır:** iki parça aynı konu ve türde **birer** değer veriyor ve değerler farklı. Bir konu için birden çok değer veren parça (tarih tablosu) o konuda karşılaştırılmaz. Aynı değerin başka yazımı (15.09.2026 = 15 Eylül 2026, 2 hafta = 14 gün) çelişki değil; yılı yazılmamış tarih her yılla uyumlu; iş günü takvim günüyle karşılaştırılmaz.
+4. **Kayıt:** `conflicts` (iki parça, tür, konu, iki değer, durum). Parçalardan biri silinince kayıt da gider; parça aramadan çıkınca panelde görünmez.
+5. **Panel:** her üye okur, Owner/Editor `çözüldü`/`yok say` der (geri açabilir); her karar denetim kaydında.
+6. **Cevap:** seçilen kaynaklar arasında açık çelişki varsa prompt iki bilginin de tarihleriyle verilmesini ister (RAG-062). Okunamazsa cevap yine üretilir, genel duyuru kuralı geçerli kalır.
+
+## Alternatifler
+
+- **LLM ile karşılaştırma:** spec yasaklıyor; ayrıca maliyetli ve deterministik değil.
+- **Bütün sayıları karşılaştırmak:** madde numaraları, yıllar ve telefonlar yüzünden çok yanlış alarm. Reddedildi.
+
+## Sonuçlar
+
+- Konu listesi dışındaki çelişkiler kaçar (ör. bina adı). Liste panelden gelen geri bildirimle büyütülebilir.
+- "Politika" türü (izin var/yok) kural tabanlı güvenilir yakalanamadığı için yok; spec 01'deki tür listesi buna göre güncellendi.

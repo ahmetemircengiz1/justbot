@@ -64,6 +64,7 @@ PATH_PARAMS = {
     "key_id": "key",
     "domain_id": "domain",
     "target_id": "target",
+    "conflict_id": "conflict",
     "source_id": "source",
     # Not secret on their own: the foreign bot and document around them make the path foreign.
     "version_no": "version",
@@ -207,6 +208,29 @@ async def make_tenant(panel_app, http, clock, superuser_conn, label: str, grant_
         " SELECT $1, $2, id, $3, $4 FROM crawl_targets WHERE public_id = $5",
         uuid.uuid4(), iid, f"https://{tag.lower()}.edu.tr/{tag}/page", "0" * 64, target_public,
     )
+    # Conflicts between two searchable chunks of the seed's version (#154); the seed's own chunk
+    # waits for review, so it is not listed.
+    pair = (uuid.uuid4(), uuid.uuid4())
+    for ordinal, chunk_id in enumerate(pair, 1000):
+        await superuser_conn.execute(
+            "INSERT INTO chunks (id, institution_id, bot_id, document_version_id, ordinal, heading_path, context_header,"
+            " text, text_folded, token_count, content_sha, tier, is_active)"
+            " SELECT $1, institution_id, bot_id, document_version_id, $4, heading_path, context_header, $2, lower($2),"
+            " token_count, content_sha, tier, true FROM chunks WHERE id = $3",
+            chunk_id, f"{tag} passage {ordinal}", content.chunk, ordinal,
+        )
+    conflict_public = public("cfl")
+    low, high = sorted(pair)
+    await superuser_conn.execute(
+        "INSERT INTO conflicts (id, public_id, institution_id, bot_id, chunk_a, chunk_b, kind, topic, value_a, value_b)"
+        " VALUES ($1, $2, $3, $4, $5, $6, 'date', 'kayit', $7, $8)",
+        uuid.uuid4(), conflict_public, iid, content.bot, low, high, f"{tag}-a"[:64], f"{tag}-b"[:64],
+    )
+    await superuser_conn.execute(  # a second one, so the list pages too
+        "INSERT INTO conflicts (id, public_id, institution_id, bot_id, chunk_a, chunk_b, kind, topic, value_a, value_b)"
+        " VALUES ($1, $2, $3, $4, $5, $6, 'amount', 'ucret', $7, $8)",
+        uuid.uuid4(), public("cfl"), iid, content.bot, low, high, f"{tag}-c"[:64], f"{tag}-d"[:64],
+    )
     # The seed's conversation (its question carries the tag) and a second one, so the list pages too.
     conversation = await superuser_conn.fetchval("SELECT public_id FROM conversations WHERE id = $1", content.conversation)
     await superuser_conn.execute(
@@ -241,7 +265,7 @@ async def make_tenant(panel_app, http, clock, superuser_conn, label: str, grant_
     source_public = await superuser_conn.fetchval(
         "SELECT s.public_id FROM sources s JOIN documents d ON d.source_id = s.id WHERE d.id = $1", content.document
     )
-    ids = {"conversation": conversation, "widget": widget_ids[0], "institution": pid, "member": viewer.public_id, "invite": invited.json()["id"], "session": session, "bot": content.bot_public, "job": content.job_public, "document": content.document_public, "version": "1", "ordinal": "0", "gap": gap_public, "run": gate_public, "key": key_ids[0], "domain": domain_public, "source": source_public, "target": target_public}
+    ids = {"conversation": conversation, "widget": widget_ids[0], "institution": pid, "member": viewer.public_id, "invite": invited.json()["id"], "session": session, "bot": content.bot_public, "job": content.job_public, "document": content.document_public, "version": "1", "ordinal": "0", "gap": gap_public, "run": gate_public, "key": key_ids[0], "domain": domain_public, "source": source_public, "target": target_public, "conflict": conflict_public}
     tenant = Tenant(iid, ids, owner)
     for staff in grant_to:
         granted = await req(
