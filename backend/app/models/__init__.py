@@ -1,5 +1,6 @@
 """All models, imported so Alembic and tests see the full metadata."""
 
+from app.models.api_key import ApiKey
 from app.models.audit import AuditLog
 from app.models.base import Base
 from app.models.chat import (
@@ -27,6 +28,7 @@ from app.models.widget import Widget, WidgetBot
 
 __all__ = [
     "AnswerCache",
+    "ApiKey",
     "AuditLog",
     "Base",
     "Bot",

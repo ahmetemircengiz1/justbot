@@ -99,6 +99,12 @@ def strategy_of(settings: Mapping[str, Any] | None) -> str:
     return value if isinstance(value, str) and value in STRATEGIES else "structured"
 
 
+def needs_approval(kind: str, external_id: str | None) -> bool:
+    """Whether a source waits for an editor before anything of it is found (ING-093, ING-101):
+    what an API key pushed or the crawler brought, not what a member added in the panel."""
+    return kind in ("push", "crawl_section") or external_id is not None
+
+
 def searchable(*, review_status: str, source_status: str, current: bool, pinned: bool,
                expires_at: datetime | None, now: datetime) -> bool:
     """Whether an embedded chunk may be found (the review queue's approval uses the same rule)."""
@@ -241,7 +247,7 @@ class IngestPipeline:
             ).one_or_none()
             source = (
                 await s.execute(
-                    select(Source.status)
+                    select(Source.status, Source.kind, Source.external_id, Source.approved_at)
                     .where(Source.id == target.source_id, Source.institution_id == ctx.institution_id)
                     .with_for_update()
                 )
@@ -276,7 +282,8 @@ class IngestPipeline:
                 logger.info("ingest_already_indexed")
                 return
             current = await self._becomes_current(s, document.current_version_id, target, ctx.institution_id)
-            source_status = "active" if source.status == "pending" else source.status
+            waits = source.approved_at is None and needs_approval(source.kind, source.external_id)
+            source_status = "active" if source.status == "pending" and not waits else source.status
             if source_status != source.status:
                 await s.execute(
                     update(Source)

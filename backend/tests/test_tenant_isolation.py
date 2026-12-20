@@ -61,6 +61,8 @@ PATH_PARAMS = {
     "conversation_id": "conversation",
     "gap_id": "gap",
     "run_id": "run",
+    "key_id": "key",
+    "source_id": "source",
     # Not secret on their own: the foreign bot and document around them make the path foreign.
     "version_no": "version",
     "ordinal": "ordinal",
@@ -72,10 +74,12 @@ STATE_CHANGING = ("POST", "PUT", "PATCH", "DELETE")
 # subject's (another subject's, widget's or institution's are 404 in test_chat_messages.py and
 # test_chat_helpers.py). Their tables stay in the RLS catalog scan (forced RLS, no foreign rows);
 # the HTTP snapshot below does not read them.
+# The institution API (/v1/bots/, /v1/jobs/) takes a secret key, not a member's session: a key of
+# another institution gets 404 in test_push.py and test_api_keys.py.
 # The hosted page (/w/) is the same page for anyone holding a widget's id: it serves no data, only
 # the widget's frame policy (test_hosted_page.py). widget.js and its button theme (/widget/) are
 # the same file for all and a widget's color for its own allowed sites (test_widget_loader.py).
-PUBLIC_PREFIXES = ("/v1/widget/", "/v1/chat/", "/w/", "/widget/")
+PUBLIC_PREFIXES = ("/v1/widget/", "/v1/chat/", "/v1/bots/", "/v1/jobs/", "/w/", "/widget/")
 # The panel's static shell and its built files (/admin, /admin/{page}, /admin/assets/): the same
 # page for everyone, no data; everything it shows comes from /admin/api (test_panel_page.py).
 PUBLIC_PAGES = frozenset({"/admin", "/admin/{page}", "/admin/assets/{name}"})
@@ -168,6 +172,14 @@ async def make_tenant(panel_app, http, clock, superuser_conn, label: str, grant_
             widget_uuid, iid, content.bot_public,
         )
         widget_ids.append(widget_public)
+    # Two secret API keys (the list pages), named with the tag (#149).
+    key_ids = [public("key"), public("key")]
+    for n, key_public in enumerate(key_ids):
+        await superuser_conn.execute(
+            "INSERT INTO api_keys (id, public_id, institution_id, name, key_prefix, key_hash, scopes, expires_at, created_by)"
+            " VALUES ($1, $2, $3, $4, 'sk_test_xxxx', $5, '{chat}', $6, 'usr_canary')",
+            uuid.uuid4(), key_public, iid, f"{tag} key {n}", uuid.uuid4().bytes * 2, FrozenClock().now + timedelta(days=365),
+        )
     # The seed's conversation (its question carries the tag) and a second one, so the list pages too.
     conversation = await superuser_conn.fetchval("SELECT public_id FROM conversations WHERE id = $1", content.conversation)
     await superuser_conn.execute(
@@ -199,7 +211,10 @@ async def make_tenant(panel_app, http, clock, superuser_conn, label: str, grant_
         answer, content.message, gap_uuid, iid, content.bot, "[" + ",".join(["1"] + ["0"] * 767) + "]",
         FrozenClock().now - timedelta(hours=1),
     )
-    ids = {"conversation": conversation, "widget": widget_ids[0], "institution": pid, "member": viewer.public_id, "invite": invited.json()["id"], "session": session, "bot": content.bot_public, "job": content.job_public, "document": content.document_public, "version": "1", "ordinal": "0", "gap": gap_public, "run": gate_public}
+    source_public = await superuser_conn.fetchval(
+        "SELECT s.public_id FROM sources s JOIN documents d ON d.source_id = s.id WHERE d.id = $1", content.document
+    )
+    ids = {"conversation": conversation, "widget": widget_ids[0], "institution": pid, "member": viewer.public_id, "invite": invited.json()["id"], "session": session, "bot": content.bot_public, "job": content.job_public, "document": content.document_public, "version": "1", "ordinal": "0", "gap": gap_public, "run": gate_public, "key": key_ids[0], "source": source_public}
     tenant = Tenant(iid, ids, owner)
     for staff in grant_to:
         granted = await req(

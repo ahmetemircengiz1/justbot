@@ -31,7 +31,7 @@ from app.services.content.storage import remove_objects
 from app.services.content.vocabulary import content_changed, lock_bot
 from app.services.identity.members import Page, TenantPrincipal, _paged
 
-SINGLE_DOCUMENT_SOURCES = ("file", "note")
+SINGLE_DOCUMENT_SOURCES = ("file", "note", "push")
 MAX_VERSIONS_SHOWN = 50
 
 

@@ -87,6 +87,14 @@ PROBLEM_TITLES: dict[str, dict[Lang, str]] = {
         "tr": "Kurumun dosya depolama kotası doldu; yer açmak için eski belgeleri kaldırın.",
         "en": "The institution's storage quota is full; remove old documents to make room.",
     },
+    "request_in_progress": {
+        "tr": "Aynı istek hâlâ işleniyor; biraz sonra yeniden deneyin.",
+        "en": "The same request is still being processed; try again shortly.",
+    },
+    "idempotency_key_reused": {
+        "tr": "Bu Idempotency-Key başka bir istekte kullanılmış.",
+        "en": "This Idempotency-Key was used for a different request.",
+    },
     "duplicate_document": {
         "tr": "Bu dosya bu botta zaten yüklü.",
         "en": "This file is already uploaded to this bot.",

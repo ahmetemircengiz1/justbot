@@ -13,7 +13,7 @@ from collections.abc import AsyncIterator
 from typing import Annotated
 from urllib.parse import unquote
 
-from fastapi import APIRouter, Depends, Header, Path, Request
+from fastapi import APIRouter, Depends, Header, Path, Request, Response
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field
 from starlette.requests import ClientDisconnect
@@ -33,6 +33,7 @@ ERRORS: dict[int | str, dict[str, str]] = {
     422: PROBLEM, 429: PROBLEM, 503: PROBLEM,
 }
 BotId = Annotated[str, Path(min_length=1, max_length=40)]
+SourceId = Annotated[str, Path(min_length=1, max_length=40)]
 DocumentId = Annotated[str, Path(min_length=1, max_length=40)]
 # Percent-encoded, so up to three characters per byte of a 255-character name.
 FilenameHeader = Annotated[str, Header(alias="X-Filename", min_length=1, max_length=3 * 4 * 255)]
@@ -105,6 +106,13 @@ async def create_note(request: Request, bot_id: BotId, body: NoteIn, ctx: Editor
         ctx, bot_id, title=body.title, body_markdown=body.body_markdown, pinned=body.pinned, ip_hash=_ip_hash(request)
     )
     return source_created_out(created, negotiate_language(request.headers.get("accept-language")))
+
+
+@router.post("/{institution_id}/bots/{bot_id}/sources/{source_id}/approve", status_code=204, responses=ERRORS)
+async def approve_source(request: Request, bot_id: BotId, source_id: SourceId, ctx: Editor) -> Response:
+    """Let in a source an API key pushed: it can be found, and so can its later versions (ING-101)."""
+    await request.app.state.approvals.approve(ctx, bot_id, source_id, ip_hash=_ip_hash(request))
+    return Response(status_code=204)
 
 
 @router.get(
