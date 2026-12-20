@@ -65,6 +65,7 @@ PATH_PARAMS = {
     "domain_id": "domain",
     "target_id": "target",
     "conflict_id": "conflict",
+    "collection_id": "collection",
     "source_id": "source",
     # Not secret on their own: the foreign bot and document around them make the path foreign.
     "version_no": "version",
@@ -231,6 +232,23 @@ async def make_tenant(panel_app, http, clock, superuser_conn, label: str, grant_
         " VALUES ($1, $2, $3, $4, $5, $6, 'amount', 'ucret', $7, $8)",
         uuid.uuid4(), public("cfl"), iid, content.bot, low, high, f"{tag}-c"[:64], f"{tag}-d"[:64],
     )
+    # A platform collection the tenant's bot reads (#155): the platform's rows (the catalogue is
+    # shared, so they carry no tenant marker), the tenant's switch.
+    collection_source = uuid.uuid4()
+    await superuser_conn.execute(
+        "INSERT INTO sources (id, public_id, institution_id, bot_id, kind, tier, title, status)"
+        " VALUES ($1, $2, '00000000-0000-7000-8000-000000000001', NULL, 'file', 1, $3, 'active')",
+        collection_source, public("src"), "Shared collection",
+    )
+    collection_public = public("col")
+    await superuser_conn.execute(
+        "INSERT INTO collections (id, public_id, key, name, official_url, source_id) VALUES ($1, $2, $3, $4, $5, $6)",
+        uuid.uuid4(), collection_public, f"c-{uuid.uuid4().hex[:20]}", "Shared collection", "https://example.org/law", collection_source,
+    )
+    await superuser_conn.execute(
+        "INSERT INTO bot_collections (institution_id, bot_id, collection_id) SELECT $1, $2, id FROM collections WHERE public_id = $3",
+        iid, content.bot, collection_public,
+    )
     # The seed's conversation (its question carries the tag) and a second one, so the list pages too.
     conversation = await superuser_conn.fetchval("SELECT public_id FROM conversations WHERE id = $1", content.conversation)
     await superuser_conn.execute(
@@ -265,7 +283,7 @@ async def make_tenant(panel_app, http, clock, superuser_conn, label: str, grant_
     source_public = await superuser_conn.fetchval(
         "SELECT s.public_id FROM sources s JOIN documents d ON d.source_id = s.id WHERE d.id = $1", content.document
     )
-    ids = {"conversation": conversation, "widget": widget_ids[0], "institution": pid, "member": viewer.public_id, "invite": invited.json()["id"], "session": session, "bot": content.bot_public, "job": content.job_public, "document": content.document_public, "version": "1", "ordinal": "0", "gap": gap_public, "run": gate_public, "key": key_ids[0], "domain": domain_public, "source": source_public, "target": target_public, "conflict": conflict_public}
+    ids = {"conversation": conversation, "widget": widget_ids[0], "institution": pid, "member": viewer.public_id, "invite": invited.json()["id"], "session": session, "bot": content.bot_public, "job": content.job_public, "document": content.document_public, "version": "1", "ordinal": "0", "gap": gap_public, "run": gate_public, "key": key_ids[0], "domain": domain_public, "source": source_public, "target": target_public, "conflict": conflict_public, "collection": collection_public}
     tenant = Tenant(iid, ids, owner)
     for staff in grant_to:
         granted = await req(

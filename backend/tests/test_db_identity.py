@@ -268,6 +268,7 @@ async def test_public_functions_pin_search_path_and_definers_are_known(app_db: D
         "jobs_due",
         "api_key_lookup",  # ids of an unrevoked key of an active institution by key hash (migration 025)
         "domains_due",  # ids of domains whose check is due (migration 026)
+        "collection_changed",  # content versions of bots reading a collection, platform tenant only (029)
         "crawl_due",  # ids of crawl targets that are due (migration 027)
         "expired_announcements",  # ids of bots with announcements past their date (migration 027)
         "stale_bot_profiles",

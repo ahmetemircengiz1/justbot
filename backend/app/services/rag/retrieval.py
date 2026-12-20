@@ -51,7 +51,8 @@ from sqlalchemy.exc import DataError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db import Database, tenant_session
-from app.models import Chunk, Document, DocumentVersion
+from app.ids import PLATFORM_INSTITUTION_ID
+from app.models import BotCollection, Chunk, Collection, Document, DocumentVersion
 from app.providers.base import ProviderError
 from app.providers.embedding import EmbeddingProvider, EmbeddingTask
 from app.services.content.embedding import TokenBucket, embedding_label
@@ -135,11 +136,27 @@ class SearchResult:
     timings_ms: dict[str, int] = field(default_factory=dict)
 
 
+def bot_chunks(institution_id: uuid.UUID, bot_id: uuid.UUID):
+    """The bot's own chunks and those of the platform collections it turned on (ING-111)."""
+    turned_on = (
+        select(BotCollection.collection_id)
+        .join(Collection, Collection.id == BotCollection.collection_id)
+        .where(
+            BotCollection.institution_id == institution_id,
+            BotCollection.bot_id == bot_id,
+            Collection.status == "active",
+        )
+    )
+    return or_(
+        and_(Chunk.institution_id == institution_id, Chunk.bot_id == bot_id),
+        and_(Chunk.institution_id == PLATFORM_INSTITUTION_ID, Chunk.collection_id.in_(turned_on)),
+    )
+
+
 def _searchable(institution_id: uuid.UUID, bot_id: uuid.UUID):
     """Searchable now: active, not an expired unpinned announcement, of this bot (RAG-033)."""
     return and_(
-        Chunk.institution_id == institution_id,
-        Chunk.bot_id == bot_id,
+        bot_chunks(institution_id, bot_id),
         Chunk.is_active.is_(True),
         or_(Chunk.pinned.is_(True), Chunk.expires_at.is_(None), Chunk.expires_at > func.now()),
     )

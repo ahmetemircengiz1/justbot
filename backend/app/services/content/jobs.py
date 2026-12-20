@@ -59,7 +59,7 @@ async def create_job(
     session: AsyncSession,
     *,
     institution_id: uuid.UUID,
-    bot_id: uuid.UUID,
+    bot_id: uuid.UUID | None,  # None: a platform collection's work
     kind: str,
     document_version_id: uuid.UUID | None,
     created_by: uuid.UUID | None,

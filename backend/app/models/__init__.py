@@ -14,6 +14,7 @@ from app.models.chat import (
     QueryTrace,
 )
 from app.models.content import Bot, BotStatusChange, Chunk, Document, DocumentVersion, GateRun, Job, Source
+from app.models.collection import BotCollection, Collection
 from app.models.conflict import Conflict
 from app.models.crawl import CrawlPage, CrawlTarget
 from app.models.domain import Domain
@@ -42,6 +43,8 @@ __all__ = [
     "Conversation",
     "Document",
     "DocumentVersion",
+    "BotCollection",
+    "Collection",
     "Conflict",
     "CrawlPage",
     "CrawlTarget",

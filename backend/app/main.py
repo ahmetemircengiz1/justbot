@@ -35,6 +35,7 @@ from app.routers import (
     panel_gate,
     panel_widgets,
     panel_documents,
+    panel_collections,
     panel_conflicts,
     panel_crawl,
     panel_domains,
@@ -105,6 +106,7 @@ from app.services.content.jobs import JobQueue, JobService
 from app.services.chat.conversations import ConversationBrowser
 from app.services.chat.gaps import GapBrowser
 from app.services.chat.dashboard import DashboardService, Prices
+from app.services.content.collections import CollectionService
 from app.services.content.conflict_store import ConflictService
 from app.services.crawl.domains import DomainService
 from app.services.crawl.targets import CrawlService
@@ -267,6 +269,7 @@ def create_app(settings: Settings | None = None, providers: Providers | None = N
     app.include_router(panel_documents.router)
     app.include_router(panel_domains.router)
     app.include_router(panel_crawl.router)
+    app.include_router(panel_collections.router)
     app.include_router(panel_conflicts.router)
     app.include_router(platform_institutions.router)
     app.include_router(platform_support.router)
@@ -528,6 +531,7 @@ def _build_auth(app: FastAPI, settings: Settings, resources: AsyncExitStack) -> 
     )
     app.state.review = ReviewService(app.state.db, list_cursors, clock)
     app.state.conflicts = ConflictService(app.state.db, list_cursors, clock)
+    app.state.collections = CollectionService(app.state.db, clock)
     app.state.documents = DocumentService(app.state.db, list_cursors, clock, app.state.object_store)
     upload_limits = UploadLimits(
         max_file_bytes=settings.upload_max_file_bytes,

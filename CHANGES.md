@@ -4,6 +4,7 @@ Kullanıcıya dönük her değişiklik `## Yayımlanmamış` altına tek satır 
 
 ## Yayımlanmamış
 
+- Ortak mevzuat koleksiyonları: platformun tuttuğu KVKK, YÖK mevzuatı gibi koleksiyonlar bot başına açılıp kapatılabilir; açılan koleksiyon botun kendi belgeleriyle birlikte aranır, yeni sürümü onu okuyan bütün botların önbelleğini yeniler (#155).
 - Çelişki uyarıları: yeni yüklenen içerik bottaki en benzer parçalarla karşılaştırılır; aynı konuda (kayıt, harç, staj…) farklı tarih, tutar, yüzde, süre ya da AKTS veren kaynaklar kayda alınır, panelden çözüldü/yok say işaretlenir; cevapta iki bilgi de tarihleriyle verilir (#154).
 - Web sitesi taraması: Editor doğrulanmış alan adında tarama hedefi tanımlar (başlangıç adresleri, dahil/hariç yol kalıpları, duyuru bölümü); bot robots.txt'e uyarak sayfaları ve bağlantılı PDF/DOCX'leri okur, yalnız değişenleri yeniden işler, kaybolan sayfaları aramadan çıkarır; duyurular yayın tarihinden 180 gün sonra düşer; ilk tarama Editor onayı bekler (#153).
 - Kurum API'si: Owner panel API'sinden gizli `sk_` anahtarı oluşturur, yeniler, iptal eder; bu anahtarla kurumun sistemleri not, dosya ve sayfa gönderebilir (ilk gönderim Editor onayı bekler, sonrakiler kendiliğinden yayına girer) ve bota soru sorabilir (#149, #150, #151).

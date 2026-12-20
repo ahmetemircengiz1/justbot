@@ -39,12 +39,12 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Protocol
 
-from sqlalchemy import delete, func, insert, select, update
+from sqlalchemy import delete, func, insert, select, text, update
 
 from app.clock import Clock
 from app.db import Database, tenant_session
-from app.ids import uuid7
-from app.models import Bot, Chunk, Document, DocumentVersion, Institution, Job, Source
+from app.ids import PLATFORM_INSTITUTION_ID, uuid7
+from app.models import Bot, Chunk, Collection, Document, DocumentVersion, Institution, Job, Source
 from app.providers.object_store import ObjectStore, ObjectStoreError
 from app.services.content.chunking import STRATEGIES, chunk_document
 from app.services.content.conflict_store import find_conflicts
@@ -83,7 +83,7 @@ class Target:
     status: str
     document_id: uuid.UUID
     source_id: uuid.UUID
-    bot_id: uuid.UUID
+    bot_id: uuid.UUID | None  # None: a platform collection's document (ARC-024)
     storage_key: str
     content_type: str
     title: str
@@ -93,6 +93,7 @@ class Target:
     expires_at: datetime | None
     strategy: str
     quality: dict[str, Any]
+    collection_id: uuid.UUID | None = None
 
 
 def strategy_of(settings: Mapping[str, Any] | None) -> str:
@@ -238,7 +239,8 @@ class IngestPipeline:
         vectors = ctx.data["vectors"]
         now = self._clock()
         async with tenant_session(self._db, ctx.institution_id) as s:
-            await lock_bot(s, ctx.institution_id, target.bot_id)  # the bot row first (see vocabulary.py)
+            if target.bot_id is not None:
+                await lock_bot(s, ctx.institution_id, target.bot_id)  # the bot row first (see vocabulary.py)
             document = (
                 await s.execute(
                     select(Document.current_version_id)
@@ -308,6 +310,7 @@ class IngestPipeline:
                         "id": uuid7(),
                         "institution_id": ctx.institution_id,
                         "bot_id": target.bot_id,
+                        "collection_id": target.collection_id,
                         "document_version_id": target.version_id,
                         "ordinal": chunk.ordinal,
                         "heading_path": list(chunk.heading_path),
@@ -363,9 +366,13 @@ class IngestPipeline:
                 .where(DocumentVersion.id == target.version_id, DocumentVersion.institution_id == ctx.institution_id)
                 .values(status="ready", error_code=None)
             )
-            await content_changed(s, ctx.institution_id, target.bot_id)
+            if target.bot_id is not None:
+                await content_changed(s, ctx.institution_id, target.bot_id)
+            elif target.collection_id is not None:
+                # Every bot reading the collection, in whichever institution (ING-112).
+                await s.execute(text("SELECT collection_changed(:collection)"), {"collection": target.collection_id})
         await ctx.report(indexed=len(rows), searchable=sum(1 for row in rows if row["is_active"]))
-        if current:
+        if current and target.bot_id is not None:
             try:  # advice for the editor (ING-061): never fails the job, search goes on without it
                 await find_conflicts(self._db, ctx.institution_id, target.bot_id, target.document_id, target.version_id)
             except Exception as error:  # noqa: BLE001
@@ -380,23 +387,25 @@ class IngestPipeline:
 
     @staticmethod
     async def _quota_scope(s, ctx: StageContext) -> QuotaScope:
+        """The bot's, or for a platform collection the platform tenant's (no bot of its own)."""
         row = (
             await s.execute(
                 select(Bot.id, Bot.settings, Institution.monthly_token_budget)
-                .join(Document, Document.bot_id == Bot.id)
-                .join(DocumentVersion, DocumentVersion.document_id == Document.id)
-                .join(Institution, Institution.id == Bot.institution_id)
+                .select_from(DocumentVersion)
+                .join(Document, Document.id == DocumentVersion.document_id)
+                .join(Institution, Institution.id == Document.institution_id)
+                .outerjoin(Bot, Bot.id == Document.bot_id)
                 .where(
                     DocumentVersion.id == ctx.document_version_id,
                     DocumentVersion.institution_id == ctx.institution_id,
                 )
             )
         ).one_or_none()
-        if row is None:
+        if row is None or (row.id is None and ctx.institution_id != PLATFORM_INSTITUTION_ID):
             raise JobFailure("internal")
         return QuotaScope(
             institution_id=str(ctx.institution_id),
-            bot_id=str(row.id),
+            bot_id=str(row.id) if row.id is not None else "platform",
             institution_monthly=int(row.monthly_token_budget or 0),
             bot_settings=dict(row.settings or {}),
         )
@@ -423,10 +432,12 @@ class IngestPipeline:
                         Source.tier,
                         Bot.id.label("bot_id"),
                         Bot.settings,
+                        Collection.id.label("collection_id"),
                     )
                     .join(Document, Document.id == DocumentVersion.document_id)
                     .join(Source, Source.id == Document.source_id)
-                    .join(Bot, Bot.id == Document.bot_id)
+                    .outerjoin(Bot, Bot.id == Document.bot_id)
+                    .outerjoin(Collection, Collection.source_id == Source.id)
                     .where(
                         DocumentVersion.id == ctx.document_version_id,
                         DocumentVersion.institution_id == ctx.institution_id,
@@ -435,6 +446,9 @@ class IngestPipeline:
             ).one_or_none()
         if row is None or row.storage_key is None:
             raise JobFailure("internal")
+        platform = row.collection_id is not None and ctx.institution_id == PLATFORM_INSTITUTION_ID
+        if row.bot_id is None and not platform:
+            raise JobFailure("internal")  # a document without a bot is a platform collection's only
         return Target(
             version_id=row.id,
             version_no=row.version_no,
@@ -451,6 +465,7 @@ class IngestPipeline:
             expires_at=row.expires_at,
             strategy=strategy_of(row.settings),
             quality=dict(row.quality or {}),
+            collection_id=row.collection_id if platform else None,
         )
 
     async def _read(self, institution_id: uuid.UUID, key: str) -> bytes:
