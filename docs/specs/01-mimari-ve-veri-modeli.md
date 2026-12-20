@@ -136,7 +136,7 @@ Kimlikler: iç birincil anahtar `uuid` (v7); dışa görünen kimlikler önekli 
 | `widgets` | id, public_id, institution_id, name, allowed_origins[], theme (jsonb), auto_routing (bool), usage_limit (jsonb: soru sayısı, pencere saat), status |
 | `widget_bots` | widget_id, bot_id, position |
 | `publishable_keys` | id, institution_id, widget_id, prefix, key_hash, created_at, revoked_at |
-| `api_keys` | id, institution_id, name, prefix, key_hash, scopes[], bot_ids[] (boş = tüm botlar), ip_allowlist cidr[], rate_limit_per_min, expires_at, last_used_at, revoked_at, created_by |
+| `api_keys` | id, public_id (`key_`), institution_id, name, key_prefix, key_hash, previous_key_hash + previous_valid_until (yenileme, ≤ 24 saat), scopes[], bot_ids[] (boş = tüm botlar), ip_allowlist cidr[], rate_limit_per_min, expires_at, last_used_at, revoked_at, created_by |
 
 ### 5.3 Kaynak ve içerik
 
@@ -150,7 +150,7 @@ Kimlikler: iç birincil anahtar `uuid` (v7); dışa görünen kimlikler önekli 
 | `conflicts` | id, institution_id, bot_id, chunk_a, chunk_b, kind (`date/number/policy`), detected_at, status (`open/resolved/dismissed`), resolved_by |
 | `crawl_targets` | id, institution_id, bot_id, domain_id, start_urls[], include_patterns[], exclude_patterns[], is_announcement_section, schedule, max_pages |
 | `crawl_pages` | id, target_id, url, etag, last_modified, content_hash, last_status, consecutive_failures, last_crawled_at, document_id |
-| `domains` | id, institution_id, hostname, verification_method (`dns_txt/meta`), token, verified_at, last_checked_at |
+| `domains` | id, public_id (`dom_`), institution_id, hostname (kurumda tekil), verification_method (`dns_txt/meta`), token (gizli değil; kurum yayınlar), verified_at (düşünce boşalır), last_checked_at, next_check_at, last_error (`not_found/unreachable`), failures |
 
 İçerik tablolarında üst kayda bağlantı bileşik yabancı anahtarla (`(parent_id, institution_id)` → üstün `UNIQUE (id, institution_id)`) kurulur: FK denetimi RLS'den geçmediği için, bir kurumun satırı başka kurumun botuna/belgesine bağlanamaz. `bot_id` kaynak → belge → sürüm boyunca taşınır ve chunk/iş `(sürüm, kurum, bot)` ile bağlanır: chunk yalnız kendi botunun belgesine ait olabilir. Destek oturumu `metadata` kapsamıyla açıldığında `app.support_scope` ayarlanır ve `document_versions`, `chunks` politikaları (`app_content_readable()`) içeriği gizler; kapsam yazılmamışsa içeriği yalnız üye ya da kullanıcısız (worker) oturum okur (karar kaydı 2026-12-10-icerik-veri-modeli).
 

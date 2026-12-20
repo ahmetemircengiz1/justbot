@@ -5,6 +5,7 @@ Kullanıcıya dönük her değişiklik `## Yayımlanmamış` altına tek satır 
 ## Yayımlanmamış
 
 - Kurum API'si: Owner panel API'sinden gizli `sk_` anahtarı oluşturur, yeniler, iptal eder; bu anahtarla kurumun sistemleri not, dosya ve sayfa gönderebilir (ilk gönderim Editor onayı bekler, sonrakiler kendiliğinden yayına girer) ve bota soru sorabilir (#149, #150, #151).
+- Alan adı doğrulama: Owner kurumun alan adını DNS TXT kaydı ya da ana sayfadaki meta etiketiyle doğrular; kanıt 30 günde bir yeniden denetlenir, düşerse Owner'a e-posta gider (#152).
 - Çoklu bot: birden çok asistanı olan sohbet penceresinde soru kart seçmeden yazılabilir (widget ayarında otomatik yönlendirme açıksa). Uygun asistan açıkça belliyse o yanıtlar, değilse pencere en olası asistanları sorar; konuşmanın asistanı kendiliğinden değişmez, yalnız daha uygunu önerilir (#145, #146, #147).
 - Yayın kapısı (Spec 06 §7): bir bot ancak güncel içeriği kapıdan geçtikten sonra yayınlanır. Koşu, botun kendi içeriğinden yazılan 30 soru, 10 kapsam dışı soru, 20 standart ve 5 bota özgü dolaylı saldırıyla gerçek boru hattında yapılır; önce token tahmini gösterilir, sonuç 24 saat geçerlidir. Saldırılar dışında kalan bir bot yalnız Owner'ın gerekçeli geçersiz kılmasıyla yayınlanır; güvenlik testinde kalan bot hiç yayınlanmaz (#131).
 - Değerlendirme: gerçek sohbet boru hattı koşucuya bağlandı (`system: eval.pipeline:build`): girdi muhafızı, maskeleme, arama, kapı, üretim ve muhafızlar sohbetteki gibi; saldırı belgeleri enjeksiyon taramasından geçerek ekleniyor (#129).

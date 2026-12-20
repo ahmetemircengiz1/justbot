@@ -35,6 +35,7 @@ from app.routers import (
     panel_gate,
     panel_widgets,
     panel_documents,
+    panel_domains,
     panel_gaps,
     panel_jobs,
     panel_review,
@@ -102,6 +103,7 @@ from app.services.content.jobs import JobQueue, JobService
 from app.services.chat.conversations import ConversationBrowser
 from app.services.chat.gaps import GapBrowser
 from app.services.chat.dashboard import DashboardService, Prices
+from app.services.crawl.domains import DomainService
 from app.services.content.documents import DocumentService
 from app.services.content.review import ReviewService
 from app.services.content.sources import SourceService, UploadLimits
@@ -259,6 +261,7 @@ def create_app(settings: Settings | None = None, providers: Providers | None = N
     app.include_router(panel_conversations.router)
     app.include_router(panel_dashboard.router)
     app.include_router(panel_documents.router)
+    app.include_router(panel_domains.router)
     app.include_router(platform_institutions.router)
     app.include_router(platform_support.router)
     # Last: its /admin/{page} shell must not shadow any /admin/api route.
@@ -488,6 +491,7 @@ def _build_auth(app: FastAPI, settings: Settings, resources: AsyncExitStack) -> 
         app.state.db, list_cursors, clock, SecretKeys.from_settings(settings), max_rate=settings.rate_api_key_per_minute
     )
     app.state.chat_rates = RateSettings.from_settings(settings)
+    app.state.domains = DomainService(app.state.db, clock)
     app.state.widgets = WidgetService(
         app.state.db,
         list_cursors,

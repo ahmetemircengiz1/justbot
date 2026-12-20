@@ -89,6 +89,20 @@ BUDGET_NAMES = {
 }
 
 
+def domain_lapsed_message(*, to: str, institution_name: str, hostname: str) -> MailMessage:
+    """The owners' notice when a domain's proof is gone (ING-080): its pages are no longer crawled."""
+    text = (
+        "Merhaba,\n\n"
+        f"\"{institution_name}\" kurumunun {hostname} alan adı doğrulaması düştü: doğrulama kaydı bulunamadı ya da "
+        "siteye üç gündür ulaşılamıyor. Bu alan adının sayfaları taranmıyor; önceden alınan içerik aramada kalır. "
+        "Kaydı yeniden yayınlayıp panelde \"Alan adları\" sayfasından denetleyin.\n\n---\n\nHello,\n\n"
+        f"The domain {hostname} of \"{institution_name}\" is no longer verified: its record was not found, or the site "
+        "has been unreachable for three days. Its pages are not crawled; content fetched before stays searchable. "
+        "Publish the record again and check it on the \"Domains\" page of the panel.\n"
+    )
+    return MailMessage(to=to, subject="justbot: alan adı doğrulaması düştü / domain no longer verified", text=text, tag="domain_lapsed")
+
+
 def budget_message(*, to: str, budget: str, institution_name: str, bot_name: str, percent: int) -> MailMessage:
     """The owners' notice when a token budget passes its warning share (SEC-063): once a period."""
     names = BUDGET_NAMES[budget]

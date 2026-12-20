@@ -32,6 +32,8 @@ from app.services.content.jobs import FailureHook, JobRunner, RunPolicy, StageHa
 from app.services.content.parser_client import ParserClient
 from app.services.content.storage import orphan_sweep_loop
 from app.services.content.vocabulary import vocabulary_loop
+from app.services.crawl.domains import DNS_HOST, DomainVerifier, ProofLookup, domain_loop
+from app.services.crawl.fetcher import Fetcher
 from app.services.limits.quota import MeteredEmbedding, QuotaMeter, QuotaSettings, TokenLedger
 from app.services.limits.quota_notice import OwnerBudgetNotifier
 from app.services.rag.cache import purge_loop
@@ -198,7 +200,9 @@ async def _start_jobs(state: TaskiqState) -> None:
     state.job_db = db
     # Provider calls (embedding) go through the one outbound client (SEC-080).
     await http.start_client(
-        settings.outbound_allowed_hosts, settings.outbound_timeout_seconds, settings.outbound_max_response_bytes
+        [*settings.outbound_allowed_hosts, DNS_HOST],
+        settings.outbound_timeout_seconds,
+        settings.outbound_max_response_bytes,
     )
     # The quota ledger (SEC-063) books every embedding of an ingest job.
     state.job_redis = create_redis(settings)
@@ -226,6 +230,15 @@ async def _start_jobs(state: TaskiqState) -> None:
     else:
         logger.warning("knowledge_gaps_unavailable embedding=False")
         logger.warning("bot_profiles_unavailable embedding=False")
+    # Domain proofs, asked for and monthly (ING-080); the crawler's own guarded client (SEC-081).
+    state.crawl_fetcher = Fetcher(http.build_crawl_client())
+    verifier = DomainVerifier(
+        db,
+        ProofLookup(http.shared_client(), state.crawl_fetcher),
+        system_clock,
+        build_mailer(settings, build_providers(settings)),
+    )
+    state.domain_checks = asyncio.create_task(domain_loop(verifier))
     # Expired semantic cache rows (RAG-072).
     state.cache_purge = asyncio.create_task(purge_loop(db))
     store = build_object_store(settings)
@@ -244,7 +257,7 @@ async def _start_jobs(state: TaskiqState) -> None:
 
 @broker.on_event(TaskiqEvents.WORKER_SHUTDOWN)
 async def _stop_jobs(state: TaskiqState) -> None:
-    for name in ("job_recovery", "orphan_sweep", "vocabulary_rebuild", "cache_purge", "gap_clustering", "bot_profiles"):
+    for name in ("job_recovery", "orphan_sweep", "vocabulary_rebuild", "cache_purge", "gap_clustering", "bot_profiles", "domain_checks"):
         loop_task = getattr(state, name, None)
         if loop_task is not None:
             loop_task.cancel()
@@ -255,6 +268,9 @@ async def _stop_jobs(state: TaskiqState) -> None:
     meter = getattr(state, "quota_meter", None)
     if meter is not None:
         await meter.drain()
+    fetcher = getattr(state, "crawl_fetcher", None)
+    if fetcher is not None:
+        await fetcher.aclose()
     for client in getattr(state, "gate_resources", ()):
         await client.aclose()
     db = getattr(state, "job_db", None)

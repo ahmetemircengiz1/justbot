@@ -6,13 +6,14 @@ over https, has timeouts and caps response size at the transport level, so the
 cap holds for every call style (buffered `.get/.post` and streaming), with or
 without Content-Length. Responses are requested uncompressed so the cap counts
 the bytes that end up in memory. The crawler uses its own, separately audited
-client (SEC-081) and must not use this one.
+client (SEC-081, `build_crawl_client` below) and must not use this one.
 """
 
 from __future__ import annotations
 
 import logging
 from collections.abc import AsyncIterator
+from http.cookiejar import Cookie, CookieJar
 
 import httpx
 
@@ -106,6 +107,25 @@ def build_client(
         trust_env=False,
         transport=CappedTransport(inner, max_response_bytes),
     )
+
+
+def build_crawl_client(transport: httpx.AsyncBaseTransport | None = None) -> httpx.AsyncClient:
+    """The crawler's client (SEC-081). It carries no policy of its own: `services/crawl/fetcher.py`
+    is its only user and checks every URL and address before a request, pins the connection and
+    caps the body. No redirects, proxies, cookies or kept connections. `transport` is for tests."""
+    inner = transport or httpx.AsyncHTTPTransport(
+        http2=False, limits=httpx.Limits(max_connections=20, max_keepalive_connections=0), trust_env=False
+    )
+    return httpx.AsyncClient(
+        follow_redirects=False, timeout=httpx.Timeout(15.0), cookies=_NoCookies(), trust_env=False, transport=inner
+    )
+
+
+class _NoCookies(CookieJar):
+    """Keeps and sends nothing."""
+
+    def set_cookie(self, cookie: Cookie) -> None:
+        return None
 
 
 INTERNAL_KEEPALIVE_SECONDS = 2.0

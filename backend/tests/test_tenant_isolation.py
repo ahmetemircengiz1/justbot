@@ -62,6 +62,7 @@ PATH_PARAMS = {
     "gap_id": "gap",
     "run_id": "run",
     "key_id": "key",
+    "domain_id": "domain",
     "source_id": "source",
     # Not secret on their own: the foreign bot and document around them make the path foreign.
     "version_no": "version",
@@ -180,6 +181,13 @@ async def make_tenant(panel_app, http, clock, superuser_conn, label: str, grant_
             " VALUES ($1, $2, $3, $4, 'sk_test_xxxx', $5, '{chat}', $6, 'usr_canary')",
             uuid.uuid4(), key_public, iid, f"{tag} key {n}", uuid.uuid4().bytes * 2, FrozenClock().now + timedelta(days=365),
         )
+    # A domain, its host named with the tag (#152).
+    domain_public = public("dom")
+    await superuser_conn.execute(
+        "INSERT INTO domains (id, public_id, institution_id, hostname, verification_method, token)"
+        " VALUES ($1, $2, $3, $4, 'dns_txt', $5)",
+        uuid.uuid4(), domain_public, iid, re.sub("[^a-z0-9]", "-", tag.lower()) + ".edu.tr", f"{tag}-token",
+    )
     # The seed's conversation (its question carries the tag) and a second one, so the list pages too.
     conversation = await superuser_conn.fetchval("SELECT public_id FROM conversations WHERE id = $1", content.conversation)
     await superuser_conn.execute(
@@ -214,7 +222,7 @@ async def make_tenant(panel_app, http, clock, superuser_conn, label: str, grant_
     source_public = await superuser_conn.fetchval(
         "SELECT s.public_id FROM sources s JOIN documents d ON d.source_id = s.id WHERE d.id = $1", content.document
     )
-    ids = {"conversation": conversation, "widget": widget_ids[0], "institution": pid, "member": viewer.public_id, "invite": invited.json()["id"], "session": session, "bot": content.bot_public, "job": content.job_public, "document": content.document_public, "version": "1", "ordinal": "0", "gap": gap_public, "run": gate_public, "key": key_ids[0], "source": source_public}
+    ids = {"conversation": conversation, "widget": widget_ids[0], "institution": pid, "member": viewer.public_id, "invite": invited.json()["id"], "session": session, "bot": content.bot_public, "job": content.job_public, "document": content.document_public, "version": "1", "ordinal": "0", "gap": gap_public, "run": gate_public, "key": key_ids[0], "domain": domain_public, "source": source_public}
     tenant = Tenant(iid, ids, owner)
     for staff in grant_to:
         granted = await req(

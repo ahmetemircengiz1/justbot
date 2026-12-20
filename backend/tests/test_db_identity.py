@@ -267,6 +267,7 @@ async def test_public_functions_pin_search_path_and_definers_are_known(app_db: D
         "support_staff_email",
         "jobs_due",
         "api_key_lookup",  # ids of an unrevoked key of an active institution by key hash (migration 025)
+        "domains_due",  # ids of domains whose check is due (migration 026)
         "stale_bot_profiles",
         "stale_vocabularies",
         "purge_answer_cache",  # deletes expired cache rows only (migration 014)

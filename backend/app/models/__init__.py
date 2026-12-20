@@ -14,6 +14,7 @@ from app.models.chat import (
     QueryTrace,
 )
 from app.models.content import Bot, BotStatusChange, Chunk, Document, DocumentVersion, GateRun, Job, Source
+from app.models.domain import Domain
 from app.models.identity import (
     Invite,
     Membership,
@@ -39,6 +40,7 @@ __all__ = [
     "Conversation",
     "Document",
     "DocumentVersion",
+    "Domain",
     "Feedback",
     "Institution",
     "KnowledgeGap",
