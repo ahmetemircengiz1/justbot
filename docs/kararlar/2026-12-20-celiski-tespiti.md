@@ -50,3 +50,10 @@ Aynı botta bir yönetmelik "ders kaydı 15 Eylül" derken bir duyuru "22 Eylül
 - Süresi geçmiş ama henüz süpürülmemiş etkin parça komşu yeri alıyordu: süre denetimi etkinlikten bağımsız.
 - `relaxed_order` en yakın beşi kaçırabiliyordu: `strict_order`.
 - Reddedilen parça sonradan onaylanabildiği hâlde komşu adayı değildi: yeniden aday. Tespit yalnız indekslemede çalıştığı için bu bir ödünleşim; reddedilen parçalar yer kaplayabilir.
+
+## Ek inceleme 4: 3 bulgu, hepsi düzeltildi
+
+Önceki iki tur aynı ödünleşimin iki yüzünü buldu: aramada olmayan parçalar ya hiç karşılaştırılmıyor (sonradan geri gelince çelişki kaçıyor) ya da beş komşu yerini dolduruyordu.
+
+- **Karar:** komşular iki ayrı kotadan seçiliyor: aramadaki parçalardan en yakın beş, aramada olmayanlardan (bekleyen, reddedilen, süresi geçen) en yakın beş. Geri gelebilecek parçalar da karşılaştırılıyor, ama aramadaki bir komşuyu dışarı itemiyor.
+- "iş gününe" yönelme hâli yeniden okunuyor: `ne`/`na` yalnız `u` ile biten birimden sonra ("aynı" yine ay değil).

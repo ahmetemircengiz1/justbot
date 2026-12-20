@@ -45,34 +45,43 @@ EF_SEARCH = 80
 INSERT_BATCH = 500  # rows per statement, well under the driver's 32767 parameters
 
 # Bound parameters only; the nearest neighbours of each new chunk under the tenant's own rows.
-_NEAREST = text(
-    """
-    SELECT n.id AS new_id, n.text AS new_text, o.id AS other_id, o.text AS other_text
-      FROM chunks n
-      CROSS JOIN LATERAL (
+_CANDIDATES = """
           SELECT c.id, c.text, c.embedding <=> n.embedding AS distance
             FROM chunks c
            WHERE c.institution_id = :institution_id
              AND c.bot_id = n.bot_id
              AND c.embedding IS NOT NULL
-             -- Searchable now or possibly later: an approval or a review (also of a rejected
-             -- chunk) may let it in, and detection runs only here; the panel lists only pairs
-             -- that are searchable. Never an expired one, which can only take neighbour places.
-             AND (c.pinned OR c.expires_at IS NULL OR c.expires_at > now())
+             AND c.embedding_model = n.embedding_model
              -- The other documents' current versions.
              AND c.document_version_id IN (
                  SELECT d.current_version_id FROM documents d
                   WHERE d.institution_id = :institution_id AND d.bot_id = n.bot_id AND d.id <> :document_id
              )
-             AND c.embedding_model = n.embedding_model
+             AND {searchable}
            ORDER BY c.embedding <=> n.embedding
            LIMIT :neighbours
+"""
+_SEARCHABLE = "(c.is_active AND (c.pinned OR c.expires_at IS NULL OR c.expires_at > now()))"
+
+# Bound parameters only; the nearest neighbours of each new chunk under the tenant's own rows.
+# Detection runs only here, so passages that are not searchable now (pending, rejected, expired:
+# a review, an approval, a pin or a new date may bring them back) are compared too, but in places
+# of their own: they never push a searchable neighbour out. The panel lists only pairs that are
+# searchable.
+_NEAREST = text(
+    f"""
+    SELECT n.id AS new_id, n.text AS new_text, o.id AS other_id, o.text AS other_text
+      FROM chunks n
+      CROSS JOIN LATERAL (
+          ({_CANDIDATES.format(searchable=_SEARCHABLE)})
+          UNION ALL
+          ({_CANDIDATES.format(searchable="NOT " + _SEARCHABLE)})
       ) o
      WHERE n.institution_id = :institution_id
        AND n.document_version_id = :version_id
        AND n.embedding IS NOT NULL
        AND o.distance <= :max_distance
-    """
+    """  # noqa: S608 - constant fragments only
 )
 
 

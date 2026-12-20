@@ -73,6 +73,7 @@ def test_what_counts_as_a_disagreement() -> None:
     # Review round 2: the common case endings still count.
     assert disagreements("Staj 20 günden az olamaz.", "Staj süresi 30 gün.") == [Disagreement("duration", "staj", "20 d", "30 d")]
     assert facts("Bu dönem 3 aynı ders alınamaz.") == frozenset()  # "ayni" is no month
+    assert facts("Staj 10 iş gününe kadar uzar.") == frozenset({Fact("duration", "staj", "10 wd")})
     assert facts("Staj 10 iş gününde biter.") == frozenset({Fact("duration", "staj", "10 wd")})
     assert disagreements("Staj 2 haftadır.", "Staj süresi 3 haftalık.") == [Disagreement("duration", "staj", "14 d", "21 d")]
     assert disagreements("Mezuniyet için 240 AKTS gerekir.", "Mezuniyet için 30 AKTS gerekir.") == [

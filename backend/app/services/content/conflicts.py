@@ -59,7 +59,7 @@ _PERCENT = re.compile(r"(?:%\s?(\d{1,3}(?:,\d{1,2})?)|yuzde\s+(\d{1,3}(?:,\d{1,2
 # or "2 guncel" is no duration.
 _ENDINGS = (
     r"(?:lik|luk|ligi|lugu|dir|dur|tir|tur|den|dan|ten|tan|de|da|te|ta|ler|lar|leri|lari|lerde|larda"
-    r"|nin|nun|in|un|nu|yi|yu|u|i|ye|ya|e|a|nde|nda|nden|ndan|ndir|ndur)?"
+    r"|nin|nun|in|un|nu|yi|yu|u|i|ye|ya|e|a|nde|nda|nden|ndan|ndir|ndur|(?<=u)ne|(?<=u)na)?"
 )
 _DURATION = re.compile(
     r"(?<![\d.,])(\d{1,3})\s+(is gunu|gun|hafta|ay|yil|saat|dakika|days?|weeks?|months?|years?|hours?|minutes?)"
