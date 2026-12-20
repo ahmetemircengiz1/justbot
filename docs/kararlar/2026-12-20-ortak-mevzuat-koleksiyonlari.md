@@ -25,3 +25,12 @@ KVKK, YÖK mevzuatı gibi metinler her üniversitede aynı. Her kurumun bunları
 - Panelde koleksiyon ekranı #115 ile gelecek; uçlar hazır.
 - Platform koleksiyonlarının çelişki taraması ve sözlüğü (yazım düzeltme) şimdilik yalnız botun kendi içeriği için; koleksiyon parçaları aramaya girer ama çelişki karşılaştırmasına girmez. M11'de değerlendirilecek.
 - Koleksiyon belgesinin ingest maliyeti platformun kotasına yazılır (`bot_id` yerine `platform`).
+
+## Ek inceleme 1: 6 bulgu; 5'i düzeltildi, 1'i karar
+
+- Botun yönlendirme profili (merkez vektör) koleksiyonları saymıyordu: profil, açılan koleksiyonların parçalarını da içeriyor.
+- Yazım düzeltme sözlüğü koleksiyon kelimelerini bilmiyordu: sözlük yeniden kurulurken açılan koleksiyonların parçaları da okunuyor.
+- Yayın kapısının içerik özeti koleksiyonları saymıyordu; koleksiyon kapatılınca güvenlik kalması kalkmıyordu: özet açılan koleksiyonların parçalarını da içeriyor.
+- Aynı dosya, önceki sürümü başarısız olduysa yeniden denenemiyordu: yalnız başarısız olmayan sürümde "değişiklik yok" dönüyor.
+- `collection-import` `--env-file`'ı yok sayıyor, bellekteki sahte depoya yazıp başarı dönebiliyordu: ayarlar `--env-file`'dan okunuyor, yalnız gerçek disk deposu kabul ediliyor, ayar hataları çıkış kodu 2.
+- **Karar (düzeltilmedi):** koleksiyon belgesinde enjeksiyon şüphesiyle işaretlenen parça inceleme kuyruğuna düşüyor ama hiçbir kiracı onu göremez; parça aramaya girmiyor. Bu bilerek kapalı-başarısız bırakıldı (güvenlik önce): operatör kaynağı düzeltip yeniden içe aktarır. Platform için inceleme yolu M11'de değerlendirilecek.

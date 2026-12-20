@@ -256,13 +256,14 @@ async def import_document(
             if document is not None:
                 latest = (
                     await s.execute(
-                        select(DocumentVersion.version_no, DocumentVersion.sha256)
+                        select(DocumentVersion.version_no, DocumentVersion.sha256, DocumentVersion.status)
                         .where(DocumentVersion.document_id == document.id)
                         .order_by(DocumentVersion.version_no.desc())
                         .limit(1)
                     )
                 ).one_or_none()
-                if latest is not None and latest.sha256 == sha256:
+                # The same bytes again: nothing to do, unless that version failed (then a retry).
+                if latest is not None and latest.sha256 == sha256 and latest.status != "failed":
                     return Imported(collection.public_id, document.public_id, latest.version_no, None)
                 if document.content_type != content_type:
                     raise CollectionImportError("a new version must keep the document's type")

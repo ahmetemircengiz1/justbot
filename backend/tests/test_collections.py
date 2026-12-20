@@ -13,6 +13,8 @@ from app.db import tenant_session
 from app.ids import PLATFORM_INSTITUTION_ID
 from app.models import BotCollection, Chunk, Document
 from app.services.content.collections import CollectionImportError, import_document
+from app.services.content.vocabulary import rebuild_vocabulary
+from app.services.gate.runner import hashed_passages
 from app.services.rag.retrieval import _searchable
 from tests.test_ingest import ScriptedParser, block, pipeline, run
 from tests.test_members import req
@@ -90,6 +92,14 @@ async def test_a_collection_is_read_only_by_bots_that_turned_it_on(
     assert readable > 0 and searched == readable
     item = next(c for c in (await req(http, "GET", path, editor)).json()["items"] if c["id"] == done.collection_public_id)
     assert item["enabled"] is True and item["documents"] == 1
+    # Its words join the bot's vocabulary (typo correction) and its passages the publish gate's
+    # content hash.
+    assert await rebuild_vocabulary(panel_app.state.db, iid, bot_id)
+    assert await superuser_conn.fetchval(
+        "SELECT count(*) FROM bot_vocabulary WHERE bot_id = $1 AND term_folded = 'kisisel'", bot_id
+    ) == 1
+    async with tenant_session(panel_app.state.db, iid) as s:
+        assert len((await s.execute(hashed_passages(iid, bot_id))).all()) == readable
     # The other tenant still sees nothing of it.
     assert await visible(panel_app, other_iid, other_bot_id) == (0, 0)
 

@@ -158,12 +158,21 @@ async def _collection_import(db, args: argparse.Namespace, now) -> int:
     from datetime import date
     from pathlib import Path
 
-    from app.config import get_settings
+    from pydantic import ValidationError
+
+    from app.config import Settings
     from app.providers import build_object_store
+    from app.providers.local_object_store import LocalObjectStore
     from app.services.content.collections import CollectionImportError, import_document
 
-    store = build_object_store(get_settings())
-    if store is None:
+    try:
+        settings = Settings(_env_file=args.env_file) if args.env_file else Settings()
+        store = build_object_store(settings) if settings.object_store_root else None
+    except (ValidationError, RuntimeError):
+        print("error: settings or OBJECT_STORE_ROOT unusable", file=sys.stderr)  # noqa: T201 - operator terminal
+        return 2
+    # Only the worker's own volume: an in-memory store would lose the file when this ends.
+    if not isinstance(store, LocalObjectStore):
         print("error: OBJECT_STORE_ROOT is not set", file=sys.stderr)  # noqa: T201 - operator terminal
         return 2
     path = Path(args.file)

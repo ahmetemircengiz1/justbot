@@ -49,7 +49,7 @@ from app.services.limits.quota import LedgerUnavailable, QuotaExhausted, QuotaSc
 from app.services.privacy import pii
 from app.services.rag.orchestrator import BotProfile
 from app.services.rag.query import WORD, detect_language
-from app.services.rag.retrieval import _searchable
+from app.services.rag.retrieval import _searchable, bot_chunks
 from app.services.text.normalize import fold
 
 logger = logging.getLogger(__name__)
@@ -105,10 +105,9 @@ def content_hash(shas: Sequence[str]) -> str:
 def hashed_passages(institution_id: uuid.UUID, bot_id: uuid.UUID) -> Any:
     """The passages `content_hash` reads: the bot's active chunks, expired announcements included.
     Not `_searchable`: an announcement expiring changes no content version, and must not lift a
-    security failure on its own."""
-    return select(Chunk.content_sha).where(
-        Chunk.institution_id == institution_id, Chunk.bot_id == bot_id, Chunk.is_active.is_(True)
-    )
+    security failure on its own. The platform collections the bot turned on count too: turning
+    one off or a fixed version of it changes what the bot answers from."""
+    return select(Chunk.content_sha).where(bot_chunks(institution_id, bot_id), Chunk.is_active.is_(True))
 
 
 def spread(rows: Sequence[Any], count: int) -> list[Any]:
