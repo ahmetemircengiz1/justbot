@@ -55,11 +55,10 @@ _NEAREST = text(
            WHERE c.institution_id = :institution_id
              AND c.bot_id = n.bot_id
              AND c.embedding IS NOT NULL
-             -- Searchable now or possibly later (an approval or a review may let them in; the
-             -- panel lists only pairs that are searchable); never a rejected or expired one,
-             -- which would only take the few neighbour places.
-             AND c.review_status <> 'rejected'
-             AND (c.is_active OR c.pinned OR c.expires_at IS NULL OR c.expires_at > now())
+             -- Searchable now or possibly later: an approval or a review (also of a rejected
+             -- chunk) may let it in, and detection runs only here; the panel lists only pairs
+             -- that are searchable. Never an expired one, which can only take neighbour places.
+             AND (c.pinned OR c.expires_at IS NULL OR c.expires_at > now())
              -- The other documents' current versions.
              AND c.document_version_id IN (
                  SELECT d.current_version_id FROM documents d
@@ -89,9 +88,10 @@ async def find_conflicts(
         "max_distance": 1.0 - MIN_SIMILARITY,
     }
     async with tenant_session(db, institution_id) as s:
-        # As retrieval does: the filtered HNSW scan keeps going until it has rows of this bot.
+        # The filtered HNSW scan keeps going until it has rows of this bot, in distance order
+        # (strict: the LIMIT must keep the true nearest).
         await s.execute(text("SELECT set_config('hnsw.ef_search', :value, true)"), {"value": str(EF_SEARCH)})
-        await s.execute(text("SET LOCAL hnsw.iterative_scan = relaxed_order"))
+        await s.execute(text("SET LOCAL hnsw.iterative_scan = strict_order"))
         pairs = (await s.execute(_NEAREST, params)).all()
         rows = []
         for pair in pairs:
@@ -299,6 +299,8 @@ class ConflictService:
             row = (
                 await s.execute(_query(ctx.institution_id, bot_id).where(*mine).execution_options(populate_existing=True))
             ).one_or_none()
-        if row is None:
-            raise _not_found()  # left search after the check (a writer that does not lock the bot)
+            if row is None:
+                # Left search after the check (a writer that does not lock the bot): inside the
+                # session, so the decision rolls back with the 404.
+                raise _not_found()
         return _view(row)

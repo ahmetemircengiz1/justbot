@@ -42,3 +42,11 @@ Aynı botta bir yönetmelik "ders kaydı 15 Eylül" derken bir duyuru "22 Eylül
 - Filtreli HNSW araması botun satırlarını bulamadan bitebiliyordu: aramadaki gibi `hnsw.iterative_scan = relaxed_order` ve `ef_search` 80.
 - Kapalı ek listesi yaygın halleri kaçırıyordu ("20 günden", "10 iş gününde"): ayrılma, çoğul, ilgi ve yönelme ekleri eklendi. 999'dan büyük süreler bilerek okunmuyor (yıllarla karışıyor).
 - Denetimden sonra aramadan çıkan kayıt 500 veriyordu: yeniden okumada yine 404.
+
+## Ek inceleme 3: 5 bulgu, hepsi düzeltildi
+
+- Aramadan çıkan kayıtta 404 oturum kapandıktan sonra veriliyordu; karar yine yazılıyordu: 404 oturumun içinde, karar geri alınıyor.
+- `ni`/`na` ekleri "aynı" kelimesini ay sanıyordu: çıkarıldı, test eklendi.
+- Süresi geçmiş ama henüz süpürülmemiş etkin parça komşu yeri alıyordu: süre denetimi etkinlikten bağımsız.
+- `relaxed_order` en yakın beşi kaçırabiliyordu: `strict_order`.
+- Reddedilen parça sonradan onaylanabildiği hâlde komşu adayı değildi: yeniden aday. Tespit yalnız indekslemede çalıştığı için bu bir ödünleşim; reddedilen parçalar yer kaplayabilir.
