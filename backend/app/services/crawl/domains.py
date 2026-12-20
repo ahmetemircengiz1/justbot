@@ -33,7 +33,7 @@ from app.db import Database, tenant_session, unscoped_session
 from app.errors import ProblemError
 from app.i18n.mail import domain_lapsed_message
 from app.ids import is_public_id, public_id, uuid7
-from app.models import Domain, Institution, Membership, User
+from app.models import CrawlTarget, Domain, Institution, Membership, User
 from app.models.domain import VERIFICATION_METHODS
 from app.providers.mailer import Mailer
 from app.services.audit.chain import record as audit_record
@@ -232,6 +232,12 @@ class DomainService:
             await BotService._lock(s, ctx, OWNER)
             row = await self._row(s, ctx, domain)
             hostname = row.hostname
+            # What it brought is removed with its targets, by an editor who sees what goes.
+            used = select(CrawlTarget.id).where(
+                CrawlTarget.domain_id == row.id, CrawlTarget.institution_id == ctx.institution_id
+            )
+            if await s.scalar(used.limit(1)) is not None:
+                raise ProblemError(409, "domain_in_use")
             await s.execute(delete(Domain).where(Domain.id == row.id, Domain.institution_id == ctx.institution_id))
             await self._audit(s, ctx, "domain.removed", domain, {"hostname": hostname}, ip_hash)
 

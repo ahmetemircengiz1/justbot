@@ -18,6 +18,8 @@ PATHS: dict[str, tuple[str, ...]] = {
     "delete": ("queued", "indexing", "done"),
     # The publish gate's run (#131): one stage, its result in `gate_runs`.
     "gate": ("queued", "evaluating", "done"),
+    # Reading a website target (#153): what changed gets its own ingest jobs.
+    "crawl": ("queued", "crawling", "done"),
 }
 FINAL = frozenset({"done", "failed"})
 # A warning, not a failure: the job finishes and its chunks wait for review (ING-090).

@@ -95,6 +95,14 @@ PROBLEM_TITLES: dict[str, dict[Lang, str]] = {
         "tr": "Bu Idempotency-Key başka bir istekte kullanılmış.",
         "en": "This Idempotency-Key was used for a different request.",
     },
+    "domain_unverified": {
+        "tr": "Bu adres için doğrulanmış bir alan adı yok. Önce alan adını doğrulayın.",
+        "en": "There is no verified domain for this address. Verify the domain first.",
+    },
+    "domain_in_use": {
+        "tr": "Bu alan adını kullanan tarama hedefleri var. Önce onları silin.",
+        "en": "Crawl targets use this domain. Remove them first.",
+    },
     "duplicate_document": {
         "tr": "Bu dosya bu botta zaten yüklü.",
         "en": "This file is already uploaded to this bot.",
@@ -168,6 +176,15 @@ JOB_MESSAGES: dict[str, dict[Lang, str]] = {
     "provider_failed": {
         "tr": "Yayın kapısı sırasında yapay zekâ sağlayıcısına ulaşılamadı; sonuç ölçülemedi, daha sonra yeniden deneyin.",
         "en": "The AI provider could not be reached during the publish gate; nothing was measured, try again later.",
+    },
+    # The crawler's (#153).
+    "domain_unverified": {
+        "tr": "Alan adı doğrulanmış değil; tarama yapılmadı. Alan adını doğrulayıp yeniden deneyin.",
+        "en": "The domain is not verified, so nothing was crawled. Verify the domain and try again.",
+    },
+    "site_unreachable": {
+        "tr": "Siteye ulaşılamadı ya da site taramaya izin vermiyor (robots.txt); önceki içerik korunuyor.",
+        "en": "The site could not be reached or does not allow crawling (robots.txt); earlier content is kept.",
     },
 }
 

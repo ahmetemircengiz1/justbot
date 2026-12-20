@@ -4,6 +4,7 @@ Kullanıcıya dönük her değişiklik `## Yayımlanmamış` altına tek satır 
 
 ## Yayımlanmamış
 
+- Web sitesi taraması: Editor doğrulanmış alan adında tarama hedefi tanımlar (başlangıç adresleri, dahil/hariç yol kalıpları, duyuru bölümü); bot robots.txt'e uyarak sayfaları ve bağlantılı PDF/DOCX'leri okur, yalnız değişenleri yeniden işler, kaybolan sayfaları aramadan çıkarır; duyurular yayın tarihinden 180 gün sonra düşer; ilk tarama Editor onayı bekler (#153).
 - Kurum API'si: Owner panel API'sinden gizli `sk_` anahtarı oluşturur, yeniler, iptal eder; bu anahtarla kurumun sistemleri not, dosya ve sayfa gönderebilir (ilk gönderim Editor onayı bekler, sonrakiler kendiliğinden yayına girer) ve bota soru sorabilir (#149, #150, #151).
 - Alan adı doğrulama: Owner kurumun alan adını DNS TXT kaydı ya da ana sayfadaki meta etiketiyle doğrular; kanıt 30 günde bir yeniden denetlenir, düşerse Owner'a e-posta gider (#152).
 - Çoklu bot: birden çok asistanı olan sohbet penceresinde soru kart seçmeden yazılabilir (widget ayarında otomatik yönlendirme açıksa). Uygun asistan açıkça belliyse o yanıtlar, değilse pencere en olası asistanları sorar; konuşmanın asistanı kendiliğinden değişmez, yalnız daha uygunu önerilir (#145, #146, #147).

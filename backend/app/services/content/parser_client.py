@@ -29,16 +29,18 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+from collections.abc import Callable
 from typing import Any
 
 from app.services.content.job_states import JobFailure
 from app.services.content.parsed import ParsedDocument, check_document
+from app.services.crawl.page import PageInfo, check_page
 
 logger = logging.getLogger(__name__)
 
 PROTOCOL_VERSION = 1
 MAX_HEADER_BYTES = 4096
-KINDS = ("pdf", "docx", "txt", "md", "html", "note")
+KINDS = ("pdf", "docx", "txt", "md", "html", "note", "page")  # page: a crawled page's description
 ERROR_CODES = (
     "unsupported_type",
     "too_large",
@@ -78,8 +80,15 @@ class ParserClient:
         self._lock = asyncio.Lock()
 
     async def parse(self, kind: str, data: bytes) -> ParsedDocument:
-        if kind not in KINDS:
+        if kind not in KINDS or kind == "page":
             raise ValueError("unknown document kind")
+        return await self._ask(kind, data, check_document)
+
+    async def page(self, data: bytes) -> PageInfo:
+        """A crawled page's title, links, dates and fingerprint (#153)."""
+        return await self._ask("page", data, check_page)
+
+    async def _ask[T](self, kind: str, data: bytes, check: Callable[[Any], T]) -> T:
         if len(data) > self._max_input:
             raise JobFailure("too_large")
         async with self._lock:
@@ -93,7 +102,7 @@ class ParserClient:
             finally:
                 await _close(writer)
         try:
-            return check_document(json.loads(body))
+            return check(json.loads(body))
         except (ValueError, UnicodeDecodeError, RecursionError):
             logger.warning("parser_bad_answer kind=%s", kind)
             raise JobFailure("internal") from None

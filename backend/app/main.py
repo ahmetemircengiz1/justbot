@@ -35,6 +35,7 @@ from app.routers import (
     panel_gate,
     panel_widgets,
     panel_documents,
+    panel_crawl,
     panel_domains,
     panel_gaps,
     panel_jobs,
@@ -104,6 +105,7 @@ from app.services.chat.conversations import ConversationBrowser
 from app.services.chat.gaps import GapBrowser
 from app.services.chat.dashboard import DashboardService, Prices
 from app.services.crawl.domains import DomainService
+from app.services.crawl.targets import CrawlService
 from app.services.content.documents import DocumentService
 from app.services.content.review import ReviewService
 from app.services.content.sources import SourceService, UploadLimits
@@ -262,6 +264,7 @@ def create_app(settings: Settings | None = None, providers: Providers | None = N
     app.include_router(panel_dashboard.router)
     app.include_router(panel_documents.router)
     app.include_router(panel_domains.router)
+    app.include_router(panel_crawl.router)
     app.include_router(platform_institutions.router)
     app.include_router(platform_support.router)
     # Last: its /admin/{page} shell must not shadow any /admin/api route.
@@ -532,6 +535,9 @@ def _build_auth(app: FastAPI, settings: Settings, resources: AsyncExitStack) -> 
     app.state.sources = SourceService(*content)
     app.state.push = PushService(*content)
     app.state.approvals = SourceApprovals(app.state.db, clock)
+    app.state.crawl = CrawlService(
+        app.state.db, app.state.object_store, app.state.job_queue, app.state.limiter, clock
+    )
     app.state.idempotent = IdempotentRequests(app.state.redis, running_seconds=settings.upload_timeout_seconds + 120)
     app.state.gaps = GapBrowser(app.state.db, app.state.sources, clock)
     app.state.support = SupportService(app.state.db, app.state.redis, app.state.mailer, list_cursors, clock)

@@ -14,6 +14,7 @@ from app.models.chat import (
     QueryTrace,
 )
 from app.models.content import Bot, BotStatusChange, Chunk, Document, DocumentVersion, GateRun, Job, Source
+from app.models.crawl import CrawlPage, CrawlTarget
 from app.models.domain import Domain
 from app.models.identity import (
     Invite,
@@ -40,6 +41,8 @@ __all__ = [
     "Conversation",
     "Document",
     "DocumentVersion",
+    "CrawlPage",
+    "CrawlTarget",
     "Domain",
     "Feedback",
     "Institution",

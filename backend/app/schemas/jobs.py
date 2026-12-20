@@ -11,7 +11,7 @@ from app.i18n.messages import Lang, job_message
 from app.services.content.job_states import WARNING_CODES
 from app.services.content.jobs import JobView
 
-JobState = Literal["queued", "sniffing", "parsing", "chunking", "scanning", "embedding", "indexing", "done", "failed"]
+JobState = Literal["queued", "sniffing", "parsing", "chunking", "scanning", "embedding", "indexing", "done", "failed", "crawling"]
 
 
 class JobErrorOut(BaseModel):
@@ -22,7 +22,7 @@ class JobErrorOut(BaseModel):
 
 class JobOut(BaseModel):
     id: str
-    kind: Literal["ingest", "reembed", "delete"]
+    kind: Literal["ingest", "reembed", "delete", "crawl"]
     state: JobState
     error: JobErrorOut | None
     bot_id: str | None
@@ -38,17 +38,18 @@ class JobsOut(BaseModel):
     next_cursor: str | None
 
 
+def job_error_out(code: str | None, lang: Lang) -> JobErrorOut | None:
+    if code is None:
+        return None
+    return JobErrorOut(code=code, message=job_message(code, lang), warning=code in WARNING_CODES)
+
+
 def job_out(view: JobView, lang: Lang) -> JobOut:
-    error = None
-    if view.error_code is not None:
-        error = JobErrorOut(
-            code=view.error_code, message=job_message(view.error_code, lang), warning=view.error_code in WARNING_CODES
-        )
     return JobOut(
         id=view.public_id,
         kind=view.kind,  # type: ignore[arg-type]
         state=view.state,  # type: ignore[arg-type]
-        error=error,
+        error=job_error_out(view.error_code, lang),
         bot_id=view.bot_public_id,
         document_id=view.document_public_id,
         progress=view.progress,

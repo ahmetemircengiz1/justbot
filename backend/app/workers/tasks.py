@@ -34,6 +34,8 @@ from app.services.content.storage import orphan_sweep_loop
 from app.services.content.vocabulary import vocabulary_loop
 from app.services.crawl.domains import DNS_HOST, DomainVerifier, ProofLookup, domain_loop
 from app.services.crawl.fetcher import Fetcher
+from app.services.crawl.runner import CrawlRunner, HostPace
+from app.services.crawl.targets import crawl_loop
 from app.services.limits.quota import MeteredEmbedding, QuotaMeter, QuotaSettings, TokenLedger
 from app.services.limits.quota_notice import OwnerBudgetNotifier
 from app.services.rag.cache import purge_loop
@@ -210,6 +212,20 @@ async def _start_jobs(state: TaskiqState) -> None:
     handlers, on_failed = stage_handlers(settings, db, state.quota_meter)
     state.gate_resources = []
     handlers = {**handlers, **await gate_handlers(settings, db, state.quota_meter, state.gate_resources)}
+    state.crawl_fetcher = Fetcher(http.build_crawl_client())  # the crawler's own guarded client (SEC-081)
+    crawl_store = build_object_store(settings)
+    if crawl_store is not None:
+        crawler = CrawlRunner(
+            db,
+            crawl_store,
+            TaskiqJobQueue(),
+            state.crawl_fetcher,
+            parser_client(settings),
+            HostPace(state.job_redis),
+            system_clock,
+            quota_bytes=settings.institution_storage_quota_bytes,
+        )
+        handlers = {**handlers, **crawler.handlers()}
     state.job_runner = JobRunner(db, handlers, run_policy(settings), on_failed=on_failed)
     # Spelling vocabularies of bots whose content changed (RAG-031).
     state.vocabulary_rebuild = asyncio.create_task(vocabulary_loop(db))
@@ -230,8 +246,7 @@ async def _start_jobs(state: TaskiqState) -> None:
     else:
         logger.warning("knowledge_gaps_unavailable embedding=False")
         logger.warning("bot_profiles_unavailable embedding=False")
-    # Domain proofs, asked for and monthly (ING-080); the crawler's own guarded client (SEC-081).
-    state.crawl_fetcher = Fetcher(http.build_crawl_client())
+    # Domain proofs, asked for and monthly (ING-080).
     verifier = DomainVerifier(
         db,
         ProofLookup(http.shared_client(), state.crawl_fetcher),
@@ -239,6 +254,8 @@ async def _start_jobs(state: TaskiqState) -> None:
         build_mailer(settings, build_providers(settings)),
     )
     state.domain_checks = asyncio.create_task(domain_loop(verifier))
+    # Crawls that are due (ING-090) and announcements past their date (ING-071).
+    state.crawl_schedule = asyncio.create_task(crawl_loop(db, TaskiqJobQueue(), system_clock))
     # Expired semantic cache rows (RAG-072).
     state.cache_purge = asyncio.create_task(purge_loop(db))
     store = build_object_store(settings)
@@ -257,7 +274,7 @@ async def _start_jobs(state: TaskiqState) -> None:
 
 @broker.on_event(TaskiqEvents.WORKER_SHUTDOWN)
 async def _stop_jobs(state: TaskiqState) -> None:
-    for name in ("job_recovery", "orphan_sweep", "vocabulary_rebuild", "cache_purge", "gap_clustering", "bot_profiles", "domain_checks"):
+    for name in ("job_recovery", "orphan_sweep", "vocabulary_rebuild", "cache_purge", "gap_clustering", "bot_profiles", "domain_checks", "crawl_schedule"):
         loop_task = getattr(state, name, None)
         if loop_task is not None:
             loop_task.cancel()

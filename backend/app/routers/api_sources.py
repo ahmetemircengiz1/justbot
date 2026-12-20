@@ -227,6 +227,15 @@ async def delete_source(request: Request, bot_id: BotId, external_id: ExternalId
     return Response(status_code=204)
 
 
+class CrawlOut(BaseModel):
+    job_ids: list[str]  # one per active target; a crawl still running is named, not doubled
+
+
+@router.post("/bots/{bot_id}/crawl", status_code=202, responses=ERRORS)
+async def start_crawl(request: Request, bot_id: BotId, key: SourcesKey) -> CrawlOut:
+    return CrawlOut(job_ids=await request.app.state.crawl.run_for_key(key, bot_id))
+
+
 @router.get("/jobs/{job_id}", responses=ERRORS)
 async def get_job(request: Request, job_id: JobId, key: AnyKey) -> JobOut:
     view = await request.app.state.jobs.get_for_key(key, job_id)

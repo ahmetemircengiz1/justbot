@@ -63,6 +63,7 @@ PATH_PARAMS = {
     "run_id": "run",
     "key_id": "key",
     "domain_id": "domain",
+    "target_id": "target",
     "source_id": "source",
     # Not secret on their own: the foreign bot and document around them make the path foreign.
     "version_no": "version",
@@ -188,6 +189,24 @@ async def make_tenant(panel_app, http, clock, superuser_conn, label: str, grant_
         " VALUES ($1, $2, $3, $4, 'dns_txt', $5)",
         uuid.uuid4(), domain_public, iid, re.sub("[^a-z0-9]", "-", tag.lower()) + ".edu.tr", f"{tag}-token",
     )
+    # A crawl target of that domain, its name and start URL carrying the tag (#153).
+    target_public, crawl_source = public("crw"), uuid.uuid4()
+    await superuser_conn.execute(
+        "INSERT INTO sources (id, public_id, institution_id, bot_id, kind, tier, title, status)"
+        " VALUES ($1, $2, $3, $4, 'crawl_section', 3, $5, 'pending')",
+        crawl_source, public("src"), iid, content.bot, f"{tag} crawl",
+    )
+    await superuser_conn.execute(
+        "INSERT INTO crawl_targets (id, public_id, institution_id, bot_id, domain_id, source_id, name, start_urls, max_pages)"
+        " SELECT $1, $2, $3, $4, id, $5, $6, $7, 10 FROM domains WHERE public_id = $8",
+        uuid.uuid4(), target_public, iid, content.bot, crawl_source, f"{tag} target",
+        [f"https://{re.sub('[^a-z0-9]', '-', tag.lower())}.edu.tr/{tag}"], domain_public,
+    )
+    await superuser_conn.execute(
+        "INSERT INTO crawl_pages (id, institution_id, target_id, url, content_hash)"
+        " SELECT $1, $2, id, $3, $4 FROM crawl_targets WHERE public_id = $5",
+        uuid.uuid4(), iid, f"https://{tag.lower()}.edu.tr/{tag}/page", "0" * 64, target_public,
+    )
     # The seed's conversation (its question carries the tag) and a second one, so the list pages too.
     conversation = await superuser_conn.fetchval("SELECT public_id FROM conversations WHERE id = $1", content.conversation)
     await superuser_conn.execute(
@@ -222,7 +241,7 @@ async def make_tenant(panel_app, http, clock, superuser_conn, label: str, grant_
     source_public = await superuser_conn.fetchval(
         "SELECT s.public_id FROM sources s JOIN documents d ON d.source_id = s.id WHERE d.id = $1", content.document
     )
-    ids = {"conversation": conversation, "widget": widget_ids[0], "institution": pid, "member": viewer.public_id, "invite": invited.json()["id"], "session": session, "bot": content.bot_public, "job": content.job_public, "document": content.document_public, "version": "1", "ordinal": "0", "gap": gap_public, "run": gate_public, "key": key_ids[0], "domain": domain_public, "source": source_public}
+    ids = {"conversation": conversation, "widget": widget_ids[0], "institution": pid, "member": viewer.public_id, "invite": invited.json()["id"], "session": session, "bot": content.bot_public, "job": content.job_public, "document": content.document_public, "version": "1", "ordinal": "0", "gap": gap_public, "run": gate_public, "key": key_ids[0], "domain": domain_public, "source": source_public, "target": target_public}
     tenant = Tenant(iid, ids, owner)
     for staff in grant_to:
         granted = await req(

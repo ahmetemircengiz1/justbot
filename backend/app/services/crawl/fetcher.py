@@ -58,7 +58,7 @@ async def system_resolver(host: str, port: int) -> Sequence[str]:
     return [str(entry[4][0]) for entry in found]
 
 
-def _inflate(data: bytes, limit: int) -> bytes:
+def inflate(data: bytes, limit: int) -> bytes:
     """A gzip or zlib body, never longer than `limit`."""
     engine = zlib.decompressobj(wbits=zlib.MAX_WBITS | 32)
     try:
@@ -175,5 +175,5 @@ class Fetcher:
         if encoding in ("", "identity"):
             return body
         if encoding in ("gzip", "x-gzip", "deflate"):
-            return await asyncio.to_thread(_inflate, body, limit)
+            return await asyncio.to_thread(inflate, body, limit)
         raise FetchFailed("encoding")
