@@ -62,3 +62,5 @@ Aynı botta bir yönetmelik "ders kaydı 15 Eylül" derken bir duyuru "22 Eylül
 
 - İyelik + yönelme ve bulunma ekleri ("10 gününe", "2 haftasına") eklendi, testleri var.
 - Aramada olmayan parçalar için ikinci tarama, botta böyle bir parça yoksa hiç çalışmıyor (önce tek bir `EXISTS` sorgusu). Ölçüm yapılmadı: OPEN; canlı veride `perf-measurement` ile ölçülecek.
+
+## Ek inceleme 6: bulgu yok

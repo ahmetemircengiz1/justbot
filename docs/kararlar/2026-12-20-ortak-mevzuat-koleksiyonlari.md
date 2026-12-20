@@ -34,3 +34,5 @@ KVKK, YÖK mevzuatı gibi metinler her üniversitede aynı. Her kurumun bunları
 - Aynı dosya, önceki sürümü başarısız olduysa yeniden denenemiyordu: yalnız başarısız olmayan sürümde "değişiklik yok" dönüyor.
 - `collection-import` `--env-file`'ı yok sayıyor, bellekteki sahte depoya yazıp başarı dönebiliyordu: ayarlar `--env-file`'dan okunuyor, yalnız gerçek disk deposu kabul ediliyor, ayar hataları çıkış kodu 2.
 - **Karar (düzeltilmedi):** koleksiyon belgesinde enjeksiyon şüphesiyle işaretlenen parça inceleme kuyruğuna düşüyor ama hiçbir kiracı onu göremez; parça aramaya girmiyor. Bu bilerek kapalı-başarısız bırakıldı (güvenlik önce): operatör kaynağı düzeltip yeniden içe aktarır. Platform için inceleme yolu M11'de değerlendirilecek.
+
+## Ek inceleme 2: bulgu yok
