@@ -6,7 +6,7 @@ from __future__ import annotations
 from hypothesis import example, given
 from hypothesis import strategies as st
 
-from app.services.content.conflicts import KINDS, Disagreement, disagreements, facts, fold
+from app.services.content.conflicts import KINDS, Disagreement, Fact, disagreements, facts, fold
 
 _words = st.sampled_from(
     [
@@ -70,6 +70,9 @@ def test_what_counts_as_a_disagreement() -> None:
     assert disagreements("Son başvuru 15 Mart 2026.", "Son gün 20 Mart 2026.") == [
         Disagreement("date", "son_gun", "2026-03-15", "2026-03-20")
     ]
+    # Review round 2: the common case endings still count.
+    assert disagreements("Staj 20 günden az olamaz.", "Staj süresi 30 gün.") == [Disagreement("duration", "staj", "20 d", "30 d")]
+    assert facts("Staj 10 iş gününde biter.") == frozenset({Fact("duration", "staj", "10 wd")})
     assert disagreements("Staj 2 haftadır.", "Staj süresi 3 haftalık.") == [Disagreement("duration", "staj", "14 d", "21 d")]
     assert disagreements("Mezuniyet için 240 AKTS gerekir.", "Mezuniyet için 30 AKTS gerekir.") == [
         Disagreement("count", "akts", "240 akts", "30 akts")

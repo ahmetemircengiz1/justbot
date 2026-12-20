@@ -35,3 +35,10 @@ Aynı botta bir yönetmelik "ders kaydı 15 Eylül" derken bir duyuru "22 Eylül
 - Binlerce satırlık tek INSERT sürücü sınırına (32.767 parametre) takılıyordu: 500'lük gruplar.
 - Kayıt listede değilken verilen karar yazılıp 404 dönüyordu: listede olup olmadığı yazmadan önce, aynı işlemde denetleniyor.
 - Önbellekteki cevaplar çelişki durumunu bilmiyordu: yeni çelişki bulununca ve her kararda botun içerik sürümü artıyor.
+
+## Ek inceleme 2: 4 bulgu, hepsi düzeltildi
+
+- Reddedilmiş ya da süresi geçmiş parçalar beş komşu yerini dolduruyordu: komşu adayı reddedilmemiş ve süresi geçmemiş olmalı.
+- Filtreli HNSW araması botun satırlarını bulamadan bitebiliyordu: aramadaki gibi `hnsw.iterative_scan = relaxed_order` ve `ef_search` 80.
+- Kapalı ek listesi yaygın halleri kaçırıyordu ("20 günden", "10 iş gününde"): ayrılma, çoğul, ilgi ve yönelme ekleri eklendi. 999'dan büyük süreler bilerek okunmuyor (yıllarla karışıyor).
+- Denetimden sonra aramadan çıkan kayıt 500 veriyordu: yeniden okumada yine 404.

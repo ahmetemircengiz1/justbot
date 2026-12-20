@@ -57,7 +57,10 @@ _AMOUNT = re.compile(r"(?:(?<![a-z])(?:tl|₺)\s?(" + _NUMBER + r")|(?<![\d.,])(
 _PERCENT = re.compile(r"(?:%\s?(\d{1,3}(?:,\d{1,2})?)|yuzde\s+(\d{1,3}(?:,\d{1,2})?)|(?<![\d.,])(\d{1,3}(?:,\d{1,2})?)\s?%)")
 # Up to three digits: "2026 yili" is a year, not a duration. Turkish endings are listed, so "3 ayri"
 # or "2 guncel" is no duration.
-_ENDINGS = r"(?:lik|luk|ligi|lugu|dir|dur|tir|tur|de|da|te|ta|u|i|un|in|unu|ini|e|a)?"
+_ENDINGS = (
+    r"(?:lik|luk|ligi|lugu|dir|dur|tir|tur|den|dan|ten|tan|de|da|te|ta|ler|lar|leri|lari|lerde|larda"
+    r"|nin|nun|in|un|nu|ni|yi|yu|u|i|ye|ya|e|a|nde|nda|nden|ndan|ndir|ndur|ne|na)?"
+)
 _DURATION = re.compile(
     r"(?<![\d.,])(\d{1,3})\s+(is gunu|gun|hafta|ay|yil|saat|dakika|days?|weeks?|months?|years?|hours?|minutes?)"
     + _ENDINGS

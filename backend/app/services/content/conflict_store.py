@@ -41,6 +41,7 @@ logger = logging.getLogger(__name__)
 NEIGHBOURS = 5
 MIN_SIMILARITY = 0.85
 EXCERPT_CHARS = 400
+EF_SEARCH = 80
 INSERT_BATCH = 500  # rows per statement, well under the driver's 32767 parameters
 
 # Bound parameters only; the nearest neighbours of each new chunk under the tenant's own rows.
@@ -54,8 +55,12 @@ _NEAREST = text(
            WHERE c.institution_id = :institution_id
              AND c.bot_id = n.bot_id
              AND c.embedding IS NOT NULL
-             -- The other documents' current versions, searchable or not yet (an approval or a
-             -- review may let them in later; the panel lists only pairs that are searchable).
+             -- Searchable now or possibly later (an approval or a review may let them in; the
+             -- panel lists only pairs that are searchable); never a rejected or expired one,
+             -- which would only take the few neighbour places.
+             AND c.review_status <> 'rejected'
+             AND (c.is_active OR c.pinned OR c.expires_at IS NULL OR c.expires_at > now())
+             -- The other documents' current versions.
              AND c.document_version_id IN (
                  SELECT d.current_version_id FROM documents d
                   WHERE d.institution_id = :institution_id AND d.bot_id = n.bot_id AND d.id <> :document_id
@@ -84,6 +89,9 @@ async def find_conflicts(
         "max_distance": 1.0 - MIN_SIMILARITY,
     }
     async with tenant_session(db, institution_id) as s:
+        # As retrieval does: the filtered HNSW scan keeps going until it has rows of this bot.
+        await s.execute(text("SELECT set_config('hnsw.ef_search', :value, true)"), {"value": str(EF_SEARCH)})
+        await s.execute(text("SET LOCAL hnsw.iterative_scan = relaxed_order"))
         pairs = (await s.execute(_NEAREST, params)).all()
         rows = []
         for pair in pairs:
@@ -290,5 +298,7 @@ class ConflictService:
                 await BotService._audit(s, ctx, f"conflict.{status}", conflict_public_id, {"was": current}, ip_hash)
             row = (
                 await s.execute(_query(ctx.institution_id, bot_id).where(*mine).execution_options(populate_existing=True))
-            ).one()
+            ).one_or_none()
+        if row is None:
+            raise _not_found()  # left search after the check (a writer that does not lock the bot)
         return _view(row)
