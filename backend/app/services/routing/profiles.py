@@ -66,7 +66,10 @@ class ProfileBuilder:
     async def run_once(self, *, limit: int = REBUILD_BATCH) -> int:
         async with unscoped_session(self._db) as s:
             stale = (
-                await s.execute(text("SELECT institution_id, bot_id FROM stale_bot_profiles(:limit)"), {"limit": limit})
+                await s.execute(
+                    text("SELECT institution_id, bot_id FROM stale_bot_profiles(:limit, :model)"),
+                    {"limit": limit, "model": self._label},
+                )
             ).all()
         built = 0
         for institution_id, bot_id in stale:
@@ -95,7 +98,7 @@ class ProfileBuilder:
         """Build one bot's profile; False when it is gone, current, or changed meanwhile."""
         async with tenant_session(self._db, institution_id) as s:
             row = await self._read(s, institution_id, bot_id)
-            if row is None or row.profile_version == row.content_version:
+            if row is None or (row.profile_version == row.content_version and row.profile_model == self._label):
                 return False
             budget = await s.scalar(select(Institution.monthly_token_budget).where(Institution.id == institution_id))
             centroid = await s.scalar(
@@ -143,7 +146,7 @@ class ProfileBuilder:
     @staticmethod
     async def _read(s: AsyncSession, institution_id: uuid.UUID, bot_id: uuid.UUID, *, lock: bool = False) -> Any:
         query = select(
-            Bot.content_version, Bot.profile_version, Bot.description, Bot.sample_questions, Bot.settings
+            Bot.content_version, Bot.profile_version, Bot.profile_model, Bot.description, Bot.sample_questions, Bot.settings
         ).where(Bot.id == bot_id, Bot.institution_id == institution_id)
         return (await s.execute(query.with_for_update(key_share=True) if lock else query)).one_or_none()
 

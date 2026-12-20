@@ -77,7 +77,8 @@ def decide(bots: Sequence[Scored], settings: RouteSettings) -> Route:
     scored = [b for b in ranked if _scored(b)]
     sure = all(b.known for b in bots)
     if not scored or not sure:
-        return Route("choose", tuple(ranked[:CANDIDATES]))
+        # The order says little or nothing here: every bot is offered, so the right one is there.
+        return Route("choose", tuple(ranked))
     best = scored[0].score
     assert best is not None
     if best < settings.floor:

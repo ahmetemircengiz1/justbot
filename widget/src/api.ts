@@ -82,7 +82,7 @@ export type StreamEvent =
   | { name: "meta"; data: { conversation_id: string | null; message_id: string; bot: BotRef | null } }
   | { name: "routed"; data: { bot: BotRef; confidence: number; alternatives: BotRef[] } }
   | { name: "choose_bot"; data: { candidates: BotRef[] } }
-  | { name: "suggest_switch"; data: { bot: BotRef } }
+  | { name: "suggest_switch"; data: { bot: BotRef; question: string | null } }
   | { name: "notice"; data: { code: string } }
   | { name: "delta"; data: { text: string } }
   | { name: "replace"; data: { text: string; reason: string; refusal: Refusal | null } }

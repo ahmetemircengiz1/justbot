@@ -53,3 +53,16 @@ Bir widget birden çok bot sunabiliyor, ama kullanıcı kart seçmeden yazamıyo
 - Yeni bot, profili kurulana kadar (normalde bir iki dakika) widget'ında yönlendirmeyi durdurur; kullanıcı kartla seçer.
 - Yönlendirme doğruluğu ölçülene kadar ≥ %95 iddiası yok.
 - j5'e düşen kapsam dışı soru LLM'e gitmiyor; sınıflandırıcı açılmadan önce yanlış ret oranı ölçülmeli.
+
+## Ek inceleme 1 (medium: 8 bulgu, hepsi düzeltildi)
+
+1. Bot değiştirme önerisi takip sorusunu eksik hâliyle soruyordu. `suggest_switch` artık sorunun bağımsız (maskeli) hâlini taşıyor.
+2. Skorlar güvenilmezken ilk üç bot dışındakiler gizleniyordu. Artık bütün botlar sunuluyor.
+3. Embedding modeli değişince eski profiller güncel sayılıyordu. Model etiketi farklıysa profil yeniden kuruluyor.
+4. Soru hakkı bitmiş kullanıcı yine de ücretli embedding yaptırabiliyordu. Hak kontrolü öne alındı.
+5. Eski seçim kartları yeni sorudan sonra basılabiliyordu; kapatılıyor.
+6. Belirsiz kalan takip sorusu başka bot öneriyordu; önermiyor.
+7. Bot adı boşken gelen `meta` olayı widget'ta bot adını güncellemiyordu.
+8. Seçim akışında, saklanmayan mesaj için geri bildirim düğmesi çıkıyordu.
+
+Tam koşu (6361630, üç parça): 3.979 geçti, 2 kaldı. Biri `.env.example`'da boş değerin ardındaki yorumdu (düzeltildi). Diğeri süre testiydi (`test_many_grouped_digits_stay_fast`); makine yükü altında kalmıştı, sonraki koşuda geçti.

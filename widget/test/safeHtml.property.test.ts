@@ -46,8 +46,19 @@ describe("renderAnswer properties", () => {
 
   it("loses no letter of plain prose", () => {
     fc.assert(
-      fc.property(fc.stringMatching(/^[a-zA-Z0-9çğıöşüÇĞİÖŞÜ ,.]{0,80}$/), (text) => {
+      // Starts with a letter: "0. " opens a numbered list, whose number the browser draws (below).
+      fc.property(fc.stringMatching(/^([a-zA-ZçğıöşüÇĞİÖŞÜ][a-zA-Z0-9çğıöşüÇĞİÖŞÜ ,.]{0,79})?$/), (text) => {
         expect(render(text).textContent?.replace(/\s+/g, " ").trim()).toBe(text.replace(/\s+/g, " ").trim());
+      }),
+    );
+  });
+
+  it("keeps the number a list starts with", () => {
+    fc.assert(
+      fc.property(fc.integer({ min: 0, max: 999_999_999 }), fc.stringMatching(/^[a-z ]{0,20}$/), (n, text) => {
+        const list = render(`${n}. ${text}`).querySelector("ol");
+        expect(Number(list?.getAttribute("start") ?? "1")).toBe(n);
+        expect(list?.textContent?.trim()).toBe(text.trim());
       }),
     );
   });

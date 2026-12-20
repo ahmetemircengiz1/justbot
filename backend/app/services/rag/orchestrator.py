@@ -134,6 +134,8 @@ class Trace:
     # The vector the question (a follow-up: its standalone form) was searched with, for comparing it
     # with the widget's other bots (RAG-112). In memory only: `write_trace` does not store it.
     question_vector: list[float] | None = field(default=None, repr=False)
+    # A follow-up as it was rewritten to stand alone (masked), to ask another bot: in memory only.
+    standalone: str | None = field(default=None, repr=False)
 
     def flag(self, *names: str) -> None:
         for name in names:
@@ -451,7 +453,9 @@ class Orchestrator:
                 yield Refused(refusal([], bot.contact_info, lang, INPUT_GUARD), INPUT_GUARD)
                 return
 
-        trace.question_vector = vector
+        if not unresolved:  # vague words say nothing about which bot they suit
+            trace.question_vector = vector
+            trace.standalone = query.text if rewritten else None
 
         # The class of the question (RAG-080), on the same vector. A follow-up is classified in its
         # standalone form; one left vague has no class, as an unsure one has none: j2 (RAG-082).

@@ -39,7 +39,11 @@ def test_a_question_is_routed_only_to_a_clear_best(bots) -> None:
         assert all(best.score - b.score >= SETTINGS.margin for b in bots if usable(b) and b is not best)
         assert 0.0 <= route.confidence <= 1.0
     elif route.outcome == "choose":
-        assert len(route.bots) <= CANDIDATES and route.confidence is None
+        assert route.confidence is None
+        if all(b.known for b in bots) and any(usable(b) for b in bots):
+            assert len(route.bots) <= CANDIDATES
+        else:  # the order says nothing: none is left out
+            assert set(route.bots) == set(bots)
     else:
         assert route.bots == tuple(bots)  # the whole list is offered
         assert all(b.known for b in bots) and all(b.score < SETTINGS.floor for b in bots if usable(b))

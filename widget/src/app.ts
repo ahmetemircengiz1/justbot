@@ -443,6 +443,8 @@ export class ChatApp {
     }
     this.say("");
     this.el.log.querySelector(".jb-welcome")?.remove();
+    // The page moves on to this question: an older one no longer chooses its assistant.
+    for (const old of this.el.log.querySelectorAll<HTMLButtonElement>(".jb-choose button")) old.disabled = true;
 
     const mine = this.make("div", "jb-turn jb-user");
     mine.append(this.make("span", "jb-visually-hidden", this.t.you + ": "), this.make("p", "jb-bubble", message));
@@ -530,6 +532,10 @@ export class ChatApp {
       case "meta":
         turn.messageId = event.data.message_id;
         if (event.data.conversation_id) this.conversationId = event.data.conversation_id;
+        if (!this.bot) {
+          this.bot = this.botCard(event.data.bot); // the only one left on the widget answers
+          this.renderBotLine();
+        }
         break;
       case "routed": {
         const bot = this.botCard(event.data.bot);
@@ -541,10 +547,11 @@ export class ChatApp {
       }
       case "choose_bot":
         turn.status.textContent = "";
+        turn.messageId = null; // nothing was answered: nothing to rate
         this.offerBots(turn, Array.isArray(event.data.candidates) ? event.data.candidates : []);
         break;
       case "suggest_switch":
-        this.suggest(turn, event.data.bot);
+        this.suggest(turn, event.data.bot, event.data.question);
         break;
       case "notice":
         if (event.data.code === "pii_masked" && !this.piiNoticeShown) {
@@ -615,8 +622,9 @@ export class ChatApp {
   }
 
   /** Another bot suits the question better (RAG-112): offered, never switched to by itself. It
-   * stands in place of a refusal, and under an answer. */
-  private suggest(turn: Turn, ref: BotRef): void {
+   * stands in place of a refusal, and under an answer. `standalone`: a follow-up as it reads
+   * without this conversation, which the other bot does not know. */
+  private suggest(turn: Turn, ref: BotRef, standalone: string | null): void {
     const bot = this.botCard(ref);
     if (!bot || bot.id === this.bot?.id) return;
     const box = this.make("div", "jb-switch");
@@ -631,7 +639,7 @@ export class ChatApp {
       this.el.log.replaceChildren();
       this.renderBotLine();
       this.el.input.focus();
-      void this.ask(turn.question, false, true);
+      void this.ask(typeof standalone === "string" && standalone ? standalone : turn.question, false, true);
     });
     box.append(this.make("p", "", format(this.t.suggestSwitch, { bot: bot.name })), go);
     if (turn.refused) turn.body.replaceChildren(box);
