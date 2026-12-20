@@ -88,10 +88,11 @@ def changed_files(base: str, head: str) -> list[str]:
 
 
 def merged_head(commit: str) -> str | None:
-    """The pull request head whose own tests ran on exactly the tree of this merge commit, if any.
+    """The pull request head with exactly the tree of this merge commit, if any.
 
-    That needs a head that already held main's tip: GitHub tests the merge of the head with main,
-    which then is the head's own tree."""
+    That needs a head that already held main's tip. A run of it against main then tested this tree:
+    GitHub tests the merge of the head with main, which is the head's own tree (`green` checks that
+    the run was against main)."""
     parents = git("rev-list", "--parents", "-n", "1", commit).split()[1:]
     if len(parents) != 2:
         return None
@@ -102,7 +103,11 @@ def merged_head(commit: str) -> str | None:
 
 
 def green(runs: object, head: str) -> bool:
-    """Whether the newest pull request run of `head` passed (an older green one is not enough)."""
+    """Whether the newest pull request run of `head` passed and was against main.
+
+    An older green run is not enough, nor is a run against another base (a stacked pull request):
+    it tested the merge with that branch. `run-name` in ci.yml keeps the base the run had; the
+    API's own base field follows a later change of it. A branch name holds no space."""
     found = runs.get("workflow_runs") if isinstance(runs, dict) else None
     if not isinstance(found, list):
         return False
@@ -110,7 +115,11 @@ def green(runs: object, head: str) -> bool:
     if not own or not all(isinstance(r.get("run_number"), int) for r in own):
         return False
     newest = max(own, key=lambda r: r["run_number"])
-    return newest.get("status") == "completed" and newest.get("conclusion") == "success"
+    return (
+        newest.get("status") == "completed"
+        and newest.get("conclusion") == "success"
+        and str(newest.get("display_title")).startswith("CI (main) ")
+    )
 
 
 def already_tested(commit: str, repository: str) -> bool:
@@ -122,21 +131,27 @@ def already_tested(commit: str, repository: str) -> bool:
     return res.returncode == 0 and green(json.loads(res.stdout), head)
 
 
-def decide(event: str, repository: str) -> tuple[frozenset[str], str]:
+def decide(event: str, repository: str, before: str = "") -> tuple[frozenset[str], str]:
+    """`before` is main's tip before the push (a push can bring several commits)."""
     try:
         if event == "pull_request":
+            if git("merge-base", "origin/main", "HEAD^2") == git("rev-parse", "HEAD^2"):
+                return ALL, "main already holds this head: no change is left to measure"
             return scope(changed_files(git("merge-base", "origin/main", "HEAD^2"), "HEAD")), "the change against main"
         if event == "push":
-            if already_tested("HEAD", repository):
+            if not re.fullmatch(r"[0-9a-f]{40}", before) or git("merge-base", before, "HEAD") != before:
+                return ALL, "main's tip before the push is unknown"
+            if git("rev-parse", "HEAD^1") == before and already_tested("HEAD", repository):
                 return NONE, "the pull request's green run tested this exact tree"
-            return scope(changed_files("HEAD^1", "HEAD")), "the merged change"
+            return scope(changed_files(before, "HEAD")), "the pushed change"
     except (subprocess.SubprocessError, OSError, ValueError) as exc:
         return ALL, f"the change cannot be read ({type(exc).__name__})"
     return ALL, f"event {event or 'unknown'}"
 
 
 def main() -> int:
-    jobs, why = decide(os.environ.get("EVENT_NAME", ""), os.environ.get("GITHUB_REPOSITORY", ""))
+    env = os.environ
+    jobs, why = decide(env.get("EVENT_NAME", ""), env.get("GITHUB_REPOSITORY", ""), env.get("BEFORE_SHA", ""))
     lines = [f"{job}={'true' if job in jobs else 'false'}" for job in JOBS]
     print(f"ci scope: {', '.join(sorted(jobs)) or 'no further job'} ({why})")
     if output := os.environ.get("GITHUB_OUTPUT"):

@@ -71,6 +71,13 @@ def test_the_workflow_asks_the_scope_for_every_job_and_the_cheap_checks_always_r
     assert not any("if" in step for step in rules["steps"] if step.get("name") != "Branch name")
 
 
+def test_the_workflow_tells_the_scope_what_it_needs() -> None:
+    assert WORKFLOW["run-name"].startswith("CI (${{ github.base_ref || github.ref_name }}) ")
+    step = next(s for s in WORKFLOW["jobs"]["rules"]["steps"] if s.get("id") == "scope")
+    assert step["env"]["BEFORE_SHA"] == "${{ github.event.before }}"
+    assert step["env"]["EVENT_NAME"] == "${{ github.event_name }}"
+
+
 def test_the_backend_job_covers_every_file_its_tests_read() -> None:
     """A test that starts reading another area must put that area in the scope of `backend`."""
     reads: set[str] = set()
@@ -144,12 +151,37 @@ def test_a_merge_changed_by_hand_or_a_plain_commit_has_none(repo: Path) -> None:
     assert ci_scope.merged_head("HEAD") is None
 
 
+def push(repo: Path, before: str = "HEAD^1") -> set[str]:
+    return set(ci_scope.decide("push", "o/r", run(repo, "rev-parse", before))[0])
+
+
 def test_a_proven_merge_runs_nothing_more_and_an_unproven_one_its_change(repo: Path, monkeypatch) -> None:
     branch_and_merge(repo, main_moves=False)
     monkeypatch.setattr(ci_scope, "already_tested", lambda commit, repository: True)
-    assert ci_scope.decide("push", "o/r")[0] == set()
+    assert push(repo) == set()
     monkeypatch.setattr(ci_scope, "already_tested", lambda commit, repository: False)
-    assert ci_scope.decide("push", "o/r")[0] == {"panel"}
+    assert push(repo) == {"panel"}
+
+
+def test_a_push_of_several_commits_counts_them_all(repo: Path, monkeypatch) -> None:
+    commit(repo, "reranker/a.py")
+    branch_and_merge(repo, main_moves=False)
+    monkeypatch.setattr(ci_scope, "already_tested", lambda commit, repository: True)
+    assert push(repo, "HEAD^1^1") == {"backend", "reranker", "panel"}  # the proof covers the merge only
+
+
+@pytest.mark.parametrize("before", ["", "0" * 40, "HEAD^1", "f" * 40])
+def test_a_push_from_an_unknown_tip_runs_everything(repo: Path, monkeypatch, before: str) -> None:
+    branch_and_merge(repo, main_moves=False)
+    monkeypatch.setattr(ci_scope, "already_tested", lambda commit, repository: True)
+    assert ci_scope.decide("push", "o/r", before)[0] == ci_scope.ALL
+
+
+def test_a_pull_request_run_after_its_merge_runs_everything(repo: Path) -> None:
+    """Its diff against main is empty by then, and its green run would be main's proof."""
+    branch_and_merge(repo, main_moves=False)
+    run(repo, "update-ref", "refs/remotes/origin/main", "HEAD")
+    assert ci_scope.decide("pull_request", "o/r")[0] == ci_scope.ALL
 
 
 def test_a_pull_request_is_measured_against_main_not_its_base(repo: Path) -> None:
@@ -178,7 +210,8 @@ def test_a_change_that_cannot_be_read_runs_everything(repo: Path, event: str) ->
 
 
 def a_run(number: int = 1, **over: object) -> dict[str, object]:
-    return {"head_sha": "h", "event": "pull_request", "run_number": number, "status": "completed", "conclusion": "success"} | over
+    return {"head_sha": "h", "event": "pull_request", "run_number": number, "status": "completed",
+            "conclusion": "success", "display_title": "CI (main) feat: x (#1)"} | over
 
 
 @pytest.mark.parametrize(
@@ -191,6 +224,9 @@ def a_run(number: int = 1, **over: object) -> dict[str, object]:
         ([a_run(conclusion="cancelled")], False),
         ([a_run(head_sha="other")], False),
         ([a_run(event="push")], False),
+        ([a_run(display_title="CI (feat/base) CI (main) x")], False),  # stacked: merged with another base
+        ([a_run(display_title="CI (main)) x")], False),
+        ([a_run(display_title=None)], False),
         ([a_run(), a_run(run_number=None)], False),
         ([], False),
     ],
@@ -220,7 +256,7 @@ def test_an_unreachable_api_proves_nothing(repo: Path, monkeypatch, fails: str) 
         return subprocess.CompletedProcess(args, 1 if fails == "exit" else 0, "not json" if fails == "json" else "{}", "")
 
     monkeypatch.setattr(ci_scope.subprocess, "run", fake)
-    assert ci_scope.decide("push", "o/r")[0] >= {"panel"}
+    assert push(repo) >= {"panel"}
 
 
 def test_the_api_is_asked_for_the_merged_head(repo: Path, monkeypatch) -> None:
@@ -234,7 +270,7 @@ def test_the_api_is_asked_for_the_merged_head(repo: Path, monkeypatch) -> None:
         return subprocess.CompletedProcess(args, 0, json.dumps({"workflow_runs": [a_run(head_sha=head)]}), "")
 
     monkeypatch.setattr(ci_scope.subprocess, "run", fake)
-    assert ci_scope.decide("push", "o/r")[0] == set()
+    assert push(repo) == set()
     assert len(asked) == 1 and f"head_sha={head}" in asked[0] and asked[0].startswith("repos/o/r/")
 
 

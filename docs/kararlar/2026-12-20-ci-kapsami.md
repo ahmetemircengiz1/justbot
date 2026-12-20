@@ -20,9 +20,18 @@ Kullanıcı ödeme yapmak istemiyor, CI'ın çalışmasını istiyor.
 
 1. **Kapsam:** `scripts/ci_scope.py` değişen dosyalardan hangi işlerin gerektiğini çıkarır. Tabloda olmayan bir yol, CI'ın kendisi ya da okunamayan bir diff **bütün işleri** koşturur. Testlerin başka klasörlerden okuduğu dosyalar tablodadır; bir test backend testlerinin okuduklarını denetler.
 2. **Her zaman koşanlar:** sır taraması, kural kapısı ve script testleri. Tek işte birleşti ve ilk sırada; kırmızıysa pahalı işler başlamaz.
-3. **`main` yinelenmez:** birleşen dal `main`'in ucunu içeriyorsa, birleşme ağacı PR'da test edilen ağaçla birebir aynıdır. PR'ın son koşusu yeşilse `main` yalnız 2. maddedekileri koşar. Ağaç farklıysa, son koşu yeşil değilse ya da API'ye ulaşılamıyorsa etkilenen işler koşar.
+3. **`main` yinelenmez:** birleşen dal `main`'in ucunu içeriyorsa, birleşme ağacı PR'da test edilen ağaçla birebir aynıdır. PR'ın `main`'e karşı son koşusu yeşilse `main` yalnız 2. maddedekileri koşar. Ağaç farklıysa, son koşu yeşil değilse ya da API'ye ulaşılamıyorsa etkilenen işler koşar.
 4. **`main` koşuları birbirini iptal etmez:** her koşu yalnız kendi birleşmesini test ettiği için iptal edilen bir koşu değişikliği testsiz bırakırdı.
 5. **Üst üste PR'lar `main`'e göre ölçülür:** tabanı sonradan `main`'e çevrilen bir PR yeni koşu başlatmaz.
+
+### Ek inceleme 1
+
+4 bulgu, hepsi düzeltildi (ilk üçü regresyon testiyle):
+
+1. **Üst üste PR:** yeşil koşu başka bir tabanla birleşimi test etmiş olabilir. Koşunun adı tabanı taşıyor (`run-name`); `main` yalnız `main`'e karşı koşuyu kanıt sayar.
+2. **Birden çok commit'li push:** kapsam yalnız son commit'e bakıyordu. Artık push'tan önceki uçtan ölçülüyor; uç bilinmiyorsa bütün işler koşar.
+3. **Birleştikten sonra yeniden koşulan PR:** fark boş çıkıp testsiz yeşil oluyordu. Artık bütün işler koşar.
+4. **gitleaks imajı** digest ile sabitlendi ve depoyu salt okunur bağlıyor.
 
 ## Alternatifler
 
