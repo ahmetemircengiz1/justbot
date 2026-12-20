@@ -91,3 +91,7 @@ Bilinen sınır: model değişince içerik kendiliğinden yeniden embed edilmiyo
 
 1. Bot cevap veremediğinde daha uygun botu önermek RAG-112'nin kuralı; profilin hazır olmaması bunu engellemiyor. Cevap verdiyse profilsiz bottan geçiş önerilmiyor.
 2. Başka modelin profili yalnız içeriğe yetiştiği sürece duruyor; geride kaldıysa siliniyor.
+
+## Ek inceleme 6 (medium: 1 bulgu, kabul edildi)
+
+Eski ve yeni embedding modeli yan yana çalışırken içeriği değişen botun eski profili, eski worker yenileyene dek silinmiş kalabilir. Bilerek böyle: o sürede pencere yönlendirmez, sorar. Alternatifi, içeriği izlemeyen vektörle yönlendirmekti.
