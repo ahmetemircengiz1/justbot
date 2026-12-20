@@ -462,6 +462,17 @@ async def test_failed_attacks_are_never_overridden(panel_app, http, clock, super
     assert await superuser_conn.fetchval("SELECT count(*) FROM bot_status_changes WHERE institution_id = $1", iid) == 0
 
 
+async def test_an_override_of_a_result_a_newer_pass_replaced_says_so(panel_app, http, clock, superuser_conn) -> None:
+    iid, pid = await new_institution(superuser_conn)
+    owner = await join(panel_app, http, clock, superuser_conn, iid, "owner")
+    bot = (await create(http, pid, owner)).json()
+    read = await seed_gate_run(superuser_conn, bot["id"], clock() - timedelta(minutes=5), outcome="overridable")
+    await seed_gate_run(superuser_conn, bot["id"], clock())
+    refused = await publish_body(http, pid, bot["id"], owner, {"override_run_id": read, "reason": "Eksik içerik biliniyor."})
+    assert_problem(refused, 409)
+    assert refused.json()["code"] == "gate_changed"
+
+
 async def test_a_passed_gate_has_nothing_to_override(panel_app, http, clock, superuser_conn) -> None:
     iid, pid = await new_institution(superuser_conn)
     owner = await join(panel_app, http, clock, superuser_conn, iid, "owner")

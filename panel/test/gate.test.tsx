@@ -104,6 +104,17 @@ describe("running the gate", () => {
     await waitFor(() => expect(button.disabled).toBe(false));
   }, 15_000);
 
+  it("can be read again by hand when the first read fails", async () => {
+    const s = server("owner", () => ({ run: gateRun(), governing: gateRun() }));
+    const read = s.routes[`GET ${BOT}/gate`]!;
+    s.routes[`GET ${BOT}/gate`] = () => problem(503, "unavailable", "Şu an kullanılamıyor.");
+    open(s);
+    const refresh = await screen.findByRole("button", { name: "Durumu yenile" }, { timeout: 10_000 });
+    s.routes[`GET ${BOT}/gate`] = read;
+    await userEvent.setup().click(refresh);
+    expect(await screen.findByRole("button", { name: "Yayınla" })).toBeTruthy();
+  }, 15_000);
+
   it("offers a new run while an old one still measures the bot as it was", async () => {
     const s = server("editor", () => ({ run: gateRun({ state: "running", sections: [], items: [], finished_at: null }), governing: null, startable: true }));
     open(s);

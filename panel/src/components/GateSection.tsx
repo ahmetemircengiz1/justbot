@@ -70,7 +70,7 @@ export function GateSection({
       <p role="status" className="jb-notice">
         {waiting ? (run?.state === "queued" ? t.gateQueued : t.gateRunning) : null}
       </p>
-      {waiting && (gate.isError || gate.dataUpdatedAt >= pollUntil) ? (
+      {gate.isError || (waiting && gate.dataUpdatedAt >= pollUntil) ? (
         <p>
           {gate.isError ? null : `${t.gateNotRefreshed} `}
           <button

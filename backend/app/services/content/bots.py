@@ -452,10 +452,10 @@ class BotService:
                     raise ProblemError(409, "gate_security_failed")  # EVL-052: never overridden
                 if run.outcome == "overridable" and not override:
                     raise ProblemError(409, "gate_failed")
-                if run.outcome == "passed" and override:
-                    raise _invalid()  # nothing to override
                 if override and run.public_id != override_run:
                     raise ProblemError(409, "gate_changed")  # not the result the owner read
+                if run.outcome == "passed" and override:
+                    raise _invalid()  # nothing to override
                 run_id, gate = run.id, "overridden" if override else "passed"
             values: dict[str, Any] = {"status": status, "updated_at": now}
             if status == "published":

@@ -169,3 +169,10 @@ Backend PR'ının üstüne kondu; ikisi birlikte birleştirilecek.
 2. **Eski içeriği ölçen koşu yeni koşuyu gizliyordu.** Yeni koşu başlatılıp başlatılamayacağını artık sunucu söylüyor (`startable`, başlatmayla aynı kural). Panel, süren koşunun sonucunun saklanmayacağını da belirtiyor.
 3. **Okuma hatasında sayfa takılıyordu.** Koşu sürerken okuma başarısız olursa "Durumu yenile" düğmesi çıkıyor.
 4. **Tahmin bir kez yüklenemezse koşu başlatılamıyordu.** Tahmin hatasının yanında "Yeniden dene" var.
+
+## Ek inceleme 11 (panel)
+
+2 bulgu; ikisi de düzeltildi.
+
+1. **Yeni bir geçiş, aşmada yanlış hata veriyordu.** Owner eski sonucu aşarken yeni koşu geçmişse genel 400 dönüyordu. Koşu kimliği artık önce karşılaştırılıyor: 409 `gate_changed`.
+2. **İlk okuma hatasında ekran çıkmazdaydı.** Kapının durumu okunamazsa "Durumu yenile" her durumda çıkıyor.
