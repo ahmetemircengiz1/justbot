@@ -6,6 +6,7 @@ from __future__ import annotations
 import dataclasses
 import json
 import logging
+from datetime import datetime, timedelta
 
 import pytest
 
@@ -285,6 +286,10 @@ async def test_an_address_with_no_question_left_on_any_bot_pays_for_no_embedding
     await use_up(bots[0])
     assert events(await ask(http, panel_app, token))[-1][0] == "done"  # the other bot is still open
     paid = list(searcher.embedded)
+    first = clock() + allowance[1]
+    clock.advance(timedelta(minutes=7))
     await use_up(bots[1])
-    assert_problem(await ask(http, panel_app, token, "Başka soru?"), 429)
+    refused = await ask(http, panel_app, token, "Başka soru?")
+    assert_problem(refused, 429)
+    assert datetime.fromisoformat(refused.json()["resets_at"]) <= first  # the bot that renews first
     assert searcher.embedded == paid

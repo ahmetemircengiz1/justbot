@@ -42,7 +42,7 @@ AS $$
     SELECT b.institution_id, b.id
       FROM public.bots b
      WHERE b.profile_version IS DISTINCT FROM b.content_version OR b.profile_model IS DISTINCT FROM p_model
-     ORDER BY b.updated_at DESC, b.id
+     ORDER BY random() -- bots that cannot be built yet never crowd out the others
      LIMIT least(greatest(p_limit, 0), 1000)
 $$;
 REVOKE ALL ON FUNCTION stale_bot_profiles(integer, text) FROM PUBLIC;

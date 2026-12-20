@@ -39,6 +39,8 @@ REBUILD_BATCH = 1000
 # refused (budget, outage) is tried again after it, not every round.
 LEASE = timedelta(minutes=5)
 _LEASE_KEY = "bot_profile:{}"
+# Passages past their date are not searched, so they neither describe a bot nor hold it back.
+_UNEXPIRED = or_(Chunk.pinned.is_(True), Chunk.expires_at.is_(None), Chunk.expires_at > func.now())
 
 
 def combine(vectors: Sequence[Sequence[float]]) -> Vector | None:
@@ -102,19 +104,26 @@ class ProfileBuilder:
             if row is None or (row.profile_version == row.content_version and row.profile_model == self._label):
                 return False
             # Passages another model embedded are not comparable yet: a profile without them would
-            # count as this bot's whole. Until they are embedded again it stays behind, and its
-            # widget asks instead of routing.
+            # count as this bot's whole. Until they are embedded again it has none (an older one
+            # would no longer follow its content), and its widget asks instead of routing.
             waiting = await s.scalar(
                 select(Chunk.id)
                 .where(
                     Chunk.institution_id == institution_id,
                     Chunk.bot_id == bot_id,
                     Chunk.is_active.is_(True),
+                    _UNEXPIRED,
                     Chunk.embedding_model != self._label,
                 )
                 .limit(1)
             )
             if waiting is not None:
+                await s.execute(
+                    update(Bot)
+                    .where(Bot.id == bot_id, Bot.institution_id == institution_id, Bot.profile_model.is_not(None))
+                    .values(profile_embedding=None, profile_model=None, profile_version=None)
+                )
+                logger.warning("bot_profile_waiting bot_id=%s reason=old_embeddings", bot_id)
                 return False
             budget = await s.scalar(select(Institution.monthly_token_budget).where(Institution.id == institution_id))
             centroid = await s.scalar(
@@ -122,7 +131,7 @@ class ProfileBuilder:
                     Chunk.institution_id == institution_id,
                     Chunk.bot_id == bot_id,
                     Chunk.is_active.is_(True),
-                    or_(Chunk.pinned.is_(True), Chunk.expires_at.is_(None), Chunk.expires_at > func.now()),
+                    _UNEXPIRED,
                     Chunk.embedding_model == self._label,
                 )
             )

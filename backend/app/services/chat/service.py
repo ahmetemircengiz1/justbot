@@ -415,7 +415,8 @@ class ChatService:
             return Unrouted("refused", (), lang, masked.pii_found)
         # An asker with no question left is told so (429) before anything is paid for.
         # The address ceiling is each bot's own, so one bot it may still ask is enough.
-        for n, bot in enumerate(bots, 1):
+        refused: list[AllowanceExhausted] = []
+        for bot in bots:
             try:
                 await require_question(
                     self._limiter,
@@ -429,9 +430,11 @@ class ChatService:
                     ip_factor=self._rules.allowance.ip_factor,
                 )
                 break
-            except AllowanceExhausted:
-                if n == len(bots):
-                    raise
+            except AllowanceExhausted as exhausted:
+                refused.append(exhausted)
+        else:
+            if refused:  # the one that renews first
+                raise min(refused, key=lambda e: e.resets_at)
         budget = QuotaScope(
             institution_id=str(claims.institution_id),
             bot_id=str(claims.widget_id),

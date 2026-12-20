@@ -72,3 +72,12 @@ Tam koşu (6361630, üç parça): 3.979 geçti, 2 kaldı. Biri `.env.example`'da
 1. Yönlendirme öncesi hak kontrolü IP tavanını yanlış kimlikle okuyordu, yani hiç işlemiyordu. Artık widget'ın botlarına tek tek bakılıyor: soru hakkı olan bir bot yeter, hiçbirinde yoksa ücretli çağrıdan önce 429.
 2. Embedding modeli değişince profil, henüz yeniden embed edilmemiş parçalar olmadan kuruluyor ve güncel sayılıyordu. Eski modelden parça kaldıkça profil kurulmuyor; widget yönlendirmek yerine soruyor.
 3. Yeni soru başarısız olunca önceki sorunun bot seçimi kapalı kalıyordu; geri açılıyor.
+
+## Ek inceleme 3 (medium: 5 bulgu, hepsi düzeltildi)
+
+1. Süresi geçmiş eski parça profili sonsuza dek bekletiyordu; artık sayılmıyor.
+2. Eski modelden parçası kalan botun önceki profili siliniyor: eski vektörle yönlendirilmiyor, pencere soruyor. Bekleyen bot log'a yazılıyor.
+3. Bekleyen botlar kuyruğun başını tutuyordu; sıra artık rastgele.
+4. 429, en erken yenilenen botun saatini söylüyor.
+
+Bilinen sınır: model değişince içerik kendiliğinden yeniden embed edilmiyor (`reembed` işi henüz yazılmadı). O zamana dek bu botlar yönlendirilmez, seçtirilir.
