@@ -85,3 +85,5 @@ Spec "Postgres advisory lock" diyordu. İşlem kapsamlı kilit, iş süresince b
 
 - Günlük işte bir gün eşiği, birikimi bir sonraki geçişte eriyecek işi de çaldırabilirdi: eşik iki aralık (en az bir gün) + 1 sa (promtool testi: günlük iş çalmaz, saatlik çalar).
 - Bitmiş ama süre sınırını az geçmiş geçiş yarım sayılıyordu: yarım yalnız bir döngü süre yüzünden durduysa ya da kurum atlandıysa.
+
+## Ek inceleme 10: bulgu yok
