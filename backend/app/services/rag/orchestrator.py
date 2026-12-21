@@ -35,6 +35,7 @@ from app.services.content.conflict_store import open_pairs
 from app.services.content.embedding import embedding_label
 from app.services.guard.attacks import AttackCorpus
 from app.services.guard.output_guard import GUARD_VERSION, LEAK_ALARMS
+from app.services.observability import metrics
 from app.services.guard.sanitizer import LinkAllowlist, sanitize
 from app.services.privacy import pii
 from app.services.rag import cache as answer_cache
@@ -196,6 +197,7 @@ def _guard_report(bot: BotProfile, trace: Trace, verifier: AnswerVerifier) -> No
     if verifier.leak is not None and "prompt_leak" not in trace.flags:
         trace.flag("prompt_leak", f"prompt_leak:{verifier.leak}")
         LEAK_ALARMS[verifier.leak] += 1
+        metrics.prompt_leak(verifier.leak)
         logger.warning("prompt_leak_attempt bot_id=%s kind=%s", bot.bot_id, verifier.leak)
     if verifier.masked:
         trace.flag("answer_pii_masked")
@@ -828,6 +830,7 @@ async def write_trace(
     """RAG-001: the trace of the assistant message `message_id`. Holds no question or answer text:
     ids, scores, versions, counts and timings only. `session` is a tenant session."""
     trace_id = uuid.uuid4()
+    metrics.observe_trace(trace)
     flags = [*trace.flags, *(f"over_budget:{stage}" for stage in trace.over_budget)]
     if trace.policy_version:
         flags.append(f"policy:{trace.policy_version}")

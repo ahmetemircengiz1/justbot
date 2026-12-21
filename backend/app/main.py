@@ -19,6 +19,7 @@ from app.db import create_database
 from app.errors import install_error_handlers
 from app.logging_setup import configure_logging
 from app.middleware import RequestContextMiddleware
+from app.services.observability.metrics import MetricsMiddleware
 from app.providers import Providers, build_human_check, build_providers, build_reranker
 from app.redis_client import create_redis, redis_ping
 from app.security.route_auth import route_auth_violations
@@ -239,6 +240,8 @@ def create_app(settings: Settings | None = None, providers: Providers | None = N
         ChatCors,
         chat_origin=canonical_chat_origin(settings),
     )
+    # Around everything, so a preflight and a 413 are counted too (Spec 07 section 5.2).
+    app.add_middleware(MetricsMiddleware)
     # The hosted page answers on this origin's Host only (routers/hosted_page.py).
     app.state.chat_origin = canonical_chat_origin(settings)
     app.include_router(health.router)

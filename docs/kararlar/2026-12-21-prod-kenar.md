@@ -38,3 +38,5 @@ Temel `docker-compose.yml` zaten sertleştirilmiş (salt okunur kök, `cap_drop:
 ## Ek inceleme 2: 1 bulgu, düzeltildi (önemli)
 
 Caddy yönergeleri sabit bir sıraya göre çalıştırır: `redir` `abort`'tan önce, `abort` ise `reverse_proxy`'den sonra gelir. Yani Cloudflare denetimi hiç devreye girmiyordu; 80'de yönlendirme, 443'te api'ye vekâlet önce yapılıyordu. İki blok da sırayı koruyan `route { }` içine alındı. `caddy adapt` çıktısıyla doğrulandı: 443'te `abort → respond 404 → reverse_proxy`, 80'de `abort → 308`. Test bu yapıyı kilitliyor.
+
+## Ek inceleme 3: bulgu yok

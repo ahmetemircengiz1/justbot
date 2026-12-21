@@ -1,0 +1,69 @@
+# promtool test rules deploy/monitoring/alerts.test.yml (run by backend/tests/test_monitoring.py
+# when Docker is there): each alert fires on its condition and stays quiet below it.
+rule_files: [alerts.yml]
+evaluation_interval: 1m
+tests:
+  - interval: 1m
+    input_series:
+      - series: 'up{job="api"}'
+        values: "1 1 0 0 0 0"
+      - series: 'justbot_http_requests_total{status_class="2xx",route="/x",method="GET"}'
+        values: "0+100x20"
+      - series: 'justbot_http_requests_total{status_class="5xx",route="/x",method="GET"}'
+        values: "0+5x20"
+      - series: 'justbot_prompt_leaks_total{kind="canary"}'
+        values: "0 0 1 1"
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: ApiDown
+        exp_alerts:
+          - exp_labels: {severity: P1, job: api}
+            exp_annotations:
+              summary: The api does not answer its scrape.
+              runbook: docs/runbooks/alarmlar.md#apidown
+      - eval_time: 12m
+        alertname: HighErrorRate
+        exp_alerts:
+          - exp_labels: {severity: P1}
+            exp_annotations:
+              summary: More than 2% of requests end in a server error.
+              runbook: docs/runbooks/alarmlar.md#higherrorrate
+      - eval_time: 3m
+        alertname: PromptLeak
+        exp_alerts:
+          - exp_labels: {severity: P1, kind: canary}
+            exp_annotations:
+              summary: The output guard caught a canary or prompt leak.
+              runbook: docs/runbooks/alarmlar.md#promptleak
+  - interval: 1m
+    input_series:
+      # 100 answers an hour, 3 replaced: under 5%, quiet.
+      - series: 'justbot_rag_answers_total{pipeline="j2",outcome="answered"}'
+        values: "0+2x120"
+      - series: 'justbot_rag_refusals_total{reason="grounding_failed"}'
+        values: "0+0.05x120"
+      - series: 'justbot_http_requests_total{status_class="2xx",route="/x",method="GET"}'
+        values: "0+100x120"
+      - series: 'justbot_http_requests_total{status_class="5xx",route="/x",method="GET"}'
+        values: "0+1x120"
+    alert_rule_test:
+      - eval_time: 90m
+        alertname: GroundingReplaceRate
+        exp_alerts: []
+      - eval_time: 90m
+        alertname: HighErrorRate
+        exp_alerts: []
+  - interval: 1m
+    input_series:
+      - series: 'justbot_rag_answers_total{pipeline="j2",outcome="answered"}'
+        values: "0+2x120"
+      - series: 'justbot_rag_refusals_total{reason="grounding_failed"}'
+        values: "0+0.2x120"
+    alert_rule_test:
+      - eval_time: 90m
+        alertname: GroundingReplaceRate
+        exp_alerts:
+          - exp_labels: {severity: P2}
+            exp_annotations:
+              summary: More than 5% of answers were replaced for missing grounding in the last hour.
+              runbook: docs/runbooks/alarmlar.md#groundingreplacerate

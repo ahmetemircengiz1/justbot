@@ -1,0 +1,76 @@
+# Alert rules (Spec 07 section 5.4). Severity P1 pages at once, P2 within the hour, P3 by day.
+# Rules for backups (#158), the hourly isolation check, budgets (#161), crawl failures and
+# domain checks come with the issues that add their metrics.
+groups:
+  - name: justbot
+    rules:
+      - alert: ApiDown
+        expr: up{job="api"} == 0
+        for: 2m
+        labels: {severity: P1}
+        annotations:
+          summary: The api does not answer its scrape.
+          runbook: docs/runbooks/alarmlar.md#apidown
+
+      - alert: HighErrorRate
+        expr: |
+          sum(rate(justbot_http_requests_total{status_class="5xx"}[5m]))
+            / clamp_min(sum(rate(justbot_http_requests_total[5m])), 1e-9) > 0.02
+        for: 5m
+        labels: {severity: P1}
+        annotations:
+          summary: More than 2% of requests end in a server error.
+          runbook: docs/runbooks/alarmlar.md#higherrorrate
+
+      - alert: PromptLeak
+        expr: increase(justbot_prompt_leaks_total[10m]) > 0
+        labels: {severity: P1}
+        annotations:
+          summary: The output guard caught a canary or prompt leak.
+          runbook: docs/runbooks/alarmlar.md#promptleak
+
+      - alert: LlmCircuitOpen
+        expr: increase(justbot_rag_flags_total{flag="llm_circuit_open"}[2m]) > 0
+        for: 2m
+        labels: {severity: P2}
+        annotations:
+          summary: Answers have met an open LLM circuit for more than two minutes.
+          runbook: docs/runbooks/alarmlar.md#llmcircuitopen
+
+      - alert: SlowFirstToken
+        expr: histogram_quantile(0.95, sum by (le) (rate(justbot_rag_ttft_seconds_bucket[15m]))) > 2.5
+        for: 15m
+        labels: {severity: P2}
+        annotations:
+          summary: The 95th percentile time to the first token is over 2.5 s.
+          runbook: docs/runbooks/alarmlar.md#slowfirsttoken
+
+      - alert: GroundingReplaceRate
+        expr: |
+          sum(increase(justbot_rag_refusals_total{reason="grounding_failed"}[1h]))
+            / clamp_min(sum(increase(justbot_rag_answers_total[1h])), 1) > 0.05
+          and sum(increase(justbot_rag_answers_total[1h])) >= 20
+        labels: {severity: P2}
+        annotations:
+          summary: More than 5% of answers were replaced for missing grounding in the last hour.
+          runbook: docs/runbooks/alarmlar.md#groundingreplacerate
+
+      - alert: AttackSignalSpike
+        expr: |
+          sum(rate(justbot_rag_flags_total{flag=~"attack_similar|attack_near|guard_medium"}[15m]))
+            > 5 * clamp_min(sum(rate(justbot_rag_flags_total{flag=~"attack_similar|attack_near|guard_medium"}[7d])), 0.001)
+        for: 15m
+        labels: {severity: P2}
+        annotations:
+          summary: Attack signals are at five times their weekly rate.
+          runbook: docs/runbooks/alarmlar.md#attacksignalspike
+
+      - alert: DiskFilling
+        expr: |
+          1 - node_filesystem_avail_bytes{fstype!~"tmpfs|overlay|squashfs"}
+            / node_filesystem_size_bytes{fstype!~"tmpfs|overlay|squashfs"} > 0.8
+        for: 10m
+        labels: {severity: P2}
+        annotations:
+          summary: A disk is over 80% full.
+          runbook: docs/runbooks/alarmlar.md#diskfilling

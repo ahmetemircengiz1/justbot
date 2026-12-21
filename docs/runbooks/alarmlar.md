@@ -1,0 +1,55 @@
+# Alarmlar
+
+Kaynak: Spec 07 §5.4, kurallar `deploy/monitoring/alerts.yml`, karar `docs/kararlar/2026-12-21-izleme.md`. Grafana sunucuda yalnız `127.0.0.1:3000`; erişim SSH tüneliyle (`ssh -L 3000:127.0.0.1:3000 sunucu`). Pano: "justbot overview".
+
+Her alarmda ilk adım: Grafana'da ilgili paneli aç, zamanı alarmın başladığı ana getir, `docker compose ... logs --since 30m api` ile `event_name` satırlarına bak. Log ve metriklerde kullanıcı metni yoktur; olay kaydı `docs/olaylar/` altına.
+
+## ApiDown
+
+P1. Prometheus api'yi 2 dk okuyamıyor.
+- `docker compose ... ps api` — konteyner ayakta mı, `healthy` mi?
+- Ayakta değilse `logs api` → başlangıç hatası (çoğu zaman eksik `.env` değeri ya da migration).
+- Ayaktaysa `HEALTH_DEEP_TOKEN` değişmiş olabilir: Prometheus'un secret'ı ile api'ninki aynı olmalı (ikisi de `.env`'den).
+
+## HighErrorRate
+
+P1. 5 dk boyunca isteklerin %2'sinden fazlası 5xx.
+- Panel "Requests by status class" ve "Slowest routes": tek rota mı, hepsi mi?
+- Hepsi: `curl -H "X-Internal-Token: …" http://127.0.0.1:8000/health/deep` (sunucu içinden) → Postgres/Redis.
+- Tek rota: son sürümde değiştiyse geri al (`dagitim.md` → Geri alma).
+
+## PromptLeak
+
+P1. Çıktı koruması bir canary ya da prompt sızıntısı yakaladı (SEC-020); cevap kullanıcıya gösterilmedi.
+- Kayıt: `prompt_leak_attempt bot_id=… kind=…` log satırı ve iz (`query_traces.flags` içinde `prompt_leak`).
+- Aynı bot için tekrar ediyorsa: kaynaklardan biri modeli yönlendiriyor olabilir; içerik enjeksiyon taramasının işaretlerine bak, gerekirse botu yalnız-arama kipine al (#160).
+
+## LlmCircuitOpen
+
+P2. LLM devre kesicisi 2 dk'dan uzun açık; cevaplar bozulma kipinde.
+- Sağlayıcının durum sayfası; `logs api` içinde `llm_` olayları.
+- Kota/anahtar sorunu ise `.env` → `GEMINI_API_KEY`; sağlayıcı kesintisiyse bekle, kullanıcılar kaynak listesi alır.
+
+## SlowFirstToken
+
+P2. İlk token p95 > 2,5 sn, 15 dk.
+- Panel "RAG stage p95": hangi aşama uzadı? `retrieve` → Postgres yükü/HNSW; `rerank` → reranker; `generate` → sağlayıcı.
+- Ölçüm ve karar `docs/perf/` kuralıyla (iddia → komut + çıktı).
+
+## GroundingReplaceRate
+
+P2. Son 1 saatte cevapların %5'inden fazlası dayanaksız diye değiştirildi (en az 20 cevapta).
+- Tek bot mu? `query_traces` üzerinden bot bazında (`refusal_reason` yok; iz bayrakları ve cevap mesajındaki ret nedeni).
+- Yeni prompt/model sürümüyle başladıysa geri al; içerik değiştiyse yayın kapısını yeniden koş (canlı değerlendirme kullanıcı onayıyla).
+
+## AttackSignalSpike
+
+P2. Saldırı sinyalleri haftalık oranın 5 katı.
+- Panel "Guard and attack signals": hangi bayrak? Limitler ve bekleme (SEC-012) çalışıyor mu?
+- Tek widget/anahtardan geliyorsa anahtarı iptal et ya da widget'ı "her zaman sor" Turnstile kipine al.
+
+## DiskFilling
+
+P2. Bir disk %80'in üstünde.
+- `df -h`, `docker system df` (silmeden yalnız bak). Büyüyen çoğu zaman `pgdata`, `objects` ya da Prometheus (30 gün tutulur).
+- Veri silen Docker komutları yasak; eski yedekleri yedek politikasına göre temizle (#158).

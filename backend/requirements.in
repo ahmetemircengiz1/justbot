@@ -14,3 +14,4 @@ taskiq-redis
 argon2-cffi
 cryptography
 tzdata  # zoneinfo has no system zone database on Windows (CONTENT_TIMEZONE)
+prometheus-client  # /metrics for Prometheus (Spec 07 section 5.2, #157)

@@ -15,11 +15,12 @@ import logging
 from collections.abc import Awaitable, Callable
 
 from fastapi import APIRouter, Depends, Header, Request
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel
 
 from app.errors import ProblemError
 from app.security.route_auth import auth_dependency
+from app.services.observability import metrics
 
 logger = logging.getLogger(__name__)
 router = APIRouter(tags=["health"])
@@ -63,6 +64,13 @@ async def _run_check(name: str, check: HealthCheck) -> str:
 async def health() -> HealthOut:
     # PUBLIC ENDPOINT: liveness probe for the reverse proxy and container runtime; returns no data.
     return HealthOut(status="ok")
+
+
+@router.get("/metrics", dependencies=[Depends(require_internal_token)], response_class=Response)
+async def metrics_exposition() -> Response:
+    """Prometheus metrics (Spec 07 section 5.2): internal only, behind the same token as the deep health
+    check, and cut at the edge (Caddy). Labels hold no user, institution or bot value."""
+    return Response(content=metrics.exposition(), media_type=metrics.CONTENT_TYPE)
 
 
 @router.get(
