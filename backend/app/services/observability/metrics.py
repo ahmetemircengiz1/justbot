@@ -12,11 +12,12 @@ import re
 import time
 from typing import TYPE_CHECKING
 
-from prometheus_client import CollectorRegistry, Counter, Histogram, generate_latest
+from prometheus_client import CollectorRegistry, Counter, Gauge, Histogram, generate_latest
 
 if TYPE_CHECKING:
     from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
+    from app.services.ops.schedule import JobState
     from app.services.rag.orchestrator import Trace
 
 REGISTRY = CollectorRegistry(auto_describe=True)
@@ -77,6 +78,23 @@ def observe_trace(trace: Trace) -> None:
 
 def prompt_leak(kind: str) -> None:
     PROMPT_LEAKS.labels(label(kind)).inc()
+
+
+# Worker health (OPS-060): read from `scheduled_jobs` at each scrape; the job names are fixed in
+# the worker's code. A job that never succeeded reads 0, so its staleness alert fires.
+JOB_LAST_OK = Gauge(
+    "justbot_scheduled_job_last_ok_timestamp_seconds", "Last success of a scheduled job", ("name",), registry=REGISTRY
+)
+JOB_INTERVAL = Gauge(
+    "justbot_scheduled_job_interval_seconds", "Interval of a scheduled job", ("name",), registry=REGISTRY
+)
+
+
+def scheduled_jobs(states: list[JobState]) -> None:
+    for state in states:
+        name = label(state.name)
+        JOB_LAST_OK.labels(name).set(state.last_ok_at.timestamp() if state.last_ok_at else 0)
+        JOB_INTERVAL.labels(name).set(state.every_seconds)
 
 
 def exposition() -> bytes:

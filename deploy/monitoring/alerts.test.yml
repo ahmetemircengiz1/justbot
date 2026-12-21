@@ -132,3 +132,21 @@ tests:
             exp_annotations:
               summary: More than 5% of answers were replaced for missing grounding in the last hour.
               runbook: docs/runbooks/alarmlar.md#groundingreplacerate
+  - interval: 1m
+    input_series:
+      - series: 'justbot_scheduled_job_last_ok_timestamp_seconds{name="ok"}'
+        values: "0+60x60"
+      - series: 'justbot_scheduled_job_interval_seconds{name="ok"}'
+        values: "60x60"
+      - series: 'justbot_scheduled_job_last_ok_timestamp_seconds{name="stuck"}'
+        values: "0x60"
+      - series: 'justbot_scheduled_job_interval_seconds{name="stuck"}'
+        values: "60x60"
+    alert_rule_test:
+      - eval_time: 45m
+        alertname: ScheduledJobStale
+        exp_alerts:
+          - exp_labels: {severity: P2, name: stuck}
+            exp_annotations:
+              summary: A scheduled worker job has not succeeded for three of its intervals.
+              runbook: docs/runbooks/alarmlar.md#scheduledjobstale

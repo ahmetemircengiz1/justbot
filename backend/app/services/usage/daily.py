@@ -297,14 +297,3 @@ async def month_totals(session: AsyncSession, institution_id: uuid.UUID, first: 
         )
     ).one()
     return MonthTotals(*(int(v) for v in row[:7]), None if row[7] is None else int(row[7]))
-
-
-async def usage_loop(aggregator: UsageAggregator, *, every: timedelta = USAGE_EVERY) -> None:
-    while True:
-        try:
-            await aggregator.run_once()
-        except asyncio.CancelledError:
-            raise
-        except Exception:
-            logger.exception("usage_loop_failed")
-        await asyncio.sleep(every.total_seconds())

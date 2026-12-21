@@ -100,7 +100,7 @@ Genel bakış · RAG kalitesi ve gecikme · Güvenlik · Maliyet ve bütçe · I
 | Süresi dolan anahtar/oturum/davet temizliği | Günlük |
 | Sentetik kontroller | Saatlik |
 
-- **OPS-060 (MUST)** Zamanlanmış işler idempotenttir ve çoklu worker'da tek kez çalışır (Postgres advisory lock).
+- **OPS-060 (MUST)** Zamanlanmış işler idempotenttir ve çoklu worker'da aralık başına tek kez çalışır: Postgres'te iş başına bir kira satırı (`scheduled_jobs`, süreli kira + son başlangıç); son başarı `/metrics`'te, üç aralık başarısızlık alarm (`ScheduledJobStale`). Karar: `docs/kararlar/2026-12-21-zamanlanmis-isler.md`.
 
 ## 9. Olay müdahalesi
 

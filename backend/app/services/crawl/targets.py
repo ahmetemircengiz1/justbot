@@ -8,7 +8,6 @@ and renaming are allowed, as they never bring in anything new.
 
 from __future__ import annotations
 
-import asyncio
 import logging
 import uuid
 from collections.abc import Sequence
@@ -502,18 +501,3 @@ async def expire_announcements(db: Database, clock: Clock) -> int:
     if closed:
         logger.info("announcements_expired chunks=%d", closed)
     return closed
-
-
-async def crawl_loop(db: Database, queue: JobQueue, clock: Clock, *, period: timedelta = SCHEDULE_EVERY) -> None:
-    rounds = 0
-    while True:
-        try:
-            if rounds % max(1, EXPIRE_EVERY // period) == 0:
-                await expire_announcements(db, clock)
-            await schedule_due(db, queue, clock)
-        except asyncio.CancelledError:
-            raise
-        except Exception as error:  # noqa: BLE001 - the loop must outlive a database hiccup
-            logger.warning("crawl_loop_failed error=%s", type(error).__name__)
-        rounds += 1
-        await asyncio.sleep(period.total_seconds())

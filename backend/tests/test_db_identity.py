@@ -275,6 +275,7 @@ async def test_public_functions_pin_search_path_and_definers_are_known(app_db: D
         "usage_institutions",  # ids of active and suspended institutions, no tenant only (migration 031)
         "stale_vocabularies",
         "purge_answer_cache",  # deletes expired cache rows only (migration 014)
+        "purge_expired_identity",  # sessions and invites 30 days past expiry, no tenant only (migration 032)
         "widget_lookup_public",  # active widget of an active institution by public id (migration 017)
         "widget_lookup_key",  # the same by publishable key hash (migration 017)
         "cap_conversation_retention",  # lowers the tenant's expiries to its stored period (migration 021)

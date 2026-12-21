@@ -4,6 +4,7 @@ Kullanıcıya dönük her değişiklik `## Yayımlanmamış` altına tek satır 
 
 ## Yayımlanmamış
 
+- Zamanlanmış işler: işçinin periyodik işleri birden çok işçide aralık başına bir kez çalışır; saklama süresi dolan konuşmalar mesaj ve izleriyle silinir, eski oturum, davet ve işler temizlenir; duran iş alarm verir (#163).
 - Olay müdahalesi: LLM kesintisi, veritabanı geri yükleme, Redis kaybı, anahtar/prompt/kiracı sızıntısı, maliyet patlaması, zararlı içerik ve alan adı doğrulama kaybı için runbook'lar ve olay değerlendirme şablonu; platform yöneticisi bir kurumun aylık token bütçesini değiştirebilir (#162).
 - Kullanım ve maliyet raporu: gösterge sayfasında bot bazında soru, önbellek isabeti, LLM'siz ret, token ve tahmini maliyet; Owner'lara aylık özet e-postası (#161).
 - Platform genelinde yalnız-arama modu: platform yöneticisi tek anahtarla bütün botlarda LLM'i kapatabilir; sorular kaynak listesiyle cevaplanır, değişiklik denetim kaydına yazılır (#160).

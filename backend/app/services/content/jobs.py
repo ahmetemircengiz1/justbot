@@ -379,18 +379,6 @@ async def recover_jobs(db: Database, queue: JobQueue, *, idle: timedelta, limit:
     return len(rows)
 
 
-async def recovery_loop(db: Database, queue: JobQueue, *, every: timedelta, idle: timedelta) -> None:
-    """Run `recover_jobs` forever; one failing round is logged and the loop goes on."""
-    while True:
-        try:
-            await recover_jobs(db, queue, idle=idle)
-        except asyncio.CancelledError:
-            raise
-        except Exception as error:  # noqa: BLE001 - the loop must outlive a database hiccup
-            logger.warning("jobs_recovery_failed error=%s", type(error).__name__)
-        await asyncio.sleep(every.total_seconds())
-
-
 # --- reading (panel) ----------------------------------------------------------------------------
 
 

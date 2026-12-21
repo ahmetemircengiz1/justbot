@@ -23,7 +23,6 @@ the query (RAG-031), so the cost is a wasted alternative, not a wrong answer.
 
 from __future__ import annotations
 
-import asyncio
 import logging
 import uuid
 from datetime import timedelta
@@ -118,14 +117,3 @@ async def rebuild_stale(db: Database, *, limit: int = REBUILD_BATCH) -> int:
         except Exception:  # one bot must not stop the others
             logger.exception("vocabulary_rebuild_failed")
     return rebuilt
-
-
-async def vocabulary_loop(db: Database, *, every: timedelta = REBUILD_EVERY) -> None:
-    while True:
-        try:
-            await rebuild_stale(db)
-        except asyncio.CancelledError:
-            raise
-        except Exception:
-            logger.exception("vocabulary_loop_failed")
-        await asyncio.sleep(every.total_seconds())

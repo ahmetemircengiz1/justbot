@@ -106,6 +106,17 @@ groups:
           summary: The WAL archive status has not been read for 30 minutes.
           runbook: docs/runbooks/alarmlar.md#walarchiveunchecked
 
+      - alert: ScheduledJobStale
+        expr: |
+          time() - justbot_scheduled_job_last_ok_timestamp_seconds
+            > 3 * justbot_scheduled_job_interval_seconds + 900
+          or absent(justbot_scheduled_job_last_ok_timestamp_seconds)
+        for: 15m
+        labels: {severity: P2}
+        annotations:
+          summary: A scheduled worker job has not succeeded for three of its intervals.
+          runbook: docs/runbooks/alarmlar.md#scheduledjobstale
+
       - alert: DiskFilling
         expr: |
           1 - node_filesystem_avail_bytes{fstype!~"tmpfs|overlay|squashfs"}

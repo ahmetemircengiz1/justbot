@@ -29,6 +29,7 @@ from app.models.identity import (
 )
 from app.models.institution import Institution
 from app.models.platform import PlatformSwitch
+from app.models.schedule import ScheduledJob
 from app.models.usage import UsageDaily, UsageReport
 from app.models.usage import UsageDaily, UsageReport
 from app.models.widget import Widget, WidgetBot
@@ -63,6 +64,7 @@ __all__ = [
     "PlatformStaff",
     "PlatformSwitch",
     "QueryTrace",
+    "ScheduledJob",
     "RecoveryCode",
     "Source",
     "SupportAccessGrant",

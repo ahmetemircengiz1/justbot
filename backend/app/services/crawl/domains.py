@@ -13,7 +13,6 @@ and lapses after about three days.
 
 from __future__ import annotations
 
-import asyncio
 import html
 import logging
 import re
@@ -364,14 +363,3 @@ class DomainVerifier:
                 await self._mailer.send(domain_lapsed_message(to=owner, institution_name=name or "-", hostname=hostname))
             except Exception as error:  # noqa: BLE001 - best effort per owner, logged without the address
                 logger.error("domain_notice_failed error=%s", type(error).__name__)
-
-
-async def domain_loop(verifier: DomainVerifier, *, every: timedelta = LOOK_EVERY) -> None:
-    while True:
-        try:
-            await verifier.run_once()
-        except asyncio.CancelledError:
-            raise
-        except Exception as error:  # noqa: BLE001 - the loop must outlive a database hiccup
-            logger.warning("domain_loop_failed error=%s", type(error).__name__)
-        await asyncio.sleep(every.total_seconds())

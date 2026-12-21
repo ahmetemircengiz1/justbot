@@ -1,0 +1,190 @@
+# covers: OPS-060, OPS-030
+"""Scheduled worker jobs (#163): across workers a job runs once per interval and never twice at
+the same time; a failed or dead run never blocks the next one; the metrics read the outcome."""
+
+from __future__ import annotations
+
+import asyncio
+import uuid
+from datetime import UTC, datetime, timedelta
+
+import pytest
+
+from app.services.observability import metrics
+from app.services.ops.schedule import Job, JobState, Scheduler, job_states
+from tests.test_panel_sessions import (  # noqa: F401  (fixtures)
+    clock,
+    http,
+    panel_app,
+)
+
+pytestmark = [pytest.mark.db, pytest.mark.redis]
+
+
+def name() -> str:
+    return "t" + uuid.uuid4().hex[:12]
+
+
+async def row(conn, job: str):
+    return await conn.fetchrow("SELECT * FROM scheduled_jobs WHERE name = $1", job)
+
+
+async def test_two_workers_never_run_a_job_at_the_same_time(panel_app) -> None:
+    db = panel_app.state.db
+    running, runs, release = 0, 0, asyncio.Event()
+    most = 0
+
+    async def slow() -> None:
+        nonlocal running, runs, most
+        running += 1
+        runs += 1
+        most = max(most, running)
+        await release.wait()
+        running -= 1
+
+    job = Job(name(), timedelta(seconds=1), slow)
+    first = asyncio.create_task(Scheduler(db).run_once(job))
+    for _ in range(200):
+        if runs:
+            break
+        await asyncio.sleep(0.01)
+    # Another worker, while the first one runs, and later than the interval: still skipped.
+    await asyncio.sleep(1.0)
+    assert await Scheduler(db).run_once(job) is None
+    release.set()
+    assert await first is True
+    assert (runs, most) == (1, 1)
+
+
+async def test_many_workers_waking_together_run_a_job_once(panel_app) -> None:
+    db = panel_app.state.db
+    runs = 0
+
+    async def count() -> None:
+        nonlocal runs
+        runs += 1
+
+    job = Job(name(), timedelta(hours=1), count)
+    outcomes = await asyncio.gather(*(Scheduler(db).run_once(job) for _ in range(5)))
+    assert runs == 1 and outcomes.count(True) == 1 and outcomes.count(None) == 4
+    # Within the interval nobody runs it again, even with the lease free.
+    assert await Scheduler(db).run_once(job) is None and runs == 1
+
+
+async def test_the_next_interval_runs_it_again(panel_app, superuser_conn) -> None:
+    db = panel_app.state.db
+    runs = 0
+
+    async def count() -> None:
+        nonlocal runs
+        runs += 1
+
+    job = Job(name(), timedelta(minutes=10), count)
+    assert await Scheduler(db).run_once(job) is True
+    await superuser_conn.execute(
+        "UPDATE scheduled_jobs SET last_started_at = last_started_at - interval '10 minutes' WHERE name = $1", job.name
+    )
+    assert await Scheduler(db).run_once(job) is True
+    assert runs == 2
+    state = await row(superuser_conn, job.name)
+    assert state["lease_until"] is None and state["last_ok_at"] is not None and state["every_seconds"] == 600
+
+
+async def test_a_failed_run_is_recorded_and_frees_the_job(panel_app, superuser_conn) -> None:
+    db = panel_app.state.db
+
+    async def fail() -> None:
+        raise RuntimeError("the database went away")
+
+    job = Job(name(), timedelta(seconds=1), fail)
+    assert await Scheduler(db).run_once(job) is False
+    state = await row(superuser_conn, job.name)
+    assert state["lease_until"] is None and state["last_failed_at"] is not None and state["last_ok_at"] is None
+
+
+async def test_a_dead_workers_lease_lapses_and_its_late_end_frees_nothing(panel_app, superuser_conn) -> None:
+    db = panel_app.state.db
+    gate = asyncio.Event()
+    runs = 0
+
+    async def held() -> None:
+        nonlocal runs
+        runs += 1
+        if runs == 1:
+            await gate.wait()
+
+    job = Job(name(), timedelta(seconds=1), held, lease=timedelta(seconds=30))
+    stuck = asyncio.create_task(Scheduler(db).run_once(job))
+    for _ in range(200):
+        if runs:
+            break
+        await asyncio.sleep(0.01)
+    # The first worker is gone as far as the table knows: its lease ran out.
+    await superuser_conn.execute(
+        "UPDATE scheduled_jobs SET lease_until = now() - interval '1 second',"
+        " last_started_at = now() - interval '1 minute' WHERE name = $1",
+        job.name,
+    )
+    second_gate = asyncio.Event()
+
+    async def second_run() -> None:
+        await second_gate.wait()
+
+    taken = asyncio.create_task(Scheduler(db).run_once(Job(job.name, job.every, second_run, lease=job.lease)))
+    for _ in range(200):
+        state = await row(superuser_conn, job.name)
+        if state["lease_until"] is not None and state["lease_until"] > datetime.now(UTC) - timedelta(seconds=5):
+            break
+        await asyncio.sleep(0.01)
+    gate.set()
+    assert await stuck is True
+    # The late first run did not free the second worker's lease.
+    assert (await row(superuser_conn, job.name))["lease_until"] is not None
+    second_gate.set()
+    assert await taken is True
+    assert (await row(superuser_conn, job.name))["lease_until"] is None
+
+
+async def test_a_cancel_stops_the_loop_and_frees_the_lease(panel_app, superuser_conn) -> None:
+    db = panel_app.state.db
+    started = asyncio.Event()
+
+    async def forever() -> None:
+        started.set()
+        await asyncio.sleep(3600)
+
+    job = Job(name(), timedelta(seconds=1), forever)
+    task = asyncio.create_task(Scheduler(db).forever(job))
+    await asyncio.wait_for(started.wait(), 5)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    state = await row(superuser_conn, job.name)
+    assert state["lease_until"] is None and state["last_ok_at"] is None and state["last_failed_at"] is None
+
+
+async def test_the_metrics_read_each_jobs_last_success(panel_app) -> None:
+    db = panel_app.state.db
+
+    async def ok() -> None:
+        return None
+
+    job = Job(name(), timedelta(minutes=5), ok)
+    await Scheduler(db).run_once(job)
+    states = {s.name: s for s in await job_states(db)}
+    assert states[job.name].every_seconds == 300 and states[job.name].last_ok_at is not None
+    metrics.scheduled_jobs([states[job.name], JobState("never_ran", 60, None, None)])
+    text = metrics.exposition().decode()
+    assert f'justbot_scheduled_job_interval_seconds{{name="{job.name}"}} 300.0' in text
+    assert 'justbot_scheduled_job_last_ok_timestamp_seconds{name="never_ran"} 0.0' in text
+
+
+async def test_a_tenant_session_sees_no_job(panel_app, superuser_conn) -> None:
+    from app.db import tenant_session
+    from app.models.schedule import ScheduledJob
+    from sqlalchemy import select
+
+    job = Job(name(), timedelta(minutes=5), lambda: asyncio.sleep(0))
+    await Scheduler(panel_app.state.db).run_once(job)
+    async with tenant_session(panel_app.state.db, uuid.uuid4()) as s:
+        assert (await s.execute(select(ScheduledJob.name))).all() == []

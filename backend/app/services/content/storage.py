@@ -64,13 +64,3 @@ async def sweep_orphans(db: Database, store: ObjectStore, *, older_than: timedel
     if removed:
         logger.info("orphan_objects_removed count=%d", removed)
     return removed
-
-
-async def orphan_sweep_loop(db: Database, store: ObjectStore, *, every: timedelta) -> None:
-    """The worker's periodic sweep; a failed round is logged and tried again next time."""
-    while True:
-        try:
-            await sweep_orphans(db, store)
-        except Exception as error:  # noqa: BLE001 - retried on the next round
-            logger.warning("orphan_sweep_failed error=%s", type(error).__name__)
-        await asyncio.sleep(every.total_seconds())
