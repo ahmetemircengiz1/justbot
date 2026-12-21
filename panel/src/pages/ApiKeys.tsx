@@ -1,4 +1,4 @@
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState, type FormEvent } from "react";
 import { z } from "zod";
 import { ApiError } from "../api/client";
@@ -44,18 +44,26 @@ function KeyList({ institution }: { institution: Institution }) {
   const [secret, setSecret] = useState<ApiKeyCreated | null>(null);
   const path = `/institutions/${institution.id}/api-keys`;
   const key = ["apiKeys", institution.id];
-  const list = useQuery({ queryKey: key, queryFn: ({ signal }) => api.get(`${path}?limit=100`, apiKeysSchema, signal) });
+  // Every key must be reachable (a leaked one is revoked here): pages follow the cursor.
+  const list = useInfiniteQuery({
+    queryKey: key,
+    initialPageParam: null as string | null,
+    queryFn: ({ pageParam, signal }) =>
+      api.get(`${path}?limit=100${pageParam ? `&cursor=${encodeURIComponent(pageParam)}` : ""}`, apiKeysSchema, signal),
+    getNextPageParam: (last) => last.next_cursor,
+  });
   const refresh = () => client.invalidateQueries({ queryKey: key });
   const shown = async (created: ApiKeyCreated) => {
     setSecret(created);
     await refresh();
   };
-  const items = list.data?.items ?? [];
+  const items = list.data?.pages.flatMap((page) => page.items) ?? [];
   return (
     <section aria-labelledby="jb-keys-title">
       <h1 id="jb-keys-title">{t.apiKeys}</h1>
       <p>{t.apiKeysIntro}</p>
-      {secret ? <Secret created={secret} onHide={() => setSecret(null)} /> : null}
+      {/* Keyed by the secret: a new key never inherits the last one's "copied" state. */}
+      {secret ? <Secret key={secret.key} created={secret} onHide={() => setSecret(null)} /> : null}
       <ErrorText error={list.error} />
       {list.data && items.length === 0 ? <p>{t.apiKeyNone}</p> : null}
       <ul className="jb-list">
@@ -63,6 +71,11 @@ function KeyList({ institution }: { institution: Institution }) {
           <KeyItem key={item.id} path={`${path}/${item.id}`} item={item} run={run} onRotated={shown} onRevoked={refresh} />
         ))}
       </ul>
+      {list.hasNextPage ? (
+        <button type="button" onClick={() => list.fetchNextPage()} disabled={list.isFetchingNextPage}>
+          {t.loadMore}
+        </button>
+      ) : null}
       <CreateKey institution={institution} path={path} run={run} onCreated={shown} />
       {dialog}
     </section>

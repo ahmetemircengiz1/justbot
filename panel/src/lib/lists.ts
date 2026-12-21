@@ -23,7 +23,17 @@ const LABEL = /^(?!-)[a-z0-9-]{1,63}(?<!-)$/;
 /** A host name as the server stores it (lower case, no scheme, path, port or trailing dot), or
  * null when it cannot be one. */
 export function cleanHostname(text: string): string | null {
-  const host = text.trim().toLowerCase().replace(/\.$/, "");
+  let host = text.trim().toLowerCase().replace(/\.$/, "");
+  // An internationalised name (non-ASCII letters) becomes its punycode form, as the server stores it.
+  // Only a bare host is converted: anything a URL would read as path, port or user is refused.
+  if (/[^\x00-\x7f]/.test(host)) {
+    if (/[\s/?#@:[\]\\%]/.test(host)) return null;
+    try {
+      host = new URL(`https://${host}`).hostname;
+    } catch {
+      return null;
+    }
+  }
   if (host.length < 1 || host.length > 253) return null;
   const labels = host.split(".");
   if (labels.length < 2) return null;
