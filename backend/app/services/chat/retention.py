@@ -82,8 +82,10 @@ async def purge_expired(db: Database, *, batch: int = BATCH, budget: timedelta =
         except Exception as error:  # noqa: BLE001 - one institution never stops the others
             failed += 1
             logger.warning("conversation_retention_failed institution_id=%s error=%s", institution_id, type(error).__name__)
-    if failed:
-        raise RuntimeError(f"retention purge failed for {failed} institutions")  # the run is recorded as failed
+    # Every institution failing is a failed run; some failing is a backlog (both alert).
+    if failed and failed == len(institutions):
+        raise RuntimeError(f"retention purge failed for all {failed} institutions")
+    unfinished = unfinished or failed > 0
     if total:
         logger.info("conversation_retention_purged conversations=%d", total)
     # Out of budget: work may be left; the scheduler records the backlog and alerts if it lasts.

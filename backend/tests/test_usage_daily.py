@@ -146,7 +146,7 @@ async def test_the_pass_covers_every_institution_and_no_tenant_can_list_them(pan
     assert pending not in [r["institution_id"] for r in await superuser_conn.fetch("SELECT DISTINCT institution_id FROM usage_daily")]
 
 
-async def test_a_pass_with_a_failed_institution_still_counts_the_others_and_fails(
+async def test_a_pass_with_a_failed_institution_counts_the_others_and_reports_a_backlog(
     panel_app, clock, superuser_conn, monkeypatch
 ) -> None:
     good, _ = await new_institution(superuser_conn)
@@ -162,9 +162,17 @@ async def test_a_pass_with_a_failed_institution_still_counts_the_others_and_fail
         return await real(institution_id)
 
     monkeypatch.setattr(usage, "compute", compute)
-    with pytest.raises(RuntimeError):
-        await usage.run_once()
+    from app.services.ops.schedule import Partial
+
+    assert isinstance(await usage.run_once(), Partial)
     assert await rows(superuser_conn, good) != {}
+
+    async def broken(institution_id):
+        raise RuntimeError("broken")
+
+    monkeypatch.setattr(usage, "compute", broken)
+    with pytest.raises(RuntimeError):
+        await usage.run_once()  # every institution failed: a failed run
 
 
 def test_the_previous_period_is_the_month_before() -> None:

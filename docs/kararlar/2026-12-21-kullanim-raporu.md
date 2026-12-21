@@ -50,3 +50,7 @@ Gösterge (#112) son 7/30 günü her istekte mesajlardan sayıyor; saklama süre
 ## Ek inceleme 5 (M11 son inceleme): 1 bulgu, düzeltildi
 
 - Bütün kurumlar hata verse de geçiş başarılı sayılıyor, durma alarmı hiç çalmıyordu: geçiş diğer kurumları yine sayar, sonunda hata verir; zamanlayıcı başarısız kaydeder (test).
+
+## Ek inceleme 6: 1 bulgu, düzeltildi
+
+- Tek bozuk kurum bütün geçişi başarısız sayıp herkes için durma alarmı çaldırırdı: hepsi hata verirse geçiş başarısız; bir kısmı verirse `Partial` döner, birikim olarak işaretlenir (bir günde `ScheduledJobBacklog`), sağlam kurumlar güncel kalır. Saklama ve iş temizliği de aynı kuralda (testler).
