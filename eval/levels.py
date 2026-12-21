@@ -13,6 +13,10 @@ changes:
 | E Turkish tolerance | no folded arm (no folding, no typo tolerance) | the folded arm |
 | F answer prompt | v1 (detailed rules) | v2 (short rules) |
 
+Every answered question of a DOE run takes j2 (`POLICY`): j1 never reranks and keeps 3 chunks,
+j3 keeps 8, so on those C and D would not be the levels the run reports. Out-of-scope questions
+and attacks stay refused (j5).
+
 E acts through the folded arm, a text arm: with B at -1 there is no text arm, so E changes
 nothing there (the B x E interaction is structural, decision record 2026-12-21-doe-baglama).
 
@@ -26,6 +30,7 @@ import dataclasses
 from collections.abc import Mapping
 from dataclasses import dataclass
 
+from app.services.rag.resilience import RoutingPolicy
 from app.services.rag.retrieval import SearchSettings
 
 from eval.run import RunError
@@ -37,6 +42,9 @@ PROMPT = {-1: 1, 1: 2}
 TWIN_SETTING = "eval_twin_of"  # a twin bot's settings name the bot it copies
 FIXED = "fixed"
 STRUCTURED = "structured"
+POLICY = RoutingPolicy(
+    version="doe-j2", table={"i1": "j2", "i2": "j2", "i3": "j2", "i4": "j2", "i5": "j5", "i6": "j5"}
+)
 
 
 @dataclass(frozen=True)
@@ -96,6 +104,7 @@ class Levels:
             "rerank": self.rerank,
             "top_k": self.top_k,
             "answer_prompt": self.prompt_version,
+            "routing_policy": POLICY.version,
         }
 
 

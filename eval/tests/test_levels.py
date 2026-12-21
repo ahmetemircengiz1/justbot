@@ -96,4 +96,5 @@ def test_the_description_says_what_each_level_meant() -> None:
         "rerank": False,
         "top_k": 8,
         "answer_prompt": 2,
+        "routing_policy": "doe-j2",
     }

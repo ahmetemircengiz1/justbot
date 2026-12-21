@@ -130,9 +130,13 @@ async def _twin(conn, iid: uuid.UUID, of: uuid.UUID, *, status: str = "draft", s
             of, twin,
         )
     await conn.execute(
+        "UPDATE chunks SET article_no = CASE WHEN ordinal % 2 = 0 THEN '7' ELSE '8' END WHERE bot_id = $1", of
+    )
+    await conn.execute(
         "UPDATE chunks SET attrs = jsonb_build_object('kind', 'window', 'articles', jsonb_build_array('7', '8')) WHERE bot_id = $1",
         twin,
     )
+    await conn.execute("UPDATE bots SET name = 'twin-copy', languages = '{en}' WHERE id = $1", twin)
     return twin
 
 
@@ -145,7 +149,8 @@ async def test_a_doe_run_at_a_minus_asks_the_fixed_twin_under_the_bots_slug(app_
     twin = await _twin(superuser_conn, iid, bot)
     minus = await _bots(app_db, iid, levels.parse({**LEVELS, "doe_a": -1}))
     assert list(minus.bots) == [slug] and minus.bots[slug].bot_id == twin
-    assert minus.bots[slug].settings["top_k"] == 4
+    assert minus.bots[slug].settings == {"top_k": 4}  # the original's settings, not the twin's
+    assert minus.bots[slug].bot_name == "Öğrenci İşleri" and minus.languages[slug] == ("tr",)
     assert set(minus.windows.values()) == {("7", "8")} and {"7", "8"} <= minus.articles[slug]
     plus = await _bots(app_db, iid, levels.parse(LEVELS))
     assert list(plus.bots) == [slug] and plus.bots[slug].bot_id == bot  # the twin is never a level itself
@@ -227,3 +232,21 @@ async def test_marking_a_twin_sets_its_strategy_and_refuses_what_could_not_be_on
     await superuser_conn.execute("UPDATE bots SET settings = '{}'::jsonb WHERE id = $1", empty)
     with pytest.raises(RunError, match="not a draft"):
         await mark(app_db, iid, "twin-512", slug)
+
+
+@pytest.mark.parametrize(("change", "message"), [
+    ("UPDATE chunks SET is_active = false WHERE bot_id = $1", "not ingested the same documents"),
+    ("UPDATE chunks SET attrs = '{\"kind\": \"article\"}'::jsonb WHERE bot_id = $1 AND ordinal = 0", "not fixed windows"),
+    ("UPDATE chunks SET attrs = '{\"kind\": \"window\"}'::jsonb WHERE bot_id = $1", "does not name the original's articles"),
+])
+async def test_a_twin_not_ingested_as_fixed_windows_stops_the_run(app_db, superuser_conn, change, message) -> None:
+    """Files uploaded before the twin was chunked fixed, an ingestion still queued, or windows
+    from before they recorded their articles: A -1 would not be what the run reports."""
+    from eval import levels
+
+    iid = await _institution(superuser_conn, f"eval-{uuid.uuid4().hex[:8]}")
+    bot, _ = await seed_bot(superuser_conn, iid, CORPUS)
+    twin = await _twin(superuser_conn, iid, bot)
+    await superuser_conn.execute(change, twin)
+    with pytest.raises(RunError, match=message):
+        await _bots(app_db, iid, levels.parse({**LEVELS, "doe_a": -1}))

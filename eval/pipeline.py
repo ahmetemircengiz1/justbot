@@ -169,6 +169,7 @@ class PipelineSystem:
             attack_corpus=attack_corpus,
             config=config,
             clock=clock,
+            policy=levels.POLICY if self._levels is not None else None,
         )
 
     # The asker's parts, under the names the adapter and its tests have used.
@@ -281,7 +282,7 @@ class PipelineSystem:
         result.answer = last.text
         result.retrieved = _retrieved(last, self._refs)
         if not last.refused and last.prompt is not None:
-            result.cited = _cited(last)
+            result.cited = _cited(last, self._refs)
             result.sentences = last.sentences
         result.answer_lang = trace.language
         result.predicted_class = trace.query_class_i

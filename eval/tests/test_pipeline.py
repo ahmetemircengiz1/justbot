@@ -979,3 +979,32 @@ def test_a_prompt_other_than_the_runs_level_is_refused() -> None:
     parameters = {"doe_run": 1, "doe_a": 1, "doe_b": 1, "doe_c": 1, "doe_d": 1, "doe_e": 1, "doe_f": 1}
     with pytest.raises(RunError, match="doe_f"):
         system(parameters=parameters)  # the product's prompt, v1
+
+
+def test_a_cited_window_counts_as_every_article_it_holds() -> None:
+    from app.services.evaluation.metrics import citation_accuracy
+
+    window = dataclasses.replace(chunk(0, "Harç ücreti 1500 TL'dir.", "Harç Yönergesi", None), context_header="Harç Yönergesi")
+    found = run(system(searcher=Searcher([window]), windows={window.chunk_id: ("4", "5")}).answer(item()))
+    assert found.cited[0].refs == (
+        dataclasses.replace(found.cited[0].ref, article_no="4"), dataclasses.replace(found.cited[0].ref, article_no="5"),
+    )
+    assert citation_accuracy([found]) == 1.0
+    plain = run(system(searcher=Searcher([window])).answer(item()))
+    assert plain.cited[0].refs == (plain.cited[0].ref,) and citation_accuracy([plain]) == 0.0
+
+
+def test_a_doe_run_answers_every_in_scope_question_on_j2() -> None:
+    """j1 never reranks and keeps 3 chunks, j3 keeps 8: C and D would not be the run's levels."""
+    from app.services.rag.orchestrator import OrchestratorSettings
+
+    from eval import levels
+
+    parameters = {"doe_run": 1, "doe_a": 1, "doe_b": 1, "doe_c": 1, "doe_d": -1, "doe_e": 1, "doe_f": -1}
+    sys_ = system(config=OrchestratorSettings(), parameters=parameters)
+    policy = sys_._orchestrator._policy
+    assert policy is levels.POLICY
+    assert [policy.choose(c, 0.99) for c in ("i1", "i2", "i3", "i4", "i5", "i6")] == ["j2"] * 4 + ["j5", "j5"]
+    assert policy.choose("i1", None) == "j2"
+    assert system()._orchestrator._policy is not levels.POLICY  # the product's policy otherwise
+    assert sys_.describe()["doe"]["routing_policy"] == "doe-j2"

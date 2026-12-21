@@ -229,13 +229,15 @@ def retrieved(answer: Asked, refs: Callable[[Candidate], Sequence[SourceRef]] | 
     return list(dict.fromkeys(ref for cid in order if cid in answer.seen for ref in named(answer.seen[cid])))
 
 
-def cited(answer: Asked) -> list[CitedSource]:
-    """The prompt's sources, S1 first: what a sentence's `[S#]` points into."""
+def cited(answer: Asked, refs: Callable[[Candidate], Sequence[SourceRef]] | None = None) -> list[CitedSource]:
+    """The prompt's sources, S1 first: what a sentence's `[S#]` points into. `refs` as for
+    `retrieved`: the sources a chunk is matched by when it holds several."""
     if answer.prompt is None:
         return []
     return [
         CitedSource(
             ref=source(s.candidate),
+            refs=tuple(refs(s.candidate)) if refs is not None else (),
             text=s.candidate.text,
             title=s.candidate.document_title,
             header=s.candidate.context_header,
@@ -298,7 +300,9 @@ class PipelineAsker:
         config: OrchestratorSettings | None = None,
         clock: Callable[[], datetime] = lambda: datetime.now(UTC),
         search_only: Callable[[], Awaitable[bool]] | None = None,
+        policy: Any = None,
     ) -> None:
+        """`policy`: the routing policy, the configured one unless given (a DOE run pins j2)."""
         # The platform's search-only switch (OPS-073): a question asked while it is on is refused
         # as an outage before anything runs (no search, no embedding), never retried as degraded.
         self._search_only = search_only
@@ -320,6 +324,7 @@ class PipelineAsker:
             config=dataclasses.replace(config or OrchestratorSettings(), cache_enabled=False),
             prompt_observer=self._prompts.append,
             verifier_observer=self._observe_verifier,
+            policy=policy,
         )
 
     def _observe_verifier(self, verifier: AnswerVerifier) -> None:

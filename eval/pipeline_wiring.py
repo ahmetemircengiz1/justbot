@@ -94,6 +94,50 @@ async def _windows(s: Any, bot_id: uuid.UUID) -> dict[uuid.UUID, tuple[str, ...]
     return found
 
 
+async def _articles_by_title(s: Any, bot_id: uuid.UUID) -> tuple[frozenset[str], frozenset[tuple[str, str]], set[str]]:
+    """Of a bot's active chunks: the titles that have any, the (title, article) pairs they name
+    (a structured chunk's `article_no`, a window's `attrs.articles`), and their kinds."""
+    rows = await s.execute(
+        select(Document.title, Chunk.article_no, Chunk.attrs)
+        .join(DocumentVersion, DocumentVersion.id == Chunk.document_version_id)
+        .join(Document, Document.id == DocumentVersion.document_id)
+        .where(Chunk.bot_id == bot_id, Chunk.is_active.is_(True))
+    )
+    titles: set[str] = set()
+    pairs: set[tuple[str, str]] = set()
+    kinds: set[str] = set()
+    for title, article_no, attrs in rows.all():
+        titles.add(title)
+        attrs = attrs if isinstance(attrs, dict) else {}
+        kinds.add(str(attrs.get("kind")))
+        if article_no is not None:
+            pairs.add((title, str(article_no)))
+        listed = attrs.get("articles")
+        if isinstance(listed, list):
+            pairs.update((title, str(a)) for a in listed if isinstance(a, str))
+    return frozenset(titles), frozenset(pairs), kinds
+
+
+async def _check_twin(s: Any, slug: str, original: Any, twin: Any) -> None:
+    """A twin answers for A -1 only as a fixed-chunked copy of the same, fully ingested files:
+    the same files, every document with active chunks as in the original, every chunk a window,
+    and the windows naming the articles the original's chunks name (a window ingested before
+    windows recorded their articles would never match a golden label)."""
+    twin_settings = twin.settings if isinstance(twin.settings, dict) else {}
+    if twin.status != "draft" or strategy_of(twin_settings) != doe.FIXED:
+        raise RunError(f"the twin of {slug!r} must be a draft bot chunked fixed")
+    if await _contents(s, twin.id) != await _contents(s, original.id):
+        raise RunError(f"the twin of {slug!r} does not hold the same files")
+    titles, pairs, kinds = await _articles_by_title(s, original.id)
+    twin_titles, twin_pairs, twin_kinds = await _articles_by_title(s, twin.id)
+    if twin_titles != titles:
+        raise RunError(f"the twin of {slug!r} has not ingested the same documents (yet)")
+    if twin_kinds - {"window"}:
+        raise RunError(f"the twin of {slug!r} holds chunks that are not fixed windows: ingest it again")
+    if twin_pairs != pairs:
+        raise RunError(f"the twin of {slug!r} does not name the original's articles: ingest it again")
+
+
 async def _bots(db: Any, institution_id: uuid.UUID, run: doe.Levels | None = None) -> _Loaded:
     """The institution's bots by slug, and the article numbers each bot's active chunks have.
     Everything is read in the institution's own scope (RLS): the run needs no wider role.
@@ -101,7 +145,9 @@ async def _bots(db: Any, institution_id: uuid.UUID, run: doe.Levels | None = Non
     A DOE run (`run`) asks each bot at its levels: with A at -1 through the bot's twin (a draft
     bot whose settings name it in `eval_twin_of`, chunked fixed, holding the same files), with A
     at +1 the bot itself, chunked by article; a bot that cannot take the level is not loaded, so
-    a question to it stops the run. Its top_k is the run's."""
+    a question to it stops the run. Its top_k is the run's. A twin answers with its own chunks
+    (bot id, content version) and the original's everything else (name, settings, contact,
+    languages): factor A changes the chunking alone."""
     async with tenant_session(db, institution_id) as s:
         row = (
             await s.execute(
@@ -120,7 +166,7 @@ async def _bots(db: Any, institution_id: uuid.UUID, run: doe.Levels | None = Non
                 ).where(Bot.institution_id == row.id)
             )
         ).all()
-        asked: dict[str, Any] = {}  # slug -> the bot row that answers for it
+        asked: dict[str, tuple[Any, Any]] = {}  # slug -> (the bot, the row whose chunks answer)
         twins: dict[str, list[Any]] = {}
         for bot in found:
             settings = bot.settings if isinstance(bot.settings, dict) else {}
@@ -129,25 +175,20 @@ async def _bots(db: Any, institution_id: uuid.UUID, run: doe.Levels | None = Non
         for bot in found:
             settings = bot.settings if isinstance(bot.settings, dict) else {}
             if run is None:
-                asked[bot.slug] = bot
+                asked[bot.slug] = (bot, bot)
             elif doe.TWIN_SETTING in settings or strategy_of(settings) != doe.STRUCTURED:
                 continue  # a twin, or a bot that is not chunked by article: neither is a level
             elif not run.twin:
-                asked[bot.slug] = bot
+                asked[bot.slug] = (bot, bot)
             else:
                 candidates = twins.get(bot.slug, [])
                 if len(candidates) != 1:
                     logger.warning("doe_twin_missing bot=%s twins=%d", bot.slug, len(candidates))
                     continue
-                twin = candidates[0]
-                twin_settings = twin.settings if isinstance(twin.settings, dict) else {}
-                if twin.status != "draft" or strategy_of(twin_settings) != doe.FIXED:
-                    raise RunError(f"the twin of {bot.slug!r} must be a draft bot chunked fixed")
-                if await _contents(s, twin.id) != await _contents(s, bot.id):
-                    raise RunError(f"the twin of {bot.slug!r} does not hold the same files")
-                asked[bot.slug] = twin
+                await _check_twin(s, bot.slug, bot, candidates[0])
+                asked[bot.slug] = (bot, candidates[0])
         loaded = _Loaded({}, {}, {})
-        for slug, bot in asked.items():
+        for slug, (bot, chunks) in asked.items():
             settings = bot.settings if isinstance(bot.settings, dict) else {}
             if run is not None:
                 settings = run.bot_settings(settings)
@@ -155,11 +196,11 @@ async def _bots(db: Any, institution_id: uuid.UUID, run: doe.Levels | None = Non
             loaded.languages[slug] = tuple(offered)
             loaded.bots[slug] = BotProfile(
                 institution_id=row.id,
-                bot_id=bot.id,
+                bot_id=chunks.id,
                 institution_name=row.name,
                 bot_name=bot.name,
                 contact_info=BotSettings.from_json(dict(settings)).contact_info,
-                content_version=bot.content_version,
+                content_version=chunks.content_version,
                 settings=settings,
                 default_language=offered[0],  # type: ignore[arg-type]
                 student_number_format=row.student_number_format,
@@ -167,13 +208,13 @@ async def _bots(db: Any, institution_id: uuid.UUID, run: doe.Levels | None = Non
             numbers = (
                 await s.execute(
                     select(Chunk.article_no)
-                    .where(Chunk.bot_id == bot.id, Chunk.is_active.is_(True), Chunk.article_no.is_not(None))
+                    .where(Chunk.bot_id == chunks.id, Chunk.is_active.is_(True), Chunk.article_no.is_not(None))
                     .distinct()
                 )
             ).scalars()
             known = {str(n) for n in numbers}
             if run is not None and run.twin:
-                windows = await _windows(s, bot.id)
+                windows = await _windows(s, chunks.id)
                 loaded.windows.update(windows)
                 known.update(article for found_in in windows.values() for article in found_in)
             loaded.articles[slug] = frozenset(known)

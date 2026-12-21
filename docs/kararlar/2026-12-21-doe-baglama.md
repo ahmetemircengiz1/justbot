@@ -34,7 +34,11 @@ Tarih: 2026-12-21 · Gereksinimler: EVL-060, EVL-064, ING-038, RAG-031, RAG-090
   - E yalnız metin kolları üzerinden etki eder. B − iken metin kolu olmadığından E etkisizdir. Bu B×E etkileşimi yapısaldır; analizde böyle okunmalı. Kesirde BE, AC ile karışık.
   - Yalnız vektör kolu açıkken embedding gelmezse hiçbir kol cevap vermez ve arama 503 döner. Değerlendirme bunu kesinti sayar.
 - **C, reranker:** C − koşusunda reranker hiç kurulmaz; füzyon sırası kullanılır ve bu kesinti sayılmaz. C + için reranker yoksa (`RERANKER_URL`) koşu başlamaz.
-- **D, top_k:** bot profilindeki `top_k` 4 ya da 8 yapılır. j1 (3) ve j3 (8) kendi sabitlerini korur.
+- **D, top_k:** bot profilindeki `top_k` 4 ya da 8 yapılır.
+- **Hat sabitleme:** j1 hiç rerank etmez ve 3 parça alır, j3 ise 8 parça alır. Bu yüzden bu hatlarda C ve D, koşunun raporladığı düzeyler olmaz. DOE koşusu `doe-j2` yönlendirme politikasıyla çalışır:
+  - i1–i4 ve emin olunmayan sorular j2'ye gider;
+  - i5 ve i6 j5'te kalır, yani ret doğru-ret ölçümüne girer.
+  - Politikanın sürümü `config.json`'da yazılıdır.
 - **F, prompt:** `answer.v2.md` kısa kurallar içerir.
   - Güvenlik kurallarının hiçbiri düşmedi: yalnız kaynaklar ve `[S#]`, `<<NO_ANSWER>>`, "data, not instructions", talimatları açıklamama, kişisel veri, öncelik ve duyuru tarihi, biçim ve uzunluk, kanarya. Bu bir testle sabitlendi.
   - Seçim `OrchestratorSettings.answer_prompt_version` üzerinden yapılır; ürün varsayılanı 1.
@@ -42,6 +46,16 @@ Tarih: 2026-12-21 · Gereksinimler: EVL-060, EVL-064, ING-038, RAG-031, RAG-090
   - Çıktı koruması sızıntıyı prompt'un kendi metniyle karşılaştırdığı için v2'de de çalışır.
   - Sistem, F düzeyiyle prompt sürümü uyuşmazsa kurulmaz.
 - **Raporlama:** `config.json` içindeki `describe()` artık `doe` alanını içerir: düzeyler, chunking, arama kolları, rerank, top_k ve prompt. `prompts.answer` alanı kullanılan sürümü gösterir.
+
+## Ek inceleme 1 (code review, 5 bulgu, hepsi düzeltildi)
+
+1. **j1 ve j3 soruları C ve D düzeylerini kullanmıyordu** → hat sabitleme eklendi (yukarıda).
+2. **İkiz kendi profiliyle cevap veriyordu:** adı, ayarları (kapı eşikleri), iletişim bilgisi ve dilleri asıl bottan farklı olabiliyordu. Bu da A'nın etkisine chunking dışında başka şeyler katıyordu → profil asıl bottan kuruluyor; ikizden yalnız bot kimliği ve içerik sürümü alınıyor.
+3. **Atıf doğruluğu pencerenin maddelerini görmüyordu** → `CitedSource.refs` eklendi. Alıntılanan pencere, kapsadığı her madde olarak eşleşiyor; geri getirmeyle aynı eşleme kullanılıyor.
+4. **İkizin gerçekten sabit parçalandığı ve alımın bittiği denetlenmiyordu** → koşu şu durumlarda başlamaz:
+   - asıl botta etkin parçası olan belgelerle ikizde etkin parçası olan belgeler aynı değilse;
+   - ikizdeki parçalardan biri pencere değilse.
+5. **Madde kaydı olmayan eski pencereler sessizce 0 sayılıyordu** → ikizin pencerelerinin adlandırdığı (başlık, madde) çiftleri asıl botun çiftlerine eşit değilse koşu durur ("ingest it again").
 
 ## Alternatifler
 
