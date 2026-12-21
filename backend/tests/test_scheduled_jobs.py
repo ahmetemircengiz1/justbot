@@ -273,7 +273,9 @@ async def test_a_stuck_job_stays_in_the_metrics_while_a_worker_announces_it(pane
         " WHERE name = $1",
         job.name,
     )
-    announcer = asyncio.create_task(Scheduler(db).announce([job], every=timedelta(seconds=60)))
+    # The interval changed in the code: the announcement carries it before any claim does.
+    moved = Job(job.name, timedelta(hours=6), ok)
+    announcer = asyncio.create_task(Scheduler(db).announce([moved], every=timedelta(seconds=60)))
     for _ in range(200):
         if job.name in {s.name for s in await job_states(db)}:
             break
@@ -281,7 +283,8 @@ async def test_a_stuck_job_stays_in_the_metrics_while_a_worker_announces_it(pane
     announcer.cancel()
     with pytest.raises(asyncio.CancelledError):
         await announcer
-    assert job.name in {s.name for s in await job_states(db)}
+    states = {s.name: s for s in await job_states(db)}
+    assert states[job.name].every_seconds == 6 * 3600
 
 
 async def test_a_refused_worker_waits_for_a_held_lease_not_a_second(panel_app, superuser_conn) -> None:
@@ -300,10 +303,11 @@ async def test_a_refused_worker_waits_for_a_held_lease_not_a_second(panel_app, s
     )
     wait = await Scheduler(db)._next_due(job)
     assert timedelta(seconds=15) < wait <= timedelta(seconds=20)
-    assert Job("x", timedelta(days=1), ok).limit == timedelta(minutes=15)
-    # A limit past the stale alert (three intervals and 15 min) is refused at start.
+    assert Job("x", timedelta(seconds=10), ok).limit == timedelta(minutes=15)
+    assert Job("x", timedelta(hours=1), ok).limit == timedelta(minutes=54)  # cut before the next run
+    # A limit a healthy run could reach the stale alert with is refused at start.
     with pytest.raises(ValueError):
-        Job("x", timedelta(seconds=10), ok, timeout=timedelta(minutes=16))
+        Job("x", timedelta(hours=1), ok, timeout=timedelta(hours=2, minutes=16))
 
 
 def test_every_worker_job_is_cut_before_its_stale_alert() -> None:

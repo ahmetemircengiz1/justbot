@@ -8,8 +8,8 @@ together run it once). A refused worker sleeps until the job is next due (the la
 whole interval), so the job keeps its interval however many workers there are.
 
 The lease is renewed while the job runs, so a worker that dies mid-run blocks the job for one
-lease at most; a run is cut at its limit (15 min, or its own `timeout`, never past its stale
-alert), so a hung call never holds the job for good; batched jobs go on at the next run. Each
+lease at most; a run is cut at its limit (most of an interval, at least 15 min, never past its
+stale alert), so a hung call never holds the job past its next run. Each
 claim writes a fresh `holder` token: renewing and releasing match it, so a run whose lease
 lapsed and was taken over touches nothing of the new holder's, whatever the timing.
 
@@ -38,9 +38,10 @@ from app.models.schedule import ScheduledJob
 logger = logging.getLogger(__name__)
 
 DEFAULT_LEASE = timedelta(minutes=10)
-DEFAULT_TIMEOUT = timedelta(minutes=15)
-# ScheduledJobStale fires after three intervals plus this without a success (alerts.yml); a run
-# must be cut before then, so a slow healthy run never pages and a hung one never hides.
+MIN_LIMIT = timedelta(minutes=15)
+# ScheduledJobStale fires after three intervals plus this without a success (alerts.yml). The
+# next run starts up to an interval after the last success ended, so a run must end within two
+# intervals plus this: a slow healthy run never pages and a hung one never hides.
 ALERT_GRACE = timedelta(seconds=900)
 RETRY = timedelta(minutes=5)  # after a claim that failed (database away), at most
 MIN_WAIT = timedelta(seconds=1)
@@ -57,16 +58,18 @@ class Job:
     every: timedelta
     run: Callable[[], Awaitable[object]]
     lease: timedelta = DEFAULT_LEASE
-    timeout: timedelta | None = None  # None: DEFAULT_TIMEOUT
+    timeout: timedelta | None = None  # None: most of an interval, at least MIN_LIMIT
 
     def __post_init__(self) -> None:
-        if self.limit > 3 * self.every + ALERT_GRACE:
+        if self.limit > 2 * self.every + ALERT_GRACE:
             raise ValueError(f"job {self.name}: its time limit outlasts its stale alert")
 
     @property
     def limit(self) -> timedelta:
-        """A hung run is cut here, before the next run of a long job is due and before its alert."""
-        return self.timeout if self.timeout is not None else DEFAULT_TIMEOUT
+        """A hung run is cut here: before the next run is due, so it never costs one."""
+        if self.timeout is not None:
+            return self.timeout
+        return max(MIN_LIMIT, timedelta(seconds=self.every.total_seconds() * CLAIM_SHARE))
 
 
 @dataclass(frozen=True)
@@ -209,14 +212,17 @@ class Scheduler:
             await asyncio.sleep(wait.total_seconds())
 
     async def announce(self, jobs: Sequence[Job], *, every: timedelta = ANNOUNCE_EVERY) -> None:
-        """Mark the jobs this worker runs as seen, for as long as it lives."""
-        names = [job.name for job in jobs]
+        """Mark the jobs this worker runs as seen, with their current interval (which the alert
+        reads), for as long as it lives."""
         while True:
             try:
                 async with unscoped_session(self._db) as s:
-                    await s.execute(
-                        update(ScheduledJob).where(ScheduledJob.name.in_(names)).values(seen_at=func.now())
-                    )
+                    for job in jobs:
+                        await s.execute(
+                            update(ScheduledJob)
+                            .where(ScheduledJob.name == job.name)
+                            .values(seen_at=func.now(), every_seconds=max(1, int(job.every.total_seconds())))
+                        )
             except asyncio.CancelledError:
                 raise
             except Exception as error:  # noqa: BLE001 - tried again next time
