@@ -156,8 +156,16 @@ tests:
         values: "1x1600"
       - series: 'justbot_scheduled_job_backlog_since_timestamp_seconds{name="clear"}'
         values: "0x1600"
+      - series: 'justbot_scheduled_job_interval_seconds{name="behind"}'
+        values: "3600x1600"
+      - series: 'justbot_scheduled_job_interval_seconds{name="clear"}'
+        values: "3600x1600"
+      - series: 'justbot_scheduled_job_backlog_since_timestamp_seconds{name="daily"}'
+        values: "1x1600"
+      - series: 'justbot_scheduled_job_interval_seconds{name="daily"}'
+        values: "86400x1600"
     alert_rule_test:
-      - eval_time: 1500m
+      - eval_time: 1560m
         alertname: ScheduledJobBacklog
         exp_alerts:
           - exp_labels: {severity: P2, name: behind}

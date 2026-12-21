@@ -80,3 +80,8 @@ Spec "Postgres advisory lock" diyordu. İşlem kapsamlı kilit, iş süresince b
 ## Ek inceleme 8: 1 bulgu, düzeltildi
 
 - Bütçesi biten geçiş kalan işi sessizce bırakıyordu; erimeyen birikim (saklamada SEC-132 aşımı) görünmezdi: bütçesi biten geçiş `Partial` döner, iş `backlog_since` ile işaretlenir, tam biten geçiş işareti kaldırır; `/metrics` gösterir, bir gün süren birikim `ScheduledJobBacklog` (P2) alarmı verir; her yarım geçiş `scheduled_job_budget_spent` loglar (testler).
+
+## Ek inceleme 9: 2 bulgu, düzeltildi
+
+- Günlük işte bir gün eşiği, birikimi bir sonraki geçişte eriyecek işi de çaldırabilirdi: eşik iki aralık (en az bir gün) + 1 sa (promtool testi: günlük iş çalmaz, saatlik çalar).
+- Bitmiş ama süre sınırını az geçmiş geçiş yarım sayılıyordu: yarım yalnız bir döngü süre yüzünden durduysa ya da kurum atlandıysa.

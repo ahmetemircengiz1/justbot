@@ -120,7 +120,8 @@ groups:
       - alert: ScheduledJobBacklog
         expr: |
           justbot_scheduled_job_backlog_since_timestamp_seconds > 0
-          and time() - justbot_scheduled_job_backlog_since_timestamp_seconds > 24 * 3600
+          and time() - justbot_scheduled_job_backlog_since_timestamp_seconds
+            > clamp_min(2 * justbot_scheduled_job_interval_seconds, 24 * 3600) + 3600
         for: 15m
         labels: {severity: P2}
         annotations:

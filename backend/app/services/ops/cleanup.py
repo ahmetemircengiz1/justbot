@@ -36,7 +36,11 @@ async def purge_identity(db: Database, *, batch: int = BATCH, budget: timedelta 
     """Sessions and invites 30 days past their expiry (migration 032); returns how many."""
     total = 0
     deadline = time.monotonic() + budget.total_seconds()
-    while time.monotonic() < deadline:
+    unfinished = False
+    while True:
+        if time.monotonic() >= deadline:
+            unfinished = True
+            break
         async with unscoped_session(db) as s:
             gone = int((await s.execute(_IDENTITY, {"limit": batch})).scalar_one())
         total += gone
@@ -44,14 +48,16 @@ async def purge_identity(db: Database, *, batch: int = BATCH, budget: timedelta 
             break
     if total:
         logger.info("identity_cleanup_purged rows=%d", total)
-    return Partial(total) if time.monotonic() >= deadline else total
+    return Partial(total) if unfinished else total
 
 
 async def purge_institution_jobs(
     db: Database, institution_id: uuid.UUID, *, batch: int = BATCH, deadline: float | None = None
 ) -> int:
     total = 0
-    while deadline is None or time.monotonic() < deadline:
+    while True:
+        if deadline is not None and time.monotonic() >= deadline:
+            return Partial(total)
         async with tenant_session(db, institution_id) as s:
             due = (
                 select(Job.id)
@@ -74,8 +80,7 @@ async def purge_institution_jobs(
             )
         total += gone
         if gone < batch:
-            break
-    return total
+            return total
 
 
 async def purge_finished_jobs(db: Database, *, batch: int = BATCH, budget: timedelta = BUDGET) -> int:
@@ -83,12 +88,15 @@ async def purge_finished_jobs(db: Database, *, batch: int = BATCH, budget: timed
         institutions = list((await s.execute(_INSTITUTIONS)).scalars())
     random.shuffle(institutions)
     deadline = time.monotonic() + budget.total_seconds()
-    total, failed = 0, 0
+    total, failed, unfinished = 0, 0, False
     for institution_id in institutions:
         if time.monotonic() >= deadline:
+            unfinished = True
             break
         try:
-            total += await purge_institution_jobs(db, institution_id, batch=batch, deadline=deadline)
+            gone = await purge_institution_jobs(db, institution_id, batch=batch, deadline=deadline)
+            total += gone
+            unfinished = unfinished or isinstance(gone, Partial)
         except Exception as error:  # noqa: BLE001 - one institution never stops the others
             failed += 1
             logger.warning("job_cleanup_failed institution_id=%s error=%s", institution_id, type(error).__name__)
@@ -96,4 +104,4 @@ async def purge_finished_jobs(db: Database, *, batch: int = BATCH, budget: timed
         raise RuntimeError(f"job cleanup failed for {failed} institutions")
     if total:
         logger.info("job_cleanup_purged jobs=%d", total)
-    return Partial(total) if time.monotonic() >= deadline else total
+    return Partial(total) if unfinished else total

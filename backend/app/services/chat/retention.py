@@ -38,7 +38,9 @@ async def purge_institution(
 ) -> int:
     """Delete the institution's expired conversations; returns how many."""
     total = 0
-    while deadline is None or time.monotonic() < deadline:
+    while True:
+        if deadline is not None and time.monotonic() >= deadline:
+            return Partial(total)  # stopped with work maybe left
         async with tenant_session(db, institution_id) as s:
             due = (
                 select(Conversation.id)
@@ -58,8 +60,7 @@ async def purge_institution(
             )
         total += gone
         if gone < batch:
-            break
-    return total
+            return total
 
 
 async def purge_expired(db: Database, *, batch: int = BATCH, budget: timedelta = BUDGET) -> int:
@@ -69,12 +70,15 @@ async def purge_expired(db: Database, *, batch: int = BATCH, budget: timedelta =
         institutions = list((await s.execute(_INSTITUTIONS)).scalars())
     random.shuffle(institutions)
     deadline = time.monotonic() + budget.total_seconds()
-    total, failed = 0, 0
+    total, failed, unfinished = 0, 0, False
     for institution_id in institutions:
         if time.monotonic() >= deadline:
+            unfinished = True  # institutions left for the next pass
             break
         try:
-            total += await purge_institution(db, institution_id, batch=batch, deadline=deadline)
+            gone = await purge_institution(db, institution_id, batch=batch, deadline=deadline)
+            total += gone
+            unfinished = unfinished or isinstance(gone, Partial)
         except Exception as error:  # noqa: BLE001 - one institution never stops the others
             failed += 1
             logger.warning("conversation_retention_failed institution_id=%s error=%s", institution_id, type(error).__name__)
@@ -83,4 +87,4 @@ async def purge_expired(db: Database, *, batch: int = BATCH, budget: timedelta =
     if total:
         logger.info("conversation_retention_purged conversations=%d", total)
     # Out of budget: work may be left; the scheduler records the backlog and alerts if it lasts.
-    return Partial(total) if time.monotonic() >= deadline else total
+    return Partial(total) if unfinished else total
