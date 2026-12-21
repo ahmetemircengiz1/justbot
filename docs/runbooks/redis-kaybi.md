@@ -13,7 +13,7 @@
 1. `deploy/compose.sh ps redis`, `deploy/compose.sh logs --since 30m redis` (bellek sınırı? OOM?).
 2. `deploy/compose.sh up -d redis`; sağlıklı olunca api ve worker kendiliğinden bağlanır (gerekirse `deploy/compose.sh restart api worker`).
 3. `GET /health/deep` yeşil mi; yeni sohbet açılıyor mu?
-4. Defter sıfırlandığı için ay sonuna kadar bütçe fazla harcanabilir: panelin kullanım raporunda o ayın toplamına bak; sınırın yakınındaki kurumlarda kurum bütçesini (`monthly_token_budget`) o ay için geçici olarak düşür ya da `maliyet-patlamasi.md`.
+4. Defter sıfırlandığı için ay sonuna kadar bütçe fazla harcanabilir: panelin kullanım raporunda o ayın toplamına bak; sınırın yakınındaki kurumlarda aylık bütçeyi o ay için geçici olarak düşür (`PUT /platform/api/institutions/{kurum}/budget`, `maliyet-patlamasi.md`); ay dönünce eski değere getir.
 
 ## Sonra
 

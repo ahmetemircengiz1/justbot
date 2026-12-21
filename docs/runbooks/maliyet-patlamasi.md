@@ -10,8 +10,8 @@
 
 ## Adımlar
 
-- **Tek bot:** Owner duraklatır, ya da Editor widget soru hakkını daraltır (panel → Widget → kullanım sınırı). Botun günlük bütçesi bot ayarlarındaki `daily_token_budget` ile düşürülür (üst sınır `QUOTA_BOT_DAILY_TOKENS_MAX`).
-- **Tek kurum:** kurumun aylık bütçesi düşürülür (`monthly_token_budget`); gerekirse kurum askıya alınır (platform admin).
+- **Tek bot:** Owner duraklatır, ya da Editor widget soru hakkını daraltır (panel → Widget → kullanım sınırı). Bot başına günlük bütçenin panelde ayarı yok; platform varsayılanı `QUOTA_BOT_DAILY_TOKENS`.
+- **Tek kurum:** platform admin kurumun aylık bütçesini düşürür: `PUT /platform/api/institutions/{kurum}/budget` `{"monthly_token_budget": <token>}` (0 = platform varsayılanı; eski ve yeni değer denetim kaydına). Gerekirse kurum askıya alınır.
 - **Platform geneli:** `.env` → `QUOTA_PLATFORM_DAILY_TOKENS` düşürülür ve `deploy/compose.sh up -d api worker`; acil durumda platform yalnız-arama modu (LLM kapalı, maliyet sıfıra iner).
 - Bütçe dolunca yeni cevap üretilmez, kaynak listesi verilir; bu güvenli varsayılandır.
 
