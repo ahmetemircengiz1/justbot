@@ -34,3 +34,7 @@ Temel `docker-compose.yml` zaten sertleştirilmiş (salt okunur kök, `cap_drop:
 - Reranker profili kapalıyken de imaj değişkeni zorunlu: bilerek böyle (sürüm hattı hep üretir), dosyada ve runbook'ta yazıyor.
 - Üç host aynı olamaz: runbook ve Caddyfile'da yazıyor.
 - 80. port her Host'u yönlendiriyordu: yalnız bilinen hostlar ve yalnız Cloudflare'den; gerisi kesiliyor.
+
+## Ek inceleme 2: 1 bulgu, düzeltildi (önemli)
+
+Caddy yönergeleri sabit bir sıraya göre çalıştırır: `redir` `abort`'tan önce, `abort` ise `reverse_proxy`'den sonra gelir. Yani Cloudflare denetimi hiç devreye girmiyordu; 80'de yönlendirme, 443'te api'ye vekâlet önce yapılıyordu. İki blok da sırayı koruyan `route { }` içine alındı. `caddy adapt` çıktısıyla doğrulandı: 443'te `abort → respond 404 → reverse_proxy`, 80'de `abort → 308`. Test bu yapıyı kilitliyor.

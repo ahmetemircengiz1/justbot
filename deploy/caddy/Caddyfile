@@ -21,11 +21,6 @@
 
 (edge) {
 	tls /certs/origin.pem /certs/origin.key
-	import cloudflare_only
-
-	# Internal only: deep health and metrics are read inside the host, never through the edge.
-	@internal path /health/deep /health/deep/* /metrics /metrics/*
-	respond @internal 404
 
 	header {
 		Strict-Transport-Security "max-age=31536000; includeSubDomains"
@@ -35,12 +30,20 @@
 	request_body {
 		max_size 30MB
 	}
-	reverse_proxy api:8000 {
-		# One trusted hop: the api trusts X-Forwarded-For only from this container and reads
-		# the visitor's address as Caddy resolved it, never a value the visitor sent.
-		header_up X-Forwarded-For {client_ip}
-		header_up -CF-Connecting-IP
-		flush_interval -1
+	# `route` keeps this order: Caddy otherwise sorts directives, and `abort` would run only after
+	# `reverse_proxy` (and `respond`) had answered.
+	route {
+		import cloudflare_only
+		# Internal only: deep health and metrics are read inside the host, never through the edge.
+		@internal path /health/deep /health/deep/* /metrics /metrics/*
+		respond @internal 404
+		reverse_proxy api:8000 {
+			# One trusted hop: the api trusts X-Forwarded-For only from this container and reads
+			# the visitor's address as Caddy resolved it, never a value the visitor sent.
+			header_up X-Forwarded-For {client_ip}
+			header_up -CF-Connecting-IP
+			flush_interval -1
+		}
 	}
 }
 
@@ -51,8 +54,10 @@
 
 # Plain HTTP: only the known hosts, only from Cloudflare, are sent to HTTPS; anything else is cut.
 http://{$API_HOST}, http://{$CHAT_HOST}, http://{$PANEL_HOST} {
-	import cloudflare_only
-	redir https://{host}{uri} 308
+	route {
+		import cloudflare_only
+		redir https://{host}{uri} 308
+	}
 }
 
 http:// {

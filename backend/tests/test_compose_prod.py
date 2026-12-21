@@ -67,6 +67,12 @@ def test_the_edge_refuses_everyone_but_cloudflare_and_hides_internal_paths() -> 
     assert ranges and all(ipaddress.ip_network(r) for r in ranges)
     assert "@not_cloudflare not remote_ip {$CLOUDFLARE_RANGES}" in CADDYFILE
     assert "abort @not_cloudflare" in CADDYFILE
+    # Caddy sorts directives (abort after reverse_proxy, redir before abort) except inside
+    # `route`: both answering blocks open with the Cloudflare check inside one. Checked once with
+    # `caddy adapt`: handlers abort, respond 404, reverse_proxy on 443; abort, redirect on 80.
+    assert CADDYFILE.count("route {\n\t\timport cloudflare_only\n") == 2
+    edge = CADDYFILE.split("(edge) {", 1)[1].split("\n}\n", 1)[0]
+    assert edge.index("import cloudflare_only") < edge.index("respond @internal 404") < edge.index("reverse_proxy")
     assert "trusted_proxies static {$CLOUDFLARE_RANGES}" in CADDYFILE
     assert "client_ip_headers CF-Connecting-IP" in CADDYFILE
     assert "/health/deep" in CADDYFILE and "/metrics" in CADDYFILE and "respond @internal 404" in CADDYFILE
