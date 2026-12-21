@@ -23,7 +23,11 @@ const LABEL = /^(?!-)[a-z0-9-]{1,63}(?<!-)$/;
 /** A host name as the server stores it (lower case, no scheme, path, port or trailing dot), or
  * null when it cannot be one. */
 export function cleanHostname(text: string): string | null {
-  let host = text.trim().toLowerCase().replace(/\.$/, "");
+  // The dotted capital I lower-cases to "i" plus a combining dot in every locale but Turkish (and
+  // the Turkish locale would turn a plain "I" into a dotless one): it is mapped to "i" first, and
+  // a combining dot left anywhere is refused.
+  let host = text.trim().replace(/\u0130/g, "i").toLowerCase().replace(/\.$/, "");
+  if (host.includes("\u0307")) return null;
   // An internationalised name (non-ASCII letters) becomes its punycode form, as the server stores it.
   // Only a bare host is converted: anything a URL would read as path, port or user is refused.
   if (/[^\x00-\x7f]/.test(host)) {

@@ -55,7 +55,9 @@ describe("cleanHostname", () => {
 
   it("turns an internationalised name into punycode and refuses one with a path or port", () => {
     expect(cleanHostname("öğrenci.ytü.edu.tr")).toBe("xn--renci-iua10a.xn--yt-yka.edu.tr");
-    for (const bad of ["öğrenci.edu.tr/x", "öğrenci.edu.tr:80", "ö@x.tr", "ö ğ.tr"]) {
+    expect(cleanHostname("İSTANBUL.EDU.TR")).toBe("istanbul.edu.tr");
+    expect(cleanHostname("YILDIZ.EDU.TR")).toBe("yildiz.edu.tr");
+    for (const bad of ["i\u0307stanbul.edu.tr", "öğrenci.edu.tr/x", "öğrenci.edu.tr:80", "ö@x.tr", "ö ğ.tr"]) {
       expect(cleanHostname(bad)).toBeNull();
     }
   });
