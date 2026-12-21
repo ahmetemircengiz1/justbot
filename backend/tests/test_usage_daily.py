@@ -199,8 +199,17 @@ async def test_the_month_waits_for_its_last_day_and_for_the_lock_and_is_counted_
     assert await superuser_conn.fetchval("SELECT count(*) FROM usage_reports WHERE institution_id = $1", iid) == 0
     assert mailer.outbox == []
 
+    # A day an hourly pass stored keeps its figures and its price; only the missing day is counted.
+    await superuser_conn.execute(
+        "INSERT INTO usage_daily (institution_id, bot_id, day, questions, tokens_in, cost_micro_usd)"
+        " VALUES ($1, $2, DATE '2026-12-20', 5, 50, 777)",
+        iid, content.bot,
+    )
     assert await usage.report(iid) is True
-    assert [m.to for m in mailer.outbox] == [owner.email] and "Soru: 2" in mailer.outbox[0].text
+    assert [m.to for m in mailer.outbox] == [owner.email] and "Soru: 7" in mailer.outbox[0].text
+    assert await superuser_conn.fetchval(
+        "SELECT cost_micro_usd FROM usage_daily WHERE institution_id = $1 AND day = DATE '2026-12-20'", iid
+    ) == 777
 
 
 async def test_a_month_without_usage_is_marked_but_not_mailed(panel_app, http, clock, superuser_conn) -> None:

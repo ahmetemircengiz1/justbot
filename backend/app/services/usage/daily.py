@@ -115,8 +115,11 @@ class UsageAggregator:
     async def _lock(self, s: AsyncSession, institution_id: uuid.UUID) -> bool:
         return bool((await s.execute(_TRY_LOCK, {"space": _LOCK_SPACE, "key": str(institution_id)})).scalar_one())
 
-    async def _recount(self, s: AsyncSession, institution_id: uuid.UUID, first: date, last: date) -> int:
-        """Upsert the days `first`..`last` from the messages still kept; returns the rows."""
+    async def _recount(
+        self, s: AsyncSession, institution_id: uuid.UUID, first: date, last: date, *, fill_only: bool = False
+    ) -> int:
+        """Upsert the days `first`..`last` from the messages still kept; returns the rows.
+        `fill_only` writes days that have no row yet and leaves stored ones (and their price) alone."""
         now = self._clock()
         since = datetime.combine(first, time(), self._zone)
         until = datetime.combine(last + timedelta(days=1), time(), self._zone)
@@ -166,10 +169,31 @@ class UsageAggregator:
                 "computed_at": now,
             }
             stmt = insert(UsageDaily).values(institution_id=institution_id, bot_id=bot_id, day=day, **values)
-            await s.execute(
-                stmt.on_conflict_do_update(index_elements=["institution_id", "bot_id", "day"], set_=self._kept(stmt, now))
-            )
+            if fill_only:
+                await s.execute(stmt.on_conflict_do_nothing(index_elements=["institution_id", "bot_id", "day"]))
+            else:
+                await s.execute(
+                    stmt.on_conflict_do_update(index_elements=["institution_id", "bot_id", "day"], set_=self._kept(stmt, now))
+                )
         return len(rows)
+
+    async def _fill_missing(self, s: AsyncSession, institution_id: uuid.UUID, first: date, last: date) -> None:
+        """Count the days of the month no pass wrote (one bounded query per day, usually none);
+        days already stored keep their figures and the price they were computed at."""
+        stored = set(
+            (
+                await s.execute(
+                    select(UsageDaily.day)
+                    .where(UsageDaily.institution_id == institution_id, UsageDaily.day >= first, UsageDaily.day <= last)
+                    .distinct()
+                )
+            ).scalars()
+        )
+        day = first
+        while day <= last:
+            if day not in stored:
+                await self._recount(s, institution_id, day, day, fill_only=True)
+            day += timedelta(days=1)
 
     def _kept(self, stmt: Any, now: datetime) -> dict[str, Any]:
         """What a recount writes over a stored day: never less than it held. A retention purge (an
@@ -211,7 +235,7 @@ class UsageAggregator:
             ).scalar_one_or_none()
             if claimed is None:
                 return False
-            await self._recount(s, institution_id, first, last)
+            await self._fill_missing(s, institution_id, first, last)
             totals = await month_totals(s, institution_id, first, last)
             name = (await s.execute(select(Institution.name).where(Institution.id == institution_id))).scalar_one()
             owners = list(
