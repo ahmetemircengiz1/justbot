@@ -98,6 +98,10 @@ Bulgular: kaynağı henüz etkin olmayan bir ikiz, reddedilmiş parçalar ve sü
 - **Düzeltme:** mesaj artık tek ve doğru yolu gösteriyor: belgenin enjeksiyon metni çıkarılmış yeni bir sürümünü iki bota da yüklemek. Reddedilen parçalar böylece eski sürümde kalır. Mesaj ayrıca canlı bottan silmemeyi söylüyor.
 - Test: temiz sürüm iki botta da güncel olunca koşu devam ediyor.
 
+## Ek inceleme 7
+
+Code review (cae6e31...74ceeba): bulgu yok.
+
 ## Alternatifler
 
 - **Tek bot içinde ikinci bir chunk kümesi** (yeni bir kolon ya da tablo, arama filtresi): canlı arama yoluna dokunur ve migration ister. Değerlendirme içeriğinin canlı bota karışma riski taşıdığı için reddedildi. İkiz bot ayrı bir kimliktir ve taslak olduğu için hiçbir kanaldan cevap vermez.
