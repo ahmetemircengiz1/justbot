@@ -64,3 +64,7 @@ Aynı botta bir yönetmelik "ders kaydı 15 Eylül" derken bir duyuru "22 Eylül
 - Aramada olmayan parçalar için ikinci tarama, botta böyle bir parça yoksa hiç çalışmıyor (önce tek bir `EXISTS` sorgusu). Ölçüm yapılmadı: OPEN; canlı veride `perf-measurement` ile ölçülecek.
 
 ## Ek inceleme 6: bulgu yok
+
+## Ek not: çevrimdışı değerlendirme
+
+Çelişki sorgusu veritabanı olmadan (`db=None`, sahte arayıcıyla çevrimdışı değerlendirme) `AttributeError` verip `conflicts_unavailable` bayrağı koyuyordu; değerlendirme bunu kesinti sayıp koşuyu reddediyordu (eval suite'inde 32 test kırmızıydı, verify_local eval'e dokunulmadığı için koşmamıştı). Veritabanı yoksa okunacak çelişki tablosu da yoktur: sorgu atlanır, bayrak konmaz. Serviste veritabanı her zaman vardır; oradaki davranış değişmedi.
