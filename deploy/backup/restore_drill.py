@@ -33,10 +33,12 @@ COUNTS = (
     "ORDER BY table_name"
 )
 # A chunk is searchable when its own embedding finds it (distance 0) and one of its own
-# lexemes matches its text index.
+# lexemes matches its text index. Exact search (no approximate index), so a sound restore never
+# misses its own row; chunks without text in their index are not sampled.
 CHUNKS = (
+    "SET enable_indexscan = off; SET enable_bitmapscan = off; "
     "WITH s AS (SELECT id, embedding, tsv FROM chunks WHERE embedding IS NOT NULL "
-    "ORDER BY random() LIMIT 20) "
+    "AND length(tsv) > 0 ORDER BY random() LIMIT 20) "
     "SELECT count(*) FILTER (WHERE "
     "(SELECT c.embedding <=> s.embedding FROM chunks c WHERE c.embedding IS NOT NULL "
     "ORDER BY c.embedding <=> s.embedding LIMIT 1) < 1e-6 "
@@ -65,6 +67,9 @@ FROM generate_series(1, {count}) AS n;
 
 def compose(files: list[str], *args: str, env: dict[str, str], check: bool = True, capture: bool = False) -> str:
     command = ["docker", "compose", "-p", PROJECT]
+    # The server's settings (store, passphrase) are in the repo root's .env, not next to the files.
+    if (ROOT / ".env").is_file() and "docker-compose.drill-s3.yml" in files:
+        command += ["--env-file", str(ROOT / ".env")]
     for name in files:
         command += ["-f", str(HERE / name)]
     run = subprocess.run(  # noqa: S603 - fixed arguments
@@ -120,13 +125,30 @@ def seed_local(files: list[str], env: dict[str, str]) -> int:
     return 200
 
 
+def deployed_image() -> str | None:
+    """The postgres image of the running release (deploy/release/deploy.sh keeps it)."""
+    state = Path(os.environ.get("JUSTBOT_RELEASES_DIR", "/var/lib/justbot/releases")) / "current.env"
+    if not state.is_file():
+        return None
+    for line in state.read_text(encoding="utf-8").splitlines():
+        name, _, value = line.partition("=")
+        if name == "JUSTBOT_POSTGRES_IMAGE" and value:
+            return value
+    return None
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--local", action="store_true", help="prove the drill locally, without a store")
-    parser.add_argument("--image", default=os.environ.get("JUSTBOT_POSTGRES_IMAGE", "justbot-postgres:dev"))
+    parser.add_argument("--image", help="postgres image (default: the deployed release's)")
     args = parser.parse_args()
 
-    env = dict(os.environ, JUSTBOT_POSTGRES_IMAGE=args.image)
+    image = args.image or os.environ.get("JUSTBOT_POSTGRES_IMAGE") or deployed_image()
+    if not image:
+        image = "justbot-postgres:dev" if args.local else ""
+    if not image:
+        raise SystemExit("drill_failed step=image reason=no_postgres_image")
+    env = dict(os.environ, JUSTBOT_POSTGRES_IMAGE=image)
     files = ["docker-compose.drill.yml"]
     if args.local:
         files.append("docker-compose.drill-local.yml")
@@ -151,12 +173,12 @@ def main() -> int:
         version = psql(files, "restore", "SELECT string_agg(version_num, ',') FROM alembic_version", env)
         counts = dict(line.split("|", 1) for line in psql(files, "restore", COUNTS, env).splitlines() if line)
         rows = sum(int(value) for value in counts.values())
-        found, sampled = (int(x) for x in psql(files, "restore", CHUNKS, env).split("|"))
+        found, sampled = (int(x) for x in psql(files, "restore", CHUNKS, env).splitlines()[-1].split("|"))
         ok = bool(version) and sampled > 0 and found == sampled
         if expected is not None:
             ok = ok and int(counts.get("chunks", "0")) == expected
         mode = "local" if args.local else "store"
-        day = dt.datetime.now(dt.UTC).strftime("%Y-%m-%d")
+        day = dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%d")
         print(
             f"| {day} | {mode} | {version} | {len(counts)} tables, {rows} rows | "
             f"{found}/{sampled} chunks | {seconds} s | {'OK' if ok else 'FAILED'} |"

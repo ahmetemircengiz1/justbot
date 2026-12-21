@@ -17,7 +17,8 @@ RPO: WAL en geç 5 dk'da arşivlenir (≤ 15 dk). RTO: provada ölçülür, `res
 1. `.env`: `BACKUP_S3_*`, `BACKUP_POSTGRES_PASSPHRASE`, `BACKUP_FILES_PASSPHRASE` (`.env.example`). İki parola rastgele (`openssl rand -base64 48`) ve **sunucu dışında da** saklanır (parola yöneticisi); parolasız yedek geri açılmaz.
 2. Depo: `docker compose -f docker-compose.yml -f deploy/docker-compose.prod.yml exec postgres pgbackrest stanza-create`, sonra `... exec postgres pgbackrest check`.
 3. Zamanlayıcı (`/etc/systemd/system/justbot-backup.service` + `.timer`, her gün 03:30 UTC): `ExecStart=/srv/justbot/deploy/backup/backup.sh`, `OnCalendar=*-*-* 03:30:00 UTC`, `Persistent=true`. `BACKUP_TEXTFILE_DIR` node-exporter'ın okuduğu dizin (`/var/lib/node-exporter`).
-4. İzleme: `BackupStale` alarmı son başarılı çalışma 26 saati geçince çalar (`alarmlar.md`).
+4. İzleme: `BackupStale` alarmı son başarılı çalışma 26 saati geçince çalar. WAL için ikinci zamanlayıcı `justbot-wal-status.timer` her 5 dk `deploy/backup/archive_status.sh`'yi koşar; `WalArchiveFailing` / `WalArchiveUnchecked` alarmları (`alarmlar.md`).
+5. Güvenlik duvarı: `backup` köprüsü (`jb-backup`) dışarıya yalnız yedek deposunun adresine 443 çıkabilir, gerisi düşer (ör. `iptables -I DOCKER-USER -i jb-backup ! -d <depo-ip> -j DROP`). Postgres'in genel internete çıkışı olmaz.
 
 ## Aylık prova (OPS-052)
 

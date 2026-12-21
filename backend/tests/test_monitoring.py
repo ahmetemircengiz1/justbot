@@ -24,7 +24,12 @@ RUNBOOK = (ROOT / "docs" / "runbooks" / "alarmlar.md").read_text(encoding="utf-8
 DIGEST = re.compile(r"^[\w./-]+@sha256:[0-9a-f]{64}$")
 SUFFIXES = ("_total", "_bucket", "_count", "_sum")
 # Written by a script into node-exporter's textfile directory, not by the api.
-EXTERNAL = {"justbot_backup_last_success_timestamp_seconds"}
+EXTERNAL = {
+    "justbot_backup_last_success_timestamp_seconds",
+    "justbot_wal_last_archived_timestamp_seconds",
+    "justbot_wal_last_failed_timestamp_seconds",
+    "justbot_wal_checked_timestamp_seconds",
+}
 
 
 def _ours() -> set[str]:

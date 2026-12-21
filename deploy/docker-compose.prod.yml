@@ -38,7 +38,9 @@ services:
       PGBACKREST_REPO1_S3_KEY: ${BACKUP_S3_ACCESS_KEY_ID:?set the backup access key id}
       PGBACKREST_REPO1_S3_KEY_SECRET: ${BACKUP_S3_SECRET_ACCESS_KEY:?set the backup secret key}
       PGBACKREST_REPO1_CIPHER_PASS: ${BACKUP_POSTGRES_PASSPHRASE:?set the postgres backup passphrase}
-    # `backup` reaches the object store (outbound only; nothing is published, no other member).
+    # `backup` gives Postgres outbound access for its WAL archive: nothing is published and no
+    # other service is on it, but it is not limited to the store's host. Limit it with the
+    # server's firewall (runbook: outbound 443 to the store only for this bridge).
     networks: [backend, backup]
 
   # Uploaded files (OPS-050): restic, encrypted before upload; 7 daily + 4 weekly snapshots.
@@ -117,7 +119,9 @@ services:
         condition: service_healthy
 
 networks:
-  backup: {} # outbound to the backup store only
+  backup: # outbound for the backup store; the host firewall narrows it (docs/runbooks/yedekleme.md)
+    driver_opts:
+      com.docker.network.bridge.name: jb-backup
   edge:
     ipam:
       config:

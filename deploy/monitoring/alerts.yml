@@ -86,6 +86,26 @@ groups:
           summary: No backup has finished in the last 26 hours.
           runbook: docs/runbooks/alarmlar.md#backupstale
 
+      - alert: WalArchiveFailing
+        # deploy/backup/archive_status.sh: archiving has failed since its last success; the 15
+        # minute RPO is being missed and pg_wal grows.
+        expr: max(justbot_wal_last_failed_timestamp_seconds) > max(justbot_wal_last_archived_timestamp_seconds)
+        for: 15m
+        labels: {severity: P2}
+        annotations:
+          summary: WAL archiving to the backup store is failing.
+          runbook: docs/runbooks/alarmlar.md#walarchivefailing
+
+      - alert: WalArchiveUnchecked
+        expr: |
+          time() - max(justbot_wal_checked_timestamp_seconds) > 30 * 60
+          or absent(justbot_wal_checked_timestamp_seconds)
+        for: 15m
+        labels: {severity: P2}
+        annotations:
+          summary: The WAL archive status has not been read for 30 minutes.
+          runbook: docs/runbooks/alarmlar.md#walarchiveunchecked
+
       - alert: DiskFilling
         expr: |
           1 - node_filesystem_avail_bytes{fstype!~"tmpfs|overlay|squashfs"}

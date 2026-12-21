@@ -56,6 +56,18 @@ P2. Son 26 saatte biten yedek yok (ya da hiç yedek alınmamış).
 - Dosyalar: `docker compose ... run --rm backup-files` elle; hata çoğu zaman nesne deposu erişimi ya da parola.
 - Ayrıntı: `docs/runbooks/yedekleme.md`.
 
+## WalArchiveFailing
+
+P2. Postgres WAL'ı yedek deposuna gönderemiyor: RPO (15 dk) kaçıyor, `pg_wal` büyüyor.
+- `docker compose ... exec postgres pgbackrest check` hatayı söyler (erişim, anahtar, `stanza-create` yapılmamış).
+- Depo anahtarı değiştiyse `.env` → `BACKUP_S3_*`, sonra `up -d postgres`. Düzelince bekleyen segmentler kendiliğinden gider.
+- Disk de doluyorsa önce bunu çöz; `pg_wal`'dan dosya elle silinmez.
+
+## WalArchiveUnchecked
+
+P2. Arşiv durumu 30 dk'dır okunmuyor: `justbot-wal-status.timer` çalışmıyor ya da node-exporter dizini yanlış.
+- `systemctl status justbot-wal-status.timer`, `journalctl -u justbot-wal-status --since -1h`.
+
 ## DiskFilling
 
 P2. Bir disk %80'in üstünde.

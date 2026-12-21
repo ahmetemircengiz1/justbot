@@ -51,6 +51,29 @@ tests:
             exp_annotations:
               summary: No backup has finished in the last 26 hours.
               runbook: docs/runbooks/alarmlar.md#backupstale
+  - interval: 5m
+    input_series:
+      # Archived at 600, then failing from 900 on (the store's key was rotated).
+      - series: 'justbot_wal_last_archived_timestamp_seconds{job="node"}'
+        values: "600x20"
+      - series: 'justbot_wal_last_failed_timestamp_seconds{job="node"}'
+        values: "0 0 0 900 1200 1500 1800 2100 2400 2700 3000 3300 3600 3900 4200 4500 4800 5100 5400 5700 6000"
+      - series: 'justbot_wal_checked_timestamp_seconds{job="node"}'
+        values: "0+300x20"
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: WalArchiveFailing
+        exp_alerts: []
+      - eval_time: 40m
+        alertname: WalArchiveFailing
+        exp_alerts:
+          - exp_labels: {severity: P2}
+            exp_annotations:
+              summary: WAL archiving to the backup store is failing.
+              runbook: docs/runbooks/alarmlar.md#walarchivefailing
+      - eval_time: 90m
+        alertname: WalArchiveUnchecked
+        exp_alerts: []
   - interval: 1m
     input_series:
       # Night: only scrapes and a single failed request at minute 8. A plain ratio would page.
