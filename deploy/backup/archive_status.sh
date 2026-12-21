@@ -6,7 +6,7 @@
 set -eu
 cd "$(dirname "$0")/../.."
 textfile_dir="${BACKUP_TEXTFILE_DIR:-/var/lib/node-exporter}"
-row="$(docker compose -f docker-compose.yml -f deploy/docker-compose.prod.yml exec -T postgres \
+row="$(sh deploy/compose.sh exec -T postgres \
     psql -U postgres -d postgres -Atc "SELECT coalesce(extract(epoch FROM last_archived_time), 0)::bigint, coalesce(extract(epoch FROM last_failed_time), 0)::bigint, failed_count FROM pg_stat_archiver")"
 archived="$(echo "$row" | cut -d'|' -f1)"
 failed="$(echo "$row" | cut -d'|' -f2)"

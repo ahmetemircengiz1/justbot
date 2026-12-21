@@ -10,14 +10,15 @@ Kaynak: Spec 07 §3, karar `docs/kararlar/2026-12-21-prod-kenar.md`. Sunucu kuru
 - `JUSTBOT_RERANKER_IMAGE` reranker profili kapalıyken de dolu olmalı (compose bütün servislerin değişkenlerini okur).
 - Cloudflare: SSL modu Full (strict); origin sertifikası ve anahtarı `CADDY_ORIGIN_CERT_DIR` içinde `origin.pem` / `origin.key` (yalnız root okur).
 - `.env`: `.env.example`'daki bütün değerler; `JUSTBOT_ENV=staging|prod`, `API_HOST`, `CHAT_HOST`, `PANEL_HOST`. İmaj digest'leri `.env`'de değil: sürümün `release.env` dosyasından `deploy.sh` yönetir.
-- Sunucuda repo `/srv/justbot`'ta, salt okunur deploy anahtarıyla klonlu; `deploy` kullanıcısı Docker'ı çalıştırabilir. Durum dizini `/var/lib/justbot/releases` (`current.env`, `previous.env`).
+- Sunucuda repo `/srv/justbot`'ta, salt okunur deploy anahtarıyla klonlu; `deploy` kullanıcısı Docker'ı çalıştırabilir. Durum dizini `/var/lib/justbot/releases` (`current.env`/`.ref`, `previous.env`/`.ref`).
+- İmajlar özel GHCR paketleri: `deploy` kullanıcısı bir kez `docker login ghcr.io` yapar (yalnız `read:packages` yetkili bir token; parola yöneticisinde saklanır, repoya ya da `.env`'e girmez).
 
 ## Sürüm kesme (OPS-020)
 
 1. `VERSION`'ı yeni SemVer'e al; `CHANGES.md`'de `## Yayımlanmamış` altındakiler `## X.Y.Z — YYYY-MM-DD` başlığına taşınır, `## Yayımlanmamış` boş kalır. Bu bir PR'dır (CI yeşil, merge commit).
-2. `main`'de: `git tag vX.Y.Z && git push origin vX.Y.Z`.
+2. `main`'de: `git tag vX.Y.Z && git push origin vX.Y.Z` (etiketli commit `main`'de değilse hat durur).
 3. `Release` iş akışı: etiket = `VERSION` ve `CHANGES` başlığı → tam suite (`ci.yml`) → dört imaj (backend, parser, reranker, postgres) → trivy (düzeltilebilir HIGH/CRITICAL varsa durur) + SBOM → GHCR'a digest'le → GitHub release (`release.env` + SBOM'lar) → staging (sunucu tanımlıysa) + duman testi.
-4. Staging'de kontrol, sonra **elle**: Actions → "Promote to production" → etiket. (Özel depoda ortam onayı ücretli; elle çalıştırma onay adımıdır.)
+4. Staging'de kontrol, sonra **elle**: Actions → "Promote to production" → etiket. Yalnız staging işi o etiketin release koşusunda başarılı olduysa çalışır. (Özel depoda ortam onayı ücretli; elle çalıştırma onay adımıdır.)
 
 İlk sürümden önce GitHub depo değişkenleri: `STAGING_HOST`, `STAGING_KNOWN_HOSTS`, `STAGING_API_HOST`, `PROD_HOST`, `PROD_KNOWN_HOSTS`, `PROD_API_HOST`; secret'lar `STAGING_SSH_KEY`, `PROD_SSH_KEY` (OPEN-1 sonrası). Tanımlı değilken staging/prod işleri atlanır, imajlar ve release yine oluşur.
 
@@ -27,7 +28,9 @@ Kaynak: Spec 07 §3, karar `docs/kararlar/2026-12-21-prod-kenar.md`. Sunucu kuru
 deploy/release/deploy.sh release.env
 ```
 
-Sırasıyla: `release.env` yalnız dört digest'li imaj satırı mı (değilse durur) → yedek kontrol noktası (`pgbackrest backup --type=incr`) → `pull` → `migrate` (owner rolüyle `alembic upgrade head`) → `up -d` → `/health/deep` 5 dk içinde yeşil. Yeşil değilse önceki digest'ler kendiliğinden geri gelir ve iş akışı kırmızı biter. İlk dağıtımda (henüz yedek deposu yok) `JUSTBOT_FIRST_DEPLOY=1`.
+Sırasıyla: `release.env` yalnız dört digest'li imaj satırı mı (değilse durur) → yedek kontrol noktası (`pgbackrest backup --type=incr`) → `pull` → `migrate` (owner rolüyle `alembic upgrade head`) → `up -d` → `/health/deep` 5 dk içinde yeşil. Bir adım başarısızsa sonrakine geçilmez; yeşil değilse önceki sürüm (commit'i ve digest'leri) kendiliğinden geri gelir ve iş akışı kırmızı biter. İlk dağıtım (`current.env` yok) yedek kontrol noktasını atlar; ardından `deploy/compose.sh exec postgres pgbackrest stanza-create` (`yedekleme.md`).
+
+Sunucudaki her compose komutu `deploy/compose.sh` ile: `.env` + çalışan sürümün digest'leri + prod dosyaları (`JUSTBOT_MONITORING=1` ile izleme katmanı da).
 
 ## Kontrol
 

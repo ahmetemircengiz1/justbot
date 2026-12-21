@@ -2,12 +2,12 @@
 
 Kaynak: Spec 07 §5.4, kurallar `deploy/monitoring/alerts.yml`, karar `docs/kararlar/2026-12-21-izleme.md`. Grafana sunucuda yalnız `127.0.0.1:3000`; erişim SSH tüneliyle (`ssh -L 3000:127.0.0.1:3000 sunucu`). Pano: "justbot overview".
 
-Her alarmda ilk adım: Grafana'da ilgili paneli aç, zamanı alarmın başladığı ana getir, `docker compose ... logs --since 30m api` ile `event_name` satırlarına bak. Log ve metriklerde kullanıcı metni yoktur; olay kaydı `docs/olaylar/` altına.
+Her alarmda ilk adım: Grafana'da ilgili paneli aç, zamanı alarmın başladığı ana getir, `deploy/compose.sh logs --since 30m api` ile `event_name` satırlarına bak. Log ve metriklerde kullanıcı metni yoktur; olay kaydı `docs/olaylar/` altına.
 
 ## ApiDown
 
 P1. Prometheus api'yi 2 dk okuyamıyor.
-- `docker compose ... ps api` — konteyner ayakta mı, `healthy` mi?
+- `deploy/compose.sh ps api` — konteyner ayakta mı, `healthy` mi?
 - Ayakta değilse `logs api` → başlangıç hatası (çoğu zaman eksik `.env` değeri ya da migration).
 - Ayaktaysa `HEALTH_DEEP_TOKEN` değişmiş olabilir: Prometheus'un secret'ı ile api'ninki aynı olmalı (ikisi de `.env`'den).
 
@@ -52,14 +52,14 @@ P2. Saldırı sinyalleri haftalık oranın 5 katı.
 
 P2. Son 26 saatte biten yedek yok (ya da hiç yedek alınmamış).
 - `systemctl status justbot-backup.timer` ve `journalctl -u justbot-backup --since -2d`.
-- Postgres: `docker compose ... exec postgres pgbackrest info`; arşiv takılıysa `pgbackrest check`.
-- Dosyalar: `docker compose ... run --rm backup-files` elle; hata çoğu zaman nesne deposu erişimi ya da parola.
+- Postgres: `deploy/compose.sh exec postgres pgbackrest info`; arşiv takılıysa `pgbackrest check`.
+- Dosyalar: `deploy/compose.sh run --rm backup-files` elle; hata çoğu zaman nesne deposu erişimi ya da parola.
 - Ayrıntı: `docs/runbooks/yedekleme.md`.
 
 ## WalArchiveFailing
 
 P2. Postgres WAL'ı yedek deposuna gönderemiyor: RPO (15 dk) kaçıyor, `pg_wal` büyüyor.
-- `docker compose ... exec postgres pgbackrest check` hatayı söyler (erişim, anahtar, `stanza-create` yapılmamış).
+- `deploy/compose.sh exec postgres pgbackrest check` hatayı söyler (erişim, anahtar, `stanza-create` yapılmamış).
 - Depo anahtarı değiştiyse `.env` → `BACKUP_S3_*`, sonra `up -d postgres`. Düzelince bekleyen segmentler kendiliğinden gider.
 - Disk de doluyorsa önce bunu çöz; `pg_wal`'dan dosya elle silinmez.
 

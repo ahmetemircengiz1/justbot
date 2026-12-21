@@ -6,12 +6,11 @@
 set -eu
 cd "$(dirname "$0")/../.."
 textfile_dir="${BACKUP_TEXTFILE_DIR:-/var/lib/node-exporter}"
-set -- -f docker-compose.yml -f deploy/docker-compose.prod.yml
 
 kind=diff
 [ "$(date -u +%u)" = 7 ] && kind=full
-docker compose "$@" exec -T postgres pgbackrest backup --type="$kind"
-docker compose "$@" run --rm --no-deps backup-files
+sh deploy/compose.sh exec -T postgres pgbackrest backup --type="$kind"
+sh deploy/compose.sh --profile backup run --rm --no-deps backup-files
 
 mkdir -p "$textfile_dir"
 tmp="$textfile_dir/justbot_backup.prom.$$"

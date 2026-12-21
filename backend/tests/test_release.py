@@ -55,8 +55,30 @@ def test_write_permissions_stay_in_the_jobs_that_need_them() -> None:
     jobs = RELEASE["jobs"]
     assert jobs["images"]["permissions"] == {"contents": "read", "packages": "write"}
     assert jobs["publish"]["permissions"] == {"contents": "write"}
+    assert PROMOTE["jobs"]["production"]["permissions"] == {"contents": "read", "actions": "read"}
     for job in (*jobs.values(), *PROMOTE["jobs"].values()):
         assert "timeout-minutes" in job or "uses" in job
+
+
+def test_only_main_is_released_and_only_after_staging_passed() -> None:
+    check = "\n".join(step.get("run", "") for step in RELEASE["jobs"]["version"]["steps"])
+    assert 'git merge-base --is-ancestor "$GITHUB_SHA" origin/main' in check
+    promote = "\n".join(step.get("run", "") for step in PROMOTE["jobs"]["production"]["steps"])
+    assert 'select(.name == "Staging deploy and smoke test")' in promote
+    assert promote.index('test "$staging" = success') < promote.index("ssh -i")
+    assert RELEASE["jobs"]["staging"]["name"] == "Staging deploy and smoke test"
+
+
+def test_server_commands_share_one_compose_wrapper() -> None:
+    for name in ("deploy/backup/backup.sh", "deploy/backup/archive_status.sh", "deploy/release/deploy.sh"):
+        script = (ROOT / name).read_text(encoding="utf-8")
+        assert "deploy/compose.sh" in script and "docker compose" not in script.replace("# ", ""), name
+    wrapper = (ROOT / "deploy" / "compose.sh").read_text(encoding="utf-8")
+    assert '--env-file "$root/.env" --env-file "$state/current.env"' in wrapper
+    deploy = DEPLOY.read_text(encoding="utf-8")
+    # A failed pull or migration never reaches `up`; a rollback restores the commit too.
+    assert "compose pull --quiet &&\n        compose run --rm migrate &&\n        compose up -d --no-build" in deploy
+    assert 'checkout -q "$(cat "$state/current.ref")"' in deploy
 
 
 def test_a_tag_reaches_the_remote_command_only_as_a_version() -> None:
@@ -72,7 +94,7 @@ def _deploy(tmp_path: Path, content: str) -> subprocess.CompletedProcess[str]:
     fake.mkdir(exist_ok=True)
     (fake / "docker").write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")  # never a real docker
     (fake / "docker").chmod(0o755)
-    env = dict(os.environ, PATH=f"{fake}{os.pathsep}{os.environ['PATH']}", JUSTBOT_RELEASES_DIR=str(tmp_path / "state"), JUSTBOT_FIRST_DEPLOY="1")
+    env = dict(os.environ, PATH=f"{fake}{os.pathsep}{os.environ['PATH']}", JUSTBOT_RELEASES_DIR=str(tmp_path / "state"))
     return subprocess.run(  # noqa: S603 - our own script, a temporary file
         [shutil.which("sh") or "sh", str(DEPLOY), str(release)], capture_output=True, text=True, env=env, timeout=120, check=False
     )

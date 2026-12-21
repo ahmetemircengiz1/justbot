@@ -25,3 +25,14 @@ Spec 07 §3: sürüm dağıtıma kesilir; etiketten prod'a tek hat; tam suite k�
 - `backend/tests/test_release.py` tetikleyiciyi, suite → imaj sırasını, tarama → itme sırasını, izinleri ve etiket doğrulamasını kilitler; `deploy.sh`'nin dosya doğrulamasını POSIX kabukta (CI) örneklerle ve rastgele metinle sınar. Yerelde Git Bash ile elle de denendi.
 - Hat GitHub'da ilk `v*` etiketinde çalışacak; CI ödeme/dakika sorunu (#143) çözülmeden etiket atılmaz.
 - Açık: sunucu, SSH kullanıcısı ve deploy anahtarı (OPEN-1); `CHANGES.md`'yi sürüm başlığına çeviren yardımcı yok (elle, PR'da).
+
+## Ek inceleme 1: 8 bulgu (yedekleme ve sürüm hattı birlikte), düzeltildi
+
+- `if start && healthy` içinde `set -e` kapanıyordu: başarısız pull/migration `up`'a gidiyordu. Adımlar `&&` ile zincirli.
+- İmaj digest'leri `.env`'den çıkınca yedek betikleri compose'u başlatamıyordu: sunucudaki her komut tek sarmalayıcıdan (`deploy/compose.sh`: `.env` + `current.env` + prod dosyaları); runbook komutları da.
+- Geri dönüş yeni sürümün compose dosyalarıyla çalışıyordu: her sürümün commit'i `current.ref`'te; geri dönüş önce o commit'e geçer. Betik bu yüzden kendi kopyasından çalışır.
+- Staging'i geçmemiş sürüm prod'a alınabiliyordu: promote, etiketin release koşusundaki staging işinin `success` olduğunu denetler.
+- Güvenlik duvarı kuralı tek IP'ye izin veriyordu: DNS + güncel `ipset` (ya da ad tabanlı çıkış vekili) ve ardından `pgbackrest check`.
+- Herhangi bir daldaki `v*` etiketi sürüm üretebiliyordu: etiketli commit `main`'de olmalı.
+- Sunucu özel GHCR imajlarını çekemezdi: runbook'a `read:packages` token'lı `docker login` eklendi.
+- İlk dağıtım hattan yapılamıyordu: `current.env` yoksa ilk dağıtım sayılır, yedek kontrol noktası atlanır.

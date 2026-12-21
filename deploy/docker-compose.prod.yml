@@ -1,10 +1,9 @@
 # Production layer (OPS-001, OPS-021, SEC-110): the same services as the base file, run from
 # released images pinned by digest, behind Caddy, the only published service. Staging and prod
 # use this same file; only .env differs (JUSTBOT_ENV=staging|prod, hosts, secrets).
-# Usage (from the repo root on the server):
-#   docker compose -f docker-compose.yml -f deploy/docker-compose.prod.yml pull
-#   docker compose -f docker-compose.yml -f deploy/docker-compose.prod.yml up -d --no-build
-# Image variables hold `registry/name@sha256:...`, written by the release pipeline (#159).
+# On the server it is always used through deploy/compose.sh (the .env plus the running release's
+# digests) and deployed by deploy/release/deploy.sh (#159).
+# Image variables hold `registry/name@sha256:...`, written by the release pipeline.
 x-backup-hardening: &backup-hardening
   read_only: true
   cap_drop: [ALL]

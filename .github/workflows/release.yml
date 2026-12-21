@@ -24,10 +24,14 @@ jobs:
       version: ${{ steps.check.outputs.version }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
       - id: check
         env:
           TAG: ${{ github.ref_name }}
         run: |
+          # Only reviewed code is released: the tagged commit is on main.
+          git merge-base --is-ancestor "$GITHUB_SHA" origin/main || { echo "the tag is not on main"; exit 1; }
           version="$(tr -d '[:space:]' < VERSION)"
           echo "$version" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$' || { echo "VERSION is not SemVer"; exit 1; }
           test "$TAG" = "v$version" || { echo "tag does not match VERSION"; exit 1; }

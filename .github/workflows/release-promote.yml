@@ -1,6 +1,7 @@
 name: Promote to production
 
-# The manual approval of OPS-021: someone runs this by hand with a tag that passed staging.
+# The manual approval of OPS-021: someone runs this by hand with a tag whose release run passed
+# staging (checked below; a release that skipped or failed staging is refused).
 # (Environment approvals need a paid plan for private repositories; a manual run is the gate.)
 on:
   workflow_dispatch:
@@ -21,6 +22,9 @@ jobs:
     name: Production deploy and smoke test
     if: vars.PROD_HOST != ''
     runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      actions: read # the release run's staging result
     timeout-minutes: 30
     env:
       TAG: ${{ inputs.tag }}
@@ -31,10 +35,14 @@ jobs:
       API_HOST: ${{ vars.PROD_API_HOST }}
       SSH_KEY: ${{ secrets.PROD_SSH_KEY }}
     steps:
-      - name: The tag is a published release
+      - name: The tag is a published release that passed staging
         run: |
           echo "$TAG" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+$'
           gh release view "$TAG" > /dev/null
+          run="$(gh run list --workflow release.yml --branch "$TAG" --event push --limit 1 --json databaseId --jq '.[0].databaseId')"
+          test -n "$run" || { echo "no release run for this tag"; exit 1; }
+          staging="$(gh run view "$run" --json jobs --jq '.jobs[] | select(.name == "Staging deploy and smoke test") | .conclusion')"
+          test "$staging" = success || { echo "staging did not pass for this tag"; exit 1; }
       - name: Deploy (backup checkpoint, migrate, health, automatic rollback)
         run: |
           gh release download "$TAG" --pattern release.env

@@ -1,8 +1,6 @@
 # Monitoring layer (Spec 07 sections 5.2-5.4, #157): Prometheus scrapes the api and the host, evaluates
 # the alert rules and hands them to Alertmanager; Grafana shows the versioned dashboards.
-# Usage (from the repo root on the server, with the production layer):
-#   docker compose -f docker-compose.yml -f deploy/docker-compose.prod.yml \
-#     -f deploy/docker-compose.monitoring.yml up -d --no-build
+# Usage on the server: JUSTBOT_MONITORING=1 deploy/compose.sh up -d --no-build
 # Nothing is public: Grafana answers on the host's loopback only (reach it over SSH).
 x-monitoring-hardening: &monitoring-hardening
   read_only: true
