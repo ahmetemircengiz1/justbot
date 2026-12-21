@@ -57,6 +57,13 @@ Tarih: 2026-12-21 · Gereksinimler: EVL-060, EVL-064, ING-038, RAG-031, RAG-090
    - ikizdeki parçalardan biri pencere değilse.
 5. **Madde kaydı olmayan eski pencereler sessizce 0 sayılıyordu** → ikizin pencerelerinin adlandırdığı (başlık, madde) çiftleri asıl botun çiftlerine eşit değilse koşu durur ("ingest it again").
 
+## Ek inceleme 2 (code review, 2 bulgu, ikisi de düzeltildi)
+
+1. **Koleksiyonlar:** arama, cevaplayan botun açık platform koleksiyonlarında da yapılır (ING-111). Cevaplayan ikiz olduğu için asıl botun koleksiyonları A − koşusunda aranmıyordu. → İkizin açık koleksiyonları asıl botunkilerle aynı değilse koşu durur.
+2. **Enjeksiyon incelemesi:**
+   - İnceleme bekleyen parçalar etkin değildir. Pencere, madde parçasından farklı bir metni kapsadığı için tarayıcı bunlardan yalnız birini işaretleyebilir. Bu durumda alım tamam olsa bile ikiz "eksik alınmış" sayılıyordu ve önerilen "yeniden al" çözümü işe yaramıyordu.
+   - → Artık karşılaştırma, güncel dosyaların bütün parçaları üzerinden yapılıyor (etkin olsun olmasın). Asıl botta ya da ikizde inceleme bekleyen parça varsa koşu, inceleme yapılmasını isteyerek durur.
+
 ## Alternatifler
 
 - **Tek bot içinde ikinci bir chunk kümesi** (yeni bir kolon ya da tablo, arama filtresi): canlı arama yoluna dokunur ve migration ister. Değerlendirme içeriğinin canlı bota karışma riski taşıdığı için reddedildi. İkiz bot ayrı bir kimliktir ve taslak olduğu için hiçbir kanaldan cevap vermez.

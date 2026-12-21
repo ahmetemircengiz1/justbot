@@ -235,7 +235,7 @@ async def test_marking_a_twin_sets_its_strategy_and_refuses_what_could_not_be_on
 
 
 @pytest.mark.parametrize(("change", "message"), [
-    ("UPDATE chunks SET is_active = false WHERE bot_id = $1", "not ingested the same documents"),
+    ("DELETE FROM chunks WHERE bot_id = $1", "not ingested the same documents"),
     ("UPDATE chunks SET attrs = '{\"kind\": \"article\"}'::jsonb WHERE bot_id = $1 AND ordinal = 0", "not fixed windows"),
     ("UPDATE chunks SET attrs = '{\"kind\": \"window\"}'::jsonb WHERE bot_id = $1", "does not name the original's articles"),
 ])
@@ -249,4 +249,42 @@ async def test_a_twin_not_ingested_as_fixed_windows_stops_the_run(app_db, superu
     twin = await _twin(superuser_conn, iid, bot)
     await superuser_conn.execute(change, twin)
     with pytest.raises(RunError, match=message):
+        await _bots(app_db, iid, levels.parse({**LEVELS, "doe_a": -1}))
+
+
+async def test_a_twin_flagged_for_review_is_named_as_such_and_inactive_chunks_still_count(app_db, superuser_conn) -> None:
+    """Ingestion, not review, is compared: an inactive but ingested window still names its
+    articles; one waiting for the injection review stops the run with what to do."""
+    from eval import levels
+
+    iid = await _institution(superuser_conn, f"eval-{uuid.uuid4().hex[:8]}")
+    bot, _ = await seed_bot(superuser_conn, iid, CORPUS)
+    twin = await _twin(superuser_conn, iid, bot)
+    await superuser_conn.execute("UPDATE chunks SET is_active = false WHERE bot_id = $1 AND ordinal = 0", twin)
+    await _bots(app_db, iid, levels.parse({**LEVELS, "doe_a": -1}))
+    await superuser_conn.execute("UPDATE chunks SET review_status = 'pending' WHERE bot_id = $1 AND ordinal = 0", twin)
+    with pytest.raises(RunError, match="waiting for the injection review"):
+        await _bots(app_db, iid, levels.parse({**LEVELS, "doe_a": -1}))
+
+
+async def test_a_twin_without_the_originals_collections_stops_the_run(app_db, superuser_conn) -> None:
+    from eval import levels
+
+    iid = await _institution(superuser_conn, f"eval-{uuid.uuid4().hex[:8]}")
+    bot, _ = await seed_bot(superuser_conn, iid, CORPUS)
+    await _twin(superuser_conn, iid, bot)
+    collection, source = uuid.uuid4(), uuid.uuid4()
+    await superuser_conn.execute(
+        "INSERT INTO sources (id, public_id, institution_id, bot_id, kind, tier, title, status)"
+        " VALUES ($1, $2, '00000000-0000-7000-8000-000000000001', NULL, 'file', 1, 'Ortak', 'active')",
+        source, public("src"),
+    )
+    await superuser_conn.execute(
+        "INSERT INTO collections (id, public_id, key, name, official_url, source_id) VALUES ($1, $2, $3, 'Ortak', $4, $5)",
+        collection, public("col"), f"c-{collection.hex[:20]}", "https://example.org/law", source,
+    )
+    await superuser_conn.execute(
+        "INSERT INTO bot_collections (institution_id, bot_id, collection_id) VALUES ($1, $2, $3)", iid, bot, collection
+    )
+    with pytest.raises(RunError, match="same collections"):
         await _bots(app_db, iid, levels.parse({**LEVELS, "doe_a": -1}))
