@@ -4,6 +4,7 @@ Kullanıcıya dönük her değişiklik `## Yayımlanmamış` altına tek satır 
 
 ## Yayımlanmamış
 
+- Sorgu yönlendirme modeli: soru türü başına hangi hattın kullanılacağı maliyet, kalite, gecikme ve güvenlik kısıtlarıyla çevrimdışı hesaplanır; Pareto ve duyarlılık raporu üretilir, bir türü güvene göre iki hatta bölen politika dosyası desteklenir (#138).
 - Zamanlanmış işler: işçinin periyodik işleri birden çok işçide aralık başına bir kez çalışır; saklama süresi dolan konuşmalar mesaj ve izleriyle silinir, eski oturum, davet ve işler temizlenir; duran iş alarm verir (#163).
 - Olay müdahalesi: LLM kesintisi, veritabanı geri yükleme, Redis kaybı, anahtar/prompt/kiracı sızıntısı, maliyet patlaması, zararlı içerik ve alan adı doğrulama kaybı için runbook'lar ve olay değerlendirme şablonu; platform yöneticisi bir kurumun aylık token bütçesini değiştirebilir (#162).
 - Kullanım ve maliyet raporu: gösterge sayfasında bot bazında soru, önbellek isabeti, LLM'siz ret, token ve tahmini maliyet; Owner'lara aylık özet e-postası (#161).

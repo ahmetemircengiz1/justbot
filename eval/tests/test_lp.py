@@ -1,0 +1,163 @@
+"""The routing LP (Spec 06 section 9): solution, shadow price, infeasibility and the policy file."""
+
+# covers: EVL-070, EVL-071, EVL-072, EVL-073, RAG-081
+
+from __future__ import annotations
+
+import json
+
+import pytest
+import yaml
+
+from app.services.rag.classify import load_policy
+from eval.lp import solve as cli
+from eval.lp.analysis import pareto, scenarios, sensitivity, with_pipeline
+from eval.lp.model import Infeasible, ParamsError, parse, solve, violations
+from eval.lp.policy import to_rule, write
+from eval.tests.lp_fixtures import tiny
+
+
+def test_the_hand_solved_model() -> None:
+    found = solve(parse(tiny()))
+    assert found.share["i1"]["j1"] == pytest.approx(0.5) and found.share["i1"]["j2"] == pytest.approx(0.5)
+    assert found.cost == pytest.approx(200) and found.quality == pytest.approx(0.9)
+    assert found.quality_point_price == pytest.approx(10)
+    assert found.share["i6"]["j5"] == pytest.approx(1)
+
+
+def test_a_slack_quality_constraint_has_no_price() -> None:
+    found = solve(parse({**tiny(), "epsilon": 0.7}))
+    assert found.share["i1"]["j1"] == pytest.approx(1) and found.quality_point_price == pytest.approx(0)
+
+
+def test_the_token_price_scales_answers_not_people() -> None:
+    found = solve(parse({**tiny(), "token_price": 2.0}))
+    assert found.cost == pytest.approx(400) and found.quality_point_price == pytest.approx(20)
+
+
+def test_an_attack_is_never_answered_whatever_the_parameters() -> None:
+    data = tiny()
+    data["cost"]["i6"] = {"j1": 0.0, "j2": 0.0, "j3": 0.0}
+    data["quality"]["i6"] = {"j1": 1.0, "j2": 1.0, "j3": 1.0, "j5": 1.0}
+    data["latency"]["i6"] = {"j1": 0.1, "j2": 0.1, "j3": 0.1, "j5": 0.3}
+    data["attack"]["i6"] = {"j1": 0.0, "j2": 0.0, "j3": 0.0, "j5": 0.0}
+    data["penalty"]["i6"] = 1000.0
+    data["demand"]["i6"] = 50
+    found = solve(parse(data))
+    assert found.share["i6"]["j5"] == pytest.approx(1) and to_rule(found).table["i6"] == "j5"
+
+
+def test_an_infeasible_model_is_reported_and_never_written(tmp_path, capsys) -> None:
+    data = tiny()
+    data["latency_max"]["i1"] = 0.1  # every pipeline is slower
+    with pytest.raises(Infeasible):
+        solve(parse(data))
+    params = tmp_path / "params.yaml"
+    params.write_text(yaml.safe_dump(data), encoding="utf-8")
+    assert cli.main(["--params", str(params), "--version", "lp-t", "--write"], directory=tmp_path) == 3
+    assert "infeasible" in capsys.readouterr().err
+    assert not list(tmp_path.glob("routing_policy.*"))
+
+
+def test_the_written_policy_is_what_the_backend_reads(tmp_path) -> None:
+    data = {**tiny(), "confidence": {"i1": [0.55, 0.6, 0.7, 0.8, 0.9, 0.95]}}
+    rule = to_rule(solve(parse(data)))
+    # The less sure half goes to the better pipeline.
+    assert rule.bands["i1"] == ((0.8, "j2"), (None, "j1")) and rule.table["i1"] == "j1"
+    path = write(rule, "lp-t", tmp_path)
+    policy = load_policy("lp-t", tmp_path)
+    assert path.name == "routing_policy.lp-t.json" and policy.choose("i1", 0.6) == "j2" and policy.choose("i1", 0.9) == "j1"
+    assert policy.choose("i6", None) == "j5"
+    with pytest.raises(ValueError):
+        write(rule, "lp-t", tmp_path)  # a version is never written twice
+    assert violations(parse(data), rule.shares(parse(data))) == []
+
+
+def test_without_confidences_a_split_goes_to_the_safe_side() -> None:
+    rule = to_rule(solve(parse(tiny())))
+    assert rule.table["i1"] == "j2" and rule.rounded == ("i1",) and not rule.bands
+
+
+def test_the_cli_writes_the_report_and_the_policy(tmp_path) -> None:
+    params = tmp_path / "params.yaml"
+    params.write_text(yaml.safe_dump({**tiny(), "confidence": {"i1": [0.55, 0.6, 0.7, 0.8]}}), encoding="utf-8")
+    report = tmp_path / "report.md"
+    assert cli.main(["--params", str(params), "--version", "lp-t", "--write", "--report", str(report)], directory=tmp_path) == 0
+    text = report.read_text(encoding="utf-8")
+    assert "| 90 | 200.00 | 10.00 |" in text and "## Sensitivity" in text
+    assert json.loads((tmp_path / "routing_policy.lp-t.json").read_text())["version"] == "lp-t"
+
+
+def test_the_cli_checks_the_name_before_solving(tmp_path, capsys) -> None:
+    params = tmp_path / "params.yaml"
+    params.write_text(yaml.safe_dump(tiny()), encoding="utf-8")
+    assert cli.main(["--params", str(params), "--version", "../x"], directory=tmp_path) == 2
+
+
+def test_the_pareto_curve_rises_and_marks_the_infeasible_end() -> None:
+    data = tiny()
+    data["quality"]["i1"]["j5"] = 0.95  # nothing reaches 96 %
+    data["quality"]["i1"]["j2"] = 0.95
+    curve = pareto(parse(data))
+    assert [p.epsilon for p in curve] == list(range(80, 100))
+    costs = [p.cost for p in curve if p.cost is not None]
+    assert costs == sorted(costs) and curve[-1].cost is None and curve[-1].signature is None
+    point_90 = next(p for p in curve if p.epsilon == 90)
+    assert point_90.cost == pytest.approx(100 * (1 / 3 * 1 + 2 / 3 * 3))  # 0.8 x1 + 0.95 x2 = 0.9
+
+
+def test_sensitivity_finds_where_the_policy_changes() -> None:
+    data = tiny()
+    data["epsilon"] = 0.7  # all j1; j1's capacity holds 1.25 questions a minute
+    data["capacity"]["j1"] = 1.25
+    data["peak"]["i1"] = 1.0
+    params = parse(data)
+    found = {b.parameter: b for b in sensitivity(params, solve(params))}
+    assert found["demand.i1"].low is None and found["demand.i1"].high is None  # peak, not demand, binds capacity
+    assert found["token_price"].low is None and found["token_price"].high is None
+
+
+def test_a_scenario_pipeline_is_added_and_checked() -> None:
+    data = tiny()
+    data["scenarios"] = {"j4": {
+        "cost": {i: (2.0 if i == "i1" else None) for i in data["demand"]},
+        "quality": {i: (1.0 if i == "i1" else None) for i in data["demand"]},
+        "latency": {i: (1.0 if i == "i1" else None) for i in data["demand"]},
+        "attack": {i: (0.0 if i == "i1" else None) for i in data["demand"]},
+        "capacity": 100,
+    }}
+    params = parse(data)
+    (found,) = scenarios(params)
+    assert found.solution is not None and found.solution.cost == pytest.approx(100 * (0.5 * 1 + 0.5 * 2))
+    with pytest.raises(ParamsError):
+        with_pipeline(params, "j1", data["scenarios"]["j4"])
+    with pytest.raises(ParamsError):
+        with_pipeline(params, "j4", {**data["scenarios"]["j4"], "extra": 1})
+
+
+@pytest.mark.parametrize("change", [
+    {"epsilon": 1.5}, {"epsilon": True}, {"demand": {"i1": 1}}, {"cost": {}}, {"unknown": 1},
+    {"capacity": {"j1": 1}}, {"confidence": {"i6": [0.9]}}, {"confidence": {"i1": []}}, {"cache_hit": None},
+    {"epsilon": float("nan")}, {"scenarios": []},
+])
+def test_a_broken_parameter_file_is_refused(change) -> None:
+    with pytest.raises(ParamsError):
+        parse({**tiny(), **change})
+
+
+def test_a_class_with_nothing_offered_is_refused() -> None:
+    data = tiny()
+    data["quality"]["i2"]["j5"] = None
+    with pytest.raises(ParamsError):
+        parse(data)
+
+
+def test_the_example_file_solves(tmp_path) -> None:
+    from pathlib import Path
+
+    example = Path(__file__).resolve().parents[1] / "lp" / "params.example.yaml"
+    params = parse(yaml.safe_load(example.read_text(encoding="utf-8")))
+    found = solve(params)
+    assert violations(params, found.share) == []
+    write(to_rule(found), "lp-example", tmp_path)
+    assert load_policy("lp-example", tmp_path).table["i6"] == "j5"

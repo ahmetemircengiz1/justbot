@@ -52,6 +52,34 @@ def test_a_broken_policy_file_is_refused(tmp_path, data) -> None:
         load_policy("p", write(tmp_path, "routing_policy", "p", data))
 
 
+SPLIT = {"version": "p", "table": {**TABLE, "i3": "j2"}, "bands": {"i3": [{"below": 0.62, "pipeline": "j3"}, {"pipeline": "j2"}]}}
+
+
+def test_a_split_class_follows_the_confidence_bands(tmp_path) -> None:
+    # covers: EVL-070
+    policy = load_policy("p", write(tmp_path, "routing_policy", "p", SPLIT))
+    assert policy.choose("i3", 0.55) == "j3" and policy.choose("i3", 0.62) == "j2" and policy.choose("i3", 0.99) == "j2"
+    assert policy.choose("i3", 0.4) == "j2"  # unsure: the safe pipeline first (RAG-082)
+    assert policy.choose("i1", 0.9) == "j1" and policy.choose("i6", None) == "j5"
+
+
+@pytest.mark.parametrize("bands", [
+    [], {"i3": []}, {"i3": [{"pipeline": "j2"}]}, {"i6": [{"below": 0.7, "pipeline": "j2"}, {"pipeline": "j5"}]},
+    {"i3": [{"below": 0.62, "pipeline": "j3"}, {"pipeline": "j1"}]},  # the table says j2
+    {"i3": [{"below": 0.4, "pipeline": "j3"}, {"pipeline": "j2"}]},  # below the confidence floor
+    {"i3": [{"below": 1.0, "pipeline": "j3"}, {"pipeline": "j2"}]},
+    {"i3": [{"below": 0.8, "pipeline": "j3"}, {"below": 0.7, "pipeline": "j1"}, {"pipeline": "j2"}]},  # falling
+    {"i3": [{"below": True, "pipeline": "j3"}, {"pipeline": "j2"}]},
+    {"i3": [{"below": "0.7", "pipeline": "j3"}, {"pipeline": "j2"}]},
+    {"i3": [{"below": 0.7, "pipeline": "j4"}, {"pipeline": "j2"}]},
+    {"i3": [{"below": 0.7, "pipeline": "j3"}, {"below": 0.9, "pipeline": "j2"}]},  # no open band
+    {"i3": [{"below": 0.7, "pipeline": "j3", "x": 1}, {"pipeline": "j2"}]},
+])
+def test_a_broken_band_is_refused(tmp_path, bands) -> None:
+    with pytest.raises(RoutingFileError):
+        load_policy("p", write(tmp_path, "routing_policy", "p", {**SPLIT, "bands": bands}))
+
+
 @pytest.mark.parametrize("name", ["../x", "a/b", "A", "x.json", ""])
 def test_a_file_is_named_never_located(tmp_path, name) -> None:
     with pytest.raises(RoutingFileError):
