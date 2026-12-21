@@ -14,7 +14,7 @@ from urllib.parse import parse_qsl, urlencode
 
 import httpx
 
-from app.services.crawl.guard import FetchBlocked, check_url
+from app.services.crawl.guard import FetchBlocked, check_url, fold_dotted_capital_i
 
 ROBOT = "justbot"
 MAX_PATTERNS = 50
@@ -72,7 +72,7 @@ def normalize_url(value: str, domain: str, base: str | None = None) -> str | Non
     value = value.strip()
     try:
         if base is not None:
-            value = str(httpx.URL(base).join(value))
+            value = str(httpx.URL(base).join(fold_dotted_capital_i(value)))
         url = check_url(value, domain)
         if url.port is not None and url.port == {"http": 80, "https": 443}[url.scheme]:
             url = url.copy_with(port=None)

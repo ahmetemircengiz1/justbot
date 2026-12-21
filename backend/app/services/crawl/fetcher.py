@@ -18,7 +18,7 @@ from dataclasses import dataclass
 
 import httpx
 
-from app.services.crawl.guard import Address, FetchBlocked, check_addresses, check_url
+from app.services.crawl.guard import Address, FetchBlocked, check_addresses, check_url, fold_dotted_capital_i
 
 USER_AGENT = "justbot/1.0 (+crawler; robots.txt user-agent: justbot)"
 MAX_REDIRECTS = 5
@@ -96,7 +96,7 @@ class Fetcher:
                     if answer.status not in _REDIRECTS or not location:
                         return answer
                     try:
-                        following = str(target.join(location))
+                        following = str(target.join(fold_dotted_capital_i(location)))
                     except (httpx.InvalidURL, UnicodeError, ValueError):
                         raise FetchBlocked("url") from None
                     target = check_url(following, domain)
