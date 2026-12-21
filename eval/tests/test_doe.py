@@ -155,3 +155,10 @@ def test_a_small_scale_response_keeps_its_real_error() -> None:
     scaled = [[y * 1e-4 for y in o] for o in synthetic(runs, noise=lambda k, j: ((k * 7 + j * 3) % 5 - 2) / 10)]
     found = doe.analyse(runs, scaled)
     assert found.residual_ss > 0 and all(e.p is not None for e in found.effects)
+
+
+def test_a_large_level_response_keeps_its_real_error() -> None:
+    runs = doe.fraction()
+    observations = [[1e6 + y[0], 1e6 + y[0] + (0.1 if k % 2 else -0.1)] for k, y in enumerate(synthetic(runs, replicates=1))]
+    found = doe.analyse(runs, observations)
+    assert found.residual_ss == pytest.approx(16 * 2 * 0.05**2, rel=1e-3) and all(e.p is not None for e in found.effects)

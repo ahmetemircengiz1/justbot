@@ -246,18 +246,25 @@ def analyse(
     pure_ss = math.fsum((y - means[k]) ** 2 for k, o in enumerate(observations) for y in o)
     pure_df = len(runs) * (replicates - 1)
     raw: list[tuple[Chain, float, float]] = []
-    for chain in terms:
-        contrast = math.fsum(x * s for x, s in zip(column(runs, chain.label), sums))
+    columns = [column(runs, chain.label) for chain in terms]
+    for chain, x_column in zip(terms, columns):
+        contrast = math.fsum(x * s for x, s in zip(x_column, sums))
         raw.append((chain, contrast / (n / 2), contrast**2 / n))
     model_ss = math.fsum(ss for _, _, ss in raw)
     residual_df = n - 1 - len(terms)
     if residual_df < 0:
         raise DesignError("more terms than degrees of freedom")
-    residual_ss = max(0.0, total_ss - model_ss)
-    # A residual within rounding of zero (replicates that agree exactly) estimates no error: F
-    # would be 0/0 or huge by accident. Lenth's PSE stands in, as with no replicates.
-    # The tolerance is the rounding of the sums of squares themselves, on the data's own scale.
-    if residual_ss <= 64 * sys.float_info.epsilon * math.fsum(y * y for y in values):
+    # The residual from the fitted values themselves, not total minus model: no cancellation
+    # between two large sums. The two agree (the columns are orthogonal) up to rounding.
+    fitted = [
+        grand + math.fsum(estimate / 2 * x for (chain, estimate, _), x in zip(raw, (run_x[k] for run_x in columns)))
+        for k in range(len(runs))
+    ]
+    residual_ss = math.fsum((y - fitted[k]) ** 2 for k, o in enumerate(observations) for y in o)
+    # A residual within rounding of zero (replicates that agree exactly and a saturated model)
+    # estimates no error: F would be 0/0, or huge by accident. Lenth's PSE stands in, as with no
+    # replicates. Rounding of a fitted value is a few ulps of the largest response.
+    if residual_ss <= n * (64 * sys.float_info.epsilon * max(abs(y) for y in values)) ** 2:
         residual_ss = 0.0
     mse = residual_ss / residual_df if residual_df > 0 and residual_ss > 0 else None
     effects = []
