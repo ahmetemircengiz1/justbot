@@ -95,3 +95,14 @@ async def test_finished_jobs_past_their_history_go_unless_still_named(panel_app,
     assert {recent, running, gated} <= left and not {old_done, old_failed} & left
     assert await purge_finished_jobs(panel_app.state.db) >= 0
     assert await purge_institution_jobs(panel_app.state.db, iid) == 0
+
+
+async def test_a_cleanup_out_of_budget_stops_without_failing(panel_app, superuser_conn) -> None:
+    from datetime import timedelta
+
+    uid, _ = await make_account(panel_app)
+    old = await session(superuser_conn, uid, 40)
+    assert await purge_identity(panel_app.state.db, budget=timedelta(0)) == 0
+    assert await purge_finished_jobs(panel_app.state.db, budget=timedelta(0)) == 0
+    assert await superuser_conn.fetchval("SELECT count(*) FROM user_sessions WHERE id = $1", old) == 1
+    assert await purge_identity(panel_app.state.db) >= 1

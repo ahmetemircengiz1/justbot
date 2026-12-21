@@ -71,3 +71,8 @@ Spec "Postgres advisory lock" diyordu. İşlem kapsamlı kilit, iş süresince b
 ## Ek inceleme 6: 1 bulgu, düzeltildi
 
 - Varsayılan sınır asılı günlük temizliği 21,6 sa tutardı: günlük temizliklerin kendi sınırı 30 dk (test). (Ek inceleme 4'teki genel 15 dk sınırı Ek inceleme 5'te bu kurala döndü.)
+
+## Ek inceleme 7: 2 bulgu, düzeltildi
+
+- Büyük birikimde 30 dk'da kesilen temizlik her gün başarısız sayılıp yanlış alarm verirdi: saklama ve temizlikler kendi zaman bütçesinde (40 / 20 dk, iş sınırının içinde) kendiliğinden durur ve başarılı sayılır; birikim günler içinde erir (test).
+- Hep aynı sırada gezilen kurumlarda öndeki büyük birikim arkadakileri aç bırakıyordu: her geçişte kurum sırası rastgele.
