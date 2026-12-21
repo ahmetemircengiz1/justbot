@@ -11,6 +11,7 @@ from __future__ import annotations
 import ipaddress
 import re
 from collections.abc import Iterable
+from urllib.parse import urlsplit, urlunsplit
 
 import httpx
 
@@ -51,10 +52,18 @@ class FetchBlocked(Exception):
         self.reason = reason
 
 
+def _dotted_capital_i(host: str) -> str:
+    """The dotted capital I as a plain "i", as the panel sends it: Python lower-cases it to "i"
+    plus a combining dot, which IDNA would turn into another (punycode) name."""
+    return host.replace("\u0130", "i")
+
+
 def normalize_hostname(value: str) -> str | None:
     """The DNS form of a public host name (lower case, IDNA), or None when it is not one: an
     address, a single label, a local name, anything with a scheme, port, path or user part."""
-    value = value.strip().rstrip(".")
+    value = _dotted_capital_i(value.strip().rstrip("."))
+    if "\u0307" in value.lower():
+        return None
     if not value or len(value) > 253 or re.search(r"[\s/\\:@?#%\[\]_*]", value):
         return None
     try:
@@ -76,6 +85,9 @@ def check_url(value: str, domain: str) -> httpx.URL:
     if len(value) > MAX_URL_CHARS or any(ord(c) < 0x21 or ord(c) == 0x7F for c in value) or "\\" in value:
         raise FetchBlocked("url")
     try:
+        parts = urlsplit(value)
+        if "\u0130" in parts.netloc:
+            value = urlunsplit(parts._replace(netloc=_dotted_capital_i(parts.netloc)))
         url = httpx.URL(value)
         host = url.raw_host.decode("ascii").lower()
         port = url.port

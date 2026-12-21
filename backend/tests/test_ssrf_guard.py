@@ -70,6 +70,13 @@ def test_the_domain_and_its_subdomains_are_allowed() -> None:
     assert check_url("http://ogrenci.okul.edu.tr:80/", DOMAIN).raw_host == b"ogrenci.okul.edu.tr"
 
 
+def test_a_dotted_capital_i_is_a_plain_i_as_in_the_panel() -> None:
+    assert normalize_hostname("İSTANBUL.EDU.TR") == "istanbul.edu.tr"
+    assert normalize_hostname("YILDIZ.EDU.TR") == "yildiz.edu.tr"
+    assert normalize_hostname("i\u0307stanbul.edu.tr") is None
+    assert check_url("https://İSTANBUL.EDU.TR/İlan", "istanbul.edu.tr").raw_host == b"istanbul.edu.tr"
+
+
 @pytest.mark.parametrize(
     "address",
     [
