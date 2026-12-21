@@ -29,6 +29,8 @@ from app.models.identity import (
 )
 from app.models.institution import Institution
 from app.models.platform import PlatformSwitch
+from app.models.usage import UsageDaily, UsageReport
+from app.models.usage import UsageDaily, UsageReport
 from app.models.widget import Widget, WidgetBot
 
 __all__ = [
@@ -65,6 +67,8 @@ __all__ = [
     "Source",
     "SupportAccessGrant",
     "User",
+    "UsageDaily",
+    "UsageReport",
     "UserSession",
     "Widget",
     "WidgetBot",

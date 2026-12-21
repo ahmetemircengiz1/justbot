@@ -37,3 +37,5 @@ OPS-073 dört anahtar ister: bot duraklat, widget duraklat, kurum askıya al, pl
 ## Ek inceleme 3: 1 bulgu, düzeltildi
 
 - Anahtar koşu ortasında açılırsa kalan sorular "bozuk cevap" sayılıp yeniden soruluyor, her denemede arama ve embedding faturalanıyordu: `PipelineAsker` anahtarı her sorudan önce okur ve açıksa hiçbir şey çalıştırmadan kesinti hatası verir; koşu yeniden denemeden `provider_failed` ile biter (test).
+
+## Ek inceleme 4: bulgu yok

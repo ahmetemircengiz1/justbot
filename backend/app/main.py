@@ -108,6 +108,7 @@ from app.services.content.jobs import JobQueue, JobService
 from app.services.chat.conversations import ConversationBrowser
 from app.services.chat.gaps import GapBrowser
 from app.services.chat.dashboard import DashboardService, Prices
+from app.services.usage.report import UsageReportService
 from app.services.content.collections import CollectionService
 from app.services.content.conflict_store import ConflictService
 from app.services.crawl.domains import DomainService
@@ -530,6 +531,7 @@ def _build_auth(app: FastAPI, settings: Settings, resources: AsyncExitStack) -> 
         Prices(settings.llm_price_input_micro_usd_per_mtok, settings.llm_price_output_micro_usd_per_mtok),
         clock,
     )
+    app.state.usage_report = UsageReportService(app.state.db, settings.content_timezone, clock)
     from app.services.gate.service import GateService
 
     app.state.gate = GateService(

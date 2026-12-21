@@ -249,6 +249,13 @@ async def make_tenant(panel_app, http, clock, superuser_conn, label: str, grant_
         "INSERT INTO bot_collections (institution_id, bot_id, collection_id) SELECT $1, $2, id FROM collections WHERE public_id = $3",
         iid, content.bot, collection_public,
     )
+    # Usage of the frozen clock's day (its bot's name carries the tag) and a month's summary marker.
+    await superuser_conn.execute(
+        "INSERT INTO usage_daily (institution_id, bot_id, day, questions, tokens_in, cost_micro_usd)"
+        " VALUES ($1, $2, DATE '2026-12-07', 3, 30, 3)",
+        iid, content.bot,
+    )
+    await superuser_conn.execute("INSERT INTO usage_reports (institution_id, period) VALUES ($1, '2026-11')", iid)
     # The seed's conversation (its question carries the tag) and a second one, so the list pages too.
     conversation = await superuser_conn.fetchval("SELECT public_id FROM conversations WHERE id = $1", content.conversation)
     await superuser_conn.execute(

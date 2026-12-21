@@ -25,6 +25,7 @@ from app.providers import build_embedding, build_mailer, build_object_store, bui
 from app.providers.base import ProviderError, ProviderErrorKind
 from app.redis_client import create_redis
 from app.services import http
+from app.services.chat.dashboard import Prices
 from app.services.chat.gaps import GapClusterer, cluster_loop
 from app.services.content.embedding import EmbeddingPipeline, policy_from
 from app.services.content.ingest import IngestPipeline, mark_version_failed
@@ -38,6 +39,7 @@ from app.services.crawl.runner import CrawlRunner, HostPace
 from app.services.crawl.targets import crawl_loop
 from app.services.limits.quota import MeteredEmbedding, QuotaMeter, QuotaSettings, TokenLedger
 from app.services.limits.quota_notice import OwnerBudgetNotifier
+from app.services.usage.daily import UsageAggregator, usage_loop
 from app.services.rag.cache import purge_loop
 from app.services.routing.profiles import ProfileBuilder, profile_loop
 from app.workers.broker import broker
@@ -257,6 +259,15 @@ async def _start_jobs(state: TaskiqState) -> None:
     mailer = build_mailer(settings, build_providers(settings))
     verifier = DomainVerifier(db, ProofLookup(http.shared_client(), state.crawl_fetcher), system_clock, mailer)
     state.domain_checks = asyncio.create_task(domain_loop(verifier))
+    # Daily usage per bot and the owners' monthly summary (OPS-080).
+    usage = UsageAggregator(
+        db,
+        Prices(settings.llm_price_input_micro_usd_per_mtok, settings.llm_price_output_micro_usd_per_mtok),
+        settings.content_timezone,
+        system_clock,
+        mailer,
+    )
+    state.usage_daily = asyncio.create_task(usage_loop(usage))
     # Crawls that are due (ING-090) and announcements past their date (ING-071).
     state.crawl_schedule = asyncio.create_task(crawl_loop(db, TaskiqJobQueue(), system_clock))
     # Expired semantic cache rows (RAG-072).
@@ -277,7 +288,7 @@ async def _start_jobs(state: TaskiqState) -> None:
 
 @broker.on_event(TaskiqEvents.WORKER_SHUTDOWN)
 async def _stop_jobs(state: TaskiqState) -> None:
-    for name in ("job_recovery", "orphan_sweep", "vocabulary_rebuild", "cache_purge", "gap_clustering", "bot_profiles", "domain_checks", "crawl_schedule"):
+    for name in ("job_recovery", "orphan_sweep", "vocabulary_rebuild", "cache_purge", "gap_clustering", "bot_profiles", "domain_checks", "crawl_schedule", "usage_daily"):
         loop_task = getattr(state, name, None)
         if loop_task is not None:
             loop_task.cancel()

@@ -1,0 +1,27 @@
+# Günlük kullanım ve maliyet raporu (#161)
+
+Tarih: 2026-12-21 · Gereksinimler: OPS-080, OPS-081, OPS-060, SEC-002, SEC-049
+
+## Bağlam
+
+Gösterge (#112) son 7/30 günü her istekte mesajlardan sayıyor; saklama süresi dolan konuşmalar silinince o günlerin kullanımı da kayboluyor. OPS-080 kurum ve bot bazında kalıcı günlük rapor, panelde gösterge ve Owner'a aylık özet istiyor; OPS-081 birim ekonomisini (soru başına maliyet, önbellek isabeti, LLM'siz ret oranı) LP modelinin cᵢⱼ ve hᵢ girdisi olarak istiyor (#138).
+
+## Karar
+
+- **Tablo `usage_daily`** (migration 031): kurum × bot × yerel gün başına bir satır; soru, cevaplanan, reddedilen, LLM'siz ret (izi token faturalamamış ret), yalnız-arama, yarıda kalan, önbellek isabeti, giriş/çıkış token, maliyet. FORCE RLS, kiracı politikası; bot yabancı anahtarı yok: silinen botun kullanımı ay toplamında kalır, panelde "Silinmiş bot" olarak görünür.
+- **Hesap:** işçi saatte bir her kurumun son 3 yerel gününü mesajlardan ve izlerden yeniden sayar ve satırları upsert eder (aynı girdi → aynı satır; yarıda kalan geçişi bir sonraki tamamlar). Yeniden sayım kayıtlı bir günü asla küçültmez (her sayı `GREATEST`; maliyet tutulan tokenlardan): kurum konuşmaları 1 gün saklayabilir, silinen mesaj harcanmış kullanımı geri almaz. Gün sınırı içerik saat dilimidir (bütçelerle aynı). Kurumlar `usage_institutions()` (SECURITY DEFINER, yalnız kimlik, yalnız kiracısız oturumda) ile listelenir; her kurum kendi kiracı oturumunda, `pg_try_advisory_xact_lock(6002, kurum)` ile hesaplanır: kilidi başka işçi tutuyorsa atlanır (OPS-060).
+- **Maliyet:** geçiş anındaki liste fiyatı × token; fiyat tanımlı değilse NULL ("–"), asla sahte sıfır değil. Bir dönemde fiyatsız bir gün varsa dönemin maliyeti de bilinmiyor sayılır (kısmi toplam gösterilmez).
+- **Panel:** `GET /admin/api/institutions/{id}/usage?days=7|30` (her üye, göstergeyle aynı); günlük ve bot bazında sayılar, soru başına maliyet, son hesaplama zamanı. Gösterge sayfasında bot tablosu ve toplam satırı (önbellek isabeti ve LLM'siz ret oranı cevaplara oranla).
+- **Aylık özet:** önceki ay tamamlanınca (ayın ilk geçişi, önce son günler yeniden sayılır) Owner'lara TR+EN e-posta: yalnız sayılar, soru metni yok. `usage_reports` satırı e-postadan önce yazılır: bir ay en fazla bir kez gönderilir (gönderilemeyen adres günlüğe yazılır, yeniden denenmez). Kullanımı olmayan ay işaretlenir, e-posta gitmez.
+
+## Alternatifler
+
+- Her soruda sayaç artırmak: sohbet yoluna yazma ve kilit ekler, silinen/yeniden denenen cevaplarda kayar; reddedildi.
+- Redis'te tutmak: kalıcı değil, RLS dışı; reddedildi.
+- Göstergeyi doğrudan bu tablodan okumak: gösterge anlık kalmalı (soru sayısı); rapor bir saate kadar gecikmeli. İkisi ayrı bölüm.
+
+## Sonuçlar
+
+- Saklama 1 gün olsa da günler küçülmez (yukarıda); bir gün yalnız saklama içindeki mesajlarla büyüyebilir.
+- Fiyat değişince yalnız son 3 gün yeni fiyatla yeniden hesaplanır; eski günler hesaplandıkları fiyatta kalır.
+- `tests/test_usage_daily.py` (idempotentlik, yerel gün, LLM'siz ret, fiyatsız maliyet, kilit, kurum listesi kiracıya kapalı, aylık özet bir kez, panel uç ve başka kurum 404), `tests/test_property_usage.py`, `tests/test_tenant_isolation.py` kanaryaları, `panel/test/usage.test.tsx`.
