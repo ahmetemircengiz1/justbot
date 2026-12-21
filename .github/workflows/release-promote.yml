@@ -51,6 +51,12 @@ jobs:
           sha="$(gh run view "$run" --json headSha --jq .headSha)"
           git fetch -q origin main
           git merge-base --is-ancestor "$sha" origin/main || { echo "the release commit is not on main"; exit 1; }
+          # The tag still names that commit (not moved since), and the server checks out the
+          # commit itself, never the tag.
+          git fetch -q --force origin "refs/tags/$TAG:refs/tags/$TAG"
+          test "$(git rev-parse "$TAG^{commit}")" = "$sha" || { echo "the tag moved since its release run"; exit 1; }
+          echo "$sha" | grep -Eq '^[0-9a-f]{40}$'
+          echo "SHA=$sha" >> "$GITHUB_ENV"
       - name: Deploy (backup checkpoint, migrate, health, automatic rollback)
         run: |
           gh release download "$TAG" --pattern release.env
@@ -58,7 +64,7 @@ jobs:
           printf '%s\n' "$KNOWN_HOSTS" > ~/.ssh/known_hosts
           printf '%s\n' "$SSH_KEY" > ~/.ssh/deploy && chmod 600 ~/.ssh/deploy
           scp -i ~/.ssh/deploy release.env "deploy@$HOST:/srv/justbot/release.env"
-          ssh -i ~/.ssh/deploy "deploy@$HOST" "cd /srv/justbot && git fetch --tags -q && git checkout -q $TAG && deploy/release/deploy.sh release.env"
+          ssh -i ~/.ssh/deploy "deploy@$HOST" "cd /srv/justbot && git fetch -q origin $SHA && git -c advice.detachedHead=false checkout -q $SHA && deploy/release/deploy.sh release.env"
       - name: Smoke test through the edge
         run: |
           test "$(curl -sS -o /dev/null -w '%{http_code}' "https://$API_HOST/health")" = 200

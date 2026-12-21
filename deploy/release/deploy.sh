@@ -81,11 +81,7 @@ case "${1:?usage: deploy.sh release.env | rollback}" in
         if [ -f "$state/deployed" ]; then
             compose exec -T postgres pgbackrest backup --type=incr
             cp "$state/current.env" "$state/previous.env"
-            if [ -f "$state/current.ref" ]; then
-                cp "$state/current.ref" "$state/previous.ref"
-            else
-                rm -f "$state/previous.ref" # deployed before refs were kept: no rollback target
-            fi
+            cp "$state/current.ref" "$state/previous.ref"
         else
             echo "deploy_first_release backup_checkpoint=skipped"
         fi

@@ -68,6 +68,11 @@ def test_only_main_is_released_and_only_after_staging_passed() -> None:
     assert promote.index('test "$staging" = success') < promote.index("ssh -i")
     assert promote.index('git merge-base --is-ancestor "$sha" origin/main') < promote.index("ssh -i")
     assert "github.ref == 'refs/heads/main'" in PROMOTE["jobs"]["production"]["if"]
+    # The server checks out the verified commit, never a tag that could move.
+    assert 'test "$(git rev-parse "$TAG^{commit}")" = "$sha"' in promote
+    for job in (RELEASE["jobs"]["staging"], PROMOTE["jobs"]["production"]):
+        remote = "\n".join(step.get("run", "") for step in job["steps"])
+        assert "checkout -q $TAG" not in remote and "checkout -q $" in remote
     assert RELEASE["jobs"]["staging"]["name"] == "Staging deploy and smoke test"
 
 

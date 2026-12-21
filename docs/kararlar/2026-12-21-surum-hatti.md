@@ -43,3 +43,8 @@ Spec 07 §3: sürüm dağıtıma kesilir; etiketten prod'a tek hat; tam suite k�
 - `back()` `&&` listesinde çağrıldığı için içinde `set -e` geçersizdi: adımlar zincirli; başarısız checkout geri dönüş sayılmaz.
 - İki denetim etiketli commit'in kendi iş akışında olduğundan o commit'te silinebilirdi: promote yalnız `main`'den çalışır ve release koşusunun commit'inin `main`'de olduğunu kendisi denetler. Korunan etiket kuralları özel depoda ücretli (runbook'ta not).
 - "İlk dağıtım" `current.env`'den çıkarılıyordu; başarısız ilk dağıtım sonraki denemeyi kilitlerdi: ilk sağlıklı dağıtım `deployed` yazar, kontrol noktası ondan sonra zorunlu.
+
+## Ek inceleme 3: 2 bulgu
+
+- Eski betikle dağıtılmış sunucuda `deployed` olmadığı için kontrol noktası atlanırdı: uygulanmaz, bu betikten önce hiçbir sunucuya dağıtım yapılmadı (henüz sürüm yok); o duruma bakan ölü dal kaldırıldı.
+- Promote, koşunun commit'ini denetliyor ama sunucu etiketi checkout ediyordu (etiket sonradan taşınabilir): etiket hâlâ o commit'i göstermeli, sunucu etiketi değil doğrulanmış commit'i (`$SHA`; staging'de `$GITHUB_SHA`) checkout eder.
