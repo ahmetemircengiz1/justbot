@@ -99,14 +99,14 @@ class _Held:
     """What a bot's chunks of its current files name: the titles with any chunk, the (title,
     article) pairs (a structured chunk's `article_no`, a window's `attrs.articles`) and the
     chunk kinds; all of them (ingested) and those search can find now (`found_*`, the rule of
-    retrieval's `_searchable`); and how many the injection review holds back."""
+    retrieval's `_searchable`); and how many wait for the injection review."""
 
     titles: frozenset[str]
     pairs: frozenset[tuple[str, str]]
     kinds: frozenset[str]
     found_titles: frozenset[str]
     found_pairs: frozenset[tuple[str, str]]
-    reviewed_out: int  # pending or rejected
+    pending: int  # waiting for the injection review
 
 
 async def _held(s: Any, bot_id: uuid.UUID) -> _Held:
@@ -124,7 +124,7 @@ async def _held(s: Any, bot_id: uuid.UUID) -> _Held:
     kinds: set[str] = set()
     found_titles: set[str] = set()
     found_pairs: set[tuple[str, str]] = set()
-    reviewed_out = 0
+    pending = 0
     for title, article_no, attrs, review, found in rows.all():
         attrs = attrs if isinstance(attrs, dict) else {}
         named = {str(article_no)} if article_no is not None else set()
@@ -134,12 +134,12 @@ async def _held(s: Any, bot_id: uuid.UUID) -> _Held:
         titles.add(title)
         kinds.add(str(attrs.get("kind")))
         pairs.update((title, a) for a in named)
-        reviewed_out += review in ("pending", "rejected")
+        pending += review == "pending"
         if found:
             found_titles.add(title)
             found_pairs.update((title, a) for a in named)
     return _Held(
-        frozenset(titles), frozenset(pairs), frozenset(kinds), frozenset(found_titles), frozenset(found_pairs), reviewed_out
+        frozenset(titles), frozenset(pairs), frozenset(kinds), frozenset(found_titles), frozenset(found_pairs), pending
     )
 
 
@@ -152,10 +152,11 @@ async def _check_twin(s: Any, slug: str, original: Any, twin: Any) -> None:
     """A twin answers for A -1 only when the two levels differ in the chunking alone: the same
     files and collections; the twin fully ingested as windows naming the original's articles
     (a window from before windows recorded their articles would never match a golden label);
-    nothing held back by the injection review on either side (a window covers other text than
+    nothing waiting for the injection review on either side (a window covers other text than
     an article chunk, so the scanner may flag one and not the other, and re-ingesting cannot
     change that); and search finding the same documents and articles in both now (source
-    status, expiry)."""
+    status, expiry, a rejection on one side only). A rejected chunk is a final state and never
+    has to be approved for a run: rejecting the text on the other side too clears the stop."""
     twin_settings = twin.settings if isinstance(twin.settings, dict) else {}
     if twin.status != "draft" or strategy_of(twin_settings) != doe.FIXED:
         raise RunError(f"the twin of {slug!r} must be a draft bot chunked fixed")
@@ -171,13 +172,15 @@ async def _check_twin(s: Any, slug: str, original: Any, twin: Any) -> None:
         raise RunError(f"the twin of {slug!r} holds chunks that are not fixed windows: ingest it again")
     if copy.pairs != held.pairs:
         raise RunError(f"the twin of {slug!r} does not name the original's articles: ingest it again")
-    if held.reviewed_out or copy.reviewed_out:
+    if held.pending or copy.pending:
         raise RunError(
-            f"{slug!r} or its twin has chunks the injection review holds back "
-            f"({held.reviewed_out} and {copy.reviewed_out}, pending or rejected): the levels would not search the same text"
+            f"{slug!r} or its twin has chunks waiting for the injection review ({held.pending} and {copy.pending}): review them first"
         )
     if copy.found_titles != held.found_titles or copy.found_pairs != held.found_pairs:
-        raise RunError(f"search finds other documents or articles in {slug!r} and its twin (source status, expiry)")
+        raise RunError(
+            f"search finds other documents or articles in {slug!r} and its twin "
+            "(source status, expiry, or text rejected in the review on one side only)"
+        )
 
 
 async def _bots(db: Any, institution_id: uuid.UUID, run: doe.Levels | None = None) -> _Loaded:

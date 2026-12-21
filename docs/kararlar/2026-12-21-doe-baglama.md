@@ -69,7 +69,13 @@ Tarih: 2026-12-21 · Gereksinimler: EVL-060, EVL-064, ING-038, RAG-031, RAG-090
 Bulgular: kaynağı henüz etkin olmayan bir ikiz, reddedilmiş parçalar ve süresi dolmuş duyurular denetimden geçebiliyordu. Kural iki katmana ayrıldı:
 
 - **Alım:** güncel dosyaların bütün parçaları (etkin olsun olmasın) aynı belgeleri ve maddeleri adlandırmalı; ikizin parçalarının hepsi pencere olmalı. Uymazsa "yeniden al".
-- **Arama:** inceleme bekleyen ya da reddedilmiş parça iki tarafta da olmamalı. Aramanın şu an bulabildiği parçalar (etkin, süresi geçmemiş ya da sabitlenmiş; retrieval'ın `_searchable` kuralı) iki tarafta aynı belgeleri ve maddeleri adlandırmalı. Uymazsa koşu nedeniyle durur: kaynak durumu ya da süre dolumu.
+- **Arama:** inceleme bekleyen parça iki tarafta da olmamalı (reddedilmiş parça için Ek inceleme 4'e bakın). Aramanın şu an bulabildiği parçalar (etkin, süresi geçmemiş ya da sabitlenmiş; retrieval'ın `_searchable` kuralı) iki tarafta aynı belgeleri ve maddeleri adlandırmalı. Uymazsa koşu nedeniyle durur: kaynak durumu ya da süre dolumu.
+
+## Ek inceleme 4 (code review, 1 bulgu, düzeltildi; güvenlik)
+
+- **Sorun:** reddedilmiş tek bir parça, A − koşusunu kalıcı olarak durduruyordu. Durdurmayı kaldırmanın tek yolu enjeksiyon içeren parçayı onaylamaktı; bu da parçayı canlı botta yeniden etkinleştirirdi.
+- **Düzeltme:** koşuyu yalnız inceleme bekleyen parçalar durdurur. Ret nihai bir durumdur ve hiçbir koşu için geri alınması gerekmez.
+- Yalnız bir tarafta reddedilmiş bir metin, aramanın bulabildiklerinin karşılaştırmasında yakalanır. Çözüm, aynı metni diğer tarafta da reddetmektir.
 
 ## Alternatifler
 

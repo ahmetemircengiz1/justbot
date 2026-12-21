@@ -263,12 +263,12 @@ async def test_a_twin_flagged_for_review_is_named_as_such(app_db, superuser_conn
     await superuser_conn.execute("UPDATE chunks SET is_active = false WHERE bot_id = $1 AND ordinal = 0", twin)
     await _bots(app_db, iid, levels.parse({**LEVELS, "doe_a": -1}))
     await superuser_conn.execute("UPDATE chunks SET review_status = 'pending' WHERE bot_id = $1 AND ordinal = 0", twin)
-    with pytest.raises(RunError, match="injection review holds back"):
+    with pytest.raises(RunError, match="waiting for the injection review"):
         await _bots(app_db, iid, levels.parse({**LEVELS, "doe_a": -1}))
 
 
 @pytest.mark.parametrize(("change", "on", "message"), [
-    ("UPDATE chunks SET review_status = 'rejected', is_active = false WHERE bot_id = $1 AND ordinal = 0", "original", "holds back"),
+    ("UPDATE chunks SET review_status = 'rejected', is_active = false WHERE bot_id = $1 AND article_no = '7'", "original", "rejected in the review on one side"),
     ("UPDATE chunks SET is_active = false WHERE bot_id = $1", "twin", "search finds other"),
     ("UPDATE chunks SET expires_at = now() - interval '1 day' WHERE bot_id = $1", "original", "search finds other"),
 ])
@@ -306,3 +306,20 @@ async def test_a_twin_without_the_originals_collections_stops_the_run(app_db, su
     )
     with pytest.raises(RunError, match="same collections"):
         await _bots(app_db, iid, levels.parse({**LEVELS, "doe_a": -1}))
+
+
+async def test_text_rejected_on_both_sides_never_has_to_be_approved(app_db, superuser_conn) -> None:
+    """A rejection is final: rejected in the original and in the twin alike, the run goes on."""
+    from eval import levels
+
+    iid = await _institution(superuser_conn, f"eval-{uuid.uuid4().hex[:8]}")
+    bot, _ = await seed_bot(superuser_conn, iid, CORPUS)
+    twin = await _twin(superuser_conn, iid, bot)
+    await superuser_conn.execute(
+        "UPDATE chunks SET review_status = 'rejected', is_active = false WHERE bot_id = $1 AND ordinal = 0", bot
+    )
+    await superuser_conn.execute(
+        "UPDATE chunks SET review_status = 'rejected', is_active = false WHERE bot_id = $1 AND ordinal = 0", twin
+    )
+    loaded = await _bots(app_db, iid, levels.parse({**LEVELS, "doe_a": -1}))
+    assert loaded.bots and all(bot_ is not None for bot_ in loaded.bots.values())
