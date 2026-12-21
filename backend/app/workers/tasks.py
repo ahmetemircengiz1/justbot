@@ -55,7 +55,7 @@ logger = logging.getLogger(__name__)
 # Stage handlers by (job kind, stage), built at worker start (`stage_handlers`). A kind
 # without all of its stages fails with `internal`.
 STAGE_HANDLERS: dict[tuple[str, str], StageHandler] = {}
-ORPHAN_SWEEP_EVERY = timedelta(hours=1)
+ORPHAN_SWEEP_EVERY = timedelta(hours=6)
 RETENTION_EVERY = timedelta(hours=1)
 CLEANUP_EVERY = timedelta(days=1)
 
@@ -258,7 +258,7 @@ async def _start_jobs(state: TaskiqState) -> None:
             redis=state.job_redis,
             call_tokens=settings.embedding_batch_tokens,
         )
-        jobs.append(Job("gap_clustering", CLUSTER_EVERY, clusterer.run_once))
+        jobs.append(Job("gap_clustering", CLUSTER_EVERY, clusterer.run_once, timeout=timedelta(minutes=45)))
         # The vectors questions are routed by (RAG-110).
         profiles = ProfileBuilder(db, MeteredEmbedding(gap_embedding, state.quota_meter), state.job_redis)
         jobs.append(Job("bot_profiles", PROFILES_EVERY, profiles.run_once))
@@ -277,7 +277,7 @@ async def _start_jobs(state: TaskiqState) -> None:
         system_clock,
         mailer,
     )
-    jobs.append(Job("usage_daily", USAGE_EVERY, usage.run_once))
+    jobs.append(Job("usage_daily", USAGE_EVERY, usage.run_once, timeout=timedelta(minutes=45)))
     # Crawls that are due (ING-090) and announcements past their date (ING-071).
     jobs.append(Job("crawl_schedule", SCHEDULE_EVERY, lambda: schedule_due(db, TaskiqJobQueue(), system_clock)))
     jobs.append(Job("announcement_expiry", EXPIRE_EVERY, lambda: expire_announcements(db, system_clock)))
@@ -292,7 +292,7 @@ async def _start_jobs(state: TaskiqState) -> None:
     if store is not None:
         # Files whose rows are gone (a failed delete, an upload that never committed).
         # Lists the whole bucket before deleting: a large one takes long.
-        jobs.append(Job("orphan_sweep", ORPHAN_SWEEP_EVERY, lambda: sweep_orphans(db, store), timeout=timedelta(hours=6)))
+        jobs.append(Job("orphan_sweep", ORPHAN_SWEEP_EVERY, lambda: sweep_orphans(db, store), timeout=timedelta(hours=3)))
     idle = timedelta(seconds=settings.job_idle_requeue_seconds)
     jobs.append(
         Job(

@@ -300,5 +300,30 @@ async def test_a_refused_worker_waits_for_a_held_lease_not_a_second(panel_app, s
     )
     wait = await Scheduler(db)._next_due(job)
     assert timedelta(seconds=15) < wait <= timedelta(seconds=20)
-    assert Job("x", timedelta(hours=1), ok).limit == timedelta(hours=2)
-    assert Job("x", timedelta(seconds=10), ok).limit == timedelta(minutes=30)
+    assert Job("x", timedelta(days=1), ok).limit == timedelta(minutes=15)
+    # A limit past the stale alert (three intervals and 15 min) is refused at start.
+    with pytest.raises(ValueError):
+        Job("x", timedelta(seconds=10), ok, timeout=timedelta(minutes=16))
+
+
+def test_every_worker_job_is_cut_before_its_stale_alert() -> None:
+    import ast
+    import inspect
+
+    from app.workers import tasks
+
+    source = inspect.getsource(tasks)
+    found = 0
+    for node in ast.walk(ast.parse(source)):
+        if isinstance(node, ast.Call) and getattr(node.func, "id", None) == "Job":
+            names = {**vars(tasks), "settings": None}
+            every = node.args[1]
+            if isinstance(every, ast.Call):  # the recovery interval comes from the settings
+                every_value = timedelta(seconds=tasks.get_settings().job_recovery_interval_seconds)
+            else:
+                every_value = eval(compile(ast.Expression(every), "tasks", "eval"), names)  # noqa: S307 - our own source
+            timeout = next((k.value for k in node.keywords if k.arg == "timeout"), None)
+            timeout_value = None if timeout is None else eval(compile(ast.Expression(timeout), "tasks", "eval"), names)  # noqa: S307
+            Job(node.args[0].value, every_value, lambda: asyncio.sleep(0), timeout=timeout_value)
+            found += 1
+    assert found >= 12

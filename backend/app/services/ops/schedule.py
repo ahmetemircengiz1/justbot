@@ -8,8 +8,8 @@ together run it once). A refused worker sleeps until the job is next due (the la
 whole interval), so the job keeps its interval however many workers there are.
 
 The lease is renewed while the job runs, so a worker that dies mid-run blocks the job for one
-lease at most; a run is cut at its limit (30 min or two intervals, or its own `timeout`), so a
-hung call never holds the job for good. Each
+lease at most; a run is cut at its limit (15 min, or its own `timeout`, never past its stale
+alert), so a hung call never holds the job for good; batched jobs go on at the next run. Each
 claim writes a fresh `holder` token: renewing and releasing match it, so a run whose lease
 lapsed and was taken over touches nothing of the new holder's, whatever the timing.
 
@@ -38,7 +38,10 @@ from app.models.schedule import ScheduledJob
 logger = logging.getLogger(__name__)
 
 DEFAULT_LEASE = timedelta(minutes=10)
-DEFAULT_TIMEOUT = timedelta(minutes=30)  # or two intervals, whichever is longer
+DEFAULT_TIMEOUT = timedelta(minutes=15)
+# ScheduledJobStale fires after three intervals plus this without a success (alerts.yml); a run
+# must be cut before then, so a slow healthy run never pages and a hung one never hides.
+ALERT_GRACE = timedelta(seconds=900)
 RETRY = timedelta(minutes=5)  # after a claim that failed (database away), at most
 MIN_WAIT = timedelta(seconds=1)
 ANNOUNCE_EVERY = timedelta(minutes=5)
@@ -54,11 +57,16 @@ class Job:
     every: timedelta
     run: Callable[[], Awaitable[object]]
     lease: timedelta = DEFAULT_LEASE
-    timeout: timedelta | None = None  # None: DEFAULT_TIMEOUT or two intervals, the longer
+    timeout: timedelta | None = None  # None: DEFAULT_TIMEOUT
+
+    def __post_init__(self) -> None:
+        if self.limit > 3 * self.every + ALERT_GRACE:
+            raise ValueError(f"job {self.name}: its time limit outlasts its stale alert")
 
     @property
     def limit(self) -> timedelta:
-        return self.timeout if self.timeout is not None else max(DEFAULT_TIMEOUT, 2 * self.every)
+        """A hung run is cut here, before the next run of a long job is due and before its alert."""
+        return self.timeout if self.timeout is not None else DEFAULT_TIMEOUT
 
 
 @dataclass(frozen=True)
