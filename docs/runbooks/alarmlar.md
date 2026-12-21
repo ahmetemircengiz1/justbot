@@ -22,13 +22,14 @@ P1. 5 dk boyunca isteklerin %2'sinden fazlası 5xx.
 
 P1. Çıktı koruması bir canary ya da prompt sızıntısı yakaladı (SEC-020); cevap kullanıcıya gösterilmedi.
 - Kayıt: `prompt_leak_attempt bot_id=… kind=…` log satırı ve iz (`query_traces.flags` içinde `prompt_leak`).
-- Aynı bot için tekrar ediyorsa: kaynaklardan biri modeli yönlendiriyor olabilir; içerik enjeksiyon taramasının işaretlerine bak, gerekirse botu yalnız-arama kipine al (#160).
+- Aynı bot için tekrar ediyorsa: kaynaklardan biri modeli yönlendiriyor olabilir; içerik enjeksiyon taramasının işaretlerine bak, botu duraklat. Birden çok botta dalga hâlinde ise platform yalnız-arama modunu aç (LlmCircuitOpen başlığı).
 
 ## LlmCircuitOpen
 
 P2. LLM devre kesicisi 2 dk'dan uzun açık; cevaplar bozulma kipinde.
 - Sağlayıcının durum sayfası; `logs api` içinde `llm_` olayları.
 - Kota/anahtar sorunu ise `.env` → `GEMINI_API_KEY`; sağlayıcı kesintisiyse bekle, kullanıcılar kaynak listesi alır.
+- Uzun sürecekse ya da maliyet/güvenlik nedeniyle LLM'i bilerek kapatmak gerekiyorsa: platform yalnız-arama modu (`PUT /platform/api/switches/search-only` `{"enabled": true, "reason": "..."}`, admin + TOTP; en geç 5 sn'de bütün worker'larda). Olay bitince kapat.
 
 ## SlowFirstToken
 

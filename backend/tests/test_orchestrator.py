@@ -183,6 +183,30 @@ async def test_an_open_circuit_goes_straight_to_search_only_mode() -> None:
     assert "llm_circuit_open" in trace.flags
 
 
+async def test_the_platform_search_only_switch_calls_no_llm_at_all() -> None:
+    """OPS-073: on, neither the rewrite of a follow-up nor the answer reaches the LLM."""
+
+    async def on() -> bool:
+        return True
+
+    llm = FakeLLM()
+    events, trace = await run(orchestrator(llm, search_only=on), Ask("Peki ya yüksek lisans?", history=HISTORY))
+    assert not llm.calls and isinstance(events[-1], Refused) and events[-1].reason == "search_only"
+    assert "search_only_switch" in trace.flags and "condense_skipped" in trace.flags
+    assert "llm_circuit_open" not in trace.flags
+    # A j3 question: no expansion either.
+    llm = FakeLLM()
+    events, trace = await run(orchestrator(llm, search_only=on), Ask("Harç ücreti ne kadar?", query_class="i4", confidence=0.8))
+    assert trace.pipeline_j == "j3" and not llm.calls and "expand_skipped" in trace.flags
+
+    async def off() -> bool:
+        return False
+
+    llm = FakeLLM([FakeResponse(GOOD)])
+    events, trace = await run(orchestrator(llm, search_only=off))
+    assert len(llm.calls) == 1 and isinstance(events[-1], Completed) and "search_only_switch" not in trace.flags
+
+
 async def test_the_breaker_opens_past_half_failures_and_closes_with_time() -> None:
     now = [0.0]
     breaker = CircuitBreaker(clock=lambda: now[0])

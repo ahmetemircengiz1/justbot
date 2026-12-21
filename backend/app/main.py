@@ -52,6 +52,7 @@ from app.routers import (
     panel_support,
     platform_institutions,
     platform_support,
+    platform_switches,
     widget_public,
     hosted_page,
     panel_page,
@@ -276,6 +277,7 @@ def create_app(settings: Settings | None = None, providers: Providers | None = N
     app.include_router(panel_conflicts.router)
     app.include_router(platform_institutions.router)
     app.include_router(platform_support.router)
+    app.include_router(platform_switches.router)
     # Last: its /admin/{page} shell must not shadow any /admin/api route.
     app.include_router(panel_page.router)
     _enforce_route_auth(app, settings)
@@ -307,6 +309,9 @@ async def _build_chat(app: FastAPI, settings: Settings, resources: AsyncExitStac
     def clock():
         return app.state.clock()
 
+    from app.services.platform.switches import PlatformSwitches
+
+    app.state.switches = PlatformSwitches(app.state.db, clock)
     providers = app.state.providers
     orchestrator = None
     if providers is not None:
@@ -336,6 +341,7 @@ async def _build_chat(app: FastAPI, settings: Settings, resources: AsyncExitStac
             embedding=embedding,
             reranker=app.state.reranker,
             attack_corpus=corpus or AttackCorpus("unavailable", (), threshold, near),
+            search_only=app.state.switches.search_only,
         )
         if corpus is None:
             # Built again in the background until it succeeds: one provider failure at boot

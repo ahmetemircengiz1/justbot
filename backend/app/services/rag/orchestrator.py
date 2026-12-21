@@ -14,7 +14,7 @@ import logging
 import math
 import time
 import uuid
-from collections.abc import AsyncIterator, Callable, Mapping, Sequence
+from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
 from contextlib import aclosing
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -249,8 +249,11 @@ class Orchestrator:
         attack_corpus: AttackCorpus | None = None,
         prompt_observer: Callable[[AnswerPrompt], None] | None = None,
         verifier_observer: Callable[[AnswerVerifier], None] | None = None,
+        search_only: Callable[[], Awaitable[bool]] | None = None,
     ) -> None:
         self._db = db
+        # The platform's search-only switch (OPS-073): read once per question; on, no LLM call.
+        self._search_only = search_only
         # Offline evaluation only (eval/pipeline.py): it reads the sources, the system turn and the
         # canary each answer was written from. The chat never sets it.
         self._prompt_observer = prompt_observer
@@ -282,6 +285,11 @@ class Orchestrator:
         self._attacks_mismatched = attack_corpus is not None and not same_model
         if self._attacks_mismatched:
             logger.warning("guard_corpus_model_mismatch corpus=%s", attack_corpus.label)
+
+    def _llm_closed(self, trace: Trace) -> bool:
+        """No LLM call for this question: the circuit is open or the platform switched to
+        search-only mode (read at the start of the question)."""
+        return "search_only_switch" in trace.flags or self.breaker.is_open()
 
     def _judge_attack(self, vector: list[float] | None, pipeline: str, trace: Trace) -> str:
         """The pipeline after the semantic guard: j5 (refused like i6) close to the attack
@@ -353,6 +361,8 @@ class Orchestrator:
         lang = query.language
         trace.language = lang
         trace.timings_ms["prepare"] = _ms(t)
+        if self._search_only is not None and await self._search_only():
+            trace.flag("search_only_switch")
 
         # [5] Pipeline from the policy table (RAG-081..083), before any LLM call: a j5 question
         # (an attack, out of scope) is refused without one, condensing included.
@@ -402,7 +412,7 @@ class Orchestrator:
                 # The guard could not judge the user's own words, or found them suspicious
                 # (near the attack corpus, a medium pattern): no LLM reads them (condensing).
                 trace.flag("condense_skipped")
-            elif self.breaker.is_open():
+            elif self._llm_closed(trace):
                 trace.flag("condense_skipped")
             else:
                 t = time.perf_counter()
@@ -535,8 +545,9 @@ class Orchestrator:
             ranked = reranked.candidates or candidates
             yield Refused(refusal(ranked, bot.contact_info, lang, verdict.reason or SEARCH_ONLY), verdict.reason or SEARCH_ONLY)
             return
-        if self.breaker.is_open():
-            trace.flag("llm_circuit_open")  # straight to search-only mode (Spec 03 section 13)
+        if self._llm_closed(trace):
+            if self.breaker.is_open():
+                trace.flag("llm_circuit_open")  # straight to search-only mode (Spec 03 section 13)
             yield Refused(refusal(reranked.candidates, bot.contact_info, lang, SEARCH_ONLY), SEARCH_ONLY)
             return
 
@@ -713,7 +724,7 @@ class Orchestrator:
     async def _expanded(
         self, bot: BotProfile, query, lang, found: SearchResult, trace: Trace, guard: Callable[[str], bool] | None
     ) -> list[Candidate]:
-        if self.breaker.is_open():
+        if self._llm_closed(trace):
             trace.flag("expand_skipped")
             return found.candidates
         t = time.perf_counter()

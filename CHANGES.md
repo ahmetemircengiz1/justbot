@@ -4,6 +4,7 @@ Kullanıcıya dönük her değişiklik `## Yayımlanmamış` altına tek satır 
 
 ## Yayımlanmamış
 
+- Platform genelinde yalnız-arama modu: platform yöneticisi tek anahtarla bütün botlarda LLM'i kapatabilir; sorular kaynak listesiyle cevaplanır, değişiklik denetim kaydına yazılır (#160).
 - Sürüm hattı: `v*` etiketi tam suite'ten geçmeden imaj üretmez; imajlar taranır, SBOM'la ve digest'le yayımlanır, staging'e dağıtılır, prod elle onaylanır; sunucuda tek komutla dağıtım ve geri dönüş (#159).
 - Yedekleme: Postgres için şifreli tam/fark yedek ve sürekli WAL arşivi (pgBackRest), yüklenen dosyalar için şifreli günlük yedek (restic), yedek alarmı ve aylık geri yükleme provası betiği (#158).
 - İzleme: api metrikleri (yalnız iç token'la), Prometheus alarmları, Alertmanager bildirimleri ve Grafana genel bakış panosu; alarmların her biri için runbook (#157).
