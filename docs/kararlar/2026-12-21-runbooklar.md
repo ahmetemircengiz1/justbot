@@ -34,3 +34,7 @@ OPS-071 dokuz olay için runbook istiyor; kabul ölçütü her runbook'un gerçe
 - Yeni RLS sorgusu `institution_id` taşımayan tabloları (kullanıcılar, oturumlar) atlıyordu: RLS'si açık ama zorunlu olmayan **her** tablo ve RLS'si hiç açılmamış kiracı tablosu listelenir; `information_schema` yerine `pg_attribute` (rol yetkisine bağlı değil). Test sorguyu çalıştırır ve boş bekler.
 - Panel parça metnini ve kaynak adresini göstermiyor: kanıt süper kullanıcıyla SQL ile alınır; sorguyu test çalıştırır.
 - `llm_quota` defterin okunamaması (Redis yok) da olabilir: `/health/deep` ile ayrılır.
+
+## Ek inceleme 3: 1 bulgu, düzeltildi
+
+- Kanıt sorgusu hata ya da boş sonuçla sessizce geçebilir, ardından geri dönüşsüz silme gelirdi: `ON_ERROR_STOP=1` ve "satır yoksa silme" adımı.
