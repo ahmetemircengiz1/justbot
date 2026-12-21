@@ -14,6 +14,7 @@ from hypothesis import strategies as st
 from app.services import http
 from app.services.crawl.fetcher import MAX_PAGE_BYTES, Fetcher, FetchFailed
 from app.services.crawl.guard import FetchBlocked, address_public, check_addresses, check_url, covers, normalize_hostname
+from app.services.crawl.scope import normalize_url
 
 DOMAIN = "okul.edu.tr"
 PUBLIC = "93.184.216.34"
@@ -68,6 +69,16 @@ def test_urls_outside_the_policy_are_refused(url) -> None:
 def test_the_domain_and_its_subdomains_are_allowed() -> None:
     assert str(check_url("https://OKUL.edu.tr/a?b=1#c", DOMAIN)) == "https://okul.edu.tr/a?b=1"
     assert check_url("http://ogrenci.okul.edu.tr:80/", DOMAIN).raw_host == b"ogrenci.okul.edu.tr"
+
+
+def test_a_dotted_capital_i_is_a_plain_i_as_in_the_panel() -> None:
+    assert normalize_hostname("İSTANBUL.EDU.TR") == "istanbul.edu.tr"
+    assert normalize_hostname("YILDIZ.EDU.TR") == "yildiz.edu.tr"
+    assert normalize_hostname("i\u0307stanbul.edu.tr") is None
+    assert check_url("https://İSTANBUL.EDU.TR/İlan", "istanbul.edu.tr").raw_host == b"istanbul.edu.tr"
+    # A link on a page and a redirect are joined to their base: the same reading applies.
+    assert normalize_url("https://İSTANBUL.EDU.TR/ilan", "istanbul.edu.tr", "https://istanbul.edu.tr/") == "https://istanbul.edu.tr/ilan"
+    assert normalize_url("//İSTANBUL.EDU.TR/a", "istanbul.edu.tr", "https://istanbul.edu.tr/") == "https://istanbul.edu.tr/a"
 
 
 @pytest.mark.parametrize(
@@ -130,6 +141,16 @@ async def test_redirects_inside_the_domain_are_followed_up_to_five() -> None:
     with pytest.raises(FetchFailed):
         await loop.fetcher.get(f"https://{DOMAIN}/", DOMAIN)
     assert len(loop.requests) == 6
+
+
+async def test_a_redirect_to_the_dotted_capital_i_host_stays_in_the_domain() -> None:
+    def moved(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/new":
+            return ok(request)
+        return httpx.Response(301, headers={b"location": "https://İSTANBUL.EDU.TR/new".encode()})
+
+    site = Site({"istanbul.edu.tr": [[PUBLIC]]}, moved)
+    assert (await site.fetcher.get("https://istanbul.edu.tr/old", "istanbul.edu.tr")).url == "https://istanbul.edu.tr/new"
 
 
 async def test_no_cookie_is_kept_or_sent() -> None:
