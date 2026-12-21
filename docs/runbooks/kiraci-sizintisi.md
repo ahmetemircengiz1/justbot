@@ -13,12 +13,14 @@
 ## İnceleme
 
 - `tests/test_tenant_isolation.py` en son sürümde geçiyor mu? Yeni eklenen bir tablo/uç kanaryasız mı kaldı?
-- Postgres'te kiracı tablolarının hepsinde RLS açık ve zorunlu mu (sonuç boş olmalı; RLS'si hiç açılmamış tablo da çıkar):
+- Postgres'te RLS: sonuç boş olmalı. Süper kullanıcıyla koşulur (`deploy/compose.sh exec postgres psql -U postgres -d justbot`); kısıtlı rol katalogda tablo gizlemez ama alışkanlık bu olsun. RLS'si açık ama zorunlu olmayan her tablo (kullanıcılar, oturumlar dahil) ve `institution_id` taşıyıp RLS'si hiç açılmamış tablo listelenir:
   ```sql
   SELECT c.relname FROM pg_class c
-    JOIN information_schema.columns k ON k.table_schema = 'public' AND k.table_name = c.relname AND k.column_name = 'institution_id'
    WHERE c.relkind = 'r' AND c.relnamespace = 'public'::regnamespace
-     AND (NOT c.relrowsecurity OR NOT c.relforcerowsecurity);
+     AND ((c.relrowsecurity AND NOT c.relforcerowsecurity)
+          OR (NOT c.relrowsecurity AND EXISTS (
+                SELECT 1 FROM pg_attribute a
+                 WHERE a.attrelid = c.oid AND a.attname = 'institution_id' AND NOT a.attisdropped)));
   ``` Uygulama rolünün `BYPASSRLS` taşımadığı: `python manage.py db-bootstrap` yeniden uygular.
 - Önbellek: anahtar kiracı/bot/içerik sürümü taşıyor mu (RAG-070); şüphede ilgili kurumların önbelleği boşaltılır.
 - Denetim zinciri doğrulaması (`denetim-zinciri-dogrulama.md`).

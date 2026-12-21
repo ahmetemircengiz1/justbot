@@ -28,3 +28,9 @@ OPS-071 dokuz olay için runbook istiyor; kabul ölçütü her runbook'un gerçe
 - Bot günlük bütçesinin ayarı yok: runbook'tan çıkarıldı. Kurum aylık bütçesinin ucu yoktu: eklendi (yukarıda).
 - LLM runbook'u `llm_quota`'yı sağlayıcı kotası sanıyordu: bayraklar türüne göre ayrıldı, `llm_quota` bizim bütçemiz.
 - Zararlı içerik runbook'u kanıtı silmeden önce saklamıyordu: önce kanıt.
+
+## Ek inceleme 2: 4 bulgu, düzeltildi
+
+- Yeni RLS sorgusu `institution_id` taşımayan tabloları (kullanıcılar, oturumlar) atlıyordu: RLS'si açık ama zorunlu olmayan **her** tablo ve RLS'si hiç açılmamış kiracı tablosu listelenir; `information_schema` yerine `pg_attribute` (rol yetkisine bağlı değil). Test sorguyu çalıştırır ve boş bekler.
+- Panel parça metnini ve kaynak adresini göstermiyor: kanıt süper kullanıcıyla SQL ile alınır; sorguyu test çalıştırır.
+- `llm_quota` defterin okunamaması (Redis yok) da olabilir: `/health/deep` ile ayrılır.
