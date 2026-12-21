@@ -20,7 +20,8 @@ concurrency:
 jobs:
   production:
     name: Production deploy and smoke test
-    if: vars.PROD_HOST != ''
+    # Only from main: a dispatch from another branch would run that branch's copy of the checks.
+    if: vars.PROD_HOST != '' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     permissions:
       contents: read
@@ -35,6 +36,9 @@ jobs:
       API_HOST: ${{ vars.PROD_API_HOST }}
       SSH_KEY: ${{ secrets.PROD_SSH_KEY }}
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
       - name: The tag is a published release that passed staging
         run: |
           echo "$TAG" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+$'
@@ -43,6 +47,10 @@ jobs:
           test -n "$run" || { echo "no release run for this tag"; exit 1; }
           staging="$(gh run view "$run" --json jobs --jq '.jobs[] | select(.name == "Staging deploy and smoke test") | .conclusion')"
           test "$staging" = success || { echo "staging did not pass for this tag"; exit 1; }
+          # The release run's own commit is on main: its workflow (and its staging job) was reviewed.
+          sha="$(gh run view "$run" --json headSha --jq .headSha)"
+          git fetch -q origin main
+          git merge-base --is-ancestor "$sha" origin/main || { echo "the release commit is not on main"; exit 1; }
       - name: Deploy (backup checkpoint, migrate, health, automatic rollback)
         run: |
           gh release download "$TAG" --pattern release.env

@@ -28,7 +28,9 @@ Kaynak: Spec 07 §3, karar `docs/kararlar/2026-12-21-prod-kenar.md`. Sunucu kuru
 deploy/release/deploy.sh release.env
 ```
 
-Sırasıyla: `release.env` yalnız dört digest'li imaj satırı mı (değilse durur) → yedek kontrol noktası (`pgbackrest backup --type=incr`) → `pull` → `migrate` (owner rolüyle `alembic upgrade head`) → `up -d` → `/health/deep` 5 dk içinde yeşil. Bir adım başarısızsa sonrakine geçilmez; yeşil değilse önceki sürüm (commit'i ve digest'leri) kendiliğinden geri gelir ve iş akışı kırmızı biter. İlk dağıtım (`current.env` yok) yedek kontrol noktasını atlar; ardından `deploy/compose.sh exec postgres pgbackrest stanza-create` (`yedekleme.md`).
+Sırasıyla: `release.env` yalnız dört digest'li imaj satırı mı (değilse durur) → yedek kontrol noktası (`pgbackrest backup --type=incr`) → `pull` → `migrate` (owner rolüyle `alembic upgrade head`) → `up -d` → `/health/deep` 5 dk içinde yeşil. Bir adım başarısızsa sonrakine geçilmez; yeşil değilse önceki sürüm (commit'i ve digest'leri) kendiliğinden geri gelir ve iş akışı kırmızı biter. İlk sağlıklı dağıtım durum dizinine `deployed` yazar; ondan önce yedek kontrol noktası atlanır (henüz depo yok) ve başarısız ilk dağıtım yeniden denenebilir. İlk dağıtımdan sonra `deploy/compose.sh exec postgres pgbackrest stanza-create` (`yedekleme.md`). Durum dizini (`/var/lib/justbot/releases`) sunucu yedeğinin parçasıdır; silinirse elle geri yazılır.
+
+GitHub'da korunan etiket/ruleset kuralları özel depoda ücretli: bu yüzden iki denetim iş akışlarının içinde, `main`'den çalışan kopyada yapılır (promote yalnız `main`'den, release koşusunun commit'i `main`'de olmalı).
 
 Sunucudaki her compose komutu `deploy/compose.sh` ile: `.env` + çalışan sürümün digest'leri + prod dosyaları (`JUSTBOT_MONITORING=1` ile izleme katmanı da).
 

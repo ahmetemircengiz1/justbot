@@ -52,36 +52,51 @@ start() {
         compose up -d --no-build
 }
 
-# The previous release: its commit first (compose files, Caddyfile), then its digests.
+# The previous release: its commit first (compose files, Caddyfile), then its digests. Every
+# step must succeed (set -e does not hold inside a && list): a failed checkout is no rollback.
 back() {
-    cp "$state/current.env" "$state/failed.env"
-    cp "$state/previous.env" "$state/current.env"
-    cp "$state/previous.ref" "$state/current.ref"
-    git -c advice.detachedHead=false checkout -q "$(cat "$state/current.ref")"
-    compose up -d --no-build && healthy
+    test -f "$state/previous.env" && test -f "$state/previous.ref" &&
+        git -c advice.detachedHead=false checkout -q "$(cat "$state/previous.ref")" &&
+        cp "$state/current.env" "$state/failed.env" &&
+        cp "$state/previous.env" "$state/current.env" &&
+        cp "$state/previous.ref" "$state/current.ref" &&
+        compose up -d --no-build &&
+        healthy
 }
 
 case "${1:?usage: deploy.sh release.env | rollback}" in
     rollback)
-        test -f "$state/previous.env" && test -f "$state/previous.ref" || { echo "deploy_failed reason=no_previous_release"; exit 1; }
+        if ! test -f "$state/previous.env" || ! test -f "$state/previous.ref"; then
+            echo "deploy_failed reason=no_previous_release"
+            exit 1
+        fi
         back || { echo "deploy_failed reason=rollback_unhealthy"; exit 1; }
         echo "deploy_rolled_back"
         ;;
     *)
         valid "$1" || { echo "deploy_failed reason=invalid_release_file"; exit 1; }
-        if [ -f "$state/current.env" ]; then
-            # Not on the first deploy: there is no database to back up yet.
+        # `deployed` is written by the first deploy that turned healthy: from then on every deploy
+        # takes the backup checkpoint and must succeed at it. Before it there is no stanza yet
+        # (runbook: stanza-create after the first deploy), and a failed first deploy can be retried.
+        if [ -f "$state/deployed" ]; then
             compose exec -T postgres pgbackrest backup --type=incr
             cp "$state/current.env" "$state/previous.env"
-            cp "$state/current.ref" "$state/previous.ref"
+            if [ -f "$state/current.ref" ]; then
+                cp "$state/current.ref" "$state/previous.ref"
+            else
+                rm -f "$state/previous.ref" # deployed before refs were kept: no rollback target
+            fi
+        else
+            echo "deploy_first_release backup_checkpoint=skipped"
         fi
         cp "$1" "$state/current.env"
         git rev-parse HEAD > "$state/current.ref"
         if start && healthy; then
+            touch "$state/deployed"
             echo "deploy_done"
         else
             echo "deploy_unhealthy action=rollback"
-            if [ -f "$state/previous.env" ] && back; then
+            if back; then
                 echo "deploy_rolled_back"
             fi
             exit 1

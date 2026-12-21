@@ -66,6 +66,8 @@ def test_only_main_is_released_and_only_after_staging_passed() -> None:
     promote = "\n".join(step.get("run", "") for step in PROMOTE["jobs"]["production"]["steps"])
     assert 'select(.name == "Staging deploy and smoke test")' in promote
     assert promote.index('test "$staging" = success') < promote.index("ssh -i")
+    assert promote.index('git merge-base --is-ancestor "$sha" origin/main') < promote.index("ssh -i")
+    assert "github.ref == 'refs/heads/main'" in PROMOTE["jobs"]["production"]["if"]
     assert RELEASE["jobs"]["staging"]["name"] == "Staging deploy and smoke test"
 
 
@@ -78,7 +80,7 @@ def test_server_commands_share_one_compose_wrapper() -> None:
     deploy = DEPLOY.read_text(encoding="utf-8")
     # A failed pull or migration never reaches `up`; a rollback restores the commit too.
     assert "compose pull --quiet &&\n        compose run --rm migrate &&\n        compose up -d --no-build" in deploy
-    assert 'checkout -q "$(cat "$state/current.ref")"' in deploy
+    assert 'checkout -q "$(cat "$state/previous.ref")" &&' in deploy
 
 
 def test_a_tag_reaches_the_remote_command_only_as_a_version() -> None:
