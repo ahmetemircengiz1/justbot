@@ -20,6 +20,11 @@ export type Route =
   | { name: "audit"; institutionId: string }
   | { name: "settings"; institutionId: string }
   | { name: "gaps"; institutionId: string }
+  | { name: "domains"; institutionId: string }
+  | { name: "apiKeys"; institutionId: string }
+  | { name: "crawl"; institutionId: string; botId: string }
+  | { name: "conflicts"; institutionId: string; botId: string }
+  | { name: "collections"; institutionId: string; botId: string }
   | { name: "sessions" }
   | { name: "notFound" };
 
@@ -36,6 +41,8 @@ export function parseRoute(pathname: string): Route {
   if (parts.length === 3 && section === "audit") return { name: "audit", institutionId };
   if (parts.length === 3 && section === "settings") return { name: "settings", institutionId };
   if (parts.length === 3 && section === "gaps") return { name: "gaps", institutionId };
+  if (parts.length === 3 && section === "domains") return { name: "domains", institutionId };
+  if (parts.length === 3 && section === "api-keys") return { name: "apiKeys", institutionId };
   if (section === "widgets") {
     if (parts.length === 3) return { name: "widgets", institutionId };
     const widgetId = parts[3];
@@ -54,6 +61,9 @@ export function parseRoute(pathname: string): Route {
   if (parts.length === 4) return { name: "bot", institutionId, botId };
   if (parts.length === 5 && parts[4] === "sources") return { name: "sources", institutionId, botId };
   if (parts.length === 5 && parts[4] === "console") return { name: "console", institutionId, botId };
+  if (parts.length === 5 && parts[4] === "crawl") return { name: "crawl", institutionId, botId };
+  if (parts.length === 5 && parts[4] === "conflicts") return { name: "conflicts", institutionId, botId };
+  if (parts.length === 5 && parts[4] === "collections") return { name: "collections", institutionId, botId };
   const documentId = parts[5];
   if (parts.length === 6 && parts[4] === "documents" && documentId && isId(documentId, "doc")) {
     return { name: "document", institutionId, botId, documentId };
@@ -82,6 +92,16 @@ export function href(route: Route): string {
       return `${BASE}/i/${route.institutionId}/settings`;
     case "gaps":
       return `${BASE}/i/${route.institutionId}/gaps`;
+    case "domains":
+      return `${BASE}/i/${route.institutionId}/domains`;
+    case "apiKeys":
+      return `${BASE}/i/${route.institutionId}/api-keys`;
+    case "crawl":
+      return `${BASE}/i/${route.institutionId}/bots/${route.botId}/crawl`;
+    case "conflicts":
+      return `${BASE}/i/${route.institutionId}/bots/${route.botId}/conflicts`;
+    case "collections":
+      return `${BASE}/i/${route.institutionId}/bots/${route.botId}/collections`;
     case "bots":
       return `${BASE}/i/${route.institutionId}/bots`;
     case "widgets":

@@ -125,6 +125,21 @@ export function BotDetail({
             </a>
           </>
         ) : null}
+        {(["crawl", "conflicts", "collections"] as const).map((name) => (
+          <span key={name}>
+            {" · "}
+            <a
+              href={href({ name, institutionId: institution.id, botId })}
+              onClick={(event) => {
+                if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+                event.preventDefault();
+                navigate({ name, institutionId: institution.id, botId });
+              }}
+            >
+              {t.botSection[name]}
+            </a>
+          </span>
+        ))}
       </p>
       {/* Remounted when the saved settings change (a save here or a member's elsewhere), so the
           form starts from what the server holds; a publish or pause leaves a draft alone. */}

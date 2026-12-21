@@ -20,6 +20,11 @@ import { Sources } from "./pages/Sources";
 import { Sessions } from "./pages/Sessions";
 import { Gaps } from "./pages/Gaps";
 import { Settings } from "./pages/Settings";
+import { ApiKeys } from "./pages/ApiKeys";
+import { Collections } from "./pages/Collections";
+import { Conflicts } from "./pages/Conflicts";
+import { Crawl } from "./pages/Crawl";
+import { Domains } from "./pages/Domains";
 import { WidgetDetail } from "./pages/WidgetDetail";
 import { ConversationDetail } from "./pages/ConversationDetail";
 import { Conversations, forgetConversationFilters } from "./pages/Conversations";
@@ -364,6 +369,19 @@ function Shell({
               </a>
             </li>
           ) : null}
+          {lastInstitution?.role === "owner"
+            ? (["domains", "apiKeys"] as const).map((name) => (
+                <li key={name}>
+                  <a
+                    href={href({ name, institutionId: lastInstitution.id })}
+                    aria-current={route.name === name ? "page" : undefined}
+                    onClick={go({ name, institutionId: lastInstitution.id })}
+                  >
+                    {name === "domains" ? t.domains : t.apiKeys}
+                  </a>
+                </li>
+              ))
+            : null}
           {lastInstitution?.role === "owner" ? (
             <li>
               <a
@@ -434,6 +452,17 @@ function Screen({
   if (route.name === "audit" && current) return <Audit key={current.id} institution={current} />;
   if (route.name === "settings" && current) return <Settings key={current.id} institution={current} navigate={navigate} />;
   if (route.name === "gaps" && current) return <Gaps key={current.id} institution={current} navigate={navigate} />;
+  if (route.name === "domains" && current) return <Domains key={current.id} institution={current} />;
+  if (route.name === "apiKeys" && current) return <ApiKeys key={current.id} institution={current} />;
+  if (route.name === "crawl" && current) {
+    return <Crawl key={`${current.id}/${route.botId}`} institution={current} botId={route.botId} navigate={navigate} />;
+  }
+  if (route.name === "conflicts" && current) {
+    return <Conflicts key={`${current.id}/${route.botId}`} institution={current} botId={route.botId} navigate={navigate} />;
+  }
+  if (route.name === "collections" && current) {
+    return <Collections key={`${current.id}/${route.botId}`} institution={current} botId={route.botId} navigate={navigate} />;
+  }
   if (route.name === "conversations" && current) return <Conversations key={current.id} institution={current} navigate={navigate} />;
   if (route.name === "conversation" && current) {
     return (
