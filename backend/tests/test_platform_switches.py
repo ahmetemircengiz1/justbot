@@ -105,3 +105,34 @@ async def test_the_worker_llm_refuses_while_search_only_before_any_call() -> Non
     state["on"] = False
     assert (await llm.generate(request)).text
     assert len(inner.calls) == 1
+
+
+async def test_a_refused_call_reserves_and_bills_no_budget() -> None:
+    """The worker wraps the meter, never the other way round: the switch refuses first."""
+    import inspect
+
+    from app.providers.base import ProviderError
+    from app.providers.fakes import FakeLLM
+    from app.providers.llm import LLMMessage, LLMRequest
+    from app.services.limits.quota import MeteredLLM
+    from app.services.platform.switches import SwitchedLLM
+    from app.workers import tasks
+
+    booked: list[str] = []
+
+    class Meter:
+        async def reserve(self, name, estimate):  # noqa: ANN001, ANN202
+            booked.append("reserve")
+            return None, None
+
+        async def settle(self, scope, reservation, tokens):  # noqa: ANN001, ANN202
+            booked.append("settle")
+
+    async def on() -> bool:
+        return True
+
+    llm = SwitchedLLM(MeteredLLM(FakeLLM(), Meter()), on)  # type: ignore[arg-type]
+    with pytest.raises(ProviderError):
+        await llm.generate(LLMRequest(system="s", messages=(LLMMessage(role="user", text="q"),)))
+    assert booked == []
+    assert "SwitchedLLM(MeteredLLM(llm, meter)" in inspect.getsource(tasks.gate_handlers)

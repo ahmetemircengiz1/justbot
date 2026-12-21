@@ -28,3 +28,8 @@ OPS-073 dört anahtar ister: bot duraklat, widget duraklat, kurum askıya al, pl
 
 - Yayın kapısı işçisi kendi LLM'ini kuruyordu ve anahtarı görmüyordu: işçinin LLM'i `SwitchedLLM` ile sarılı; anahtar açıkken her çağrı sağlayıcıya ve bütçe rezervasyonuna gitmeden kesinti hatasıyla reddedilir (kapı koşusu `provider_failed` ile biter). İşçide LLM çağıran başka yol yok.
 - Açıkken yalnız gerekçeyi değiştiren PUT denetim kaydı bırakmıyordu: artık `platform.search_only_reason` yazılır. Gerekçe metni kayda girmez (denetim meta verisi yalnız düz belirteç); satırda `updated_by` ile durur.
+
+## Ek inceleme 2: 2 bulgu, düzeltildi
+
+- Anahtar sarmalayıcısı bütçe sayacının içindeydi: reddedilen çağrı önce tahmin kadar rezerve edilip faturalanıyordu. Sıra `SwitchedLLM(MeteredLLM(...))`: ret sayaçtan önce, rezervasyon ve fatura yok (test).
+- Kapının kendi orkestratörü anahtarı görmediğinden her cevabı kesinti sayıp yeniden deneyecekti: kapı cevaplara başlamadan anahtara bakar ve açıksa koşu `provider_failed` ile hemen biter; soru üretimi zaten ilk LLM çağrısında reddedilir.

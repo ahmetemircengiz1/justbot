@@ -140,15 +140,18 @@ async def gate_handlers(settings: Settings, db: Database, meter: QuotaMeter | No
                 return AttackCorpus("unavailable", (), threshold, near)
         return built[0]
 
-    # The platform's search-only switch (OPS-073) holds here too: no gate call reaches the LLM.
-    switched = SwitchedLLM(llm, PlatformSwitches(db, system_clock).search_only)
-    metered_llm = BudgetWatch(MeteredLLM(switched, meter))
+    # The platform's search-only switch (OPS-073) holds here too: no gate call reaches the LLM,
+    # and it refuses outside the meter, so a refused call reserves and bills nothing.
+    switches = PlatformSwitches(db, system_clock)
+    metered_llm = BudgetWatch(SwitchedLLM(MeteredLLM(llm, meter), switches.search_only))
     metered_embedding = BudgetWatch(MeteredEmbedding(embedding, meter))
 
     async def asker() -> PipelineAsker:
         attacks = await corpus()
         if attacks.label == "unavailable":  # every answer would be degraded: fail before paying
             raise ProviderError(ProviderErrorKind.UNAVAILABLE, "attack-corpus", "not built")
+        if await switches.search_only():  # every answer would be search-only: fail, never retry
+            raise ProviderError(ProviderErrorKind.UNAVAILABLE, "platform-switch", "search-only")
         return PipelineAsker(
             db=db,
             settings=settings,
