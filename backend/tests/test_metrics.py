@@ -82,3 +82,16 @@ async def test_a_request_without_a_response_is_not_a_server_error() -> None:
         await metrics.MetricsMiddleware(breaks)(dict(scope), noop_receive, noop_send)
     assert count("none") == none_before + 1
     assert count("5xx") == error_before + 1
+
+    from starlette.requests import ClientDisconnect
+
+    async def reads_after_leaving(scope, receive, send) -> None:
+        await receive()
+        raise ClientDisconnect
+
+    async def gone():
+        return {"type": "http.disconnect"}
+
+    with pytest.raises(ClientDisconnect):
+        await metrics.MetricsMiddleware(reads_after_leaving)(dict(scope), gone, noop_send)
+    assert count("none") == none_before + 2 and count("5xx") == error_before + 1

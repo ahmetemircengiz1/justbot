@@ -97,6 +97,14 @@ class MetricsMiddleware:
         started = time.perf_counter()
         # "none": no response head went out (the client left, the server is stopping); never a 5xx.
         status_class = "none"
+        left = False
+
+        async def receiving() -> Message:
+            nonlocal left
+            message = await receive()
+            if message["type"] == "http.disconnect":
+                left = True
+            return message
 
         async def sending(message: Message) -> None:
             nonlocal status_class
@@ -106,10 +114,11 @@ class MetricsMiddleware:
             await send(message)
 
         try:
-            await self.app(scope, receive, sending)
+            await self.app(scope, receiving, sending)
         except Exception:
-            # Unhandled: Starlette's outer error middleware answers 500 after this one.
-            if status_class == "none":
+            # Unhandled: Starlette's outer error middleware answers 500 after this one, unless the
+            # client had already left (its read or write failed): then nothing was answered.
+            if status_class == "none" and not left:
                 status_class = "5xx"
             raise
         finally:
