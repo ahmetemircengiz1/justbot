@@ -282,3 +282,34 @@ async def test_tokens_found_at_the_month_end_take_todays_price_and_the_rest_keep
         "SELECT tokens_in, cost_micro_usd FROM usage_daily WHERE institution_id = $1 AND day = DATE '2026-12-10'", iid
     )
     assert (row["tokens_in"], row["cost_micro_usd"]) == (2000, 5000 + 1000)  # 1000 more tokens at $1/M
+
+
+async def test_the_month_end_prices_purged_days_and_never_hides_unpriced_tokens(panel_app, clock, superuser_conn) -> None:
+    iid, _ = await new_institution(superuser_conn)
+    bot = uuid.uuid4()
+    # Stored before a price was set; their messages are gone (retention).
+    await superuser_conn.execute(
+        "INSERT INTO usage_daily (institution_id, bot_id, day, questions, tokens_in, tokens_out)"
+        " VALUES ($1, $2, DATE '2026-12-05', 1, 3000, 500)",
+        iid, bot,
+    )
+    clock.now = datetime(2027, 1, 3, 10, 0, tzinfo=UTC)
+    async with tenant_session(panel_app.state.db, iid) as s:
+        await aggregator(panel_app, clock)._recount_month(s, iid, date(2026, 12, 1), date(2026, 12, 31))
+    assert await superuser_conn.fetchval("SELECT cost_micro_usd FROM usage_daily WHERE institution_id = $1", iid) == 3000 + 2000
+
+    # Without a price, a priced day whose tokens grew becomes unknown, not a known undercount.
+    content = await seed_content(superuser_conn, iid, "Fiyatsiz")
+    await superuser_conn.execute("DELETE FROM conversations WHERE id = $1", content.conversation)
+    c = await conversation(superuser_conn, iid, content.bot, datetime(2026, 12, 10, 9, 0, tzinfo=UTC))
+    answer = await message(superuser_conn, iid, content.bot, c, "assistant", "1500 TL.")
+    await trace(superuser_conn, iid, content.bot, answer, tokens_in=2000, tokens_out=0, cost=0, cache_hit=False)
+    await superuser_conn.execute(
+        "INSERT INTO usage_daily (institution_id, bot_id, day, tokens_in, cost_micro_usd) VALUES ($1, $2, DATE '2026-12-10', 1000, 5000)",
+        iid, content.bot,
+    )
+    async with tenant_session(panel_app.state.db, iid) as s:
+        await aggregator(panel_app, clock, Prices())._recount_month(s, iid, date(2026, 12, 1), date(2026, 12, 31))
+    assert await superuser_conn.fetchval(
+        "SELECT cost_micro_usd FROM usage_daily WHERE institution_id = $1 AND day = DATE '2026-12-10'", iid
+    ) is None

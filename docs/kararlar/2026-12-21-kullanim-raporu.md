@@ -41,3 +41,8 @@ Gösterge (#112) son 7/30 günü her istekte mesajlardan sayıyor; saklama süre
 
 - Yalnız satırı olmayan günleri doldurmak, erken ve yarım sayılmış günü düzeltmiyordu: ay sonunda her gün gün gün yeniden sayılır (`GREATEST`).
 - Fiyatsız kaydedilmiş gün ayın maliyetini kalıcı olarak "bilinmiyor" bırakıyordu: fiyatlanmamış gün o günkü fiyatla fiyatlanır; fiyatlı günün eski tokenları eski fiyatında kalır, yalnız fark yeni fiyatla eklenir (test).
+
+## Ek inceleme 4: 2 bulgu, düzeltildi
+
+- Mesajları saklamadan düşmüş, fiyatsız kaydedilmiş gün ayın maliyetini bilinmez bırakıyordu: ay sonunda, fiyat varsa, kalan fiyatsız günler kayıtlı tokenlarından fiyatlanır.
+- Fiyat yokken tokenları artan fiyatlı gün eski maliyetini koruyup eksik ama "bilinen" maliyet gösteriyordu: tokenlar arttıysa maliyet bilinmiyor (NULL) olur.

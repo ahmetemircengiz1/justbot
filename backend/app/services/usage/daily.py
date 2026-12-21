@@ -27,7 +27,7 @@ from dataclasses import dataclass
 from typing import Any
 from datetime import date, datetime, time, timedelta
 
-from sqlalchemy import and_, case, func, select, text
+from sqlalchemy import and_, case, func, or_, select, text, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -184,6 +184,20 @@ class UsageAggregator:
         while day <= last:
             await self._recount(s, institution_id, day, day, keep_price=True)
             day += timedelta(days=1)
+        # Days stored before a price was set whose messages retention has removed since: priced
+        # from their stored tokens, so one such day does not leave the month's cost unknown.
+        priced = self._cost(UsageDaily.tokens_in, UsageDaily.tokens_out)
+        if priced is not None:
+            await s.execute(
+                update(UsageDaily)
+                .where(
+                    UsageDaily.institution_id == institution_id,
+                    UsageDaily.day >= first,
+                    UsageDaily.day <= last,
+                    UsageDaily.cost_micro_usd.is_(None),
+                )
+                .values(cost_micro_usd=priced)
+            )
 
     def _kept(self, stmt: Any, now: datetime, *, keep_price: bool = False) -> dict[str, Any]:
         """What a recount writes over a stored day: never less than it held. A retention purge (an
@@ -198,11 +212,14 @@ class UsageAggregator:
             extra = self._cost(
                 func.greatest(new.tokens_in - old.tokens_in, 0), func.greatest(new.tokens_out - old.tokens_out, 0)
             )
-            kept["cost_micro_usd"] = (
-                old.cost_micro_usd
-                if extra is None
-                else case((old.cost_micro_usd.is_(None), kept["cost_micro_usd"]), else_=old.cost_micro_usd + extra)
-            )
+            if extra is None:
+                # No price now: tokens found since make the cost unknown, never a known undercount.
+                grew = or_(new.tokens_in > old.tokens_in, new.tokens_out > old.tokens_out)
+                kept["cost_micro_usd"] = case((grew, None), else_=old.cost_micro_usd)
+            else:
+                kept["cost_micro_usd"] = case(
+                    (old.cost_micro_usd.is_(None), kept["cost_micro_usd"]), else_=old.cost_micro_usd + extra
+                )
         kept["computed_at"] = now
         return kept
 
