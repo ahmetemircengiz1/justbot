@@ -46,3 +46,7 @@ Gösterge (#112) son 7/30 günü her istekte mesajlardan sayıyor; saklama süre
 
 - Mesajları saklamadan düşmüş, fiyatsız kaydedilmiş gün ayın maliyetini bilinmez bırakıyordu: ay sonunda, fiyat varsa, kalan fiyatsız günler kayıtlı tokenlarından fiyatlanır.
 - Fiyat yokken tokenları artan fiyatlı gün eski maliyetini koruyup eksik ama "bilinen" maliyet gösteriyordu: tokenlar arttıysa maliyet bilinmiyor (NULL) olur.
+
+## Ek inceleme 5 (M11 son inceleme): 1 bulgu, düzeltildi
+
+- Bütün kurumlar hata verse de geçiş başarılı sayılıyor, durma alarmı hiç çalmıyordu: geçiş diğer kurumları yine sayar, sonunda hata verir; zamanlayıcı başarısız kaydeder (test).

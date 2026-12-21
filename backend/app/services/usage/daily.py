@@ -89,10 +89,11 @@ class UsageAggregator:
         self._mailer = mailer
 
     async def run_once(self) -> int:
-        """One pass over every institution; returns the rows written."""
+        """One pass over every institution; returns the rows written. Raises after the pass when
+        any institution failed, so the scheduler records a failed run (ScheduledJobStale)."""
         async with unscoped_session(self._db) as s:
             institutions = list((await s.execute(_INSTITUTIONS)).scalars())
-        written = 0
+        written, failed = 0, 0
         for institution_id in institutions:
             try:
                 written += await self.compute(institution_id)
@@ -100,7 +101,10 @@ class UsageAggregator:
             except asyncio.CancelledError:
                 raise
             except Exception:  # one institution never stops the others
+                failed += 1
                 logger.exception("usage_pass_failed institution_id=%s", institution_id)
+        if failed:
+            raise RuntimeError(f"usage pass failed for {failed} institutions")
         return written
 
     async def compute(self, institution_id: uuid.UUID) -> int:

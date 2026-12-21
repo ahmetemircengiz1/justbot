@@ -146,6 +146,27 @@ async def test_the_pass_covers_every_institution_and_no_tenant_can_list_them(pan
     assert pending not in [r["institution_id"] for r in await superuser_conn.fetch("SELECT DISTINCT institution_id FROM usage_daily")]
 
 
+async def test_a_pass_with_a_failed_institution_still_counts_the_others_and_fails(
+    panel_app, clock, superuser_conn, monkeypatch
+) -> None:
+    good, _ = await new_institution(superuser_conn)
+    content = await seed_content(superuser_conn, good, "Iyi")
+    await seed(superuser_conn, good, content.bot, clock.now)
+    bad, _ = await new_institution(superuser_conn)
+    usage = aggregator(panel_app, clock)
+    real = usage.compute
+
+    async def compute(institution_id):
+        if institution_id == bad:
+            raise RuntimeError("broken")
+        return await real(institution_id)
+
+    monkeypatch.setattr(usage, "compute", compute)
+    with pytest.raises(RuntimeError):
+        await usage.run_once()
+    assert await rows(superuser_conn, good) != {}
+
+
 def test_the_previous_period_is_the_month_before() -> None:
     assert previous_period(date(2027, 1, 1)) == ("2026-12", date(2026, 12, 1), date(2026, 12, 31))
     assert previous_period(date(2028, 3, 15)) == ("2028-02", date(2028, 2, 1), date(2028, 2, 29))
