@@ -30,7 +30,7 @@ export function cleanHostname(text: string): string | null {
   if (host.includes("\u0307")) return null;
   // An internationalised name (non-ASCII letters) becomes its punycode form, as the server stores it.
   // Only a bare host is converted: anything a URL would read as path, port or user is refused.
-  if (/[^\x00-\x7f]/.test(host)) {
+  if ([...host].some((c) => c.charCodeAt(0) > 0x7f)) {
     if (/[\s/?#@:[\]\\%]/.test(host)) return null;
     try {
       host = new URL(`https://${host}`).hostname;
