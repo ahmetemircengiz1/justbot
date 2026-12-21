@@ -100,9 +100,8 @@ async def purge_finished_jobs(db: Database, *, batch: int = BATCH, budget: timed
         except Exception as error:  # noqa: BLE001 - one institution never stops the others
             failed += 1
             logger.warning("job_cleanup_failed institution_id=%s error=%s", institution_id, type(error).__name__)
-    if failed and failed == len(institutions):
-        raise RuntimeError(f"job cleanup failed for all {failed} institutions")
-    unfinished = unfinished or failed > 0
+    if failed:
+        raise RuntimeError(f"job cleanup failed for {failed} institutions")
     if total:
         logger.info("job_cleanup_purged jobs=%d", total)
     return Partial(total) if unfinished else total

@@ -79,12 +79,13 @@ async def test_a_pass_out_of_budget_stops_and_counts_as_done(panel_app, superuse
     assert await counts(superuser_conn, iid) == (2, 4, 2)
 
 
-async def test_one_failing_institution_is_a_backlog_not_a_failed_run(panel_app, superuser_conn, monkeypatch) -> None:
+async def test_one_failing_institution_fails_the_run_after_the_others_are_purged(
+    panel_app, superuser_conn, monkeypatch
+) -> None:
     from app.services.chat import retention
-    from app.services.ops.schedule import Partial
 
     iid, _ = await seeded(superuser_conn, "Hata")
-    await seeded(superuser_conn, "Saglam")  # another institution that still works
+    other, _ = await seeded(superuser_conn, "Saglam")
     real = retention.purge_institution
 
     async def flaky(db, institution_id, **kw):
@@ -93,11 +94,6 @@ async def test_one_failing_institution_is_a_backlog_not_a_failed_run(panel_app, 
         return await real(db, institution_id, **kw)
 
     monkeypatch.setattr(retention, "purge_institution", flaky)
-    assert isinstance(await retention.purge_expired(panel_app.state.db), Partial)
-
-    async def broken(db, institution_id, **kw):
-        raise RuntimeError("broken")
-
-    monkeypatch.setattr(retention, "purge_institution", broken)
     with pytest.raises(RuntimeError):
         await retention.purge_expired(panel_app.state.db)
+    assert await counts(superuser_conn, other) == (2, 4, 2)

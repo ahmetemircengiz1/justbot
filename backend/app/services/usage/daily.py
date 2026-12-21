@@ -40,7 +40,6 @@ from app.models.usage import UsageDaily, UsageReport
 from app.providers.mailer import Mailer
 from app.services.chat.dashboard import INTERRUPTED, NOT_REFUSALS, SEARCH_ONLY, Prices
 from app.services.limits.quota import _zone
-from app.services.ops.schedule import Partial
 
 logger = logging.getLogger(__name__)
 
@@ -90,9 +89,9 @@ class UsageAggregator:
         self._mailer = mailer
 
     async def run_once(self) -> int:
-        """One pass over every institution; returns the rows written. When every institution
-        failed the run fails (ScheduledJobStale); when some did, it returns `Partial`, so the
-        scheduler records a backlog (ScheduledJobBacklog) while the healthy ones stay current."""
+        """One pass over every institution; returns the rows written. One failing institution does
+        not stop the others, but the pass then raises at its end: the run is recorded as failed
+        and a lasting fault pages (ScheduledJobStale); the log names the institution."""
         async with unscoped_session(self._db) as s:
             institutions = list((await s.execute(_INSTITUTIONS)).scalars())
         written, failed = 0, 0
@@ -105,9 +104,9 @@ class UsageAggregator:
             except Exception:  # one institution never stops the others
                 failed += 1
                 logger.exception("usage_pass_failed institution_id=%s", institution_id)
-        if failed and failed == len(institutions):
-            raise RuntimeError(f"usage pass failed for all {failed} institutions")
-        return Partial(written) if failed else written
+        if failed:
+            raise RuntimeError(f"usage pass failed for {failed} institutions")
+        return written
 
     async def compute(self, institution_id: uuid.UUID) -> int:
         """Recount the last `RECOMPUTE_DAYS` local days; 0 when another worker holds the

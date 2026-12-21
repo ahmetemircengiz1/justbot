@@ -51,6 +51,7 @@ Gösterge (#112) son 7/30 günü her istekte mesajlardan sayıyor; saklama süre
 
 - Bütün kurumlar hata verse de geçiş başarılı sayılıyor, durma alarmı hiç çalmıyordu: geçiş diğer kurumları yine sayar, sonunda hata verir; zamanlayıcı başarısız kaydeder (test).
 
-## Ek inceleme 6: 1 bulgu, düzeltildi
+## Ek inceleme 6 ve 7: geri alındı, karar
 
-- Tek bozuk kurum bütün geçişi başarısız sayıp herkes için durma alarmı çaldırırdı: hepsi hata verirse geçiş başarısız; bir kısmı verirse `Partial` döner, birikim olarak işaretlenir (bir günde `ScheduledJobBacklog`), sağlam kurumlar güncel kalır. Saklama ve iş temizliği de aynı kuralda (testler).
+- 6. turda "bir kısmı hata verirse birikim" kuralı denendi; 7. tur 5 sorun buldu (bütçe dolunca hepsi başarısız olsa da başarılı sayılması, kesinti ortasında başarısızlığın gizlenmesi, alarmın 3 saatten 25 saate kayması, birikim alarmının yanlış yönlendirmesi, dönüşümlü hata verenin hiç alarm vermemesi).
+- **Karar:** tek kurumun hatası da koşuyu başarısız sayar. Diğer kurumlar yine işlenir, log hatalı kurumu adıyla söyler, kalıcı hata birkaç saatte alarm verir. SEC-132 için tek kurumun silinmemesi de alarm gerektirir; "herkes için alarm" bedeli kabul. `Partial` yalnız bütçe dolduğunda.
