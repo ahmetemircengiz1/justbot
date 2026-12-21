@@ -13,9 +13,12 @@ groups:
           runbook: docs/runbooks/alarmlar.md#apidown
 
       - alert: HighErrorRate
+        # Visitor traffic only (not the scrapes and probes), and at least 50 requests in 5 minutes:
+        # one error at night is not a page.
         expr: |
-          sum(rate(justbot_http_requests_total{status_class="5xx"}[5m]))
-            / clamp_min(sum(rate(justbot_http_requests_total[5m])), 1e-9) > 0.02
+          sum(rate(justbot_http_requests_total{status_class="5xx",route!~"/metrics|/health|/health/deep"}[5m]))
+            / clamp_min(sum(rate(justbot_http_requests_total{status_class!="none",route!~"/metrics|/health|/health/deep"}[5m])), 1e-9) > 0.02
+          and sum(increase(justbot_http_requests_total{route!~"/metrics|/health|/health/deep"}[5m])) >= 50
         for: 5m
         labels: {severity: P1}
         annotations:

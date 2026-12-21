@@ -37,6 +37,17 @@ tests:
               runbook: docs/runbooks/alarmlar.md#promptleak
   - interval: 1m
     input_series:
+      # Night: only scrapes and one failed request. Quiet.
+      - series: 'justbot_http_requests_total{status_class="2xx",route="/metrics",method="GET"}'
+        values: "0+2x20"
+      - series: 'justbot_http_requests_total{status_class="5xx",route="/x",method="GET"}'
+        values: "0 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1"
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: HighErrorRate
+        exp_alerts: []
+  - interval: 1m
+    input_series:
       # 100 answers an hour, 3 replaced: under 5%, quiet.
       - series: 'justbot_rag_answers_total{pipeline="j2",outcome="answered"}'
         values: "0+2x120"

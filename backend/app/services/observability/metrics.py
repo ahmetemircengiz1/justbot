@@ -95,20 +95,26 @@ class MetricsMiddleware:
             await self.app(scope, receive, send)
             return
         started = time.perf_counter()
-        status = 500
+        # "none": no response head went out (the client left, the server is stopping); never a 5xx.
+        status_class = "none"
 
         async def sending(message: Message) -> None:
-            nonlocal status
+            nonlocal status_class
             if message["type"] == "http.response.start":
-                status = int(message["status"])
+                status_class = f"{int(message['status']) // 100}xx"
                 HTTP_SECONDS.labels(_route(scope)).observe(time.perf_counter() - started)
             await send(message)
 
         try:
             await self.app(scope, receive, sending)
+        except Exception:
+            # Unhandled: Starlette's outer error middleware answers 500 after this one.
+            if status_class == "none":
+                status_class = "5xx"
+            raise
         finally:
             method = scope.get("method", "")
-            HTTP_REQUESTS.labels(_route(scope), method if method in _METHODS else "other", f"{status // 100}xx").inc()
+            HTTP_REQUESTS.labels(_route(scope), method if method in _METHODS else "other", status_class).inc()
 
 
 def _route(scope: Scope) -> str:

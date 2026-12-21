@@ -52,3 +52,33 @@ def test_a_trace_counts_its_stages_outcome_and_flag_names() -> None:
 def test_a_label_is_a_code_token_or_other(value: str) -> None:
     out = metrics.label(value)
     assert out == "other" or (out == value and len(value) <= 48 and value.isascii() and value == value.lower())
+
+
+async def test_a_request_without_a_response_is_not_a_server_error() -> None:
+    import asyncio
+
+    import pytest
+
+    async def leaves(scope, receive, send) -> None:
+        raise asyncio.CancelledError
+
+    async def breaks(scope, receive, send) -> None:
+        raise RuntimeError("boom")
+
+    async def noop_receive():
+        return {"type": "http.request"}
+
+    async def noop_send(message) -> None:
+        return None
+
+    def count(status_class: str) -> float:
+        return metrics.HTTP_REQUESTS.labels("unmatched", "GET", status_class)._value.get()
+
+    none_before, error_before = count("none"), count("5xx")
+    scope = {"type": "http", "method": "GET", "path": "/x"}
+    with pytest.raises(asyncio.CancelledError):
+        await metrics.MetricsMiddleware(leaves)(scope, noop_receive, noop_send)
+    with pytest.raises(RuntimeError):
+        await metrics.MetricsMiddleware(breaks)(dict(scope), noop_receive, noop_send)
+    assert count("none") == none_before + 1
+    assert count("5xx") == error_before + 1
