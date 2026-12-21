@@ -9,23 +9,36 @@ Kaynak: Spec 07 §3, karar `docs/kararlar/2026-12-21-prod-kenar.md`. Sunucu kuru
 - `API_HOST`, `CHAT_HOST`, `PANEL_HOST` birbirinden farklı olmalı (Caddy aynı adresi iki kez kabul etmez).
 - `JUSTBOT_RERANKER_IMAGE` reranker profili kapalıyken de dolu olmalı (compose bütün servislerin değişkenlerini okur).
 - Cloudflare: SSL modu Full (strict); origin sertifikası ve anahtarı `CADDY_ORIGIN_CERT_DIR` içinde `origin.pem` / `origin.key` (yalnız root okur).
-- `.env`: `.env.example`'daki bütün değerler; `JUSTBOT_ENV=staging|prod`, `API_HOST`, `CHAT_HOST`, `PANEL_HOST`, `JUSTBOT_*_IMAGE` (digest).
+- `.env`: `.env.example`'daki bütün değerler; `JUSTBOT_ENV=staging|prod`, `API_HOST`, `CHAT_HOST`, `PANEL_HOST`. İmaj digest'leri `.env`'de değil: sürümün `release.env` dosyasından `deploy.sh` yönetir.
+- Sunucuda repo `/srv/justbot`'ta, salt okunur deploy anahtarıyla klonlu; `deploy` kullanıcısı Docker'ı çalıştırabilir. Durum dizini `/var/lib/justbot/releases` (`current.env`, `previous.env`).
 
-## Dağıtım
+## Sürüm kesme (OPS-020)
+
+1. `VERSION`'ı yeni SemVer'e al; `CHANGES.md`'de `## Yayımlanmamış` altındakiler `## X.Y.Z — YYYY-MM-DD` başlığına taşınır, `## Yayımlanmamış` boş kalır. Bu bir PR'dır (CI yeşil, merge commit).
+2. `main`'de: `git tag vX.Y.Z && git push origin vX.Y.Z`.
+3. `Release` iş akışı: etiket = `VERSION` ve `CHANGES` başlığı → tam suite (`ci.yml`) → dört imaj (backend, parser, reranker, postgres) → trivy (düzeltilebilir HIGH/CRITICAL varsa durur) + SBOM → GHCR'a digest'le → GitHub release (`release.env` + SBOM'lar) → staging (sunucu tanımlıysa) + duman testi.
+4. Staging'de kontrol, sonra **elle**: Actions → "Promote to production" → etiket. (Özel depoda ortam onayı ücretli; elle çalıştırma onay adımıdır.)
+
+İlk sürümden önce GitHub depo değişkenleri: `STAGING_HOST`, `STAGING_KNOWN_HOSTS`, `STAGING_API_HOST`, `PROD_HOST`, `PROD_KNOWN_HOSTS`, `PROD_API_HOST`; secret'lar `STAGING_SSH_KEY`, `PROD_SSH_KEY` (OPEN-1 sonrası). Tanımlı değilken staging/prod işleri atlanır, imajlar ve release yine oluşur.
+
+## Dağıtım (OPS-022)
 
 ```bash
-docker compose -f docker-compose.yml -f deploy/docker-compose.prod.yml pull
-docker compose -f docker-compose.yml -f deploy/docker-compose.prod.yml up -d --no-build
+deploy/release/deploy.sh release.env
 ```
 
-`migrate` servisi önce çalışır (owner rolüyle `alembic upgrade head`); api sağlıklı olmadan Caddy başlamaz.
+Sırasıyla: `release.env` yalnız dört digest'li imaj satırı mı (değilse durur) → yedek kontrol noktası (`pgbackrest backup --type=incr`) → `pull` → `migrate` (owner rolüyle `alembic upgrade head`) → `up -d` → `/health/deep` 5 dk içinde yeşil. Yeşil değilse önceki digest'ler kendiliğinden geri gelir ve iş akışı kırmızı biter. İlk dağıtımda (henüz yedek deposu yok) `JUSTBOT_FIRST_DEPLOY=1`.
 
 ## Kontrol
 
 - `curl -sS -o /dev/null -w '%{http_code}' https://$API_HOST/health` → 200
-- Kenardan `https://$API_HOST/health/deep` → 404 (iç uç)
+- Kenardan `https://$API_HOST/health/deep` ve `/metrics` → 404 (iç uç)
 - Cloudflare dışından doğrudan sunucu IP'sine bağlantı → reddedilir
 
-## Geri dönüş
+## Geri dönüş (OPS-023)
 
-`.env`'deki `JUSTBOT_*_IMAGE` önceki digest'e alınır, aynı iki komut çalıştırılır (migration'lar geriye uyumlu, OPS-023).
+```bash
+deploy/release/deploy.sh rollback
+```
+
+Önceki sürümün digest'leri (`previous.env`) geri gelir; şema geri alınmaz (migration'lar önce ekle, sonra kullan, en son kaldır kuralıyla geriye uyumlu).
