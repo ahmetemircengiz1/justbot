@@ -73,7 +73,7 @@ P2. Arşiv durumu 30 dk'dır okunmuyor: `justbot-wal-status.timer` çalışmıyo
 
 P2. Bir zamanlanmış işçi işi (etiket `name`) üç aralığı boyunca başarıyla bitmedi; etiketsizse hiçbir iş kaydı okunamıyor (işçi hiç başlamadı ya da veritabanı okunamıyor).
 - `deploy/compose.sh ps worker`, `deploy/compose.sh logs --since 1h worker | grep scheduled_job_` (`scheduled_job_failed name=<iş>` hatanın türünü söyler).
-- İşler tek seferlik kilitle koşar: kilit tutan işçi öldüyse kilit en geç 30 dk'da düşer, elle silinmez.
+- İşler tek seferlik kilitle koşar: kilit tutan işçi öldüyse kilit en geç 2 dk içinde düşer, elle silinmez. Hiçbir işçinin artık koşmadığı iş 7 gün sonra metriklerden kendiliğinden düşer.
 - `conversation_retention` duruyorsa SEC-132 (90 gün) aşılabilir: düzelince ilk geçiş birikmişi parça parça siler.
 
 ## DiskFilling

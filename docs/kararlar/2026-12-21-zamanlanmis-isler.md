@@ -10,11 +10,11 @@ Spec "Postgres advisory lock" diyordu. İşlem kapsamlı kilit, iş süresince b
 
 ## Karar
 
-- **`scheduled_jobs` kira satırı (migration 032):** iş başına bir satır. Bir işçi işi yalnız kira boşsa (ya da süresi geçmişse) ve son başlangıç aralığın %90'ından eskiyse alır. Tek `INSERT … ON CONFLICT DO UPDATE … WHERE` ile alınır, kısa işlemde. Kira bitince kendi bitiş zamanıyla bırakılır: süresi geçip başkasına geçen kirayı geç biten eski koşu bırakamaz. Ölen işçinin kirası (varsayılan 30 dk) kendiliğinden düşer. İşler yine idempotent yazılır, çünkü yavaş bir koşunun kirası düşebilir.
+- **`scheduled_jobs` kira satırı (migration 032):** iş başına bir satır. Bir işçi işi yalnız kira boşsa (ya da süresi geçmişse) ve son başlangıç aralığın %90'ından eskiyse alır. Tek `INSERT … ON CONFLICT DO UPDATE … WHERE` ile alınır, kısa işlemde. Kira bitince kendi bitiş zamanıyla bırakılır: süresi geçip başkasına geçen kirayı geç biten eski koşu bırakamaz. Kira kısadır (2 dk) ve iş sürerken üçte birinde yenilenir: ölen işçi işi en çok bir kira süresi bekletir. Alınamayan iş bir aralık değil en çok 5 dk sonra yeniden denenir; yeniden başlatma günlük işi bir gün ileri itmez. İşler yine idempotent yazılır, çünkü yavaş bir koşunun kirası düşebilir.
 - **Bütün periyodik işler zamanlayıcıdan geçer:** kelime dağarcığı, bilgi boşluğu kümeleme, bot profilleri, alan adı kontrolü, kullanım toplama, tarama zamanlaması, duyuru süre dolumu, önbellek temizliği, saklama, sahipsiz dosya taraması, iş kurtarma, kimlik ve iş temizliği. Eski döngü fonksiyonları kaldırıldı.
 - **Konuşma saklama (saatlik):** `expires_at`'ı geçen konuşmalar, mesajları, izleri ve değerlendirmeleriyle (cascade) silinir. Kurum kurum, kendi kiracı oturumunda, 500'lük parçalarla. Süresi dolalı 1 saat olmayan konuşma beklenir: o an yazılan cevap yarıda kesilmez. Kullanım toplamları (`usage_daily`) kişisel veri tutmaz ve kalır. Bir kurumun hatası diğerlerini durdurmaz; koşu başarısız sayılır.
 - **Günlük temizlik:** süresi 30 günden önce dolmuş oturumlar ve davetler (`purge_expired_identity`, SECURITY DEFINER, yalnız kiracısız oturum; sahip rolü yalnız bu satırları silebilir). Bitmiş ve 90 günden eski işler silinir; bir yayın kapısı koşusunun ya da tarama hedefinin gösterdiği iş kalır.
-- **Sağlık göstergesi:** `/metrics` her taramada iş başına son başarıyı ve aralığı okur (etiket `name`; `job` Prometheus'un kendi etiketi). `ScheduledJobStale` (P2): üç aralık + 15 dk başarı yok ya da hiç kayıt okunmuyor.
+- **Sağlık göstergesi:** `/metrics` her taramada iş başına son başarıyı ve aralığı okur (etiket `name`; `job` Prometheus'un kendi etiketi). `ScheduledJobStale` (P2): üç aralık + 15 dk başarı yok ya da hiç kayıt okunmuyor. 7 gündür (ve üç aralıktır) başlatılmayan satır artık hiçbir işçinin koşmadığı iştir (sağlayıcısı kapatılmış): metriklerden düşer, alarm takılı kalmaz.
 
 ## Spec 07 §8 listesi
 
@@ -36,3 +36,9 @@ Spec "Postgres advisory lock" diyordu. İşlem kapsamlı kilit, iş süresince b
 - Yeni bir periyodik iş `Job(...)` olarak eklenir, kendiliğinden tekil çalışır ve alarm kapsamına girer.
 - Saklama silmesi geri dönüşsüzdür; yedeklerden en geç 35 günde düşer (OPS-051).
 - Testler: `test_scheduled_jobs.py` (eşzamanlı iki işçi, beş işçi aynı anda, kira devri, hata, iptal, metrik, kiracı oturumu), `test_retention.py`, `test_cleanup.py` (idempotent, kiracı izolasyonu).
+
+## Ek inceleme 1: 3 bulgu, düzeltildi
+
+- Reddedilen alma tam aralık bekliyordu; günlük işler sık dağıtımda hiç koşmayabilirdi: en çok 5 dk sonra yeniden denenir (test).
+- 30 dk'lık sabit kira, ölen işçide 10 sn'lik işleri bile 30 dk durduruyordu: 2 dk kira, iş sürerken yenilenir (test).
+- Artık kayıtlı olmayan işin satırı alarmı sonsuza dek çaldırırdı: 7 gün başlatılmayan satır metriklerden düşer, seriler her taramada yeniden kurulur (test).

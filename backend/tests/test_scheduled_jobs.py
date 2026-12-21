@@ -188,3 +188,64 @@ async def test_a_tenant_session_sees_no_job(panel_app, superuser_conn) -> None:
     await Scheduler(panel_app.state.db).run_once(job)
     async with tenant_session(panel_app.state.db, uuid.uuid4()) as s:
         assert (await s.execute(select(ScheduledJob.name))).all() == []
+
+
+async def test_a_running_job_keeps_its_short_lease(panel_app) -> None:
+    db = panel_app.state.db
+    release, runs = asyncio.Event(), 0
+
+    async def slow() -> None:
+        nonlocal runs
+        runs += 1
+        await release.wait()
+
+    job = Job(name(), timedelta(milliseconds=300), slow, lease=timedelta(milliseconds=600))
+    first = asyncio.create_task(Scheduler(db).run_once(job))
+    # Well past the first lease and the interval: renewed, so nobody else takes it.
+    for _ in range(4):
+        await asyncio.sleep(0.5)
+        assert await Scheduler(db).run_once(job) is None
+    release.set()
+    assert await first is True and runs == 1
+
+
+async def test_a_refused_claim_is_tried_again_before_the_interval(panel_app, monkeypatch) -> None:
+    from app.services.ops import schedule
+
+    db = panel_app.state.db
+    monkeypatch.setattr(schedule, "RETRY", timedelta(milliseconds=50))
+    runs = 0
+
+    async def count() -> None:
+        nonlocal runs
+        runs += 1
+
+    job = Job(name(), timedelta(milliseconds=600), count)
+    assert await Scheduler(db).run_once(job) is True  # another worker, just now
+    task = asyncio.create_task(Scheduler(db).forever(job))
+    # Refused at first; due after 0.9 of the interval, so picked up well before 2 intervals.
+    await asyncio.sleep(1.0)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert runs >= 2
+
+
+async def test_a_job_no_worker_runs_leaves_the_metrics(panel_app, superuser_conn) -> None:
+    db = panel_app.state.db
+
+    async def ok() -> None:
+        return None
+
+    live, gone = Job(name(), timedelta(minutes=5), ok), Job(name(), timedelta(minutes=5), ok)
+    for job in (live, gone):
+        await Scheduler(db).run_once(job)
+    await superuser_conn.execute(
+        "UPDATE scheduled_jobs SET last_started_at = now() - interval '8 days' WHERE name = $1", gone.name
+    )
+    names = {s.name for s in await job_states(db)}
+    assert live.name in names and gone.name not in names
+    metrics.scheduled_jobs([JobState(gone.name, 300, None, None)])
+    metrics.scheduled_jobs([s for s in await job_states(db) if s.name == live.name])
+    text = metrics.exposition().decode()
+    assert live.name in text and gone.name not in text

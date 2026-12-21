@@ -91,6 +91,9 @@ JOB_INTERVAL = Gauge(
 
 
 def scheduled_jobs(states: list[JobState]) -> None:
+    """Replace the job series: a job no worker runs any more leaves them."""
+    JOB_LAST_OK.clear()
+    JOB_INTERVAL.clear()
     for state in states:
         name = label(state.name)
         JOB_LAST_OK.labels(name).set(state.last_ok_at.timestamp() if state.last_ok_at else 0)
