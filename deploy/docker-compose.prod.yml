@@ -1,0 +1,58 @@
+# Production layer (OPS-001, OPS-021, SEC-110): the same services as the base file, run from
+# released images pinned by digest, behind Caddy, the only published service. Staging and prod
+# use this same file; only .env differs (JUSTBOT_ENV=staging|prod, hosts, secrets).
+# Usage (from the repo root on the server):
+#   docker compose -f docker-compose.yml -f deploy/docker-compose.prod.yml pull
+#   docker compose -f docker-compose.yml -f deploy/docker-compose.prod.yml up -d --no-build
+# Image variables hold `registry/name@sha256:...`, written by the release pipeline (#159).
+services:
+  migrate:
+    image: ${JUSTBOT_BACKEND_IMAGE:?set the released backend image digest}
+  api:
+    image: ${JUSTBOT_BACKEND_IMAGE:?set the released backend image digest}
+    environment:
+      # Only Caddy's fixed address on the edge network is a trusted proxy.
+      FORWARDED_ALLOW_IPS: 172.30.0.2
+  worker:
+    image: ${JUSTBOT_BACKEND_IMAGE:?set the released backend image digest}
+  parser:
+    image: ${JUSTBOT_PARSER_IMAGE:?set the released parser image digest}
+  reranker:
+    image: ${JUSTBOT_RERANKER_IMAGE:?set the released reranker image digest}
+
+  # public: caddy
+  caddy:
+    image: caddy@sha256:ae4458638da8e1a91aafffb231c5f8778e964bca650c8a8cb23a7e8ac557aa3c # 2.10.0-alpine
+    read_only: true
+    cap_drop: [ALL]
+    # 80 and 443 inside the container; nothing else is granted.
+    cap_add: [NET_BIND_SERVICE]
+    security_opt: ["no-new-privileges:true"]
+    restart: unless-stopped
+    init: true
+    env_file: [caddy/cloudflare-ranges.env]
+    environment:
+      API_HOST: ${API_HOST:?set the api host name}
+      CHAT_HOST: ${CHAT_HOST:?set the chat host name}
+      PANEL_HOST: ${PANEL_HOST:?set the panel host name}
+    volumes:
+      - ./caddy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - ${CADDY_ORIGIN_CERT_DIR:?set the directory of the Cloudflare origin certificate}:/certs:ro
+    tmpfs: ["/data:size=16m", "/config:size=16m"]
+    mem_limit: 256m
+    cpus: 0.5
+    ports:
+      - "80:80" # public: caddy
+      - "443:443" # public: caddy
+    networks:
+      edge:
+        ipv4_address: 172.30.0.2
+    depends_on:
+      api:
+        condition: service_healthy
+
+networks:
+  edge:
+    ipam:
+      config:
+        - subnet: 172.30.0.0/24

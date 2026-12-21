@@ -1,0 +1,49 @@
+# Public edge (OPS-010, SEC-110; decision record 2026-12-21-prod-kenar). The only published
+# service. Cloudflare terminates the visitor's TLS; this origin serves a Cloudflare origin
+# certificate (Full strict), mounted read-only, so there is no ACME state to keep.
+{
+	admin off
+	auto_https disable_redirects
+	servers {
+		# The visitor's address comes only from Cloudflare's header, and only when the peer is
+		# Cloudflare; anyone else is refused below.
+		trusted_proxies static {$CLOUDFLARE_RANGES}
+		client_ip_headers CF-Connecting-IP
+	}
+}
+
+(edge) {
+	tls /certs/origin.pem /certs/origin.key
+
+	# Defence in depth: the server firewall already admits only Cloudflare on 443.
+	@not_cloudflare not remote_ip {$CLOUDFLARE_RANGES}
+	abort @not_cloudflare
+
+	# Internal only: deep health and metrics are read inside the host, never through the edge.
+	@internal path /health/deep /health/deep/* /metrics /metrics/*
+	respond @internal 404
+
+	header {
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		-Server
+		-Via
+	}
+	request_body {
+		max_size 30MB
+	}
+	reverse_proxy api:8000 {
+		# One trusted hop: the api trusts X-Forwarded-For only from this container and reads
+		# the visitor's address as Caddy resolved it, never a value the visitor sent.
+		header_up X-Forwarded-For {client_ip}
+		header_up -CF-Connecting-IP
+		flush_interval -1
+	}
+}
+
+{$API_HOST}, {$CHAT_HOST}, {$PANEL_HOST} {
+	import edge
+}
+
+:80 {
+	redir https://{host}{uri} 308
+}
