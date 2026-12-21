@@ -48,3 +48,8 @@ Spec 07 §3: sürüm dağıtıma kesilir; etiketten prod'a tek hat; tam suite k�
 
 - Eski betikle dağıtılmış sunucuda `deployed` olmadığı için kontrol noktası atlanırdı: uygulanmaz, bu betikten önce hiçbir sunucuya dağıtım yapılmadı (henüz sürüm yok); o duruma bakan ölü dal kaldırıldı.
 - Promote, koşunun commit'ini denetliyor ama sunucu etiketi checkout ediyordu (etiket sonradan taşınabilir): etiket hâlâ o commit'i göstermeli, sunucu etiketi değil doğrulanmış commit'i (`$SHA`; staging'de `$GITHUB_SHA`) checkout eder.
+
+## Ek inceleme 4: 2 bulgu, düzeltildi
+
+- Elle geri yazılmış durum dizininde `current.ref` eksikse dağıtım yedekten sonra yarıda kalıyordu: iki dosya da yedekten önce denetlenir, eksikse `deploy_failed reason=incomplete_state`.
+- `release.env` sürüm varlığından indiriliyordu; varlık staging'den sonra değiştirilebilir: release koşusu onu artefakt olarak da saklar (90 gün), staging ve promote yalnız koşunun artefaktını kullanır. Promote bu yüzden 90 gün içinde yapılır.

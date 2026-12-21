@@ -57,9 +57,12 @@ jobs:
           test "$(git rev-parse "$TAG^{commit}")" = "$sha" || { echo "the tag moved since its release run"; exit 1; }
           echo "$sha" | grep -Eq '^[0-9a-f]{40}$'
           echo "SHA=$sha" >> "$GITHUB_ENV"
+          # The digests staging deployed: the run's own artifact (kept 90 days), not the
+          # release asset, which can be replaced after staging.
+          gh run download "$run" --name release-env
+          test "$(wc -l < release.env)" = 4
       - name: Deploy (backup checkpoint, migrate, health, automatic rollback)
         run: |
-          gh release download "$TAG" --pattern release.env
           install -m 700 -d ~/.ssh
           printf '%s\n' "$KNOWN_HOSTS" > ~/.ssh/known_hosts
           printf '%s\n' "$SSH_KEY" > ~/.ssh/deploy && chmod 600 ~/.ssh/deploy

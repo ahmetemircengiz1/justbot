@@ -129,6 +129,13 @@ jobs:
           test "$(wc -l < release.env)" = 4
           awk -v v="$VERSION" '$0 ~ "^## " v {on=1; next} /^## / {on=0} on' CHANGES.md > notes.md
           gh release create "$TAG" --title "$TAG" --notes-file notes.md release.env artifacts/sbom-*.spdx.json
+      # The digests staging and production deploy come from this run, never from the release's
+      # assets (which anyone with write access can replace).
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-env
+          path: release.env
+          retention-days: 90
 
   staging:
     name: Staging deploy and smoke test
@@ -146,11 +153,14 @@ jobs:
       API_HOST: ${{ vars.STAGING_API_HOST }}
       SSH_KEY: ${{ secrets.STAGING_SSH_KEY }}
     steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-env
       - name: Deploy (backup checkpoint, migrate, health, automatic rollback)
         run: |
           # The tag goes into the remote command: nothing but a version passes.
           echo "$TAG" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+$'
-          gh release download "$TAG" --pattern release.env
+          test "$(wc -l < release.env)" = 4
           install -m 700 -d ~/.ssh
           printf '%s\n' "$KNOWN_HOSTS" > ~/.ssh/known_hosts
           printf '%s\n' "$SSH_KEY" > ~/.ssh/deploy && chmod 600 ~/.ssh/deploy

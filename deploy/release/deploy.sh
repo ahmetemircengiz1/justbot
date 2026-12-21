@@ -79,6 +79,11 @@ case "${1:?usage: deploy.sh release.env | rollback}" in
         # takes the backup checkpoint and must succeed at it. Before it there is no stanza yet
         # (runbook: stanza-create after the first deploy), and a failed first deploy can be retried.
         if [ -f "$state/deployed" ]; then
+            # Both halves of the rollback target, checked before anything changes.
+            if ! test -f "$state/current.env" || ! test -f "$state/current.ref"; then
+                echo "deploy_failed reason=incomplete_state"
+                exit 1
+            fi
             compose exec -T postgres pgbackrest backup --type=incr
             cp "$state/current.env" "$state/previous.env"
             cp "$state/current.ref" "$state/previous.ref"

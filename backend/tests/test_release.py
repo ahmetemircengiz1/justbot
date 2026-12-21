@@ -70,6 +70,12 @@ def test_only_main_is_released_and_only_after_staging_passed() -> None:
     assert "github.ref == 'refs/heads/main'" in PROMOTE["jobs"]["production"]["if"]
     # The server checks out the verified commit, never a tag that could move.
     assert 'test "$(git rev-parse "$TAG^{commit}")" = "$sha"' in promote
+    # Both deploys take the digests from the release run's artifact, never the replaceable asset.
+    assert 'gh run download "$run" --name release-env' in promote
+    assert "gh release download" not in promote
+    staging = RELEASE["jobs"]["staging"]["steps"]
+    assert staging[0]["with"]["name"] == "release-env"
+    assert all("gh release download" not in step.get("run", "") for step in staging)
     for job in (RELEASE["jobs"]["staging"], PROMOTE["jobs"]["production"]):
         remote = "\n".join(step.get("run", "") for step in job["steps"])
         assert "checkout -q $TAG" not in remote and "checkout -q $" in remote
