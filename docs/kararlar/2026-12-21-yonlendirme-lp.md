@@ -42,3 +42,7 @@ Spec 06 §9'daki LP (kısıtlar 1–7) çevrimdışı çözülüp RAG-081'in oku
 ## Ek inceleme 2: 1 bulgu, düzeltildi
 
 - Güven verisi olmayan i5 bölünmüşse cevaplayan pipeline'a gidiyordu; kapsam dışı sorular LLM'e gider, maliyet ve saldırı yüzeyi büyürdü. i5'te güvenli taraf j5.
+
+## Ek inceleme 3: bulgu yok
+
+Son tur (DOE düzeltmesiyle birlikte) temiz.
