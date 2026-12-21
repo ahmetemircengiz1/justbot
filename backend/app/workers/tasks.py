@@ -291,7 +291,8 @@ async def _start_jobs(state: TaskiqState) -> None:
     store = build_object_store(settings)
     if store is not None:
         # Files whose rows are gone (a failed delete, an upload that never committed).
-        jobs.append(Job("orphan_sweep", ORPHAN_SWEEP_EVERY, lambda: sweep_orphans(db, store)))
+        # Lists the whole bucket before deleting: a large one takes long.
+        jobs.append(Job("orphan_sweep", ORPHAN_SWEEP_EVERY, lambda: sweep_orphans(db, store), timeout=timedelta(hours=6)))
     idle = timedelta(seconds=settings.job_idle_requeue_seconds)
     jobs.append(
         Job(

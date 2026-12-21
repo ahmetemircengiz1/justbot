@@ -8,7 +8,8 @@ together run it once). A refused worker sleeps until the job is next due (the la
 whole interval), so the job keeps its interval however many workers there are.
 
 The lease is renewed while the job runs, so a worker that dies mid-run blocks the job for one
-lease at most; a run is cut at `timeout`, so a hung call never holds the job for good. Each
+lease at most; a run is cut at its limit (30 min or two intervals, or its own `timeout`), so a
+hung call never holds the job for good. Each
 claim writes a fresh `holder` token: renewing and releasing match it, so a run whose lease
 lapsed and was taken over touches nothing of the new holder's, whatever the timing.
 
@@ -37,7 +38,7 @@ from app.models.schedule import ScheduledJob
 logger = logging.getLogger(__name__)
 
 DEFAULT_LEASE = timedelta(minutes=10)
-DEFAULT_TIMEOUT = timedelta(minutes=30)
+DEFAULT_TIMEOUT = timedelta(minutes=30)  # or two intervals, whichever is longer
 RETRY = timedelta(minutes=5)  # after a claim that failed (database away), at most
 MIN_WAIT = timedelta(seconds=1)
 ANNOUNCE_EVERY = timedelta(minutes=5)
@@ -53,7 +54,11 @@ class Job:
     every: timedelta
     run: Callable[[], Awaitable[object]]
     lease: timedelta = DEFAULT_LEASE
-    timeout: timedelta = DEFAULT_TIMEOUT
+    timeout: timedelta | None = None  # None: DEFAULT_TIMEOUT or two intervals, the longer
+
+    @property
+    def limit(self) -> timedelta:
+        return self.timeout if self.timeout is not None else max(DEFAULT_TIMEOUT, 2 * self.every)
 
 
 @dataclass(frozen=True)
@@ -100,15 +105,16 @@ class Scheduler:
             return (await s.execute(stmt)).scalar_one_or_none()
 
     async def _next_due(self, job: Job) -> timedelta:
-        """How long until a refused job is due: its last start plus a whole interval."""
+        """How long until a refused job is due: its last start plus a whole interval, or the end of
+        a lease still held past that; never more than an interval."""
+        due = ScheduledJob.last_started_at + job.every
+        free = func.coalesce(ScheduledJob.lease_until, due)
         async with unscoped_session(self._db) as s:
             left = (
                 await s.execute(
-                    select(
-                        func.extract(
-                            "epoch", ScheduledJob.last_started_at + job.every - func.now()
-                        )
-                    ).where(ScheduledJob.name == job.name)
+                    select(func.extract("epoch", func.greatest(due, free) - func.now())).where(
+                        ScheduledJob.name == job.name
+                    )
                 )
             ).scalar_one_or_none()
         if left is None:
@@ -161,7 +167,7 @@ class Scheduler:
         keeper = asyncio.create_task(self._keep(job, holder))
         ok: bool | None = None
         try:
-            await asyncio.wait_for(job.run(), timeout=job.timeout.total_seconds())
+            await asyncio.wait_for(job.run(), timeout=job.limit.total_seconds())
             ok = True
         except asyncio.CancelledError:
             raise

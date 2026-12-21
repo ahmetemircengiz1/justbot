@@ -282,3 +282,23 @@ async def test_a_stuck_job_stays_in_the_metrics_while_a_worker_announces_it(pane
     with pytest.raises(asyncio.CancelledError):
         await announcer
     assert job.name in {s.name for s in await job_states(db)}
+
+
+async def test_a_refused_worker_waits_for_a_held_lease_not_a_second(panel_app, superuser_conn) -> None:
+    db = panel_app.state.db
+
+    async def ok() -> None:
+        return None
+
+    job = Job(name(), timedelta(seconds=30), ok)
+    await Scheduler(db).run_once(job)
+    # Overdue, but a (dead) worker's lease runs 20 s more: wait for it, not for a second.
+    await superuser_conn.execute(
+        "UPDATE scheduled_jobs SET last_started_at = now() - interval '40 seconds',"
+        " lease_until = now() + interval '20 seconds' WHERE name = $1",
+        job.name,
+    )
+    wait = await Scheduler(db)._next_due(job)
+    assert timedelta(seconds=15) < wait <= timedelta(seconds=20)
+    assert Job("x", timedelta(hours=1), ok).limit == timedelta(hours=2)
+    assert Job("x", timedelta(seconds=10), ok).limit == timedelta(minutes=30)
