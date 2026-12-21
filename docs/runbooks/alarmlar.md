@@ -48,6 +48,14 @@ P2. Saldırı sinyalleri haftalık oranın 5 katı.
 - Panel "Guard and attack signals": hangi bayrak? Limitler ve bekleme (SEC-012) çalışıyor mu?
 - Tek widget/anahtardan geliyorsa anahtarı iptal et ya da widget'ı "her zaman sor" Turnstile kipine al.
 
+## BackupStale
+
+P2. Son 26 saatte biten yedek yok (ya da hiç yedek alınmamış).
+- `systemctl status justbot-backup.timer` ve `journalctl -u justbot-backup --since -2d`.
+- Postgres: `docker compose ... exec postgres pgbackrest info`; arşiv takılıysa `pgbackrest check`.
+- Dosyalar: `docker compose ... run --rm backup-files` elle; hata çoğu zaman nesne deposu erişimi ya da parola.
+- Ayrıntı: `docs/runbooks/yedekleme.md`.
+
 ## DiskFilling
 
 P2. Bir disk %80'in üstünde.

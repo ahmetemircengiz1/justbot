@@ -4,6 +4,7 @@ Kullanıcıya dönük her değişiklik `## Yayımlanmamış` altına tek satır 
 
 ## Yayımlanmamış
 
+- Yedekleme: Postgres için şifreli tam/fark yedek ve sürekli WAL arşivi (pgBackRest), yüklenen dosyalar için şifreli günlük yedek (restic), yedek alarmı ve aylık geri yükleme provası betiği (#158).
 - İzleme: api metrikleri (yalnız iç token'la), Prometheus alarmları, Alertmanager bildirimleri ve Grafana genel bakış panosu; alarmların her biri için runbook (#157).
 - Üretim katmanı: yayımlanmış imajlarla çalışan prod compose dosyası ve yalnız Cloudflare'den trafik kabul eden Caddy kenarı (#156).
 - Ortak mevzuat koleksiyonları: platformun tuttuğu KVKK, YÖK mevzuatı gibi koleksiyonlar bot başına açılıp kapatılabilir; açılan koleksiyon botun kendi belgeleriyle birlikte aranır, yeni sürümü onu okuyan bütün botların önbelleğini yeniler (#155).

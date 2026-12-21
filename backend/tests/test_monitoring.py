@@ -23,6 +23,8 @@ DASHBOARD = json.loads((MON / "grafana" / "dashboards" / "overview.json").read_t
 RUNBOOK = (ROOT / "docs" / "runbooks" / "alarmlar.md").read_text(encoding="utf-8")
 DIGEST = re.compile(r"^[\w./-]+@sha256:[0-9a-f]{64}$")
 SUFFIXES = ("_total", "_bucket", "_count", "_sum")
+# Written by a script into node-exporter's textfile directory, not by the api.
+EXTERNAL = {"justbot_backup_last_success_timestamp_seconds"}
 
 
 def _ours() -> set[str]:
@@ -42,7 +44,7 @@ def test_every_alert_and_panel_reads_a_defined_metric() -> None:
     exprs += [target["expr"] for panel in DASHBOARD["panels"] for target in panel["targets"]]
     for expr in exprs:
         for name in _used(expr):
-            if name.startswith("node_"):
+            if name.startswith("node_") or name in EXTERNAL:
                 continue  # node-exporter's
             assert name in ours or any(name == base + s for base in ours for s in SUFFIXES), name
 
@@ -53,6 +55,14 @@ def test_every_alert_has_a_severity_and_a_runbook_entry() -> None:
         anchor = rule["annotations"]["runbook"].split("#", 1)[1]
         assert anchor == rule["alert"].lower()
         assert f"\n## {rule['alert']}\n" in RUNBOOK, rule["alert"]
+
+
+def test_the_backup_script_writes_the_metric_the_alert_reads() -> None:
+    script = (ROOT / "deploy" / "backup" / "backup.sh").read_text(encoding="utf-8")
+    assert "justbot_backup_last_success_timestamp_seconds" in script
+    assert "--collector.textfile.directory=/host/var/lib/node-exporter" in COMPOSE["services"]["node-exporter"]["command"]
+    # Written last, and atomically: a failed run never moves the time.
+    assert script.index("pgbackrest backup") < script.index("backup-files") < script.index("mv ")
 
 
 def test_only_grafana_publishes_and_only_on_loopback() -> None:

@@ -26,7 +26,7 @@ tests:
         exp_alerts:
           - exp_labels: {severity: P1}
             exp_annotations:
-              summary: More than 2% of requests end in a server error.
+              summary: Visitor requests end in server errors (over 2%, or five in 5 minutes at low traffic).
               runbook: docs/runbooks/alarmlar.md#higherrorrate
       - eval_time: 3m
         alertname: PromptLeak
@@ -35,17 +35,48 @@ tests:
             exp_annotations:
               summary: The output guard caught a canary or prompt leak.
               runbook: docs/runbooks/alarmlar.md#promptleak
+  - interval: 1h
+    input_series:
+      # Last backup at hour 0 (time 0); the next ones fail.
+      - series: 'justbot_backup_last_success_timestamp_seconds{instance="node-exporter:9100",job="node"}'
+        values: "0x30"
+    alert_rule_test:
+      - eval_time: 20h
+        alertname: BackupStale
+        exp_alerts: []
+      - eval_time: 28h
+        alertname: BackupStale
+        exp_alerts:
+          - exp_labels: {severity: P2}
+            exp_annotations:
+              summary: No backup has finished in the last 26 hours.
+              runbook: docs/runbooks/alarmlar.md#backupstale
   - interval: 1m
     input_series:
-      # Night: only scrapes and one failed request. Quiet.
+      # Night: only scrapes and a single failed request at minute 8. A plain ratio would page.
       - series: 'justbot_http_requests_total{status_class="2xx",route="/metrics",method="GET"}'
         values: "0+2x20"
+      - series: 'justbot_http_requests_total{status_class="2xx",route="/x",method="GET"}'
+        values: "0+1x20"
       - series: 'justbot_http_requests_total{status_class="5xx",route="/x",method="GET"}'
-        values: "0 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1"
+        values: "0 0 0 0 0 0 0 0 1 1 1 1 1 1 1 1 1 1 1 1 1"
     alert_rule_test:
-      - eval_time: 10m
+      - eval_time: 13m
         alertname: HighErrorRate
         exp_alerts: []
+  - interval: 1m
+    input_series:
+      # A quiet outage: every one of six requests a minute fails. Under 50 requests, still a page.
+      - series: 'justbot_http_requests_total{status_class="5xx",route="/x",method="GET"}'
+        values: "0+6x20"
+    alert_rule_test:
+      - eval_time: 12m
+        alertname: HighErrorRate
+        exp_alerts:
+          - exp_labels: {severity: P1}
+            exp_annotations:
+              summary: Visitor requests end in server errors (over 2%, or five in 5 minutes at low traffic).
+              runbook: docs/runbooks/alarmlar.md#higherrorrate
   - interval: 1m
     input_series:
       # 100 answers an hour, 3 replaced: under 5%, quiet.

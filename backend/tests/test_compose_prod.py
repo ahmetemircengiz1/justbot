@@ -57,9 +57,9 @@ def test_the_api_trusts_only_caddy_as_a_proxy() -> None:
     dynamic = ipaddress.ip_network(PROD["networks"]["edge"]["ipam"]["config"][0]["ip_range"])
     assert ipaddress.ip_address(caddy_ip) not in dynamic
     assert PROD["services"]["api"]["environment"]["FORWARDED_ALLOW_IPS"] == caddy_ip
-    # Postgres and Redis stay on the internal network only.
-    for name in ("postgres", "redis"):
-        assert merged(name)["networks"] == ["backend"]
+    # Postgres and Redis stay off the edge; Postgres reaches only the backup store besides.
+    assert merged("redis")["networks"] == ["backend"]
+    assert merged("postgres")["networks"] == ["backend", "backup"]
 
 
 def test_the_edge_refuses_everyone_but_cloudflare_and_hides_internal_paths() -> None:
@@ -82,3 +82,36 @@ def test_the_edge_refuses_everyone_but_cloudflare_and_hides_internal_paths() -> 
     # Plain HTTP redirects only the known hosts; any other Host is cut.
     assert "http:// {\n\tabort\n}" in CADDYFILE
     assert "redir https://{host}{uri} 308" in CADDYFILE.split("http://{$API_HOST}", 1)[1]
+
+
+def test_postgres_archives_every_segment_and_only_backups_go_out() -> None:
+    postgres = PROD["services"]["postgres"]
+    command = " ".join(postgres["command"])
+    assert "archive_mode=on" in command and "archive_command=pgbackrest archive-push %p" in command
+    timeout = int(re.search(r"archive_timeout=(\d+)", command).group(1))
+    assert timeout <= 300  # RPO 15 minutes (OPS-051) with room to spare
+    env = postgres["environment"]
+    assert env["PGBACKREST_REPO1_CIPHER_PASS"].startswith("${BACKUP_POSTGRES_PASSPHRASE:?")
+    members = {name for name in set(BASE["services"]) | set(PROD["services"]) if "backup" in merged(name).get("networks", [])}
+    assert members == {"postgres", "backup-files"}
+    files = PROD["services"]["backup-files"]
+    assert files["profiles"] == ["backup"] and files["volumes"] == ["objects:/data/objects:ro"]
+    assert "--keep-daily 7 --keep-weekly 4" in files["command"][0]
+
+
+def test_the_postgres_image_pins_its_backup_tool_and_retention() -> None:
+    dockerfile = (ROOT / "deploy" / "postgres" / "Dockerfile").read_text(encoding="utf-8")
+    assert re.search(r"pgbackrest=\d+\.\d+(\.\d+)?-\S+", dockerfile)
+    assert "PGBACKREST_REPO1_CIPHER_TYPE=aes-256-cbc" in dockerfile
+    assert "PGBACKREST_REPO1_RETENTION_FULL=4" in dockerfile and "PGBACKREST_REPO1_RETENTION_DIFF=7" in dockerfile
+    assert "USER 999:999" in dockerfile
+    base = yaml.safe_load((ROOT / "docker-compose.yml").read_text(encoding="utf-8"))["services"]["postgres"]["image"]
+    assert base.split(" ")[0] in dockerfile  # the same pgvector image underneath
+
+
+def test_the_drill_never_archives_into_the_store() -> None:
+    drill = yaml.safe_load((ROOT / "deploy" / "backup" / "docker-compose.drill.yml").read_text(encoding="utf-8"))
+    assert drill["name"] == "justbot-drill"
+    assert "archive_mode=off" in drill["services"]["restore"]["command"]
+    script = (ROOT / "deploy" / "backup" / "restore_drill.py").read_text(encoding="utf-8")
+    assert '"--archive-mode=off"' in script and '"down", "-v"' not in script

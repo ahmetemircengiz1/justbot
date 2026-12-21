@@ -5,7 +5,69 @@
 #   docker compose -f docker-compose.yml -f deploy/docker-compose.prod.yml pull
 #   docker compose -f docker-compose.yml -f deploy/docker-compose.prod.yml up -d --no-build
 # Image variables hold `registry/name@sha256:...`, written by the release pipeline (#159).
+x-backup-hardening: &backup-hardening
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  init: true
+
 services:
+  postgres:
+    # The base image plus pgBackRest (deploy/postgres/Dockerfile), built by the release pipeline.
+    image: ${JUSTBOT_POSTGRES_IMAGE:?set the released postgres image digest}
+    # Every WAL segment is archived, at the latest after 5 minutes (RPO 15 minutes, OPS-051).
+    command:
+      - postgres
+      - -c
+      - wal_level=replica
+      - -c
+      - archive_mode=on
+      - -c
+      - archive_command=pgbackrest archive-push %p
+      - -c
+      - archive_timeout=300
+    environment:
+      # Encrypted on this host before upload (aes-256-cbc); the passphrase is kept off the
+      # server too (runbook). Retention: 4 weekly full + 7 daily differential backups.
+      PGBACKREST_REPO1_TYPE: s3
+      PGBACKREST_REPO1_PATH: /justbot/postgres
+      PGBACKREST_REPO1_S3_BUCKET: ${BACKUP_S3_BUCKET:?set the backup bucket}
+      PGBACKREST_REPO1_S3_ENDPOINT: ${BACKUP_S3_ENDPOINT:?set the backup endpoint host}
+      PGBACKREST_REPO1_S3_REGION: ${BACKUP_S3_REGION:?set the backup region}
+      PGBACKREST_REPO1_S3_URI_STYLE: ${BACKUP_S3_URI_STYLE:-host}
+      PGBACKREST_REPO1_S3_KEY: ${BACKUP_S3_ACCESS_KEY_ID:?set the backup access key id}
+      PGBACKREST_REPO1_S3_KEY_SECRET: ${BACKUP_S3_SECRET_ACCESS_KEY:?set the backup secret key}
+      PGBACKREST_REPO1_CIPHER_PASS: ${BACKUP_POSTGRES_PASSPHRASE:?set the postgres backup passphrase}
+    # `backup` reaches the object store (outbound only; nothing is published, no other member).
+    networks: [backend, backup]
+
+  # Uploaded files (OPS-050): restic, encrypted before upload; 7 daily + 4 weekly snapshots.
+  # Run by deploy/backup/backup.sh, never kept running.
+  backup-files:
+    <<: *backup-hardening
+    image: restic/restic@sha256:39d9072fb5651c80d75c7a811612eb60b4c06b32ffe87c2e9f3c7222e1797e76 # 0.18.1
+    profiles: [backup]
+    user: "10001:10001" # the api's user: the files are its own
+    entrypoint: ["sh", "-c"]
+    command:
+      - >-
+        restic cat config >/dev/null 2>&1 || restic init;
+        restic backup --no-scan --host justbot /data/objects &&
+        restic forget --host justbot --keep-daily 7 --keep-weekly 4 --prune
+    environment:
+      RESTIC_REPOSITORY: s3:https://${BACKUP_S3_ENDPOINT:?set the backup endpoint host}/${BACKUP_S3_BUCKET:?set the backup bucket}/justbot/objects
+      RESTIC_PASSWORD: ${BACKUP_FILES_PASSPHRASE:?set the files backup passphrase}
+      AWS_ACCESS_KEY_ID: ${BACKUP_S3_ACCESS_KEY_ID:?set the backup access key id}
+      AWS_SECRET_ACCESS_KEY: ${BACKUP_S3_SECRET_ACCESS_KEY:?set the backup secret key}
+      AWS_DEFAULT_REGION: ${BACKUP_S3_REGION:?set the backup region}
+      RESTIC_CACHE_DIR: /tmp/restic
+    volumes:
+      - objects:/data/objects:ro
+    tmpfs: ["/tmp:size=256m,uid=10001,gid=10001"]
+    mem_limit: 512m
+    cpus: 0.5
+    networks: [backup]
+
   migrate:
     image: ${JUSTBOT_BACKEND_IMAGE:?set the released backend image digest}
   api:
@@ -55,6 +117,7 @@ services:
         condition: service_healthy
 
 networks:
+  backup: {} # outbound to the backup store only
   edge:
     ipam:
       config:

@@ -52,7 +52,8 @@ services:
   node-exporter:
     <<: *monitoring-hardening
     image: prom/node-exporter@sha256:3ac34ce007accad95afed72149e0d2b927b7e42fd1c866149b945b84737c62c3 # v1.10.2
-    command: ["--path.rootfs=/host"]
+    # The textfile directory holds the backup script's last success time (deploy/backup/backup.sh).
+    command: ["--path.rootfs=/host", "--collector.textfile.directory=/host/var/lib/node-exporter"]
     volumes:
       - /:/host:ro,rslave
     pid: host

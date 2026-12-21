@@ -1,5 +1,5 @@
 # Alert rules (Spec 07 section 5.4). Severity P1 pages at once, P2 within the hour, P3 by day.
-# Rules for backups (#158), the hourly isolation check, budgets (#161), crawl failures and
+# Rules for the hourly isolation check, budgets (#161), crawl failures and
 # domain checks come with the issues that add their metrics.
 groups:
   - name: justbot
@@ -13,16 +13,23 @@ groups:
           runbook: docs/runbooks/alarmlar.md#apidown
 
       - alert: HighErrorRate
-        # Visitor traffic only (not the scrapes and probes), and at least 50 requests in 5 minutes:
-        # one error at night is not a page.
+        # Visitor traffic (not the scrapes or the liveness probe; /health/deep stays: its 503 is a
+        # dependency down). From 50 answered requests the ratio decides; below that, five errors
+        # do: one error at night is no page, a quiet outage is.
         expr: |
-          sum(rate(justbot_http_requests_total{status_class="5xx",route!~"/metrics|/health|/health/deep"}[5m]))
-            / clamp_min(sum(rate(justbot_http_requests_total{status_class!="none",route!~"/metrics|/health|/health/deep"}[5m])), 1e-9) > 0.02
-          and sum(increase(justbot_http_requests_total{route!~"/metrics|/health|/health/deep"}[5m])) >= 50
+          (
+            sum(rate(justbot_http_requests_total{status_class="5xx",route!~"/metrics|/health"}[5m]))
+              / clamp_min(sum(rate(justbot_http_requests_total{status_class!="none",route!~"/metrics|/health"}[5m])), 1e-9) > 0.02
+            and sum(increase(justbot_http_requests_total{status_class!="none",route!~"/metrics|/health"}[5m])) >= 50
+          )
+          or (
+            sum(increase(justbot_http_requests_total{status_class="5xx",route!~"/metrics|/health"}[5m])) >= 5
+            and sum(increase(justbot_http_requests_total{status_class!="none",route!~"/metrics|/health"}[5m])) < 50
+          )
         for: 5m
         labels: {severity: P1}
         annotations:
-          summary: More than 2% of requests end in a server error.
+          summary: Visitor requests end in server errors (over 2%, or five in 5 minutes at low traffic).
           runbook: docs/runbooks/alarmlar.md#higherrorrate
 
       - alert: PromptLeak
@@ -67,6 +74,17 @@ groups:
         annotations:
           summary: Attack signals are at five times their weekly rate.
           runbook: docs/runbooks/alarmlar.md#attacksignalspike
+
+      - alert: BackupStale
+        # Written by deploy/backup/backup.sh after a run that finished; absent: never backed up.
+        expr: |
+          time() - max(justbot_backup_last_success_timestamp_seconds) > 26 * 3600
+          or absent(justbot_backup_last_success_timestamp_seconds)
+        for: 30m
+        labels: {severity: P2}
+        annotations:
+          summary: No backup has finished in the last 26 hours.
+          runbook: docs/runbooks/alarmlar.md#backupstale
 
       - alert: DiskFilling
         expr: |
