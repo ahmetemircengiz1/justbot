@@ -120,7 +120,3 @@ Bilinen sınırlar:
 - Kalıp tabanlı tarama yeni ifadeleri kaçırabilir. Bu tarama tek savunma değildir: sorgu tarafı giriş muhafızı (M5), veri etiketli prompt, canary ve çıktı muhafızı da var. Yeni saldırı örnekleri sete eklenir ve tarayıcı genişletilir.
 - Daha önce onaylanmış chunk'lar yeni tarayıcı sürümüyle yeniden taranınca kuyruğa geri dönebilir; tetikleyici bunu zorunlu kılar.
 - Tarayıcı henüz belge işleme hattına bağlı değil: chunk'ları kalıcılaştıran ve `scanning` aşamasını çalıştıran kod #45'te. Bağlantı orada `hidden_blocks` + `flag_chunks` + `review_fields` ile yapılacak; o zamana kadar veritabanına chunk yazan bir yol yok. Kurum notları da aynı hattan geçtiği için taranır. İşaretli chunk olan işin uyarı kodu `injection_flagged` (job hatası değil).
-
-## Ek: noktalı büyük İ (#115 incelemesi)
-
-Python `İ`'yi `i` + birleşik nokta (U+0307) olarak küçültür; IDNA bunu başka bir punycode ada çevirir. Panel ve sunucu artık ana makine adındaki `İ`'yi düz `i` okur (`fold_dotted_capital_i`): başlangıç adresi, sayfadaki bağlantı ve yönlendirme aynı yoldan geçer. Birleşik nokta kalan ad reddedilir. Kayıtlı alan adlarını dönüştürmek gerekmez: M10 henüz yayımlanmadı, eski biçimde satır yok.
