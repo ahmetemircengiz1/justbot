@@ -223,3 +223,8 @@ def test_no_question_reaching_a_pipeline_is_refused() -> None:
     data["cache_hit"]["i1"] = 1.0
     with pytest.raises(ParamsError):
         parse(data)
+
+
+def test_the_out_of_scope_class_without_confidences_is_refused() -> None:
+    rule = to_rule(split({**example(), "confidence": {}}, i5={"j5": 0.95, "j2": 0.05}))
+    assert rule.table["i5"] == "j5" and "i5" in rule.rounded

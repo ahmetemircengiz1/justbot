@@ -113,7 +113,8 @@ def to_rule(solution: Solution) -> Rule:
         order = _order(params, i, used)
         samples = sorted(params.confidence.get(i, ()))
         if not samples:
-            table[i] = order[0] if order[0] != REFUSE else order[-1]
+            # The safe side: an answer for an in-scope class, the refusal for the out-of-scope one.
+            table[i] = REFUSE if REFUSE in used else order[0]
             if i not in rounded:
                 rounded.append(i)
             continue

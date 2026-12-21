@@ -254,7 +254,11 @@ def analyse(
     if residual_df < 0:
         raise DesignError("more terms than degrees of freedom")
     residual_ss = max(0.0, total_ss - model_ss)
-    mse = residual_ss / residual_df if residual_df > 0 else None
+    # A residual within rounding of zero (replicates that agree exactly) estimates no error: F
+    # would be 0/0 or huge by accident. Lenth's PSE stands in, as with no replicates.
+    if residual_ss <= 1e-9 * max(total_ss, 1.0):
+        residual_ss = 0.0
+    mse = residual_ss / residual_df if residual_df > 0 and residual_ss > 0 else None
     effects = []
     for chain, estimate, ss in raw:
         if mse is not None and mse > 0:
@@ -400,7 +404,10 @@ def report(analysis: Analysis) -> str:
         lines.append(f"| (pure error) | | {_number(a.pure_error_ss)} | {a.pure_error_df} | | |")
     lines.append(f"| total | | {_number(a.total_ss)} | {a.total_df} | | |")
     significant = a.significant()
-    lines += ["", f"Significant (alpha {ALPHA}): {', '.join(e.chain.text() for e in significant) or 'none'}."]
+    if all(e.p is None for e in a.effects) and a.lenth_me is None:
+        lines += ["", "No error estimate (the residual is zero and Lenth's PSE is zero): significance is not judged."]
+    else:
+        lines += ["", f"Significant (alpha {ALPHA}): {', '.join(e.chain.text() for e in significant) or 'none'}."]
     lines += ["", "## Main effects (mean at - / +)", "", "| factor | - | + |", "|---|---|---|"]
     for f, (low, high) in a.main_means.items():
         lines.append(f"| {f} {NAMES.get(f, '')} | {_number(low)} | {_number(high)} |")

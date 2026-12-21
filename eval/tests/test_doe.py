@@ -139,3 +139,12 @@ def test_a_broken_response_file_is_refused(tmp_path, rows) -> None:
         csv.writer(file).writerows(rows)
     with pytest.raises(doe.DesignError):
         doe.read_responses(path, "Y", 16)
+
+
+def test_exact_replicates_fall_back_to_lenth_or_say_there_is_no_error_estimate() -> None:
+    runs = doe.fraction()
+    found = doe.analyse(runs, synthetic(runs, noise=lambda k, j: 1e-13 * j))
+    assert found.residual_ss == 0 and all(e.p is None for e in found.effects)
+    assert "No error estimate" in doe.report(found)
+    noisy = doe.analyse(runs, [[y[0] + ((k * 7) % 5 - 2) / 50] * 2 for k, y in enumerate(synthetic(runs))])
+    assert noisy.lenth_me is not None and {"A", "C"} <= {e.label for e in noisy.significant()}

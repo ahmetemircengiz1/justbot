@@ -12,7 +12,7 @@ Spec 06 §9'daki LP (kısıtlar 1–7) çevrimdışı çözülüp RAG-081'in oku
 - **Dosya:** JSON, yükleyicinin biçimi; spec düzeltildi. Yazılan dosya arka ucun kendi `load_policy`'siyle geri okunur, okunamazsa silinir. Bir sürüm iki kez yazılmaz. `--write` olmadan arka uç klasörüne hiçbir şey yazılmaz.
 - **Bölünmüş sınıf → güven bantları:** politika dosyası isteğe bağlı `bands` taşır: `{"i3": [{"below": 0.62, "pipeline": "j3"}, {"pipeline": "j2"}]}`. En düşük güvenli sorular en kaliteli cevaplayan pipeline'a gider; eşikler dev setindeki güven değerlerinden (`params.yaml` → `confidence`) seçilir, böylece her pipeline sınıfın tamamı üzerinden LP payını alır. 0,5 altındaki güven RAG-082 gereği j2'dir ve j2'nin payından düşülür. Bir eşik bir örneğin kendi değeridir (yuvarlanmaz); eşit güvenler bölünemez, daha iyi pipeline'ın bandı alır (güvenli taraf). Eşikler (0,5; 1] içinde artar. Yükleyici bozuk bandı reddeder (açılış durur).
 - **j5 bantta:** j5 üründe LLM'siz ret + iletişimdir. Kapsam dışı sınıf i5'te en emin soruları alır. i1–i4'te hiçbir bant reddetmez: ortadaki güveni reddedip iki ucu cevaplamak tutarlı bir kural değil (0,5 altı zaten j2); LP'nin j5 payı kullandığı en iyi cevaplayan pipeline'a aktarılır ve rapor bunu yazar.
-- **Güven verisi yoksa:** LP'nin kullandığı en kaliteli cevaplayan pipeline seçilir (RAG-082'nin "güvenli taraf"ı; ret değil); rapor bunu ve kuralın hangi kısıtı ihlal ettiğini (varsa) yazar.
+- **Güven verisi yoksa:** LP'nin kullandığı en kaliteli cevaplayan pipeline seçilir (RAG-082'nin "güvenli taraf"ı; ret değil); kapsam dışı i5'te güvenli taraf ret: LP j5 kullanıyorsa j5; rapor bunu ve kuralın hangi kısıtı ihlal ettiğini (varsa) yazar.
 - **Olurluluk:** olurlu olmayan model `Infeasible` verir, araç 3 ile çıkar, politika yazılmaz. Pareto ve duyarlılık olurlu olmayan noktayı tabloda "infeasible" olarak gösterir.
 - **Saldırı:** i6'nın j5 dışındaki değişkenleri modelde sıfıra sabit (SEC-011); parametre dosyası aksini söylese de, yükleyici de ayrıca reddeder.
 - **Gölge fiyat:** kısıt (2)'nin HiGHS çift değişkeni, "bir kalite puanının (yüzde) aylık marjinal maliyeti"ne çevrilir: −λ·Σdᵢ(1−hᵢ)/100.
@@ -38,3 +38,7 @@ Spec 06 §9'daki LP (kısıtlar 1–7) çevrimdışı çözülüp RAG-081'in oku
 - Rapor 0,5 altındaki soruları (üründe j2) saymıyordu; kural payları ve kısıt denetimi artık tüm sınıf üzerinden, 0,5 altı j2.
 - Eşitlik ya da 1,0 güvenli örnekler bir bandı atlatınca payı daha kötü pipeline'a kayıyordu: bant sınırı bir örnek değeri, eşitlik daha iyi pipeline'ın; "1,0'ın altı" geçerli sınır.
 - Tüm talep önbellekteyse (toplam akış 0) çözüm sıfıra bölüyordu: `parse` reddeder.
+
+## Ek inceleme 2: 1 bulgu, düzeltildi
+
+- Güven verisi olmayan i5 bölünmüşse cevaplayan pipeline'a gidiyordu; kapsam dışı sorular LLM'e gider, maliyet ve saldırı yüzeyi büyürdü. i5'te güvenli taraf j5.
