@@ -15,7 +15,7 @@ from collections.abc import Awaitable, Callable
 from contextlib import AsyncExitStack
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import and_, func, or_, select
 
 from app.config import Settings
 from app.db import create_database, tenant_session
@@ -94,33 +94,53 @@ async def _windows(s: Any, bot_id: uuid.UUID) -> dict[uuid.UUID, tuple[str, ...]
     return found
 
 
-async def _articles_by_title(
-    s: Any, bot_id: uuid.UUID
-) -> tuple[frozenset[str], frozenset[tuple[str, str]], set[str], int]:
-    """Of the chunks of a bot's current files, active or not (ingestion, not review, is what is
-    compared): the titles that have any, the (title, article) pairs they name (a structured
-    chunk's `article_no`, a window's `attrs.articles`), their kinds, and how many wait for the
-    injection review."""
+@dataclasses.dataclass(frozen=True)
+class _Held:
+    """What a bot's chunks of its current files name: the titles with any chunk, the (title,
+    article) pairs (a structured chunk's `article_no`, a window's `attrs.articles`) and the
+    chunk kinds; all of them (ingested) and those search can find now (`found_*`, the rule of
+    retrieval's `_searchable`); and how many the injection review holds back."""
+
+    titles: frozenset[str]
+    pairs: frozenset[tuple[str, str]]
+    kinds: frozenset[str]
+    found_titles: frozenset[str]
+    found_pairs: frozenset[tuple[str, str]]
+    reviewed_out: int  # pending or rejected
+
+
+async def _held(s: Any, bot_id: uuid.UUID) -> _Held:
+    searchable = and_(
+        Chunk.is_active.is_(True),
+        or_(Chunk.pinned.is_(True), Chunk.expires_at.is_(None), Chunk.expires_at > func.now()),
+    )
     rows = await s.execute(
-        select(Document.title, Chunk.article_no, Chunk.attrs, Chunk.review_status)
+        select(Document.title, Chunk.article_no, Chunk.attrs, Chunk.review_status, searchable.label("found"))
         .join(Document, Document.current_version_id == Chunk.document_version_id)
         .where(Chunk.bot_id == bot_id, Document.bot_id == bot_id)
     )
     titles: set[str] = set()
     pairs: set[tuple[str, str]] = set()
     kinds: set[str] = set()
-    pending = 0
-    for title, article_no, attrs, review in rows.all():
-        titles.add(title)
-        pending += review == "pending"
+    found_titles: set[str] = set()
+    found_pairs: set[tuple[str, str]] = set()
+    reviewed_out = 0
+    for title, article_no, attrs, review, found in rows.all():
         attrs = attrs if isinstance(attrs, dict) else {}
-        kinds.add(str(attrs.get("kind")))
-        if article_no is not None:
-            pairs.add((title, str(article_no)))
+        named = {str(article_no)} if article_no is not None else set()
         listed = attrs.get("articles")
         if isinstance(listed, list):
-            pairs.update((title, str(a)) for a in listed if isinstance(a, str))
-    return frozenset(titles), frozenset(pairs), kinds, pending
+            named.update(str(a) for a in listed if isinstance(a, str))
+        titles.add(title)
+        kinds.add(str(attrs.get("kind")))
+        pairs.update((title, a) for a in named)
+        reviewed_out += review in ("pending", "rejected")
+        if found:
+            found_titles.add(title)
+            found_pairs.update((title, a) for a in named)
+    return _Held(
+        frozenset(titles), frozenset(pairs), frozenset(kinds), frozenset(found_titles), frozenset(found_pairs), reviewed_out
+    )
 
 
 async def _collections(s: Any, bot_id: uuid.UUID) -> frozenset[uuid.UUID]:
@@ -129,10 +149,13 @@ async def _collections(s: Any, bot_id: uuid.UUID) -> frozenset[uuid.UUID]:
 
 
 async def _check_twin(s: Any, slug: str, original: Any, twin: Any) -> None:
-    """A twin answers for A -1 only as a fixed-chunked copy of the same, fully ingested files:
-    the same files, every document with active chunks as in the original, every chunk a window,
-    and the windows naming the articles the original's chunks name (a window ingested before
-    windows recorded their articles would never match a golden label)."""
+    """A twin answers for A -1 only when the two levels differ in the chunking alone: the same
+    files and collections; the twin fully ingested as windows naming the original's articles
+    (a window from before windows recorded their articles would never match a golden label);
+    nothing held back by the injection review on either side (a window covers other text than
+    an article chunk, so the scanner may flag one and not the other, and re-ingesting cannot
+    change that); and search finding the same documents and articles in both now (source
+    status, expiry)."""
     twin_settings = twin.settings if isinstance(twin.settings, dict) else {}
     if twin.status != "draft" or strategy_of(twin_settings) != doe.FIXED:
         raise RunError(f"the twin of {slug!r} must be a draft bot chunked fixed")
@@ -141,21 +164,20 @@ async def _check_twin(s: Any, slug: str, original: Any, twin: Any) -> None:
     if await _collections(s, twin.id) != await _collections(s, original.id):
         # Retrieval searches the answering bot's collections (ING-111): the twin's must be the same.
         raise RunError(f"the twin of {slug!r} does not have the same collections turned on")
-    titles, pairs, _, waiting = await _articles_by_title(s, original.id)
-    twin_titles, twin_pairs, twin_kinds, pending = await _articles_by_title(s, twin.id)
-    if pending or waiting:
-        # A window covers other text than an article chunk, so the scanner may flag one and not
-        # the other; left in the queue it is out of search and one level would miss what the
-        # other finds. Re-ingesting cannot fix that: the review can.
-        raise RunError(
-            f"{slug!r} or its twin has chunks waiting for the injection review ({waiting} and {pending}): review them first"
-        )
-    if twin_titles != titles:
+    held, copy = await _held(s, original.id), await _held(s, twin.id)
+    if copy.titles != held.titles:
         raise RunError(f"the twin of {slug!r} has not ingested the same documents (yet)")
-    if twin_kinds - {"window"}:
+    if copy.kinds - {"window"}:
         raise RunError(f"the twin of {slug!r} holds chunks that are not fixed windows: ingest it again")
-    if twin_pairs != pairs:
+    if copy.pairs != held.pairs:
         raise RunError(f"the twin of {slug!r} does not name the original's articles: ingest it again")
+    if held.reviewed_out or copy.reviewed_out:
+        raise RunError(
+            f"{slug!r} or its twin has chunks the injection review holds back "
+            f"({held.reviewed_out} and {copy.reviewed_out}, pending or rejected): the levels would not search the same text"
+        )
+    if copy.found_titles != held.found_titles or copy.found_pairs != held.found_pairs:
+        raise RunError(f"search finds other documents or articles in {slug!r} and its twin (source status, expiry)")
 
 
 async def _bots(db: Any, institution_id: uuid.UUID, run: doe.Levels | None = None) -> _Loaded:

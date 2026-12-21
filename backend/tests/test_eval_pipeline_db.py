@@ -252,9 +252,9 @@ async def test_a_twin_not_ingested_as_fixed_windows_stops_the_run(app_db, superu
         await _bots(app_db, iid, levels.parse({**LEVELS, "doe_a": -1}))
 
 
-async def test_a_twin_flagged_for_review_is_named_as_such_and_inactive_chunks_still_count(app_db, superuser_conn) -> None:
-    """Ingestion, not review, is compared: an inactive but ingested window still names its
-    articles; one waiting for the injection review stops the run with what to do."""
+async def test_a_twin_flagged_for_review_is_named_as_such(app_db, superuser_conn) -> None:
+    """An inactive window still counts as ingested while its article is found elsewhere; one
+    waiting for the injection review stops the run with what to do."""
     from eval import levels
 
     iid = await _institution(superuser_conn, f"eval-{uuid.uuid4().hex[:8]}")
@@ -263,7 +263,25 @@ async def test_a_twin_flagged_for_review_is_named_as_such_and_inactive_chunks_st
     await superuser_conn.execute("UPDATE chunks SET is_active = false WHERE bot_id = $1 AND ordinal = 0", twin)
     await _bots(app_db, iid, levels.parse({**LEVELS, "doe_a": -1}))
     await superuser_conn.execute("UPDATE chunks SET review_status = 'pending' WHERE bot_id = $1 AND ordinal = 0", twin)
-    with pytest.raises(RunError, match="waiting for the injection review"):
+    with pytest.raises(RunError, match="injection review holds back"):
+        await _bots(app_db, iid, levels.parse({**LEVELS, "doe_a": -1}))
+
+
+@pytest.mark.parametrize(("change", "on", "message"), [
+    ("UPDATE chunks SET review_status = 'rejected', is_active = false WHERE bot_id = $1 AND ordinal = 0", "original", "holds back"),
+    ("UPDATE chunks SET is_active = false WHERE bot_id = $1", "twin", "search finds other"),
+    ("UPDATE chunks SET expires_at = now() - interval '1 day' WHERE bot_id = $1", "original", "search finds other"),
+])
+async def test_a_twin_search_cannot_find_the_same_in_stops_the_run(app_db, superuser_conn, change, on, message) -> None:
+    """A source not yet active, an expired announcement, a rejected chunk on one side: one
+    level would search text the other cannot."""
+    from eval import levels
+
+    iid = await _institution(superuser_conn, f"eval-{uuid.uuid4().hex[:8]}")
+    bot, _ = await seed_bot(superuser_conn, iid, CORPUS)
+    twin = await _twin(superuser_conn, iid, bot)
+    await superuser_conn.execute(change, bot if on == "original" else twin)
+    with pytest.raises(RunError, match=message):
         await _bots(app_db, iid, levels.parse({**LEVELS, "doe_a": -1}))
 
 

@@ -64,6 +64,13 @@ Tarih: 2026-12-21 · Gereksinimler: EVL-060, EVL-064, ING-038, RAG-031, RAG-090
    - İnceleme bekleyen parçalar etkin değildir. Pencere, madde parçasından farklı bir metni kapsadığı için tarayıcı bunlardan yalnız birini işaretleyebilir. Bu durumda alım tamam olsa bile ikiz "eksik alınmış" sayılıyordu ve önerilen "yeniden al" çözümü işe yaramıyordu.
    - → Artık karşılaştırma, güncel dosyaların bütün parçaları üzerinden yapılıyor (etkin olsun olmasın). Asıl botta ya da ikizde inceleme bekleyen parça varsa koşu, inceleme yapılmasını isteyerek durur.
 
+## Ek inceleme 3 (code review, 3 bulgu, hepsi düzeltildi)
+
+Bulgular: kaynağı henüz etkin olmayan bir ikiz, reddedilmiş parçalar ve süresi dolmuş duyurular denetimden geçebiliyordu. Kural iki katmana ayrıldı:
+
+- **Alım:** güncel dosyaların bütün parçaları (etkin olsun olmasın) aynı belgeleri ve maddeleri adlandırmalı; ikizin parçalarının hepsi pencere olmalı. Uymazsa "yeniden al".
+- **Arama:** inceleme bekleyen ya da reddedilmiş parça iki tarafta da olmamalı. Aramanın şu an bulabildiği parçalar (etkin, süresi geçmemiş ya da sabitlenmiş; retrieval'ın `_searchable` kuralı) iki tarafta aynı belgeleri ve maddeleri adlandırmalı. Uymazsa koşu nedeniyle durur: kaynak durumu ya da süre dolumu.
+
 ## Alternatifler
 
 - **Tek bot içinde ikinci bir chunk kümesi** (yeni bir kolon ya da tablo, arama filtresi): canlı arama yoluna dokunur ve migration ister. Değerlendirme içeriğinin canlı bota karışma riski taşıdığı için reddedildi. İkiz bot ayrı bir kimliktir ve taslak olduğu için hiçbir kanaldan cevap vermez.
