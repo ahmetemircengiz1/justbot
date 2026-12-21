@@ -199,7 +199,12 @@ async def test_the_month_waits_for_its_last_day_and_for_the_lock_and_is_counted_
     assert await superuser_conn.fetchval("SELECT count(*) FROM usage_reports WHERE institution_id = $1", iid) == 0
     assert mailer.outbox == []
 
-    # A day an hourly pass stored keeps its figures and its price; only the missing day is counted.
+    # A day an hourly pass counted only in part (and before a price was set) is brought up to
+    # date and priced; a day with no messages left keeps its figures and its price.
+    await superuser_conn.execute(
+        "INSERT INTO usage_daily (institution_id, bot_id, day, questions) VALUES ($1, $2, DATE '2026-12-10', 1)",
+        iid, content.bot,
+    )
     await superuser_conn.execute(
         "INSERT INTO usage_daily (institution_id, bot_id, day, questions, tokens_in, cost_micro_usd)"
         " VALUES ($1, $2, DATE '2026-12-20', 5, 50, 777)",
@@ -210,6 +215,9 @@ async def test_the_month_waits_for_its_last_day_and_for_the_lock_and_is_counted_
     assert await superuser_conn.fetchval(
         "SELECT cost_micro_usd FROM usage_daily WHERE institution_id = $1 AND day = DATE '2026-12-20'", iid
     ) == 777
+    assert await superuser_conn.fetchval(
+        "SELECT cost_micro_usd FROM usage_daily WHERE institution_id = $1 AND day = DATE '2026-12-10'", iid
+    ) == 0
 
 
 async def test_a_month_without_usage_is_marked_but_not_mailed(panel_app, http, clock, superuser_conn) -> None:
@@ -251,3 +259,26 @@ async def test_a_member_reads_the_report_per_day_and_bot(panel_app, http, clock,
 
     assert_problem(await req(http, "GET", f"/{other_pid}/usage", viewer), 404)
     assert (await req(http, "GET", f"/{pid}/usage?days=8", viewer)).status_code == 422
+
+
+async def test_tokens_found_at_the_month_end_take_todays_price_and_the_rest_keep_theirs(panel_app, clock, superuser_conn) -> None:
+    iid, _ = await new_institution(superuser_conn)
+    content = await seed_content(superuser_conn, iid, "Fiyat")
+    await superuser_conn.execute("DELETE FROM conversations WHERE id = $1", content.conversation)
+    c = await conversation(superuser_conn, iid, content.bot, datetime(2026, 12, 10, 9, 0, tzinfo=UTC))
+    await message(superuser_conn, iid, content.bot, c, "user", "Harç?")
+    answer = await message(superuser_conn, iid, content.bot, c, "assistant", "1500 TL.")
+    await trace(superuser_conn, iid, content.bot, answer, tokens_in=2000, tokens_out=0, cost=0, cache_hit=False)
+    # Stored earlier with 1000 tokens at an older price: 5000 micro-dollars.
+    await superuser_conn.execute(
+        "INSERT INTO usage_daily (institution_id, bot_id, day, questions, tokens_in, cost_micro_usd)"
+        " VALUES ($1, $2, DATE '2026-12-10', 1, 1000, 5000)",
+        iid, content.bot,
+    )
+    clock.now = datetime(2027, 1, 3, 10, 0, tzinfo=UTC)
+    async with tenant_session(panel_app.state.db, iid) as s:
+        await aggregator(panel_app, clock)._recount_month(s, iid, date(2026, 12, 1), date(2026, 12, 31))
+    row = await superuser_conn.fetchrow(
+        "SELECT tokens_in, cost_micro_usd FROM usage_daily WHERE institution_id = $1 AND day = DATE '2026-12-10'", iid
+    )
+    assert (row["tokens_in"], row["cost_micro_usd"]) == (2000, 5000 + 1000)  # 1000 more tokens at $1/M

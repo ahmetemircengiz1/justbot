@@ -12,7 +12,7 @@ Gösterge (#112) son 7/30 günü her istekte mesajlardan sayıyor; saklama süre
 - **Hesap:** işçi saatte bir her kurumun son 3 yerel gününü mesajlardan ve izlerden yeniden sayar ve satırları upsert eder (aynı girdi → aynı satır; yarıda kalan geçişi bir sonraki tamamlar). Yeniden sayım kayıtlı bir günü asla küçültmez (her sayı `GREATEST`; maliyet tutulan tokenlardan): kurum konuşmaları 1 gün saklayabilir, silinen mesaj harcanmış kullanımı geri almaz. Gün sınırı içerik saat dilimidir (bütçelerle aynı). Kurumlar `usage_institutions()` (SECURITY DEFINER, yalnız kimlik, yalnız kiracısız oturumda) ile listelenir; her kurum kendi kiracı oturumunda, `pg_try_advisory_xact_lock(6002, kurum)` ile hesaplanır: kilidi başka işçi tutuyorsa atlanır (OPS-060).
 - **Maliyet:** geçiş anındaki liste fiyatı × token; fiyat tanımlı değilse NULL ("–"), asla sahte sıfır değil. Bir dönemde fiyatsız bir gün varsa dönemin maliyeti de bilinmiyor sayılır (kısmi toplam gösterilmez).
 - **Panel:** `GET /admin/api/institutions/{id}/usage?days=7|30` (her üye, göstergeyle aynı); günlük ve bot bazında sayılar, soru başına maliyet, son hesaplama zamanı. Gösterge sayfasında bot tablosu ve toplam satırı (önbellek isabeti ve LLM'siz ret oranı cevaplara oranla).
-- **Aylık özet:** yeni ayın 3. gününden itibaren (son günün geç gelen izleri sayılmış olsun diye), kurumun kilidi altında ve önce ayın **hiç satırı olmayan günleri** saklamanın tuttuğu mesajlardan gün gün sayılarak (saatlik geçişlerin kaçırdığı günler dolar; kayıtlı günler ve fiyatları değişmez) Owner'lara TR+EN e-posta: yalnız sayılar, soru metni yok. `usage_reports` satırı e-postadan önce yazılır: bir ay en fazla bir kez gönderilir (gönderilemeyen adres günlüğe yazılır, yeniden denenmez). Kullanımı olmayan ay işaretlenir, e-posta gitmez.
+- **Aylık özet:** yeni ayın 3. gününden itibaren (son günün geç gelen izleri sayılmış olsun diye), kurumun kilidi altında ve önce ayın **her günü** saklamanın tuttuğu mesajlardan gün gün (günde bir sınırlı sorgu) yeniden sayılarak: saatlik geçişlerin kaçırdığı ya da yarım saydığı günler tamamlanır, hiçbir sayı küçülmez; kayıtlı tokenlar hesaplandıkları fiyatta kalır, yalnız sonradan bulunan tokenlar (ya da hiç fiyatlanmamış gün) o günkü fiyatla eklenir Owner'lara TR+EN e-posta: yalnız sayılar, soru metni yok. `usage_reports` satırı e-postadan önce yazılır: bir ay en fazla bir kez gönderilir (gönderilemeyen adres günlüğe yazılır, yeniden denenmez). Kullanımı olmayan ay işaretlenir, e-posta gitmez.
 
 ## Alternatifler
 
@@ -36,3 +36,8 @@ Gösterge (#112) son 7/30 günü her istekte mesajlardan sayıyor; saklama süre
 
 - Ay sonu yeniden sayımı kayıtlı günlerin maliyetini o günkü fiyatla (ya da fiyat yoksa NULL ile) eziyordu: yalnız satırı olmayan günler yazılır (`ON CONFLICT DO NOTHING`).
 - Bütün ayı tek sorguda saymak büyük kurumda zaman aşımına düşüp her saat yinelenebilirdi: eksik günler gün gün, sınırlı sorgularla sayılır; normalde hiç eksik gün yoktur ve sorgu çalışmaz.
+
+## Ek inceleme 3: 2 bulgu, düzeltildi
+
+- Yalnız satırı olmayan günleri doldurmak, erken ve yarım sayılmış günü düzeltmiyordu: ay sonunda her gün gün gün yeniden sayılır (`GREATEST`).
+- Fiyatsız kaydedilmiş gün ayın maliyetini kalıcı olarak "bilinmiyor" bırakıyordu: fiyatlanmamış gün o günkü fiyatla fiyatlanır; fiyatlı günün eski tokenları eski fiyatında kalır, yalnız fark yeni fiyatla eklenir (test).

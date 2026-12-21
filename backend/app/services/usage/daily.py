@@ -116,10 +116,10 @@ class UsageAggregator:
         return bool((await s.execute(_TRY_LOCK, {"space": _LOCK_SPACE, "key": str(institution_id)})).scalar_one())
 
     async def _recount(
-        self, s: AsyncSession, institution_id: uuid.UUID, first: date, last: date, *, fill_only: bool = False
+        self, s: AsyncSession, institution_id: uuid.UUID, first: date, last: date, *, keep_price: bool = False
     ) -> int:
         """Upsert the days `first`..`last` from the messages still kept; returns the rows.
-        `fill_only` writes days that have no row yet and leaves stored ones (and their price) alone."""
+        `keep_price` leaves a stored day's priced tokens at the price they were computed at."""
         now = self._clock()
         since = datetime.combine(first, time(), self._zone)
         until = datetime.combine(last + timedelta(days=1), time(), self._zone)
@@ -169,47 +169,49 @@ class UsageAggregator:
                 "computed_at": now,
             }
             stmt = insert(UsageDaily).values(institution_id=institution_id, bot_id=bot_id, day=day, **values)
-            if fill_only:
-                await s.execute(stmt.on_conflict_do_nothing(index_elements=["institution_id", "bot_id", "day"]))
-            else:
-                await s.execute(
-                    stmt.on_conflict_do_update(index_elements=["institution_id", "bot_id", "day"], set_=self._kept(stmt, now))
+            await s.execute(
+                stmt.on_conflict_do_update(
+                    index_elements=["institution_id", "bot_id", "day"], set_=self._kept(stmt, now, keep_price=keep_price)
                 )
+            )
         return len(rows)
 
-    async def _fill_missing(self, s: AsyncSession, institution_id: uuid.UUID, first: date, last: date) -> None:
-        """Count the days of the month no pass wrote (one bounded query per day, usually none);
-        days already stored keep their figures and the price they were computed at."""
-        stored = set(
-            (
-                await s.execute(
-                    select(UsageDaily.day)
-                    .where(UsageDaily.institution_id == institution_id, UsageDaily.day >= first, UsageDaily.day <= last)
-                    .distinct()
-                )
-            ).scalars()
-        )
+    async def _recount_month(self, s: AsyncSession, institution_id: uuid.UUID, first: date, last: date) -> None:
+        """Every day of the month again, one bounded query per day: a day the hourly passes
+        missed or counted only in part is brought up to what retention still keeps. Never lower,
+        and a stored day keeps the price its tokens were computed at."""
         day = first
         while day <= last:
-            if day not in stored:
-                await self._recount(s, institution_id, day, day, fill_only=True)
+            await self._recount(s, institution_id, day, day, keep_price=True)
             day += timedelta(days=1)
 
-    def _kept(self, stmt: Any, now: datetime) -> dict[str, Any]:
+    def _kept(self, stmt: Any, now: datetime, *, keep_price: bool = False) -> dict[str, Any]:
         """What a recount writes over a stored day: never less than it held. A retention purge (an
         institution may keep conversations for a single day) or an erasure removes messages, not
         the usage they were; the cost follows the kept tokens at the pass's price."""
         new, old = stmt.excluded, UsageDaily.__table__.c
         kept: dict[str, Any] = {name: func.greatest(old[name], new[name]) for name in _COUNTS}
-        tokens_in, tokens_out = kept["tokens_in"], kept["tokens_out"]
-        if self._prices.input_per_mtok > 0 and self._prices.output_per_mtok > 0:
+        kept["cost_micro_usd"] = self._cost(kept["tokens_in"], kept["tokens_out"])
+        if keep_price:
+            # Tokens counted before keep their price; only tokens found since take today's. A day
+            # never priced takes today's price for all; without a price the stored cost stays.
+            extra = self._cost(
+                func.greatest(new.tokens_in - old.tokens_in, 0), func.greatest(new.tokens_out - old.tokens_out, 0)
+            )
             kept["cost_micro_usd"] = (
-                tokens_in * self._prices.input_per_mtok + tokens_out * self._prices.output_per_mtok + 500_000
-            ) // 1_000_000
-        else:
-            kept["cost_micro_usd"] = None
+                old.cost_micro_usd
+                if extra is None
+                else case((old.cost_micro_usd.is_(None), kept["cost_micro_usd"]), else_=old.cost_micro_usd + extra)
+            )
         kept["computed_at"] = now
         return kept
+
+    def _cost(self, tokens_in: Any, tokens_out: Any) -> Any:
+        """Micro-dollars at the pass's list price (rounded half up, as `Prices.cost`); None
+        without a price."""
+        if self._prices.input_per_mtok <= 0 or self._prices.output_per_mtok <= 0:
+            return None
+        return (tokens_in * self._prices.input_per_mtok + tokens_out * self._prices.output_per_mtok + 500_000) // 1_000_000
 
     async def report(self, institution_id: uuid.UUID) -> bool:
         """Mail the owners the previous month's summary once; True when it was mailed now."""
@@ -235,7 +237,7 @@ class UsageAggregator:
             ).scalar_one_or_none()
             if claimed is None:
                 return False
-            await self._fill_missing(s, institution_id, first, last)
+            await self._recount_month(s, institution_id, first, last)
             totals = await month_totals(s, institution_id, first, last)
             name = (await s.execute(select(Institution.name).where(Institution.id == institution_id))).scalar_one()
             owners = list(
