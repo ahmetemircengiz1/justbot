@@ -3,16 +3,19 @@ the same time.
 
 Every periodic job of the worker runs through `Scheduler.forever`. Before a run the worker
 claims the job's row in `scheduled_jobs` (migration 032): the claim succeeds only when no lease
-is held and the last start is at least `CLAIM_SHARE` of an interval ago, so with any number of
-workers a job starts once per interval. The lease is short and renewed while the job runs, so a
-worker that dies mid-run blocks the job for one lease at most. The lease names its holder by
-its end time: a run whose lease lapsed and was taken over neither renews nor releases the new
-holder's. A refused claim is tried again after `RETRY` (not a whole interval), so a restart
-never pushes a daily job a day further.
+is held and the last start is at least `CLAIM_SHARE` of an interval ago (so workers waking
+together run it once). A refused worker sleeps until the job is next due (the last start plus a
+whole interval), so the job keeps its interval however many workers there are.
 
-The row also records the last success and failure, which `/metrics` exposes so a stalled job
-raises an alert (`ScheduledJobStale`). Jobs must still be idempotent: a lease can lapse under a
-run that is merely slow.
+The lease is renewed while the job runs, so a worker that dies mid-run blocks the job for one
+lease at most; a run is cut at `timeout`, so a hung call never holds the job for good. Each
+claim writes a fresh `holder` token: renewing and releasing match it, so a run whose lease
+lapsed and was taken over touches nothing of the new holder's, whatever the timing.
+
+Each worker also marks the jobs it runs as seen (`announce`). The metrics expose the jobs seen
+in the last `RETIRED_AFTER`, so a job whose provider was turned off leaves them, while a job
+that is registered but stuck keeps alerting (`ScheduledJobStale`). Jobs must still be
+idempotent: a lease can lapse under a run whose worker is starved.
 """
 
 from __future__ import annotations
@@ -20,7 +23,8 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
-from collections.abc import Awaitable, Callable
+import uuid
+from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 
@@ -32,12 +36,15 @@ from app.models.schedule import ScheduledJob
 
 logger = logging.getLogger(__name__)
 
-DEFAULT_LEASE = timedelta(minutes=2)
-RETRY = timedelta(minutes=5)  # a refused or failed claim, at most; shorter jobs retry at their interval
-# A row not started for this long (and three intervals) is a job no worker registers any more
-# (its provider was turned off): it leaves the metrics. When no row is left, the alert fires.
+DEFAULT_LEASE = timedelta(minutes=10)
+DEFAULT_TIMEOUT = timedelta(minutes=30)
+RETRY = timedelta(minutes=5)  # after a claim that failed (database away), at most
+MIN_WAIT = timedelta(seconds=1)
+ANNOUNCE_EVERY = timedelta(minutes=5)
+# A row no worker has announced for this long is a job no code runs any more: it leaves the
+# metrics. Every worker down hides nothing for this long, so the stale alerts keep firing.
 RETIRED_AFTER = timedelta(days=7)
-CLAIM_SHARE = 0.9  # of an interval since the last start, so workers waking together run it once
+CLAIM_SHARE = 0.9
 
 
 @dataclass(frozen=True)
@@ -46,6 +53,7 @@ class Job:
     every: timedelta
     run: Callable[[], Awaitable[object]]
     lease: timedelta = DEFAULT_LEASE
+    timeout: timedelta = DEFAULT_TIMEOUT
 
 
 @dataclass(frozen=True)
@@ -60,61 +68,80 @@ class Scheduler:
     def __init__(self, db: Database) -> None:
         self._db = db
 
-    async def _claim(self, job: Job) -> datetime | None:
-        """The lease's end when this worker may run `job` now; None when another holds it or ran
-        it within the interval."""
+    async def _claim(self, job: Job) -> uuid.UUID | None:
+        """This run's holder token when this worker may run `job` now; None when another holds
+        it or ran it within the interval."""
         gap = timedelta(seconds=job.every.total_seconds() * CLAIM_SHARE)
         row = ScheduledJob.__table__.c
+        holder = uuid.uuid4()
         stmt = insert(ScheduledJob).values(
             name=job.name,
             every_seconds=max(1, int(job.every.total_seconds())),
+            holder=holder,
             lease_until=func.now() + job.lease,
             last_started_at=func.now(),
+            seen_at=func.now(),
         )
         stmt = stmt.on_conflict_do_update(
             index_elements=["name"],
             set_={
                 "every_seconds": stmt.excluded.every_seconds,
+                "holder": stmt.excluded.holder,
                 "lease_until": stmt.excluded.lease_until,
                 "last_started_at": stmt.excluded.last_started_at,
+                "seen_at": stmt.excluded.seen_at,
             },
             where=and_(
                 or_(row.lease_until.is_(None), row.lease_until < func.now()),
                 or_(row.last_started_at.is_(None), row.last_started_at <= func.now() - gap),
             ),
-        ).returning(ScheduledJob.lease_until)
+        ).returning(ScheduledJob.holder)
         async with unscoped_session(self._db) as s:
             return (await s.execute(stmt)).scalar_one_or_none()
 
-    async def _renew(self, job: Job, lease: datetime) -> datetime | None:
-        """Extend this run's own lease; None when it is no longer its own."""
+    async def _next_due(self, job: Job) -> timedelta:
+        """How long until a refused job is due: its last start plus a whole interval."""
+        async with unscoped_session(self._db) as s:
+            left = (
+                await s.execute(
+                    select(
+                        func.extract(
+                            "epoch", ScheduledJob.last_started_at + job.every - func.now()
+                        )
+                    ).where(ScheduledJob.name == job.name)
+                )
+            ).scalar_one_or_none()
+        if left is None:
+            return MIN_WAIT
+        return min(job.every, max(MIN_WAIT, timedelta(seconds=float(left))))
+
+    async def _renew(self, job: Job, holder: uuid.UUID) -> bool:
         async with unscoped_session(self._db) as s:
             return (
                 await s.execute(
                     update(ScheduledJob)
-                    .where(ScheduledJob.name == job.name, ScheduledJob.lease_until == lease)
+                    .where(ScheduledJob.name == job.name, ScheduledJob.holder == holder)
                     .values(lease_until=func.now() + job.lease)
-                    .returning(ScheduledJob.lease_until)
+                    .returning(ScheduledJob.name)
                 )
-            ).scalar_one_or_none()
+            ).scalar_one_or_none() is not None
 
-    async def _keep(self, job: Job, held: list[datetime]) -> None:
+    async def _keep(self, job: Job, holder: uuid.UUID) -> None:
         """Renew the lease at a third of its length while the job runs."""
         while True:
             await asyncio.sleep(job.lease.total_seconds() / 3)
             try:
-                renewed = await self._renew(job, held[0])
+                if not await self._renew(job, holder):
+                    logger.warning("scheduled_job_lease_lost name=%s", job.name)
+                    return
+            except asyncio.CancelledError:
+                raise
             except Exception as error:  # noqa: BLE001 - two more tries before the lease lapses
                 logger.warning("scheduled_job_renew_failed name=%s error=%s", job.name, type(error).__name__)
-                continue
-            if renewed is None:
-                logger.warning("scheduled_job_lease_lost name=%s", job.name)
-                return
-            held[0] = renewed
 
-    async def _finish(self, job: Job, lease: datetime, ok: bool | None) -> None:
+    async def _finish(self, job: Job, holder: uuid.UUID, ok: bool | None) -> None:
         """Release this run's lease (only if still its own); record the outcome (None: stopped)."""
-        values: dict[str, object] = {"lease_until": None}
+        values: dict[str, object] = {"lease_until": None, "holder": None}
         if ok is True:
             values["last_ok_at"] = func.now()
         elif ok is False:
@@ -122,23 +149,25 @@ class Scheduler:
         async with unscoped_session(self._db) as s:
             await s.execute(
                 update(ScheduledJob)
-                .where(ScheduledJob.name == job.name, ScheduledJob.lease_until == lease)
+                .where(ScheduledJob.name == job.name, ScheduledJob.holder == holder)
                 .values(**values)
             )
 
     async def run_once(self, job: Job) -> bool | None:
         """Run `job` if this worker may; True: it ran and succeeded, False: it failed, None: skipped."""
-        lease = await self._claim(job)
-        if lease is None:
+        holder = await self._claim(job)
+        if holder is None:
             return None
-        held = [lease]
-        keeper = asyncio.create_task(self._keep(job, held))
+        keeper = asyncio.create_task(self._keep(job, holder))
         ok: bool | None = None
         try:
-            await job.run()
+            await asyncio.wait_for(job.run(), timeout=job.timeout.total_seconds())
             ok = True
         except asyncio.CancelledError:
             raise
+        except TimeoutError:
+            ok = False
+            logger.warning("scheduled_job_timed_out name=%s", job.name)
         except Exception:  # noqa: BLE001 - logged; the next interval tries again
             ok = False
             logger.exception("scheduled_job_failed name=%s", job.name)
@@ -147,38 +176,49 @@ class Scheduler:
             with contextlib.suppress(asyncio.CancelledError):
                 await keeper
             try:
-                await asyncio.shield(self._finish(job, held[0], ok))
+                await asyncio.shield(self._finish(job, holder, ok))
             except Exception as error:  # noqa: BLE001 - the lease lapses on its own
                 logger.warning("scheduled_job_release_failed name=%s error=%s", job.name, type(error).__name__)
         return ok
 
     async def forever(self, job: Job) -> None:
         while True:
-            outcome: bool | None = None
             try:
                 outcome = await self.run_once(job)
+                # After a run, a whole interval; refused, until the job is next due.
+                wait = job.every if outcome is not None else await self._next_due(job)
             except asyncio.CancelledError:
                 raise
             except Exception as error:  # noqa: BLE001 - the database may be away; try again soon
                 logger.warning("scheduled_job_claim_failed name=%s error=%s", job.name, type(error).__name__)
-            # After a run, a whole interval; a refused or failed claim is tried again sooner.
-            wait = job.every if outcome is not None else min(job.every, RETRY)
+                wait = min(job.every, RETRY)
             await asyncio.sleep(wait.total_seconds())
+
+    async def announce(self, jobs: Sequence[Job], *, every: timedelta = ANNOUNCE_EVERY) -> None:
+        """Mark the jobs this worker runs as seen, for as long as it lives."""
+        names = [job.name for job in jobs]
+        while True:
+            try:
+                async with unscoped_session(self._db) as s:
+                    await s.execute(
+                        update(ScheduledJob).where(ScheduledJob.name.in_(names)).values(seen_at=func.now())
+                    )
+            except asyncio.CancelledError:
+                raise
+            except Exception as error:  # noqa: BLE001 - tried again next time
+                logger.warning("scheduled_job_announce_failed error=%s", type(error).__name__)
+            await asyncio.sleep(every.total_seconds())
 
 
 async def job_states(db: Database) -> list[JobState]:
-    """Jobs some worker still runs: a row not started for `RETIRED_AFTER` (and three of its
-    intervals) is left out."""
-    window = func.make_interval(
-        0, 0, 0, 0, 0, 0, func.greatest(ScheduledJob.every_seconds * 3, int(RETIRED_AFTER.total_seconds()))
-    )
+    """Jobs some worker announced within `RETIRED_AFTER`."""
     async with unscoped_session(db) as s:
         rows = (
             await s.execute(
                 select(
                     ScheduledJob.name, ScheduledJob.every_seconds, ScheduledJob.last_ok_at, ScheduledJob.last_failed_at
                 )
-                .where(ScheduledJob.last_started_at > func.now() - window)
+                .where(ScheduledJob.seen_at > func.now() - RETIRED_AFTER)
                 .order_by(ScheduledJob.name)
             )
         ).all()

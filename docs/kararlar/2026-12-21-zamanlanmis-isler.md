@@ -10,11 +10,11 @@ Spec "Postgres advisory lock" diyordu. İşlem kapsamlı kilit, iş süresince b
 
 ## Karar
 
-- **`scheduled_jobs` kira satırı (migration 032):** iş başına bir satır. Bir işçi işi yalnız kira boşsa (ya da süresi geçmişse) ve son başlangıç aralığın %90'ından eskiyse alır. Tek `INSERT … ON CONFLICT DO UPDATE … WHERE` ile alınır, kısa işlemde. Kira bitince kendi bitiş zamanıyla bırakılır: süresi geçip başkasına geçen kirayı geç biten eski koşu bırakamaz. Kira kısadır (2 dk) ve iş sürerken üçte birinde yenilenir: ölen işçi işi en çok bir kira süresi bekletir. Alınamayan iş bir aralık değil en çok 5 dk sonra yeniden denenir; yeniden başlatma günlük işi bir gün ileri itmez. İşler yine idempotent yazılır, çünkü yavaş bir koşunun kirası düşebilir.
+- **`scheduled_jobs` kira satırı (migration 032):** iş başına bir satır. Bir işçi işi yalnız kira boşsa (ya da süresi geçmişse) ve son başlangıç aralığın %90'ından eskiyse alır. Tek `INSERT … ON CONFLICT DO UPDATE … WHERE` ile alınır, kısa işlemde. Kira bitince kendi bitiş zamanıyla bırakılır: süresi geçip başkasına geçen kirayı geç biten eski koşu bırakamaz. Kira 10 dk'dır ve iş sürerken üçte birinde yenilenir: ölen işçi işi en çok bir kira süresi bekletir. Koşu 30 dk'da kesilir: asılı kalan çağrı işi sonsuza dek tutmaz. Her alma yeni bir sahip belirteci (`holder`) yazar; yenileme ve bırakma ona göre eşleşir. Alamayan işçi işin bir sonraki zamanına (son başlangıç + tam aralık) kadar uyur: yeniden başlatma günlük işi ileri itmez, birden çok işçi aralığı kısaltmaz. İşler yine idempotent yazılır, çünkü yavaş bir koşunun kirası düşebilir.
 - **Bütün periyodik işler zamanlayıcıdan geçer:** kelime dağarcığı, bilgi boşluğu kümeleme, bot profilleri, alan adı kontrolü, kullanım toplama, tarama zamanlaması, duyuru süre dolumu, önbellek temizliği, saklama, sahipsiz dosya taraması, iş kurtarma, kimlik ve iş temizliği. Eski döngü fonksiyonları kaldırıldı.
 - **Konuşma saklama (saatlik):** `expires_at`'ı geçen konuşmalar, mesajları, izleri ve değerlendirmeleriyle (cascade) silinir. Kurum kurum, kendi kiracı oturumunda, 500'lük parçalarla. Süresi dolalı 1 saat olmayan konuşma beklenir: o an yazılan cevap yarıda kesilmez. Kullanım toplamları (`usage_daily`) kişisel veri tutmaz ve kalır. Bir kurumun hatası diğerlerini durdurmaz; koşu başarısız sayılır.
 - **Günlük temizlik:** süresi 30 günden önce dolmuş oturumlar ve davetler (`purge_expired_identity`, SECURITY DEFINER, yalnız kiracısız oturum; sahip rolü yalnız bu satırları silebilir). Bitmiş ve 90 günden eski işler silinir; bir yayın kapısı koşusunun ya da tarama hedefinin gösterdiği iş kalır.
-- **Sağlık göstergesi:** `/metrics` her taramada iş başına son başarıyı ve aralığı okur (etiket `name`; `job` Prometheus'un kendi etiketi). `ScheduledJobStale` (P2): üç aralık + 15 dk başarı yok ya da hiç kayıt okunmuyor. 7 gündür (ve üç aralıktır) başlatılmayan satır artık hiçbir işçinin koşmadığı iştir (sağlayıcısı kapatılmış): metriklerden düşer, alarm takılı kalmaz.
+- **Sağlık göstergesi:** `/metrics` her taramada iş başına son başarıyı ve aralığı okur (etiket `name`; `job` Prometheus'un kendi etiketi). `ScheduledJobStale` (P2): üç aralık + 15 dk başarı yok ya da hiç kayıt okunmuyor. Her işçi koştuğu işleri 5 dk'da bir "görüldü" diye işaretler; 7 gündür hiçbir işçinin işaretlemediği iş (sağlayıcısı kapatılmış) metriklerden düşer. Takılı ama hâlâ kayıtlı iş düşmez, alarm sürer; bütün işçiler kapalıysa 7 gün boyunca hiçbir satır düşmez.
 
 ## Spec 07 §8 listesi
 
@@ -42,3 +42,11 @@ Spec "Postgres advisory lock" diyordu. İşlem kapsamlı kilit, iş süresince b
 - Reddedilen alma tam aralık bekliyordu; günlük işler sık dağıtımda hiç koşmayabilirdi: en çok 5 dk sonra yeniden denenir (test).
 - 30 dk'lık sabit kira, ölen işçide 10 sn'lik işleri bile 30 dk durduruyordu: 2 dk kira, iş sürerken yenilenir (test).
 - Artık kayıtlı olmayan işin satırı alarmı sonsuza dek çaldırırdı: 7 gün başlatılmayan satır metriklerden düşer, seriler her taramada yeniden kurulur (test).
+
+## Ek inceleme 2: 5 bulgu, düzeltildi
+
+- Asılı koşu kirasını sonsuza dek yeniliyordu: koşu `timeout`'ta (30 dk) kesilir (test).
+- Takılı iş 7 gün sonra metriklerden düşüp alarmı susturuyordu: düşme artık "hiçbir işçi bu işi koşmuyor" demek (`seen_at`, işçinin duyurusu), son başlangıç değil (test).
+- İptal edilen yenileme işlenmişse bırakma eşleşmiyordu: kira bitiş zamanı yerine koşu başına `holder` belirteci.
+- Reddedilen işçinin 5 dk'lık yeniden denemesi işi aralığın %90'ında koşturuyordu: bir sonraki zamana kadar uyur (test: ikinci çalışma tam aralıktan önce yok).
+- 2 dk'lık kira aç kalan bağlantı havuzunda kaçabilirdi: 10 dk.

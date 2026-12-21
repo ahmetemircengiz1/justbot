@@ -302,6 +302,7 @@ async def _start_jobs(state: TaskiqState) -> None:
     )
     scheduler = Scheduler(db)
     state.scheduled = [asyncio.create_task(scheduler.forever(job)) for job in jobs]
+    state.scheduled.append(asyncio.create_task(scheduler.announce(jobs)))
 
 
 async def _purge_cache(db: Database) -> None:

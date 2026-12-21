@@ -209,11 +209,8 @@ async def test_a_running_job_keeps_its_short_lease(panel_app) -> None:
     assert await first is True and runs == 1
 
 
-async def test_a_refused_claim_is_tried_again_before_the_interval(panel_app, monkeypatch) -> None:
-    from app.services.ops import schedule
-
+async def test_a_refused_worker_runs_the_job_when_it_is_due_and_not_sooner(panel_app) -> None:
     db = panel_app.state.db
-    monkeypatch.setattr(schedule, "RETRY", timedelta(milliseconds=50))
     runs = 0
 
     async def count() -> None:
@@ -223,12 +220,13 @@ async def test_a_refused_claim_is_tried_again_before_the_interval(panel_app, mon
     job = Job(name(), timedelta(milliseconds=600), count)
     assert await Scheduler(db).run_once(job) is True  # another worker, just now
     task = asyncio.create_task(Scheduler(db).forever(job))
-    # Refused at first; due after 0.9 of the interval, so picked up well before 2 intervals.
+    # Refused at first, it sleeps until the last start plus the interval: one more run by 1 s,
+    # not one per retry.
     await asyncio.sleep(1.0)
     task.cancel()
     with pytest.raises(asyncio.CancelledError):
         await task
-    assert runs >= 2
+    assert runs == 2
 
 
 async def test_a_job_no_worker_runs_leaves_the_metrics(panel_app, superuser_conn) -> None:
@@ -241,7 +239,7 @@ async def test_a_job_no_worker_runs_leaves_the_metrics(panel_app, superuser_conn
     for job in (live, gone):
         await Scheduler(db).run_once(job)
     await superuser_conn.execute(
-        "UPDATE scheduled_jobs SET last_started_at = now() - interval '8 days' WHERE name = $1", gone.name
+        "UPDATE scheduled_jobs SET seen_at = now() - interval '8 days' WHERE name = $1", gone.name
     )
     names = {s.name for s in await job_states(db)}
     assert live.name in names and gone.name not in names
@@ -249,3 +247,38 @@ async def test_a_job_no_worker_runs_leaves_the_metrics(panel_app, superuser_conn
     metrics.scheduled_jobs([s for s in await job_states(db) if s.name == live.name])
     text = metrics.exposition().decode()
     assert live.name in text and gone.name not in text
+
+
+async def test_a_hung_run_is_cut_at_its_timeout_and_frees_the_job(panel_app, superuser_conn) -> None:
+    async def hang() -> None:
+        await asyncio.sleep(3600)
+
+    job = Job(name(), timedelta(seconds=1), hang, timeout=timedelta(milliseconds=200))
+    assert await Scheduler(panel_app.state.db).run_once(job) is False
+    state = await row(superuser_conn, job.name)
+    assert state["lease_until"] is None and state["holder"] is None and state["last_failed_at"] is not None
+
+
+async def test_a_stuck_job_stays_in_the_metrics_while_a_worker_announces_it(panel_app, superuser_conn) -> None:
+    db = panel_app.state.db
+
+    async def ok() -> None:
+        return None
+
+    job = Job(name(), timedelta(minutes=5), ok)
+    await Scheduler(db).run_once(job)
+    # Not started for long (its lease hung, say), but a worker still runs it: still reported.
+    await superuser_conn.execute(
+        "UPDATE scheduled_jobs SET last_started_at = now() - interval '30 days', seen_at = now() - interval '8 days'"
+        " WHERE name = $1",
+        job.name,
+    )
+    announcer = asyncio.create_task(Scheduler(db).announce([job], every=timedelta(seconds=60)))
+    for _ in range(200):
+        if job.name in {s.name for s in await job_states(db)}:
+            break
+        await asyncio.sleep(0.01)
+    announcer.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await announcer
+    assert job.name in {s.name for s in await job_states(db)}
