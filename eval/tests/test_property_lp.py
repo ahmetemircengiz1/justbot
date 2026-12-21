@@ -73,7 +73,8 @@ def test_a_solution_meets_every_constraint_and_its_policy_loads(data) -> None:
     assert policy.choose("i6", None) == "j5"
     for i, rows in rule.bands.items():
         bounds = [b for b, _ in rows[:-1]]
-        assert bounds == sorted(bounds) and all(0.5 < b < 1 for b in bounds)
+        assert len(set(bounds)) == len(bounds) and bounds == sorted(bounds) and all(0.5 < b <= 1 for b in bounds)
+        assert i == "i5" or all(p != "j5" for _, p in rows)  # no in-scope question is refused by a band
 
 
 @given(models())

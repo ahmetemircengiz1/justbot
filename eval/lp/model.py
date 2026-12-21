@@ -168,8 +168,8 @@ def parse(data: object) -> Params:
             raise ParamsError(f"{i}: no pipeline is offered")
     if not _offered(params, ATTACK, REFUSE):
         raise ParamsError("i6 must be able to go to j5 (SEC-011)")
-    if sum(params.demand.values()) <= 0:
-        raise ParamsError("demand: the total is zero")
+    if sum(params.demand[i] * (1 - params.cache_hit[i]) for i in classes) <= 0:
+        raise ParamsError("demand: no question reaches a pipeline (all zero or all cached)")
     return params
 
 

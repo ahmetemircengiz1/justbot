@@ -86,7 +86,7 @@ Arama kümesi: botun aktif chunk'ları ∪ botun açtığı platform koleksiyonl
 **Soru türleri I (başlangıç, öğrenci işleri verisiyle güncellenir):** i1 basit bilgi · i2 usul · i3 yönetmelik yorumu · i4 çok adımlı · i5 kapsam dışı · i6 saldırı girişimi.
 
 - **RAG-080 (MUST)** Sınıflandırıcı LLM kullanmaz: soru embedding'i üzerinde, golden set etiketleriyle eğitilmiş hafif bir sınıflandırıcı (k-NN veya lojistik regresyon) + saldırı için giriş muhafızı sinyali. Çıkarım ≤ 5 ms.
-- **RAG-081 (MUST)** i → j eşlemesi **politika tablosundan** okunur (`routing_policy` yapılandırması, sürümlü). Tablo çevrimdışı LP çözümüyle üretilir (Spec 06 §9); LP sonuçları gelene kadar varsayılan: i1→j1, i2→j2, i3→j2, i4→j3, i5→j5, i6→j5. LP bir sınıfı bölerse dosya o sınıf için güven bantları taşır (`bands`: (0,5; 1) içinde artan `below` eşikleri, son bant açık ve tablodaki pipeline'ı); güveni 0,5'in altındaki soru yine j2'ye gider (RAG-082).
+- **RAG-081 (MUST)** i → j eşlemesi **politika tablosundan** okunur (`routing_policy` yapılandırması, sürümlü). Tablo çevrimdışı LP çözümüyle üretilir (Spec 06 §9); LP sonuçları gelene kadar varsayılan: i1→j1, i2→j2, i3→j2, i4→j3, i5→j5, i6→j5. LP bir sınıfı bölerse dosya o sınıf için güven bantları taşır (`bands`: (0,5; 1] içinde artan `below` eşikleri, son bant açık ve tablodaki pipeline'ı); güveni 0,5'in altındaki soru yine j2'ye gider (RAG-082).
 - **RAG-082 (MUST)** Sınıflandırıcı güveni düşükse (en yüksek olasılık < 0,5) varsayılan j2 kullanılır (güvenli taraf).
 - **RAG-083 (MUST)** Seçilen i, j ve güven izde saklanır.
 

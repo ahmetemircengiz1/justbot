@@ -56,7 +56,7 @@ def test_a_prediction_is_a_known_class_with_a_probability(classifier, vector) ->
 
 @settings(max_examples=60, suppress_health_check=[HealthCheck.function_scoped_fixture])
 @given(
-    st.lists(st.floats(min_value=0.51, max_value=0.99), min_size=1, max_size=3, unique=True),
+    st.lists(st.floats(min_value=0.51, max_value=1.0), min_size=1, max_size=3, unique=True),
     st.floats(min_value=0, max_value=1) | st.just(float("nan")),
 )
 def test_a_banded_class_always_gets_one_of_its_bands(tmp_path_factory, bounds, confidence) -> None:

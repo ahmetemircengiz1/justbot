@@ -124,7 +124,7 @@ def load_policy(name: str, directory: Path = POLICY_DIR) -> RoutingPolicy:
 
 
 def _bands(path: Path, raw: object, table: dict[str, str]) -> dict[str, tuple[tuple[float | None, str], ...]]:
-    """A class split by the classifier's confidence (EVL-070): rising thresholds in (0.5, 1), the
+    """A class split by the classifier's confidence (EVL-070): rising thresholds in (0.5, 1], the
     last band open, every pipeline a known one, and the class's table entry the open band's."""
     if not isinstance(raw, dict):
         raise RoutingFileError(f"{path.name}: bands is an object")
@@ -142,8 +142,8 @@ def _bands(path: Path, raw: object, table: dict[str, str]) -> dict[str, tuple[tu
             if not isinstance(pipeline, str) or pipeline not in _PIPELINES:
                 raise RoutingFileError(f"{path.name}: a band goes to one of {', '.join(sorted(_PIPELINES))}")
             if not open_band:
-                if isinstance(below, bool) or not isinstance(below, (int, float)) or not last < below < 1:
-                    raise RoutingFileError(f"{path.name}: band bounds rise within (0.5, 1)")
+                if isinstance(below, bool) or not isinstance(below, (int, float)) or not last < below <= 1:
+                    raise RoutingFileError(f"{path.name}: band bounds rise within (0.5, 1]")
                 last = float(below)
             bands.append((None if open_band else float(below), pipeline))
         if bands[-1][1] != table[query_class]:

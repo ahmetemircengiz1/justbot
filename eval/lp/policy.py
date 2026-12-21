@@ -2,14 +2,22 @@
 RAG-081).
 
 A class the LP sends wholly to one pipeline is a plain table entry. A class it splits becomes
-confidence bands: the questions the classifier is least sure of go to the pipeline with the best
-quality, and the thresholds are the confidence quantiles (from the dev set) that give each
-pipeline its LP share. Without confidences for that class, the best-quality pipeline the LP uses
-takes it all (the safe side, as RAG-082); the report then shows what that rounding costs and
-which constraints, if any, the rule breaks.
+confidence bands over the classifier's confidence, with thresholds taken from the dev-set
+confidences so that each pipeline gets its LP share of the class:
 
-Questions below the classifier's floor (0.5) take j2 whatever the policy says (RAG-082): the
-bands only order the rest.
+- Questions below the classifier's floor (0.5) take j2 whatever the policy says (RAG-082). They
+  count towards j2's share; the bands share out the rest.
+- Among answering pipelines, the least sure questions go to the best quality.
+- j5 is a refusal with the contact (no LLM). For the out-of-scope class i5 it takes the questions
+  the classifier is surest of. For the in-scope classes i1..i4 no band refuses: refusing the
+  middle of the confidence range while answering both ends is no rule a person could follow, so
+  the LP's j5 share goes to the best answering pipeline it uses, and the report says so.
+- A tie in the confidences cannot be split: the band of the better pipeline takes it (the safe
+  side); a pipeline left with no room gets none.
+
+Without confidences for a split class, the best answering pipeline the LP uses takes it all (the
+safe side, as RAG-082). The report then shows what each rounding costs and which constraints, if
+any, the rule breaks.
 """
 
 from __future__ import annotations
@@ -21,10 +29,10 @@ from pathlib import Path
 from typing import Any
 
 from app.services.rag.classify import POLICY_DIR, RoutingFileError, _path, load_policy
-from app.services.rag.resilience import MIN_CONFIDENCE
+from app.services.rag.resilience import DEFAULT_PIPELINE, MIN_CONFIDENCE
 from eval.lp.model import ATTACK, REFUSE, Params, Solution
 
-ROUND = 4  # decimals of a threshold in the file
+OUT_OF_SCOPE = "i5"
 
 
 @dataclass(frozen=True)
@@ -34,22 +42,29 @@ class Rule:
 
     table: Mapping[str, str]
     bands: Mapping[str, tuple[tuple[float | None, str], ...]]
-    rounded: tuple[str, ...]  # classes split by the LP but rounded to one pipeline (no confidences)
+    rounded: tuple[str, ...]  # classes the rule could not split as the LP did (see the report)
+
+    def choose(self, query_class: str, confidence: float) -> str:
+        """The backend's choice (RoutingPolicy.choose) for a classified question."""
+        if not confidence >= MIN_CONFIDENCE:
+            return DEFAULT_PIPELINE
+        for below, pipeline in self.bands.get(query_class, ()):
+            if below is None or confidence < below:
+                return pipeline
+        return self.table[query_class]
 
     def shares(self, params: Params) -> dict[str, dict[str, float]]:
-        """The share of each pipeline this rule gives a class, by the dev-set confidences (or
-        wholly the table's pipeline)."""
+        """The share of each pipeline this rule gives a class: by the dev-set confidences when the
+        class has them (those below 0.5 on j2), else wholly the table's pipeline."""
         found: dict[str, dict[str, float]] = {}
         for i in params.classes:
             row = {j: 0.0 for j in params.pipelines}
-            bands = self.bands.get(i)
-            samples = [c for c in params.confidence.get(i, ()) if c >= MIN_CONFIDENCE]
-            if not bands or not samples:
+            samples = params.confidence.get(i, ())
+            if i == ATTACK or not samples:
                 row[self.table[i]] = 1.0
             else:
                 for c in samples:
-                    chosen = next(p for below, p in bands if below is None or c < below)
-                    row[chosen] += 1 / len(samples)
+                    row[self.choose(i, c)] += 1 / len(samples)
             found[i] = row
         return found
 
@@ -60,11 +75,21 @@ class Rule:
         )
 
 
-def _quantile(sorted_values: Sequence[float], share: float) -> float:
-    """The value below which `share` of the values lie (the lower one between two samples)."""
-    position = share * len(sorted_values)
-    index = min(len(sorted_values) - 1, max(0, round(position)))
-    return sorted_values[index]
+def _order(params: Params, i: str, used: Mapping[str, float]) -> list[str]:
+    """The pipelines from the least sure questions to the surest."""
+    answering = sorted((j for j in used if j != REFUSE), key=lambda j: (-(params.quality[i].get(j) or 0.0), j))
+    return answering + ([REFUSE] if REFUSE in used else [])
+
+
+def _bound(samples: Sequence[float], below: float, need: float) -> float | None:
+    """The least sample value v above `below` with at least `need` samples in [below, v); None
+    when there is none: the band then takes everything left."""
+    for v in sorted(set(samples)):
+        if v <= below:
+            continue
+        if sum(1 for s in samples if below <= s < v) >= need - 1e-9:
+            return v
+    return None
 
 
 def to_rule(solution: Solution) -> Rule:
@@ -77,31 +102,44 @@ def to_rule(solution: Solution) -> Rule:
         if i == ATTACK:
             table[i] = REFUSE  # SEC-011, also fixed in the model
             continue
+        if REFUSE in used and len(used) > 1 and i != OUT_OF_SCOPE:
+            best = _order(params, i, used)[0]
+            used = {**{j: x for j, x in used.items() if j != REFUSE}}
+            used[best] += solution.used(i)[REFUSE]
+            rounded.append(i)
         if len(used) == 1:
             table[i] = next(iter(used))
             continue
-        samples = [c for c in params.confidence.get(i, ()) if c >= MIN_CONFIDENCE]
+        order = _order(params, i, used)
+        samples = sorted(params.confidence.get(i, ()))
         if not samples:
-            table[i] = max(used, key=lambda j: (params.quality[i].get(j) or 0.0, j))
-            rounded.append(i)
+            table[i] = order[0] if order[0] != REFUSE else order[-1]
+            if i not in rounded:
+                rounded.append(i)
             continue
-        # Least sure first, to the best quality; ties by name, so the order is fixed.
-        order = sorted(used, key=lambda j: (-(params.quality[i].get(j) or 0.0), j))
         total = sum(used.values())
+        n = len(samples)
+        need = {j: used[j] / total * n for j in order}
+        # The questions under the floor go to j2 whatever the rule says: they count as j2's.
+        need[DEFAULT_PIPELINE] = max(0.0, need.get(DEFAULT_PIPELINE, 0.0) - sum(1 for s in samples if s < MIN_CONFIDENCE))
         rows: list[tuple[float | None, str]] = []
-        cumulative, last = 0.0, MIN_CONFIDENCE
-        for j in order[:-1]:
-            cumulative += used[j] / total
-            below = round(_quantile(samples, cumulative), ROUND)
-            if last < below < 1:  # a band with no room left merges into the next one
-                rows.append((below, j))
-                last = below
-        rows.append((None, order[-1]))
-        if len(rows) == 1:  # every bound fell outside (0.5, 1): the safe side, as above
-            table[i] = order[0]
-            rounded.append(i)
+        last = MIN_CONFIDENCE
+        for j in order:
+            if j == order[-1]:
+                rows.append((None, j))
+                break
+            if need[j] <= 0:
+                continue
+            bound = _bound(samples, last, need[j])
+            if bound is None:  # this pipeline takes the rest
+                rows.append((None, j))
+                break
+            rows.append((bound, j))  # a sample's own value: rounding would move it across
+            last = bound
+        if len(rows) == 1:
+            table[i] = rows[0][1]
             continue
-        table[i] = order[-1]
+        table[i] = rows[-1][1]
         bands[i] = tuple(rows)
     return Rule(table, bands, tuple(rounded))
 

@@ -161,3 +161,65 @@ def test_the_example_file_solves(tmp_path) -> None:
     assert violations(params, found.share) == []
     write(to_rule(found), "lp-example", tmp_path)
     assert load_policy("lp-example", tmp_path).table["i6"] == "j5"
+
+
+# --- the rule from a given split (review findings) -----------------------------------------------
+
+
+def split(data, **rows):
+    from eval.lp.model import Solution
+
+    params = parse(data)
+    share = {i: {j: 0.0 for j in params.pipelines} for i in params.classes}
+    for i in params.classes:
+        share[i]["j5" if i == "i6" else "j2"] = 1.0
+    for i, row in rows.items():
+        share[i] = {j: row.get(j, 0.0) for j in params.pipelines}
+    return Solution(params, share, 0.0, 0.0, 0.0)
+
+
+def example() -> dict:
+    from pathlib import Path
+
+    return yaml.safe_load((Path(__file__).resolve().parents[1] / "lp" / "params.example.yaml").read_text(encoding="utf-8"))
+
+
+def test_an_in_scope_class_is_never_rounded_to_a_refusal() -> None:
+    data = {**example(), "confidence": {}}
+    rule = to_rule(split(data, i3={"j3": 0.9, "j5": 0.1}))
+    assert rule.table["i3"] == "j3" and "i3" in rule.rounded
+
+
+def test_no_band_refuses_an_in_scope_question() -> None:
+    data = example()
+    rule = to_rule(split(data, i3={"j3": 0.3, "j2": 0.55, "j5": 0.15}))
+    assert all(p != "j5" for _, p in rule.bands["i3"]) and rule.table["i3"] != "j5" and "i3" in rule.rounded
+
+
+def test_the_out_of_scope_class_refuses_its_surest_questions() -> None:
+    data = {**example(), "confidence": {"i5": [0.55, 0.6, 0.7, 0.8, 0.9, 0.95]}}
+    rule = to_rule(split(data, i5={"j2": 0.5, "j5": 0.5}))
+    assert rule.bands["i5"] == ((0.8, "j2"), (None, "j5")) and rule.table["i5"] == "j5"
+
+
+def test_questions_under_the_floor_count_as_j2() -> None:
+    data = {**example(), "confidence": {"i1": [0.3, 0.4, 0.8, 0.9], "i3": [0.3, 0.6, 0.7, 0.8]}}
+    rule = to_rule(split(data, i1={"j1": 1.0}, i3={"j3": 0.5, "j2": 0.5}))
+    shares = rule.shares(parse(data))
+    assert shares["i1"]["j1"] == pytest.approx(0.5) and shares["i1"]["j2"] == pytest.approx(0.5)
+    # j2's half is the one question under the floor and one more; j3 gets the two least sure above it.
+    assert shares["i3"]["j3"] == pytest.approx(0.5) and shares["i3"]["j2"] == pytest.approx(0.5)
+
+
+def test_a_tie_or_a_full_confidence_goes_to_the_better_pipeline() -> None:
+    data = {**example(), "confidence": {"i3": [0.6, 0.7, 1.0, 1.0, 1.0, 1.0]}}
+    rule = to_rule(split(data, i3={"j3": 0.3, "j2": 0.69, "j1": 0.01}))
+    shares = rule.shares(parse(data))
+    assert shares["i3"]["j1"] == 0 and shares["i3"]["j3"] >= 0.3 and shares["i3"]["j2"] > 0.6
+
+
+def test_no_question_reaching_a_pipeline_is_refused() -> None:
+    data = tiny()
+    data["cache_hit"]["i1"] = 1.0
+    with pytest.raises(ParamsError):
+        parse(data)

@@ -71,7 +71,7 @@ def report(
     lines += ["", "## Deterministic policy", "", "| i | pipeline |", "|---|---|", *_rule_lines(rule), ""]
     lines.append(f"- Policy cost {_money(rule_cost)}, quality {rule_quality:.4f} (by the dev-set confidences).")
     if rule.rounded:
-        lines.append(f"- Rounded to one pipeline (no confidences given): {', '.join(rule.rounded)}.")
+        lines.append(f"- Not split as the LP did (no confidences, or an in-scope class's j5 share moved to answering): {', '.join(rule.rounded)}.")
     broken = violations(params, rule.shares(params))
     if broken:
         lines.append(f"- **Warning:** the policy breaks {'; '.join(broken)}.")

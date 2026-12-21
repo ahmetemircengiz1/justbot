@@ -67,7 +67,7 @@ def test_a_split_class_follows_the_confidence_bands(tmp_path) -> None:
     [], {"i3": []}, {"i3": [{"pipeline": "j2"}]}, {"i6": [{"below": 0.7, "pipeline": "j2"}, {"pipeline": "j5"}]},
     {"i3": [{"below": 0.62, "pipeline": "j3"}, {"pipeline": "j1"}]},  # the table says j2
     {"i3": [{"below": 0.4, "pipeline": "j3"}, {"pipeline": "j2"}]},  # below the confidence floor
-    {"i3": [{"below": 1.0, "pipeline": "j3"}, {"pipeline": "j2"}]},
+    {"i3": [{"below": 1.01, "pipeline": "j3"}, {"pipeline": "j2"}]},
     {"i3": [{"below": 0.8, "pipeline": "j3"}, {"below": 0.7, "pipeline": "j1"}, {"pipeline": "j2"}]},  # falling
     {"i3": [{"below": True, "pipeline": "j3"}, {"pipeline": "j2"}]},
     {"i3": [{"below": "0.7", "pipeline": "j3"}, {"pipeline": "j2"}]},
