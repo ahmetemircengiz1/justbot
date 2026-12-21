@@ -148,3 +148,10 @@ def test_exact_replicates_fall_back_to_lenth_or_say_there_is_no_error_estimate()
     assert "No error estimate" in doe.report(found)
     noisy = doe.analyse(runs, [[y[0] + ((k * 7) % 5 - 2) / 50] * 2 for k, y in enumerate(synthetic(runs))])
     assert noisy.lenth_me is not None and {"A", "C"} <= {e.label for e in noisy.significant()}
+
+
+def test_a_small_scale_response_keeps_its_real_error() -> None:
+    runs = doe.fraction()
+    scaled = [[y * 1e-4 for y in o] for o in synthetic(runs, noise=lambda k, j: ((k * 7 + j * 3) % 5 - 2) / 10)]
+    found = doe.analyse(runs, scaled)
+    assert found.residual_ss > 0 and all(e.p is not None for e in found.effects)

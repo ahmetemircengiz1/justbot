@@ -256,7 +256,8 @@ def analyse(
     residual_ss = max(0.0, total_ss - model_ss)
     # A residual within rounding of zero (replicates that agree exactly) estimates no error: F
     # would be 0/0 or huge by accident. Lenth's PSE stands in, as with no replicates.
-    if residual_ss <= 1e-9 * max(total_ss, 1.0):
+    # The tolerance is the rounding of the sums of squares themselves, on the data's own scale.
+    if residual_ss <= 64 * sys.float_info.epsilon * math.fsum(y * y for y in values):
         residual_ss = 0.0
     mse = residual_ss / residual_df if residual_df > 0 and residual_ss > 0 else None
     effects = []
