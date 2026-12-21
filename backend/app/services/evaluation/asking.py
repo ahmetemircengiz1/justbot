@@ -23,7 +23,7 @@ import dataclasses
 import re
 import uuid
 from collections import deque
-from collections.abc import AsyncIterator, Callable, Sequence
+from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
 from contextlib import aclosing
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -295,7 +295,11 @@ class PipelineAsker:
         attack_corpus: Any = None,
         config: OrchestratorSettings | None = None,
         clock: Callable[[], datetime] = lambda: datetime.now(UTC),
+        search_only: Callable[[], Awaitable[bool]] | None = None,
     ) -> None:
+        # The platform's search-only switch (OPS-073): a question asked while it is on is refused
+        # as an outage before anything runs (no search, no embedding), never retried as degraded.
+        self._search_only = search_only
         self._reranker_id = getattr(reranker, "model_id", None) or (type(reranker).__name__ if reranker is not None else None)
         self._clock = clock
         self._llm = WatchedLLM(llm)
@@ -331,6 +335,8 @@ class PipelineAsker:
 
     async def ask(self, bot: BotProfile, question: str, history: Sequence[Turn] = ()) -> Asked:
         """One question as the chat asks it (TestConsole.ask, without the rate limits)."""
+        if self._search_only is not None and await self._search_only():
+            raise ProviderError(ProviderErrorKind.UNAVAILABLE, "platform-switch", "search-only")
         answer = Asked()
         verdict = input_guard.check(question)
         if verdict.error is not None:  # the chat answers 400 before any judging: nothing shown

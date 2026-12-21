@@ -33,3 +33,7 @@ OPS-073 dört anahtar ister: bot duraklat, widget duraklat, kurum askıya al, pl
 
 - Anahtar sarmalayıcısı bütçe sayacının içindeydi: reddedilen çağrı önce tahmin kadar rezerve edilip faturalanıyordu. Sıra `SwitchedLLM(MeteredLLM(...))`: ret sayaçtan önce, rezervasyon ve fatura yok (test).
 - Kapının kendi orkestratörü anahtarı görmediğinden her cevabı kesinti sayıp yeniden deneyecekti: kapı cevaplara başlamadan anahtara bakar ve açıksa koşu `provider_failed` ile hemen biter; soru üretimi zaten ilk LLM çağrısında reddedilir.
+
+## Ek inceleme 3: 1 bulgu, düzeltildi
+
+- Anahtar koşu ortasında açılırsa kalan sorular "bozuk cevap" sayılıp yeniden soruluyor, her denemede arama ve embedding faturalanıyordu: `PipelineAsker` anahtarı her sorudan önce okur ve açıksa hiçbir şey çalıştırmadan kesinti hatası verir; koşu yeniden denemeden `provider_failed` ile biter (test).

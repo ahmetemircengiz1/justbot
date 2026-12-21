@@ -161,6 +161,7 @@ async def gate_handlers(settings: Settings, db: Database, meter: QuotaMeter | No
             reranker=reranker,
             attack_corpus=attacks,
             clock=system_clock,
+            search_only=switches.search_only,
         )
 
     return {("gate", "evaluating"): GateEvaluator(db, metered_llm, asker, system_clock)}
