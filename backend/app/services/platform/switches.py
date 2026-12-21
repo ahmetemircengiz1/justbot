@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import logging
 import time
+from collections.abc import AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass
 from datetime import datetime
 
@@ -20,6 +21,8 @@ from app.db import Database, scope_to_institution, unscoped_session, user_sessio
 from app.errors import ProblemError
 from app.ids import PLATFORM_INSTITUTION_ID
 from app.models import PlatformSwitch
+from app.providers.base import ProviderError, ProviderErrorKind
+from app.providers.llm import LLMEvent, LLMProvider, LLMRequest
 from app.services.audit.chain import record as audit_record
 from app.services.identity.invites import Actor
 
@@ -79,9 +82,11 @@ class PlatformSwitches:
         async with user_session(self._db, staff.user_id) as s:
             before = (
                 await s.execute(
-                    select(PlatformSwitch.enabled).where(PlatformSwitch.name == SEARCH_ONLY).with_for_update()
+                    select(PlatformSwitch.enabled, PlatformSwitch.reason)
+                    .where(PlatformSwitch.name == SEARCH_ONLY)
+                    .with_for_update()
                 )
-            ).scalar_one_or_none()
+            ).one_or_none()
             if before is None:
                 raise ProblemError(404, "not_found")
             row = (
@@ -94,14 +99,21 @@ class PlatformSwitches:
             ).one_or_none()
             if row is None:  # the staff policy refused (not admin)
                 raise ProblemError(403, "forbidden")
-            if before != enabled:
+            # Every change is recorded: a new reason too (who said why), by its own action.
+            if before.enabled != enabled:
+                action = "platform.search_only_on" if enabled else "platform.search_only_off"
+            elif before.reason != reason:
+                action = "platform.search_only_reason"
+            else:
+                action = None
+            if action is not None:
                 await scope_to_institution(s, PLATFORM_INSTITUTION_ID)
                 await audit_record(
                     s,
                     institution_id=PLATFORM_INSTITUTION_ID,
                     actor_type="staff",
                     actor_id=staff.public_id,
-                    action="platform.search_only_on" if enabled else "platform.search_only_off",
+                    action=action,
                     target=SEARCH_ONLY,
                     ip_hash=ip_hash,
                 )
@@ -109,3 +121,21 @@ class PlatformSwitches:
         self._cached, self._read_at = enabled, self._monotonic()
         logger.warning("platform_search_only enabled=%s", enabled)
         return SwitchView(row.name, row.enabled, row.reason, row.updated_at)
+
+
+class SwitchedLLM(LLMProvider):
+    """An LLM that refuses every call while the platform is search-only, before any provider call
+    or budget reservation: for the worker's own pipelines (the publish gate), which do not go
+    through the chat's orchestrator check. The refusal is an outage to the caller."""
+
+    def __init__(self, inner: LLMProvider, search_only: Callable[[], Awaitable[bool]]) -> None:
+        self._inner = inner
+        self._search_only = search_only
+        self.name = inner.name
+        self.model_id = inner.model_id
+
+    async def stream(self, request: LLMRequest) -> AsyncIterator[LLMEvent]:  # type: ignore[override]
+        if await self._search_only():
+            raise ProviderError(ProviderErrorKind.UNAVAILABLE, self.name, "platform search-only")
+        async for event in self._inner.stream(request):
+            yield event

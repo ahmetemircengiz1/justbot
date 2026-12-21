@@ -40,7 +40,8 @@ async def test_admin_turns_search_only_on_and_off_and_it_is_audited(
     on = await call(http, "PUT", PATH, staff.access, {"enabled": True, "reason": "provider incident"})
     assert on.status_code == 200 and on.json()["enabled"] is True and on.json()["reason"] == "provider incident"
     assert await panel_app.state.switches.search_only() is True
-    # The same value again writes no second audit entry.
+    # The same value and reason again writes nothing; a new reason is its own entry.
+    assert (await call(http, "PUT", PATH, staff.access, {"enabled": True, "reason": "provider incident"})).status_code == 200
     assert (await call(http, "PUT", PATH, staff.access, {"enabled": True, "reason": "still"})).status_code == 200
     assert (await call(http, "PUT", PATH, staff.access, {"enabled": False})).status_code == 200
     assert await panel_app.state.switches.search_only() is False
@@ -50,6 +51,7 @@ async def test_admin_turns_search_only_on_and_off_and_it_is_audited(
     )
     assert [(r["action"], r["target"], r["actor_type"]) for r in actions] == [
         ("platform.search_only_on", "search_only", "staff"),
+        ("platform.search_only_reason", "search_only", "staff"),
         ("platform.search_only_off", "search_only", "staff"),
     ]
 
@@ -81,3 +83,25 @@ async def test_a_tenant_session_reads_the_switch_but_cannot_change_it(panel_app,
         assert (await s.execute(text("SELECT enabled FROM platform_switches WHERE name = 'search_only'"))).scalar_one() is False
         changed = await s.execute(text("UPDATE platform_switches SET enabled = true WHERE name = 'search_only'"))
         assert changed.rowcount == 0  # the staff policy alone lets an update through
+
+
+async def test_the_worker_llm_refuses_while_search_only_before_any_call() -> None:
+    from app.providers.base import ProviderError, ProviderErrorKind
+    from app.providers.fakes import FakeLLM
+    from app.providers.llm import LLMMessage, LLMRequest
+    from app.services.platform.switches import SwitchedLLM
+
+    state = {"on": True}
+
+    async def search_only() -> bool:
+        return state["on"]
+
+    inner = FakeLLM()
+    llm = SwitchedLLM(inner, search_only)
+    request = LLMRequest(system="s", messages=(LLMMessage(role="user", text="q"),))
+    with pytest.raises(ProviderError) as refused:
+        await llm.generate(request)
+    assert refused.value.kind is ProviderErrorKind.UNAVAILABLE and inner.calls == []
+    state["on"] = False
+    assert (await llm.generate(request)).text
+    assert len(inner.calls) == 1

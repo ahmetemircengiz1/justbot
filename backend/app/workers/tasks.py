@@ -114,6 +114,7 @@ async def gate_handlers(settings: Settings, db: Database, meter: QuotaMeter | No
     from app.services.gate.runner import BudgetWatch, GateEvaluator
     from app.services.guard.attacks import AttackCorpus
     from app.services.limits.quota import MeteredLLM
+    from app.services.platform.switches import PlatformSwitches, SwitchedLLM
     from app.services.rag.retrieval import HybridSearcher, search_settings
 
     providers = build_providers(settings)
@@ -139,7 +140,9 @@ async def gate_handlers(settings: Settings, db: Database, meter: QuotaMeter | No
                 return AttackCorpus("unavailable", (), threshold, near)
         return built[0]
 
-    metered_llm = BudgetWatch(MeteredLLM(llm, meter))
+    # The platform's search-only switch (OPS-073) holds here too: no gate call reaches the LLM.
+    switched = SwitchedLLM(llm, PlatformSwitches(db, system_clock).search_only)
+    metered_llm = BudgetWatch(MeteredLLM(switched, meter))
     metered_embedding = BudgetWatch(MeteredEmbedding(embedding, meter))
 
     async def asker() -> PipelineAsker:
@@ -247,12 +250,8 @@ async def _start_jobs(state: TaskiqState) -> None:
         logger.warning("knowledge_gaps_unavailable embedding=False")
         logger.warning("bot_profiles_unavailable embedding=False")
     # Domain proofs, asked for and monthly (ING-080).
-    verifier = DomainVerifier(
-        db,
-        ProofLookup(http.shared_client(), state.crawl_fetcher),
-        system_clock,
-        build_mailer(settings, build_providers(settings)),
-    )
+    mailer = build_mailer(settings, build_providers(settings))
+    verifier = DomainVerifier(db, ProofLookup(http.shared_client(), state.crawl_fetcher), system_clock, mailer)
     state.domain_checks = asyncio.create_task(domain_loop(verifier))
     # Crawls that are due (ING-090) and announcements past their date (ING-071).
     state.crawl_schedule = asyncio.create_task(crawl_loop(db, TaskiqJobQueue(), system_clock))

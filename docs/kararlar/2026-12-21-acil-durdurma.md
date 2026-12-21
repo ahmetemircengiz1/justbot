@@ -9,7 +9,7 @@ OPS-073 dört anahtar ister: bot duraklat, widget duraklat, kurum askıya al, pl
 ## Karar
 
 - **Tablo `platform_switches`** (migration 030): satır başına bir anahtar, şimdilik yalnız `search_only`, kapalı başlar. Kiracı verisi yok; her app oturumu okuyabilir (sohbet kiracı oturumunda okur). Yalnız `admin` platform personeli, kiracısız kullanıcı oturumunda değiştirebilir (migration 005'in personel politikaları); hiçbir kiracı oturumu değiştiremez (test).
-- **Uç:** `GET /platform/api/switches/search-only` (her personel), `PUT` (admin + 10 dk içinde TOTP, SEC-045); platform ağ izin listesi ve CSRF arkasında. Değişiklik platform kiracısının denetim zincirine `platform.search_only_on/off` olarak yazılır (aynı değer tekrar yazılmaz). Gerekçe alanı serbest metin, 500 karakter, yazdırılabilir.
+- **Uç:** `GET /platform/api/switches/search-only` (her personel), `PUT` (admin + 10 dk içinde TOTP, SEC-045); platform ağ izin listesi ve CSRF arkasında. Değişiklik platform kiracısının denetim zincirine `platform.search_only_on/off` olarak yazılır; aynı değerde yalnız gerekçe değişirse `platform.search_only_reason` (kim neden dedi); hiçbir şey değişmezse kayıt yok. Gerekçe alanı serbest metin, 500 karakter, yazdırılabilir.
 - **Etki:** her soru başında bir kez okunur (süreç başına 5 sn önbellek; değişikliği bütün worker'lar en geç 5 sn'de görür). Açıkken soru yeniden yazımı (condense), genişletme (j3) ve cevap üretimi LLM'e gitmez; arama ve yeniden sıralama çalışır, kullanıcı mevcut `search_only` cevabını (kaynak listesi) alır. İz bayrağı `search_only_switch`; devre kesici bayrağı (`llm_circuit_open`) yalnız devre gerçekten açıksa. Önbellekteki doğrulanmış cevaplar yine dönebilir (LLM çağrısı değil; Spec 03 §13'teki bütçe durumuyla aynı).
 - Okuma hatasında son bilinen durum korunur; hiç okunmamışsa kapalı (veritabanı yoksa sohbet zaten çalışmaz).
 
@@ -23,3 +23,8 @@ OPS-073 dört anahtar ister: bot duraklat, widget duraklat, kurum askıya al, pl
 
 - `tests/test_orchestrator.py`: anahtar açıkken takip sorusunda, j3'te ve cevapta LLM çağrısı sıfır; kapalıyken normal cevap. `tests/test_platform_switches.py`: admin açar/kapatır ve denetlenir, destek personeli okur ama değiştiremez (403), bayat TOTP 403 `step_up_required`, oturumsuz 404, kiracı oturumu okur ama güncelleyemez.
 - Panelde platform ekranı yok (platform API'si ağ izin listesiyle sınırlı); anahtar `curl` ya da ileride platform paneliyle çevrilir. Runbook: `docs/runbooks/alarmlar.md` (LLM devre kesici, prompt sızıntısı).
+
+## Ek inceleme 1: 2 bulgu, düzeltildi
+
+- Yayın kapısı işçisi kendi LLM'ini kuruyordu ve anahtarı görmüyordu: işçinin LLM'i `SwitchedLLM` ile sarılı; anahtar açıkken her çağrı sağlayıcıya ve bütçe rezervasyonuna gitmeden kesinti hatasıyla reddedilir (kapı koşusu `provider_failed` ile biter). İşçide LLM çağıran başka yol yok.
+- Açıkken yalnız gerekçeyi değiştiren PUT denetim kaydı bırakmıyordu: artık `platform.search_only_reason` yazılır. Gerekçe metni kayda girmez (denetim meta verisi yalnız düz belirteç); satırda `updated_by` ile durur.
