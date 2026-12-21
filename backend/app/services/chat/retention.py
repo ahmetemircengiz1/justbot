@@ -84,6 +84,8 @@ async def purge_expired(db: Database, *, batch: int = BATCH, budget: timedelta =
             logger.warning("conversation_retention_failed institution_id=%s error=%s", institution_id, type(error).__name__)
     # Any institution failing is a failed run, after the others were purged (SEC-132 pages).
     if failed:
+        if unfinished:  # the budget ran out too: work is left beyond the failing institution
+            logger.warning("conversation_retention_unfinished conversations=%d", total)
         raise RuntimeError(f"retention purge failed for {failed} institutions")
     if total:
         logger.info("conversation_retention_purged conversations=%d", total)

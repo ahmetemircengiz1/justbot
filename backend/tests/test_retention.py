@@ -94,6 +94,8 @@ async def test_one_failing_institution_fails_the_run_after_the_others_are_purged
         return await real(db, institution_id, **kw)
 
     monkeypatch.setattr(retention, "purge_institution", flaky)
-    with pytest.raises(RuntimeError):
+    # The failing institution first: the others must still be purged after it.
+    monkeypatch.setattr(retention.random, "shuffle", lambda items: items.sort(key=lambda i: i != iid))
+    with pytest.raises(RuntimeError, match="retention purge failed"):
         await retention.purge_expired(panel_app.state.db)
     assert await counts(superuser_conn, other) == (2, 4, 2)

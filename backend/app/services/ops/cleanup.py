@@ -101,6 +101,8 @@ async def purge_finished_jobs(db: Database, *, batch: int = BATCH, budget: timed
             failed += 1
             logger.warning("job_cleanup_failed institution_id=%s error=%s", institution_id, type(error).__name__)
     if failed:
+        if unfinished:
+            logger.warning("job_cleanup_unfinished jobs=%d", total)
         raise RuntimeError(f"job cleanup failed for {failed} institutions")
     if total:
         logger.info("job_cleanup_purged jobs=%d", total)

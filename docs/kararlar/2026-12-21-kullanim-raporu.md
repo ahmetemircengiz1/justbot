@@ -55,3 +55,4 @@ Gösterge (#112) son 7/30 günü her istekte mesajlardan sayıyor; saklama süre
 
 - 6. turda "bir kısmı hata verirse birikim" kuralı denendi; 7. tur 5 sorun buldu (bütçe dolunca hepsi başarısız olsa da başarılı sayılması, kesinti ortasında başarısızlığın gizlenmesi, alarmın 3 saatten 25 saate kayması, birikim alarmının yanlış yönlendirmesi, dönüşümlü hata verenin hiç alarm vermemesi).
 - **Karar:** tek kurumun hatası da koşuyu başarısız sayar. Diğer kurumlar yine işlenir, log hatalı kurumu adıyla söyler, kalıcı hata birkaç saatte alarm verir. SEC-132 için tek kurumun silinmemesi de alarm gerektirir; "herkes için alarm" bedeli kabul. `Partial` yalnız bütçe dolduğunda.
+- 8. tur: testler hata mesajını eşleştirir, saklama testinde hatalı kurum önce gelir (yoksa erken duran döngü testten kaçardı); hem bütçe dolup hem kurum hatası olan geçiş `..._unfinished` loglar.

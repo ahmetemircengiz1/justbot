@@ -162,8 +162,8 @@ async def test_a_pass_with_a_failed_institution_counts_the_others_and_fails(
         return await real(institution_id)
 
     monkeypatch.setattr(usage, "compute", compute)
-    with pytest.raises(RuntimeError):
-        await usage.run_once()  # a failed run, so a lasting fault pages
+    with pytest.raises(RuntimeError, match="usage pass failed"):
+        await usage.run_once()  # a failed run at its end, so a lasting fault pages
     assert await rows(superuser_conn, good) != {}  # the others were still counted
 
 
