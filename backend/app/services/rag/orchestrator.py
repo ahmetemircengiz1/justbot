@@ -769,7 +769,9 @@ class Orchestrator:
         )
 
     async def _conflicts(self, bot, candidates, trace: Trace) -> list[tuple[uuid.UUID, uuid.UUID]]:
-        if len(candidates) < 2:
+        # No database is the offline evaluation over a fake searcher: there is no conflict table to
+        # read, which is not an outage. The service always has one.
+        if len(candidates) < 2 or self._db is None:
             return []
         try:
             async with tenant_session(self._db, bot.institution_id) as session:
