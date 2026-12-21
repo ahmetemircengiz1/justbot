@@ -25,3 +25,12 @@ Temel `docker-compose.yml` zaten sertleştirilmiş (salt okunur kök, `cap_drop:
 - Cloudflare aralıkları `deploy/caddy/cloudflare-ranges.env`'de; her dağıtımdan önce kontrol edilir.
 - Sunucuya özgü adımlar (SSH, güvenlik duvarı, NTP) barındırma kararından (OPEN-1) sonra `docs/runbooks/dagitim.md`'ye eklenecek.
 - Doğrulama: `docker compose ... config -q` ve `caddy validate` (geçici sertifikayla) yerelde geçti; `backend/tests/test_compose_prod.py` kuralları kilitler.
+
+## Ek inceleme 1: 6 bulgu, hepsi düzeltildi ya da belgelendi
+
+- Caddy'nin sabit adresini api dinamik olarak alabiliyordu: dinamik adresler yalnız üst yarıdan (`ip_range`).
+- Göreli yollar `deploy/` yerine depo kökünden çözülüyordu: `./deploy/caddy/...`.
+- Docker'ın userland proxy'si açıkken her bağlantı ağ geçidinden görünür ve Cloudflare denetimi her şeyi keserdi: runbook'ta `userland-proxy: false` ve yalnız IPv4 ön koşulu.
+- Reranker profili kapalıyken de imaj değişkeni zorunlu: bilerek böyle (sürüm hattı hep üretir), dosyada ve runbook'ta yazıyor.
+- Üç host aynı olamaz: runbook ve Caddyfile'da yazıyor.
+- 80. port her Host'u yönlendiriyordu: yalnız bilinen hostlar ve yalnız Cloudflare'den; gerisi kesiliyor.

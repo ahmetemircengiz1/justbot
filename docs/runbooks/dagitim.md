@@ -5,6 +5,9 @@ Kaynak: Spec 07 §3, karar `docs/kararlar/2026-12-21-prod-kenar.md`. Sunucu kuru
 ## Ön koşullar (sunucu, OPEN-1 sonrası)
 
 - 443 yalnız Cloudflare aralıklarından (`deploy/caddy/cloudflare-ranges.env`), 80 aynı; SSH yalnız anahtarla, root ve parola girişi kapalı, IP allowlist ya da WireGuard; otomatik güvenlik güncellemeleri; NTP.
+- Docker daemon: `"userland-proxy": false` (`/etc/docker/daemon.json`); yoksa Caddy her bağlantıyı ağ geçidinden gelmiş görür ve Cloudflare denetimi bütün trafiği keser. Sunucuya yalnız A kaydı (IPv4); edge ağı IPv6'sız.
+- `API_HOST`, `CHAT_HOST`, `PANEL_HOST` birbirinden farklı olmalı (Caddy aynı adresi iki kez kabul etmez).
+- `JUSTBOT_RERANKER_IMAGE` reranker profili kapalıyken de dolu olmalı (compose bütün servislerin değişkenlerini okur).
 - Cloudflare: SSL modu Full (strict); origin sertifikası ve anahtarı `CADDY_ORIGIN_CERT_DIR` içinde `origin.pem` / `origin.key` (yalnız root okur).
 - `.env`: `.env.example`'daki bütün değerler; `JUSTBOT_ENV=staging|prod`, `API_HOST`, `CHAT_HOST`, `PANEL_HOST`, `JUSTBOT_*_IMAGE` (digest).
 

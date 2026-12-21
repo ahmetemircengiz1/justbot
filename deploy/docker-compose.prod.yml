@@ -18,6 +18,8 @@ services:
   parser:
     image: ${JUSTBOT_PARSER_IMAGE:?set the released parser image digest}
   reranker:
+    # Required even when the rerank profile is off: compose reads every service's variables;
+    # the release pipeline always builds this image (#159).
     image: ${JUSTBOT_RERANKER_IMAGE:?set the released reranker image digest}
 
   # public: caddy
@@ -30,13 +32,14 @@ services:
     security_opt: ["no-new-privileges:true"]
     restart: unless-stopped
     init: true
-    env_file: [caddy/cloudflare-ranges.env]
+    # Paths are relative to the project directory, the repo root (the first -f file).
+    env_file: [./deploy/caddy/cloudflare-ranges.env]
     environment:
       API_HOST: ${API_HOST:?set the api host name}
       CHAT_HOST: ${CHAT_HOST:?set the chat host name}
       PANEL_HOST: ${PANEL_HOST:?set the panel host name}
     volumes:
-      - ./caddy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - ./deploy/caddy/Caddyfile:/etc/caddy/Caddyfile:ro
       - ${CADDY_ORIGIN_CERT_DIR:?set the directory of the Cloudflare origin certificate}:/certs:ro
     tmpfs: ["/data:size=16m", "/config:size=16m"]
     mem_limit: 256m
@@ -56,3 +59,6 @@ networks:
     ipam:
       config:
         - subnet: 172.30.0.0/24
+          # Docker hands out dynamic addresses only from the upper half, so the api never takes
+          # Caddy's fixed one.
+          ip_range: 172.30.0.128/25

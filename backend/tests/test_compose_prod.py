@@ -53,6 +53,9 @@ def test_the_api_trusts_only_caddy_as_a_proxy() -> None:
     caddy_ip = PROD["services"]["caddy"]["networks"]["edge"]["ipv4_address"]
     subnet = ipaddress.ip_network(PROD["networks"]["edge"]["ipam"]["config"][0]["subnet"])
     assert ipaddress.ip_address(caddy_ip) in subnet
+    # Dynamic addresses come from a range that leaves Caddy's fixed one alone.
+    dynamic = ipaddress.ip_network(PROD["networks"]["edge"]["ipam"]["config"][0]["ip_range"])
+    assert ipaddress.ip_address(caddy_ip) not in dynamic
     assert PROD["services"]["api"]["environment"]["FORWARDED_ALLOW_IPS"] == caddy_ip
     # Postgres and Redis stay on the internal network only.
     for name in ("postgres", "redis"):
@@ -70,3 +73,6 @@ def test_the_edge_refuses_everyone_but_cloudflare_and_hides_internal_paths() -> 
     # The api reads the visitor as Caddy resolved it, never a forwarded value the visitor sent.
     assert "header_up X-Forwarded-For {client_ip}" in CADDYFILE
     assert "admin off" in CADDYFILE
+    # Plain HTTP redirects only the known hosts; any other Host is cut.
+    assert "http:// {\n\tabort\n}" in CADDYFILE
+    assert "redir https://{host}{uri} 308" in CADDYFILE.split("http://{$API_HOST}", 1)[1]

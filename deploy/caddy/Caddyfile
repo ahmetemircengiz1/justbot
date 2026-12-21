@@ -12,12 +12,16 @@
 	}
 }
 
-(edge) {
-	tls /certs/origin.pem /certs/origin.key
-
-	# Defence in depth: the server firewall already admits only Cloudflare on 443.
+# Defence in depth: the server firewall already admits only Cloudflare. The peer address must be
+# the real one: Docker's userland proxy must be off (runbook), or every peer reads as the gateway.
+(cloudflare_only) {
 	@not_cloudflare not remote_ip {$CLOUDFLARE_RANGES}
 	abort @not_cloudflare
+}
+
+(edge) {
+	tls /certs/origin.pem /certs/origin.key
+	import cloudflare_only
 
 	# Internal only: deep health and metrics are read inside the host, never through the edge.
 	@internal path /health/deep /health/deep/* /metrics /metrics/*
@@ -40,10 +44,17 @@
 	}
 }
 
+# The three hosts must differ: Caddy refuses a site address given twice.
 {$API_HOST}, {$CHAT_HOST}, {$PANEL_HOST} {
 	import edge
 }
 
-:80 {
+# Plain HTTP: only the known hosts, only from Cloudflare, are sent to HTTPS; anything else is cut.
+http://{$API_HOST}, http://{$CHAT_HOST}, http://{$PANEL_HOST} {
+	import cloudflare_only
 	redir https://{host}{uri} 308
+}
+
+http:// {
+	abort
 }
