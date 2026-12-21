@@ -4,7 +4,7 @@
 lease (free, and the last start at least most of an interval ago), so across workers a job runs
 once per interval and never twice at the same time; a worker that dies mid-run lets the lease
 lapse. `holder` is the running claim's token; `seen_at`, when a worker last said it runs the
-job. The row also tells the operators when the job last succeeded (`/metrics`, OPS-030).
+job; `backlog_since`, since when its passes stop on their budget with work left. The row also tells the operators when the job last succeeded (`/metrics`, OPS-030).
 
 `purge_expired_identity`: the daily cleanup of Spec 07 section 8. Sessions and invites 30 days
 past their expiry go (kept that long for an incident review); no other row. The owner role
@@ -33,6 +33,7 @@ CREATE TABLE IF NOT EXISTS scheduled_jobs (
     last_ok_at timestamptz,
     last_failed_at timestamptz,
     seen_at timestamptz NOT NULL DEFAULT now(),
+    backlog_since timestamptz,
     CONSTRAINT pk_scheduled_jobs PRIMARY KEY (name),
     CONSTRAINT ck_scheduled_jobs_name CHECK (name ~ '^[a-z][a-z0-9_]{0,39}$'),
     CONSTRAINT ck_scheduled_jobs_every CHECK (every_seconds BETWEEN 1 AND 2678400)

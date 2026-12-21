@@ -85,6 +85,12 @@ def prompt_leak(kind: str) -> None:
 JOB_LAST_OK = Gauge(
     "justbot_scheduled_job_last_ok_timestamp_seconds", "Last success of a scheduled job", ("name",), registry=REGISTRY
 )
+JOB_BACKLOG_SINCE = Gauge(
+    "justbot_scheduled_job_backlog_since_timestamp_seconds",
+    "Since when a scheduled job's passes stop on their budget with work left (0: none)",
+    ("name",),
+    registry=REGISTRY,
+)
 JOB_INTERVAL = Gauge(
     "justbot_scheduled_job_interval_seconds", "Interval of a scheduled job", ("name",), registry=REGISTRY
 )
@@ -94,10 +100,12 @@ def scheduled_jobs(states: list[JobState]) -> None:
     """Replace the job series: a job no worker runs any more leaves them."""
     JOB_LAST_OK.clear()
     JOB_INTERVAL.clear()
+    JOB_BACKLOG_SINCE.clear()
     for state in states:
         name = label(state.name)
         JOB_LAST_OK.labels(name).set(state.last_ok_at.timestamp() if state.last_ok_at else 0)
         JOB_INTERVAL.labels(name).set(state.every_seconds)
+        JOB_BACKLOG_SINCE.labels(name).set(state.backlog_since.timestamp() if state.backlog_since else 0)
 
 
 def exposition() -> bytes:

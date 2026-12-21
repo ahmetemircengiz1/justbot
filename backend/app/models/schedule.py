@@ -27,3 +27,4 @@ class ScheduledJob(Base):
     last_ok_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     last_failed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     seen_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    backlog_since: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))

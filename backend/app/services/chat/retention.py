@@ -22,6 +22,7 @@ from sqlalchemy import delete, func, select, text
 
 from app.db import Database, tenant_session, unscoped_session
 from app.models.chat import Conversation
+from app.services.ops.schedule import Partial
 
 logger = logging.getLogger(__name__)
 
@@ -81,4 +82,5 @@ async def purge_expired(db: Database, *, batch: int = BATCH, budget: timedelta =
         raise RuntimeError(f"retention purge failed for {failed} institutions")  # the run is recorded as failed
     if total:
         logger.info("conversation_retention_purged conversations=%d", total)
-    return total
+    # Out of budget: work may be left; the scheduler records the backlog and alerts if it lasts.
+    return Partial(total) if time.monotonic() >= deadline else total

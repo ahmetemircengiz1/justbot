@@ -72,7 +72,8 @@ async def test_the_worker_pass_covers_every_institution(panel_app, superuser_con
 
 async def test_a_pass_out_of_budget_stops_and_counts_as_done(panel_app, superuser_conn) -> None:
     iid, _ = await seeded(superuser_conn, "Butce")
-    assert await purge_expired(panel_app.state.db, budget=timedelta(0)) == 0
+    gone = await purge_expired(panel_app.state.db, budget=timedelta(0))
+    assert gone == 0 and type(gone).__name__ == "Partial"
     assert await counts(superuser_conn, iid) == (3, 6, 3)  # nothing deleted, no error
     assert await purge_expired(panel_app.state.db) >= 1
     assert await counts(superuser_conn, iid) == (2, 4, 2)

@@ -21,6 +21,7 @@ from sqlalchemy import delete, func, select, text
 from app.db import Database, tenant_session, unscoped_session
 from app.models.content import GateRun, Job
 from app.models.crawl import CrawlTarget
+from app.services.ops.schedule import Partial
 
 logger = logging.getLogger(__name__)
 
@@ -43,7 +44,7 @@ async def purge_identity(db: Database, *, batch: int = BATCH, budget: timedelta 
             break
     if total:
         logger.info("identity_cleanup_purged rows=%d", total)
-    return total
+    return Partial(total) if time.monotonic() >= deadline else total
 
 
 async def purge_institution_jobs(
@@ -95,4 +96,4 @@ async def purge_finished_jobs(db: Database, *, batch: int = BATCH, budget: timed
         raise RuntimeError(f"job cleanup failed for {failed} institutions")
     if total:
         logger.info("job_cleanup_purged jobs=%d", total)
-    return total
+    return Partial(total) if time.monotonic() >= deadline else total

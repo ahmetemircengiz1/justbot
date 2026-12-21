@@ -76,3 +76,7 @@ Spec "Postgres advisory lock" diyordu. İşlem kapsamlı kilit, iş süresince b
 
 - Büyük birikimde 30 dk'da kesilen temizlik her gün başarısız sayılıp yanlış alarm verirdi: saklama ve temizlikler kendi zaman bütçesinde (40 / 20 dk, iş sınırının içinde) kendiliğinden durur ve başarılı sayılır; birikim günler içinde erir (test).
 - Hep aynı sırada gezilen kurumlarda öndeki büyük birikim arkadakileri aç bırakıyordu: her geçişte kurum sırası rastgele.
+
+## Ek inceleme 8: 1 bulgu, düzeltildi
+
+- Bütçesi biten geçiş kalan işi sessizce bırakıyordu; erimeyen birikim (saklamada SEC-132 aşımı) görünmezdi: bütçesi biten geçiş `Partial` döner, iş `backlog_since` ile işaretlenir, tam biten geçiş işareti kaldırır; `/metrics` gösterir, bir gün süren birikim `ScheduledJobBacklog` (P2) alarmı verir; her yarım geçiş `scheduled_job_budget_spent` loglar (testler).

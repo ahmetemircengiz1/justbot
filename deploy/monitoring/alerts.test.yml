@@ -150,3 +150,17 @@ tests:
             exp_annotations:
               summary: A scheduled worker job has not succeeded for three of its intervals.
               runbook: docs/runbooks/alarmlar.md#scheduledjobstale
+  - interval: 1m
+    input_series:
+      - series: 'justbot_scheduled_job_backlog_since_timestamp_seconds{name="behind"}'
+        values: "1x1600"
+      - series: 'justbot_scheduled_job_backlog_since_timestamp_seconds{name="clear"}'
+        values: "0x1600"
+    alert_rule_test:
+      - eval_time: 1500m
+        alertname: ScheduledJobBacklog
+        exp_alerts:
+          - exp_labels: {severity: P2, name: behind}
+            exp_annotations:
+              summary: A scheduled job has run out of its budget with work left for a day.
+              runbook: docs/runbooks/alarmlar.md#scheduledjobbacklog

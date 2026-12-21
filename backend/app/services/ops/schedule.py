@@ -52,6 +52,11 @@ RETIRED_AFTER = timedelta(days=7)
 CLAIM_SHARE = 0.9
 
 
+class Partial(int):
+    """What a pass returns when its budget ran out with work left: the job succeeded, but its
+    backlog is recorded (`backlog_since`) until a pass finishes, and alerts if it lasts."""
+
+
 @dataclass(frozen=True)
 class Job:
     name: str  # ^[a-z][a-z0-9_]{0,39}$, a metric label too
@@ -78,6 +83,7 @@ class JobState:
     every_seconds: int
     last_ok_at: datetime | None
     last_failed_at: datetime | None
+    backlog_since: datetime | None = None
 
 
 class Scheduler:
@@ -156,11 +162,14 @@ class Scheduler:
             except Exception as error:  # noqa: BLE001 - two more tries before the lease lapses
                 logger.warning("scheduled_job_renew_failed name=%s error=%s", job.name, type(error).__name__)
 
-    async def _finish(self, job: Job, holder: uuid.UUID, ok: bool | None) -> None:
+    async def _finish(self, job: Job, holder: uuid.UUID, ok: bool | None, partial: bool = False) -> None:
         """Release this run's lease (only if still its own); record the outcome (None: stopped)."""
         values: dict[str, object] = {"lease_until": None, "holder": None}
         if ok is True:
             values["last_ok_at"] = func.now()
+            values["backlog_since"] = (
+                func.coalesce(ScheduledJob.backlog_since, func.now()) if partial else None
+            )
         elif ok is False:
             values["last_failed_at"] = func.now()
         async with unscoped_session(self._db) as s:
@@ -177,9 +186,13 @@ class Scheduler:
             return None
         keeper = asyncio.create_task(self._keep(job, holder))
         ok: bool | None = None
+        partial = False
         try:
-            await asyncio.wait_for(job.run(), timeout=job.limit.total_seconds())
+            result = await asyncio.wait_for(job.run(), timeout=job.limit.total_seconds())
             ok = True
+            if isinstance(result, Partial):
+                partial = True
+                logger.warning("scheduled_job_budget_spent name=%s done=%d", job.name, int(result))
         except asyncio.CancelledError:
             raise
         except TimeoutError:
@@ -193,7 +206,7 @@ class Scheduler:
             with contextlib.suppress(asyncio.CancelledError):
                 await keeper
             try:
-                await asyncio.shield(self._finish(job, holder, ok))
+                await asyncio.shield(self._finish(job, holder, ok, partial))
             except Exception as error:  # noqa: BLE001 - the lease lapses on its own
                 logger.warning("scheduled_job_release_failed name=%s error=%s", job.name, type(error).__name__)
         return ok
@@ -236,7 +249,11 @@ async def job_states(db: Database) -> list[JobState]:
         rows = (
             await s.execute(
                 select(
-                    ScheduledJob.name, ScheduledJob.every_seconds, ScheduledJob.last_ok_at, ScheduledJob.last_failed_at
+                    ScheduledJob.name,
+                    ScheduledJob.every_seconds,
+                    ScheduledJob.last_ok_at,
+                    ScheduledJob.last_failed_at,
+                    ScheduledJob.backlog_since,
                 )
                 .where(ScheduledJob.seen_at > func.now() - RETIRED_AFTER)
                 .order_by(ScheduledJob.name)

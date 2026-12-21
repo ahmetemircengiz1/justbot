@@ -343,3 +343,27 @@ def test_no_daily_worker_job_holds_a_hung_run_for_hours() -> None:
         line = next(line for line in source.splitlines() if f'Job("{name}"' in line)
         assert "timeout=CLEANUP_LIMIT" in line
     assert tasks.CLEANUP_LIMIT <= timedelta(minutes=30)
+
+
+async def test_a_pass_out_of_budget_records_a_backlog_until_one_finishes(panel_app, superuser_conn) -> None:
+    from app.services.ops.schedule import Partial
+
+    db = panel_app.state.db
+    results = iter([Partial(5), Partial(3), 0])
+
+    async def pass_() -> int:
+        return next(results)
+
+    job = Job(name(), timedelta(seconds=1), pass_)
+    assert await Scheduler(db).run_once(job) is True
+    first = (await row(superuser_conn, job.name))["backlog_since"]
+    assert first is not None
+    await superuser_conn.execute("UPDATE scheduled_jobs SET last_started_at = now() - interval '1 minute' WHERE name = $1", job.name)
+    assert await Scheduler(db).run_once(job) is True
+    assert (await row(superuser_conn, job.name))["backlog_since"] == first  # kept from the first
+    await superuser_conn.execute("UPDATE scheduled_jobs SET last_started_at = now() - interval '1 minute' WHERE name = $1", job.name)
+    assert await Scheduler(db).run_once(job) is True
+    assert (await row(superuser_conn, job.name))["backlog_since"] is None
+    states = {s.name: s for s in await job_states(db)}
+    metrics.scheduled_jobs([states[job.name]])
+    assert f'justbot_scheduled_job_backlog_since_timestamp_seconds{{name="{job.name}"}} 0.0' in metrics.exposition().decode()

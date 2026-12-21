@@ -76,6 +76,12 @@ P2. Bir zamanlanmış işçi işi (etiket `name`) üç aralığı boyunca başar
 - İşler tek seferlik kilitle koşar: kilit tutan işçi öldüyse kilit en geç 10 dk içinde düşer, asılı koşu sınırında (aralığın %90'ı, en az 15 dk) kesilir; elle silinmez. Hiçbir işçinin artık koşmadığı iş 7 gün sonra metriklerden kendiliğinden düşer.
 - `conversation_retention` duruyorsa SEC-132 (90 gün) aşılabilir: düzelince ilk geçiş birikmişi parça parça siler.
 
+## ScheduledJobBacklog
+
+P2. Bir iş (etiket `name`) bir gündür her geçişte zaman bütçesini bitirip işi yarım bırakıyor: birikim erimiyor. `conversation_retention` ise SEC-132 (90 gün) aşılıyor demektir.
+- `deploy/compose.sh logs --since 6h worker | grep scheduled_job_budget_spent` her geçişte ne kadar silindiğini söyler; sayı düşmüyorsa silme hızı yetmiyor.
+- Veritabanı yükü (`pg_stat_activity`, kilit beklemeleri) ve yavaş sorgular incelenir; gerekirse geçici olarak işçi sayısı değil, bütçe (`retention.BUDGET`) bir sürümle artırılır.
+
 ## DiskFilling
 
 P2. Bir disk %80'in üstünde.
