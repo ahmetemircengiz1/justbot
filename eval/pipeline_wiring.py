@@ -159,8 +159,10 @@ async def _check_twin(s: Any, slug: str, original: Any, twin: Any) -> None:
     of search would then differ by level, and no comparison of articles can tell); and search
     finding the same documents and articles in both now (source status, expiry).
 
-    A rejection is final and is never approved for a run: the way on is a pair of bots without
-    the document that holds the rejected text (remove it from both, or run on copies)."""
+    A rejection is final and is never approved for a run. The way on is a new version of the
+    document without the injected text, uploaded to both bots: the rejected chunks then leave the
+    current files. Deleting the document would take it from a live bot's users and from what the
+    golden set can find; copies under other slugs are not the bots the golden set asks."""
     twin_settings = twin.settings if isinstance(twin.settings, dict) else {}
     if twin.status != "draft" or strategy_of(twin_settings) != doe.FIXED:
         raise RunError(f"the twin of {slug!r} must be a draft bot chunked fixed")
@@ -183,8 +185,8 @@ async def _check_twin(s: Any, slug: str, original: Any, twin: Any) -> None:
     if held.rejected or copy.rejected:
         raise RunError(
             f"{slug!r} or its twin has chunks rejected in the injection review ({held.rejected} and "
-            f"{copy.rejected}): never approve them for a run; remove the document holding them from both bots, "
-            "or run the DOE on copies without it"
+            f"{copy.rejected}): never approve them for a run; upload a version of the document without the "
+            "injected text to both bots (do not delete it from a live bot)"
         )
     if copy.found_titles != held.found_titles or copy.found_pairs != held.found_pairs:
         raise RunError(f"search finds other documents or articles in {slug!r} and its twin (source status, expiry)")

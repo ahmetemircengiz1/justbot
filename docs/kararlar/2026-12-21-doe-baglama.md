@@ -87,8 +87,16 @@ Bulgular: kaynağı henüz etkin olmayan bir ikiz, reddedilmiş parçalar ve sü
 
 **Son kural:**
 - İki botun herhangi birinde reddedilmiş parça varsa A − koşusu durur.
-- Hata mesajı onay değil, şu yolu gösterir: reddedilen metni tutan belgeyi iki bottan da çıkarın ya da DOE'yi o belge olmadan kopyalar üzerinde koşun.
-- Hiçbir koşu, bir enjeksiyon parçasının onaylanmasını gerektirmez. Bu bir testle sabitlendi: belge iki bottan da çıkınca koşu devam ediyor.
+- Hata mesajı onay değil, başka bir yol gösterir (Ek inceleme 6'da düzeltildi).
+- Hiçbir koşu, bir enjeksiyon parçasının onaylanmasını gerektirmez.
+
+## Ek inceleme 6 (code review, 2 bulgu, düzeltildi)
+
+- **Sorun:** önerilen yollar zarar veriyordu ya da işe yaramıyordu:
+  - belgeyi silmek, belgeyi canlı botun kullanıcılarından ve altın setin bulabileceklerinden götürür;
+  - kopyalar başka bot adlarıyla açılır, altın set ise botları adlarıyla sorar.
+- **Düzeltme:** mesaj artık tek ve doğru yolu gösteriyor: belgenin enjeksiyon metni çıkarılmış yeni bir sürümünü iki bota da yüklemek. Reddedilen parçalar böylece eski sürümde kalır. Mesaj ayrıca canlı bottan silmemeyi söylüyor.
+- Test: temiz sürüm iki botta da güncel olunca koşu devam ediyor.
 
 ## Alternatifler
 

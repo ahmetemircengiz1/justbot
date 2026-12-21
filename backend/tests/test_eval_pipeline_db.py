@@ -11,7 +11,7 @@ from pathlib import Path
 
 import pytest
 
-from tests.content_seed import public
+from tests.content_seed import public, sha
 from tests.retrieval_set import CORPUS
 from tests.test_retrieval_turkish import seed_bot
 
@@ -309,9 +309,9 @@ async def test_a_twin_without_the_originals_collections_stops_the_run(app_db, su
         await _bots(app_db, iid, levels.parse({**LEVELS, "doe_a": -1}))
 
 
-async def test_rejected_text_stops_the_run_until_its_document_leaves_both_bots(app_db, superuser_conn) -> None:
-    """A rejection is final and never approved for a run: the run goes on once the document
-    holding it is out of both bots."""
+async def test_rejected_text_stops_the_run_until_a_clean_version_replaces_it(app_db, superuser_conn) -> None:
+    """A rejection is final and never approved for a run: the run goes on once a version of the
+    document without the injected text is the current one in both bots."""
     from eval import levels
 
     iid = await _institution(superuser_conn, f"eval-{uuid.uuid4().hex[:8]}")
@@ -323,12 +323,20 @@ async def test_rejected_text_stops_the_run_until_its_document_leaves_both_bots(a
     await superuser_conn.execute(
         "UPDATE chunks SET review_status = 'rejected', is_active = false WHERE bot_id = $1 AND ordinal = 0", twin
     )
-    with pytest.raises(RunError, match="remove the document holding them from both bots"):
+    with pytest.raises(RunError, match="upload a version of the document without the injected text"):
         await _bots(app_db, iid, levels.parse({**LEVELS, "doe_a": -1}))
-    for owner in (bot, twin):  # the document leaves both bots: its chunks and files with it
-        await superuser_conn.execute("DELETE FROM chunks WHERE bot_id = $1", owner)
-        await superuser_conn.execute("UPDATE documents SET current_version_id = NULL WHERE bot_id = $1", owner)
-        await superuser_conn.execute("DELETE FROM document_versions WHERE bot_id = $1", owner)
-        await superuser_conn.execute("DELETE FROM documents WHERE bot_id = $1", owner)
+    clean = sha(f"clean-{uuid.uuid4()}")
+    for owner in (bot, twin):  # a clean version 2 in both: the rejected chunks stay with version 1
+        old = await superuser_conn.fetchval("SELECT id FROM document_versions WHERE bot_id = $1", owner)
+        new = uuid.uuid4()
+        await superuser_conn.execute(
+            "INSERT INTO document_versions (id, institution_id, document_id, bot_id, version_no, sha256, byte_size, status)"
+            " SELECT $1, institution_id, document_id, bot_id, 2, $2, 10, 'ready' FROM document_versions WHERE id = $3",
+            new, clean, old,
+        )
+        await superuser_conn.execute(
+            "UPDATE chunks SET document_version_id = $1 WHERE document_version_id = $2 AND review_status <> 'rejected'", new, old
+        )
+        await superuser_conn.execute("UPDATE documents SET current_version_id = $1 WHERE bot_id = $2", new, owner)
     loaded = await _bots(app_db, iid, levels.parse({**LEVELS, "doe_a": -1}))
     assert loaded.bots[await superuser_conn.fetchval("SELECT slug FROM bots WHERE id = $1", bot)].bot_id == twin
