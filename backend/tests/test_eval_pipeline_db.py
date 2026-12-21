@@ -1,4 +1,4 @@
-# covers: EVL-040
+# covers: EVL-040, EVL-064
 """The evaluation pipeline (eval/pipeline_wiring.py) against Postgres: it loads an institution's
 bots by slug with the article numbers of their chunks, and answers a golden item through the
 real search with fake providers. The eval package lives at the repository root."""
@@ -41,7 +41,9 @@ async def test_the_bots_of_an_institution_load_by_slug(app_db, superuser_conn) -
     bot, _ = await seed_bot(superuser_conn, iid, CORPUS)
     bot_slug = await superuser_conn.fetchval("SELECT slug FROM bots WHERE id = $1", bot)
     await superuser_conn.execute("UPDATE chunks SET article_no = split_part(split_part(text, ' ', 2), ' ', 1) WHERE bot_id = $1", bot)
-    bots, articles, languages = await _bots(app_db, iid)
+    loaded = await _bots(app_db, iid)
+    bots, articles, languages = loaded.bots, loaded.articles, loaded.languages
+    assert loaded.windows == {}
     assert languages[bot_slug][0] == bots[bot_slug].default_language
     assert list(bots) == [bot_slug] and bots[bot_slug].bot_id == bot and bots[bot_slug].institution_id == iid
     assert bots[bot_slug].institution_name == "Eval Üniversitesi"
@@ -105,3 +107,123 @@ async def test_a_long_run_on_one_bot_is_not_rate_limited(app_db, superuser_conn,
             assert "embedding_rate_limited" not in answer.trace.flags
     finally:
         await close()
+
+
+# --- DOE levels (#168) -----------------------------------------------------------------------------
+
+LEVELS = {"doe_run": 3, "doe_a": 1, "doe_b": 1, "doe_c": 1, "doe_d": -1, "doe_e": 1, "doe_f": -1}
+
+
+async def _twin(conn, iid: uuid.UUID, of: uuid.UUID, *, status: str = "draft", same: bool = True) -> uuid.UUID:
+    """A fixed-chunked draft twin of bot `of`, holding the same file unless `same` is False."""
+    import json
+
+    twin, _ = await seed_bot(conn, iid, CORPUS)
+    slug = await conn.fetchval("SELECT slug FROM bots WHERE id = $1", of)
+    await conn.execute(
+        "UPDATE bots SET settings = $1::jsonb, status = $2 WHERE id = $3",
+        json.dumps({"eval_twin_of": slug, "chunking_strategy": "fixed"}), status, twin,
+    )
+    if same:
+        await conn.execute(
+            "UPDATE document_versions SET sha256 = (SELECT sha256 FROM document_versions WHERE bot_id = $1) WHERE bot_id = $2",
+            of, twin,
+        )
+    await conn.execute(
+        "UPDATE chunks SET attrs = jsonb_build_object('kind', 'window', 'articles', jsonb_build_array('7', '8')) WHERE bot_id = $1",
+        twin,
+    )
+    return twin
+
+
+async def test_a_doe_run_at_a_minus_asks_the_fixed_twin_under_the_bots_slug(app_db, superuser_conn) -> None:
+    from eval import levels
+
+    iid = await _institution(superuser_conn, f"eval-{uuid.uuid4().hex[:8]}")
+    bot, _ = await seed_bot(superuser_conn, iid, CORPUS)
+    slug = await superuser_conn.fetchval("SELECT slug FROM bots WHERE id = $1", bot)
+    twin = await _twin(superuser_conn, iid, bot)
+    minus = await _bots(app_db, iid, levels.parse({**LEVELS, "doe_a": -1}))
+    assert list(minus.bots) == [slug] and minus.bots[slug].bot_id == twin
+    assert minus.bots[slug].settings["top_k"] == 4
+    assert set(minus.windows.values()) == {("7", "8")} and {"7", "8"} <= minus.articles[slug]
+    plus = await _bots(app_db, iid, levels.parse(LEVELS))
+    assert list(plus.bots) == [slug] and plus.bots[slug].bot_id == bot  # the twin is never a level itself
+    assert plus.windows == {}
+    product = await _bots(app_db, iid)
+    assert len(product.bots) == 2 and "top_k" not in product.bots[slug].settings
+
+
+@pytest.mark.parametrize(("status", "same", "message"), [
+    ("published", True, "draft bot chunked fixed"),
+    ("draft", False, "same files"),
+])
+async def test_a_twin_that_is_live_or_holds_other_files_stops_the_run(app_db, superuser_conn, status, same, message) -> None:
+    from eval import levels
+
+    iid = await _institution(superuser_conn, f"eval-{uuid.uuid4().hex[:8]}")
+    bot, _ = await seed_bot(superuser_conn, iid, CORPUS)
+    await _twin(superuser_conn, iid, bot, status=status, same=same)
+    with pytest.raises(RunError, match=message):
+        await _bots(app_db, iid, levels.parse({**LEVELS, "doe_a": -1}))
+
+
+async def test_a_bot_without_a_twin_is_not_asked_at_a_minus(app_db, superuser_conn) -> None:
+    from eval import levels
+
+    iid = await _institution(superuser_conn, f"eval-{uuid.uuid4().hex[:8]}")
+    await seed_bot(superuser_conn, iid, CORPUS)
+    with pytest.raises(RunError, match="no bots at the run's levels"):
+        await _bots(app_db, iid, levels.parse({**LEVELS, "doe_a": -1}))
+
+
+async def test_a_doe_run_sets_every_level_it_reports(app_db, superuser_conn, settings) -> None:
+    iid = await _institution(superuser_conn, f"eval-{uuid.uuid4().hex[:8]}")
+    bot, _ = await seed_bot(superuser_conn, iid, CORPUS)
+    slug = await superuser_conn.fetchval("SELECT slug FROM bots WHERE id = $1", bot)
+    parameters = {"institution_id": str(iid), **LEVELS, "doe_b": -1, "doe_c": -1, "doe_f": 1}
+    system, close = await wire(iid, slug, parameters, settings=settings, db=app_db)
+    try:
+        search = system._orchestrator._searcher.config
+        assert (search.text_arm, search.folded_arm) == (False, False)
+        assert system._orchestrator._reranker is None
+        assert system._orchestrator._config.answer_prompt_version == 2
+        assert system._orchestrator._config.cache_enabled is False
+        described = system.describe()
+        assert described["prompts"]["answer"] == 2
+        assert described["doe"]["search_arms"] == ["vector"] and described["doe"]["top_k"] == 4
+        answer = await system._ask(system._profile(slug), "Bütünleme sınavına kimler girebilir?", ())
+        if answer.prompt is not None:
+            assert answer.prompt.request.prompt_version.startswith("answer.v2")
+    finally:
+        await close()
+
+
+async def test_marking_a_twin_sets_its_strategy_and_refuses_what_could_not_be_one(app_db, superuser_conn) -> None:
+    import json
+
+    from eval.twin import mark
+
+    iid = await _institution(superuser_conn, f"eval-{uuid.uuid4().hex[:8]}")
+    bot, _ = await seed_bot(superuser_conn, iid, CORPUS)
+    slug = await superuser_conn.fetchval("SELECT slug FROM bots WHERE id = $1", bot)
+    empty = uuid.uuid4()
+    await superuser_conn.execute(
+        "INSERT INTO bots (id, public_id, institution_id, name, slug, settings) VALUES ($1, $2, $3, 'Twin', 'twin-512', $4::jsonb)",
+        empty, public("bot"), iid, json.dumps({"contact_info": "x@ornek.edu.tr"}),
+    )
+    with pytest.raises(RunError, match="own twin"):
+        await mark(app_db, iid, slug, slug)
+    with pytest.raises(RunError, match="must exist"):
+        await mark(app_db, uuid.uuid4(), "twin-512", slug)  # another institution sees neither (RLS)
+    with pytest.raises(RunError, match="already holds documents"):
+        await mark(app_db, iid, slug, "twin-512")  # the bot with files cannot become the twin
+    assert await mark(app_db, iid, "twin-512", slug) == empty
+    settings = json.loads(await superuser_conn.fetchval("SELECT settings::text FROM bots WHERE id = $1", empty))
+    assert settings == {"contact_info": "x@ornek.edu.tr", "chunking_strategy": "fixed", "eval_twin_of": slug}
+    with pytest.raises(RunError, match="not chunked by article"):
+        await mark(app_db, iid, slug, "twin-512")  # a twin is never the +1 level
+    await superuser_conn.execute("UPDATE bots SET status = 'published' WHERE id = $1", empty)
+    await superuser_conn.execute("UPDATE bots SET settings = '{}'::jsonb WHERE id = $1", empty)
+    with pytest.raises(RunError, match="not a draft"):
+        await mark(app_db, iid, "twin-512", slug)

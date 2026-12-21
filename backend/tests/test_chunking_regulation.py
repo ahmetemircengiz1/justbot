@@ -1,4 +1,4 @@
-# covers: ING-030, ING-031, ING-032, ING-036
+# covers: ING-030, ING-031, ING-032, ING-036, ING-038, EVL-064
 """Regulations are chunked article by article (open YTU documents as fixtures)."""
 
 from __future__ import annotations
@@ -216,3 +216,17 @@ def test_title_rules_for_plain_lines(before: str) -> None:
 def test_an_annex_line_ending_in_a_period_is_body_text() -> None:
     blocks = [_block("MADDE 1 – Bir."), _block("MADDE 2 – (1) Başvuru."), _block("EK-1 Form doldurulur."), _block("(2) Son.")]
     assert [chunk.article_no for chunk in chunk_document(blocks, title="")] == ["1", "2"]
+
+
+def test_a_fixed_window_records_the_articles_its_text_comes_from() -> None:
+    """A DOE run at A -1 (fixed 512 tokens) names its sources by the same articles as the
+    structured chunks, so recall reads the same golden labels (Spec 06 section 8)."""
+    document = json.loads((FIXTURES / "akademik-danismanlik-yonergesi.snapshot.json").read_text(encoding="utf-8"))
+    structured = chunk_document(document["blocks"], title="Belge")
+    fixed = chunk_document(document["blocks"], title="Belge", strategy="fixed")
+    assert all(chunk.articles == () for chunk in structured)
+    order = _articles(structured)
+    assert {a for chunk in fixed for a in chunk.articles} == set(order)
+    flat = [a for chunk in fixed for a in chunk.articles]
+    assert [a for n, a in enumerate(flat) if n == 0 or flat[n - 1] != a] == order  # reading order
+    assert any(len(chunk.articles) > 1 for chunk in fixed)  # short articles share a window

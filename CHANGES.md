@@ -4,6 +4,7 @@ Kullanıcıya dönük her değişiklik `## Yayımlanmamış` altına tek satır 
 
 ## Yayımlanmamış
 
+- Deney tasarımı koşuları: altı faktörün düzeyleri (chunking, arama, reranker, top_k, Türkçe toleransı, prompt) değerlendirme hattında uygulanır; kısa kurallı cevap prompt'u v2 ve 512 token'lık ikiz botu işaretleyen komut eklendi (#168).
 - Deney tasarımı: altı faktörlü kesirli ve tam faktöriyel tasarım, karışma yapısı, etki ve ANOVA analizi, Pareto, yarı-normal ve ana etki grafikleri üreten araç (#137).
 - Sorgu yönlendirme modeli: soru türü başına hangi hattın kullanılacağı maliyet, kalite, gecikme ve güvenlik kısıtlarıyla çevrimdışı hesaplanır; Pareto ve duyarlılık raporu üretilir, bir türü güvene göre iki hatta bölen politika dosyası desteklenir (#138).
 - Zamanlanmış işler: işçinin periyodik işleri birden çok işçide aralık başına bir kez çalışır; saklama süresi dolan konuşmalar mesaj ve izleriyle silinir, eski oturum, davet ve işler temizlenir; duran iş alarm verir (#163).

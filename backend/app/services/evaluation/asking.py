@@ -216,15 +216,17 @@ def source(candidate: Candidate) -> SourceRef:
     return SourceRef(" ".join(candidate.document_title.split()), candidate.article_no)
 
 
-def retrieved(answer: Asked) -> list[SourceRef]:
-    """After reranking, best first; on j1 (no rerank) the fusion order."""
+def retrieved(answer: Asked, refs: Callable[[Candidate], Sequence[SourceRef]] | None = None) -> list[SourceRef]:
+    """After reranking, best first; on j1 (no rerank) the fusion order. `refs` names a chunk's
+    sources when one chunk holds several (a DOE run's fixed windows); by default `source`."""
     if answer.trace.rerank_scores:
         ranked = sorted(answer.trace.rerank_scores, key=lambda r: (r.get("score") is None, -(r.get("score") or 0.0)))
         order = [str(r.get("chunk_id")) for r in ranked]
     else:
         order = [str(r.get("chunk_id")) for r in answer.trace.retrieved]
     # One rank per source, as golden labels name sources: three chunks of one article are one.
-    return list(dict.fromkeys(source(answer.seen[cid]) for cid in order if cid in answer.seen))
+    named = refs or (lambda candidate: (source(candidate),))
+    return list(dict.fromkeys(ref for cid in order if cid in answer.seen for ref in named(answer.seen[cid])))
 
 
 def cited(answer: Asked) -> list[CitedSource]:

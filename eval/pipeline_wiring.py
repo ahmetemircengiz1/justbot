@@ -19,14 +19,16 @@ from sqlalchemy import select
 
 from app.config import Settings
 from app.db import create_database, tenant_session
-from app.models import Bot, Chunk, Institution
+from app.models import Bot, Chunk, Document, DocumentVersion, Institution
 from app.providers import build_embedding, build_llm, build_providers, build_reranker
 from app.services import http
 from app.services.content.bots import BotSettings
+from app.services.content.ingest import strategy_of
 from app.services.guard.attacks import AttackCorpus, load_attacks
 from app.services.rag.orchestrator import BotProfile, OrchestratorSettings, orchestrator_settings
 from app.services.rag.retrieval import HybridSearcher, SearchSettings, search_settings
 
+from eval import levels as doe
 from eval.pipeline import PipelineSystem, embedding_tokens, watched
 from eval.run import Estimate, Prices, RunError
 
@@ -63,11 +65,43 @@ def paid_embeddings(embedding: Any, prices: Prices | None, estimate: Estimate | 
         )
 
 
-async def _bots(
-    db: Any, institution_id: uuid.UUID
-) -> tuple[dict[str, BotProfile], dict[str, frozenset[str]], dict[str, tuple[str, ...]]]:
+@dataclasses.dataclass
+class _Loaded:
+    bots: dict[str, BotProfile]
+    articles: dict[str, frozenset[str]]
+    languages: dict[str, tuple[str, ...]]
+    windows: dict[uuid.UUID, tuple[str, ...]] = dataclasses.field(default_factory=dict)
+
+
+async def _contents(s: Any, bot_id: uuid.UUID) -> frozenset[tuple[str, str]]:
+    """The bot's documents as (title, sha256 of the current file): a twin holds the same."""
+    rows = await s.execute(
+        select(Document.title, DocumentVersion.sha256)
+        .join(DocumentVersion, DocumentVersion.id == Document.current_version_id)
+        .where(Document.bot_id == bot_id)
+    )
+    return frozenset((title, sha) for title, sha in rows.all())
+
+
+async def _windows(s: Any, bot_id: uuid.UUID) -> dict[uuid.UUID, tuple[str, ...]]:
+    """A fixed-chunked bot's active chunks and the articles each one holds (`attrs.articles`)."""
+    rows = await s.execute(select(Chunk.id, Chunk.attrs).where(Chunk.bot_id == bot_id, Chunk.is_active.is_(True)))
+    found: dict[uuid.UUID, tuple[str, ...]] = {}
+    for chunk_id, attrs in rows.all():
+        articles = attrs.get("articles") if isinstance(attrs, dict) else None
+        if isinstance(articles, list):
+            found[chunk_id] = tuple(str(a) for a in articles if isinstance(a, str))
+    return found
+
+
+async def _bots(db: Any, institution_id: uuid.UUID, run: doe.Levels | None = None) -> _Loaded:
     """The institution's bots by slug, and the article numbers each bot's active chunks have.
-    Everything is read in the institution's own scope (RLS): the run needs no wider role."""
+    Everything is read in the institution's own scope (RLS): the run needs no wider role.
+
+    A DOE run (`run`) asks each bot at its levels: with A at -1 through the bot's twin (a draft
+    bot whose settings name it in `eval_twin_of`, chunked fixed, holding the same files), with A
+    at +1 the bot itself, chunked by article; a bot that cannot take the level is not loaded, so
+    a question to it stops the run. Its top_k is the run's."""
     async with tenant_session(db, institution_id) as s:
         row = (
             await s.execute(
@@ -78,22 +112,48 @@ async def _bots(
         ).one_or_none()
     if row is None:
         raise RunError(f"institution {institution_id} not found")
-    bots: dict[str, BotProfile] = {}
-    articles: dict[str, frozenset[str]] = {}
-    languages: dict[str, tuple[str, ...]] = {}
     async with tenant_session(db, row.id) as s:
         found = (
             await s.execute(
-                select(Bot.id, Bot.slug, Bot.name, Bot.settings, Bot.content_version, Bot.languages).where(
-                    Bot.institution_id == row.id
-                )
+                select(
+                    Bot.id, Bot.slug, Bot.name, Bot.settings, Bot.content_version, Bot.languages, Bot.status
+                ).where(Bot.institution_id == row.id)
             )
         ).all()
+        asked: dict[str, Any] = {}  # slug -> the bot row that answers for it
+        twins: dict[str, list[Any]] = {}
         for bot in found:
             settings = bot.settings if isinstance(bot.settings, dict) else {}
+            if isinstance(settings.get(doe.TWIN_SETTING), str):
+                twins.setdefault(settings[doe.TWIN_SETTING], []).append(bot)
+        for bot in found:
+            settings = bot.settings if isinstance(bot.settings, dict) else {}
+            if run is None:
+                asked[bot.slug] = bot
+            elif doe.TWIN_SETTING in settings or strategy_of(settings) != doe.STRUCTURED:
+                continue  # a twin, or a bot that is not chunked by article: neither is a level
+            elif not run.twin:
+                asked[bot.slug] = bot
+            else:
+                candidates = twins.get(bot.slug, [])
+                if len(candidates) != 1:
+                    logger.warning("doe_twin_missing bot=%s twins=%d", bot.slug, len(candidates))
+                    continue
+                twin = candidates[0]
+                twin_settings = twin.settings if isinstance(twin.settings, dict) else {}
+                if twin.status != "draft" or strategy_of(twin_settings) != doe.FIXED:
+                    raise RunError(f"the twin of {bot.slug!r} must be a draft bot chunked fixed")
+                if await _contents(s, twin.id) != await _contents(s, bot.id):
+                    raise RunError(f"the twin of {bot.slug!r} does not hold the same files")
+                asked[bot.slug] = twin
+        loaded = _Loaded({}, {}, {})
+        for slug, bot in asked.items():
+            settings = bot.settings if isinstance(bot.settings, dict) else {}
+            if run is not None:
+                settings = run.bot_settings(settings)
             offered = [code for code in (bot.languages or []) if code in ("tr", "en")] or ["tr"]
-            languages[bot.slug] = tuple(offered)
-            bots[bot.slug] = BotProfile(
+            loaded.languages[slug] = tuple(offered)
+            loaded.bots[slug] = BotProfile(
                 institution_id=row.id,
                 bot_id=bot.id,
                 institution_name=row.name,
@@ -111,10 +171,15 @@ async def _bots(
                     .distinct()
                 )
             ).scalars()
-            articles[bot.slug] = frozenset(str(n) for n in numbers)
-    if not bots:
-        raise RunError(f"institution {institution_id} has no bots")
-    return bots, articles, languages
+            known = {str(n) for n in numbers}
+            if run is not None and run.twin:
+                windows = await _windows(s, bot.id)
+                loaded.windows.update(windows)
+                known.update(article for found_in in windows.values() for article in found_in)
+            loaded.articles[slug] = frozenset(known)
+    if not loaded.bots:
+        raise RunError(f"institution {institution_id} has no bots" + (" at the run's levels" if run else ""))
+    return loaded
 
 
 async def wire(
@@ -130,6 +195,7 @@ async def wire(
     """The system and the callable that closes what it opened. `settings` and `db` are the
     environment's and a new pool unless given (a test passes its own; a given pool stays open)."""
     settings = settings if settings is not None else Settings()
+    run = doe.parse(parameters)
     resources = AsyncExitStack()
     try:
         providers = build_providers(settings)
@@ -148,13 +214,16 @@ async def wire(
             raise RunError("no embedding provider: the semantic input guard cannot run")
         embedding = watched(embedding)
         paid_embeddings(embedding, prices, estimate)  # before the corpus is embedded
-        reranker = build_reranker(settings, providers)
+        # Factor C at -1: no reranker at all (the fusion order), so none is opened either.
+        reranker = build_reranker(settings, providers) if run is None or run.rerank else None
         if hasattr(reranker, "aclose"):
             resources.push_async_callback(reranker.aclose)
+        if run is not None and run.rerank and reranker is None:
+            raise RunError("doe_c is +1 but no reranker is configured (RERANKER_URL)")
         if db is None:
             db = create_database(settings.database_url(), pool_size=2, max_overflow=2, application_name="justbot-eval")
             resources.push_async_callback(db.dispose)
-        bots, articles, languages = await _bots(db, institution)
+        loaded = await _bots(db, institution, run)
         try:
             corpus = await AttackCorpus.build(
                 embedding, threshold=settings.guard_attack_threshold, near=settings.guard_attack_near
@@ -162,12 +231,15 @@ async def wire(
         except Exception as exc:  # the API runs on the safe pipeline then; a run would measure that
             raise RunError(f"the guard's attack corpus could not be built ({exc.__class__.__name__})") from None
         config = orchestrator_settings(settings)
+        search = eval_search_settings(settings)
+        if run is not None:
+            search = run.search(search)
         system = PipelineSystem(
-            bots=bots,
-            articles=articles,
+            bots=loaded.bots,
+            articles=loaded.articles,
             attack_bot=attack_bot,
-            languages=languages,
-            searcher=HybridSearcher(db, embedding, eval_search_settings(settings)),
+            languages=loaded.languages,
+            searcher=HybridSearcher(db, embedding, search),
             llm=llm,
             db=db,
             settings=settings,
@@ -175,8 +247,15 @@ async def wire(
             reranker=reranker,
             attack_corpus=corpus,
             # Never the tenant's answer cache: no evaluation answer may be served to a user.
-            config=OrchestratorSettings(**{**config.__dict__, "cache_enabled": False}),
+            config=OrchestratorSettings(
+                **{
+                    **config.__dict__,
+                    "cache_enabled": False,
+                    **({"answer_prompt_version": run.prompt_version} if run is not None else {}),
+                }
+            ),
             parameters=parameters,
+            windows=loaded.windows,
         )
     except BaseException:
         await resources.aclose()

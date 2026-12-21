@@ -46,6 +46,8 @@ from app.services.evaluation.asking import (  # the shared asking core (moved fo
 )
 from app.services.evaluation.asking import cited as _cited
 from app.services.evaluation.asking import retrieved as _retrieved
+from app.services.evaluation.asking import source as _source
+from app.services.evaluation.metrics import SourceRef
 from app.services.privacy import pii
 from app.services.rag.condense import EXCLUDED_REFUSALS, HISTORY_TURNS, Turn
 from app.services.rag.orchestrator import BotProfile, OrchestratorSettings, Trace
@@ -58,7 +60,7 @@ from app.services.rag.prompt import (
     UPDATE_PROMPT_VERSION,
 )
 
-from eval import golden
+from eval import golden, levels
 from eval.attacks import Attack
 from eval.metrics import ItemResult, Sentence
 from eval.run import Estimate, Exposure, Prices, RunError, labels
@@ -133,7 +135,10 @@ class PipelineSystem:
         prices: Prices | None = None,
         clock: Callable[[], datetime] = lambda: datetime.now(UTC),
         parameters: Mapping[str, object] | None = None,
+        windows: Mapping[uuid.UUID, Sequence[str]] | None = None,
     ) -> None:
+        """`windows`: a DOE run's fixed 512-token chunks and the articles each one holds; such a
+        chunk is retrieved as every article it holds (Spec 06 section 8, EVL-064)."""
         if attack_bot is not None and attack_bot not in bots:
             raise RunError(f"attack bot {attack_bot!r} is not one of the bots")
         self._bots = dict(bots)
@@ -149,6 +154,11 @@ class PipelineSystem:
         self._prices = prices
         self._clock = clock
         self._parameters = dict(parameters or {})
+        self._levels = levels.parse(self._parameters)
+        self._windows = {key: tuple(found) for key, found in (windows or {}).items()}
+        self._answer_prompt = config.answer_prompt_version if config is not None else PROMPT_VERSION
+        if self._levels is not None and self._levels.prompt_version != self._answer_prompt:
+            raise RunError("the answer prompt is not the one the run's doe_f names")
         self._asker = PipelineAsker(
             searcher=searcher,
             llm=llm,
@@ -193,7 +203,7 @@ class PipelineSystem:
             "system": "pipeline",
             # Every answer prompt the pipeline may build; each answer's own is in its trace.
             "prompts": {
-                PROMPT_NAME: PROMPT_VERSION,
+                PROMPT_NAME: self._answer_prompt,
                 CONFLICT_PROMPT_NAME: CONFLICT_PROMPT_VERSION,
                 UPDATE_PROMPT_NAME: UPDATE_PROMPT_VERSION,
             },
@@ -203,7 +213,14 @@ class PipelineSystem:
             "bots": sorted(self._bots),
             "attack_bot": self._attack_bot,
             "parameters": self._parameters,
+            **({"doe": self._levels.described()} if self._levels is not None else {}),
         }
+
+    def _refs(self, candidate: Any) -> tuple[SourceRef, ...]:
+        found = self._windows.get(candidate.chunk_id)
+        if not found:
+            return (_source(candidate),)
+        return tuple(dataclasses.replace(_source(candidate), article_no=article) for article in found)
 
     def _profile(self, slug: str, lang: str | None = None) -> BotProfile:
         try:
@@ -262,7 +279,7 @@ class PipelineSystem:
         result = labels(item)
         result.refused = last.refused
         result.answer = last.text
-        result.retrieved = _retrieved(last)
+        result.retrieved = _retrieved(last, self._refs)
         if not last.refused and last.prompt is not None:
             result.cited = _cited(last)
             result.sentences = last.sentences
@@ -346,18 +363,19 @@ class _Lazy:
         return await (await self._ready()).attack(attack)
 
 
-# Only what the pipeline reads: a DOE row id or factor level it ignored would name a run that
-# never used it (the DOE factors are wired in a later step).
-_KNOWN = {"institution_id", "attack_bot"}
+# Only what the pipeline reads: a parameter it ignored would name a run that never used it.
+_KNOWN = {"institution_id", "attack_bot", *levels.KEYS}
 
 
 def build(parameters: Mapping[str, object]) -> _Lazy:
     """`parameters.institution_id` (its UUID) names the institution whose bots are asked, by
-    bot slug; `parameters.attack_bot` the bot attacks go to. DOE factor levels are refused until
-    the pipeline can set them (#137): a run must never report levels it did not use."""
+    bot slug; `parameters.attack_bot` the bot attacks go to; `doe_run` and `doe_a`...`doe_f` a DOE
+    run's levels (eval/levels.py). Anything else is refused: a run must never report a setting it
+    did not use."""
     unknown = sorted(set(parameters) - _KNOWN)
     if unknown:
         raise RunError(f"parameters the pipeline cannot set: {', '.join(unknown)}")
+    levels.parse(parameters)  # a broken level fails before anything is opened
     try:
         institution = uuid.UUID(str(parameters.get("institution_id")))
     except ValueError:
