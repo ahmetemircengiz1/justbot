@@ -58,6 +58,7 @@ STAGE_HANDLERS: dict[tuple[str, str], StageHandler] = {}
 ORPHAN_SWEEP_EVERY = timedelta(hours=6)
 RETENTION_EVERY = timedelta(hours=1)
 CLEANUP_EVERY = timedelta(days=1)
+CLEANUP_LIMIT = timedelta(minutes=30)
 
 
 class TaskiqJobQueue:
@@ -286,8 +287,9 @@ async def _start_jobs(state: TaskiqState) -> None:
     # Conversations past their retention, with their messages and traces (SEC-132).
     jobs.append(Job("conversation_retention", RETENTION_EVERY, lambda: purge_conversations(db)))
     # Expired sessions and invites, finished jobs past their history (Spec 07 section 8).
-    jobs.append(Job("identity_cleanup", CLEANUP_EVERY, lambda: purge_identity(db)))
-    jobs.append(Job("job_cleanup", CLEANUP_EVERY, lambda: purge_finished_jobs(db)))
+    # Batched and short: a hung call is cut at 30 min, not most of a day.
+    jobs.append(Job("identity_cleanup", CLEANUP_EVERY, lambda: purge_identity(db), timeout=CLEANUP_LIMIT))
+    jobs.append(Job("job_cleanup", CLEANUP_EVERY, lambda: purge_finished_jobs(db), timeout=CLEANUP_LIMIT))
     store = build_object_store(settings)
     if store is not None:
         # Files whose rows are gone (a failed delete, an upload that never committed).

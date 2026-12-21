@@ -331,3 +331,15 @@ def test_every_worker_job_is_cut_before_its_stale_alert() -> None:
             Job(node.args[0].value, every_value, lambda: asyncio.sleep(0), timeout=timeout_value)
             found += 1
     assert found >= 12
+
+
+def test_no_daily_worker_job_holds_a_hung_run_for_hours() -> None:
+    import inspect
+
+    from app.workers import tasks
+
+    source = inspect.getsource(tasks)
+    for name in ("identity_cleanup", "job_cleanup"):
+        line = next(line for line in source.splitlines() if f'Job("{name}"' in line)
+        assert "timeout=CLEANUP_LIMIT" in line
+    assert tasks.CLEANUP_LIMIT <= timedelta(minutes=30)
