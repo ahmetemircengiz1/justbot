@@ -104,64 +104,71 @@ class UsageAggregator:
         return written
 
     async def compute(self, institution_id: uuid.UUID) -> int:
+        """Recount the last `RECOMPUTE_DAYS` local days; 0 when another worker holds the
+        institution (it is doing the same)."""
+        today = self._clock().astimezone(self._zone).date()
+        async with tenant_session(self._db, institution_id) as s:
+            if not await self._lock(s, institution_id):
+                return 0
+            return await self._recount(s, institution_id, today - timedelta(days=RECOMPUTE_DAYS - 1), today)
+
+    async def _lock(self, s: AsyncSession, institution_id: uuid.UUID) -> bool:
+        return bool((await s.execute(_TRY_LOCK, {"space": _LOCK_SPACE, "key": str(institution_id)})).scalar_one())
+
+    async def _recount(self, s: AsyncSession, institution_id: uuid.UUID, first: date, last: date) -> int:
+        """Upsert the days `first`..`last` from the messages still kept; returns the rows."""
         now = self._clock()
-        today = now.astimezone(self._zone).date()
-        first = today - timedelta(days=RECOMPUTE_DAYS - 1)
         since = datetime.combine(first, time(), self._zone)
-        until = datetime.combine(today + timedelta(days=1), time(), self._zone)
+        until = datetime.combine(last + timedelta(days=1), time(), self._zone)
         local_day = func.date(func.timezone(self._zone.key, Message.created_at)).label("day")
         assistant = Message.role == "assistant"
         refused = and_(assistant, Message.refusal_reason.is_not(None), Message.refusal_reason.not_in(NOT_REFUSALS))
         no_tokens = func.coalesce(QueryTrace.tokens_in, 0) + func.coalesce(QueryTrace.tokens_out, 0) == 0
-        async with tenant_session(self._db, institution_id) as s:
-            locked = (await s.execute(_TRY_LOCK, {"space": _LOCK_SPACE, "key": str(institution_id)})).scalar_one()
-            if not locked:
-                return 0  # another worker is computing this institution right now
-            rows = (
-                await s.execute(
-                    select(
-                        Message.bot_id,
-                        local_day,
-                        func.count().filter(Message.role == "user"),
-                        func.count().filter(and_(assistant, Message.refusal_reason.is_(None))),
-                        func.count().filter(refused),
-                        func.count().filter(and_(refused, no_tokens)),
-                        func.count().filter(Message.refusal_reason == SEARCH_ONLY),
-                        func.count().filter(Message.refusal_reason == INTERRUPTED),
-                        func.count().filter(QueryTrace.cache_hit.is_(True)),
-                        func.coalesce(func.sum(QueryTrace.tokens_in), 0),
-                        func.coalesce(func.sum(QueryTrace.tokens_out), 0),
-                    )
-                    .outerjoin(
-                        QueryTrace,
-                        and_(QueryTrace.message_id == Message.id, QueryTrace.institution_id == Message.institution_id),
-                    )
-                    .where(
-                        Message.institution_id == institution_id,
-                        Message.created_at >= since,
-                        Message.created_at < until,
-                    )
-                    .group_by(Message.bot_id, local_day)
+        rows = (
+            await s.execute(
+                select(
+                    Message.bot_id,
+                    local_day,
+                    func.count().filter(Message.role == "user"),
+                    func.count().filter(and_(assistant, Message.refusal_reason.is_(None))),
+                    func.count().filter(refused),
+                    func.count().filter(and_(refused, no_tokens)),
+                    func.count().filter(Message.refusal_reason == SEARCH_ONLY),
+                    func.count().filter(Message.refusal_reason == INTERRUPTED),
+                    func.count().filter(QueryTrace.cache_hit.is_(True)),
+                    func.coalesce(func.sum(QueryTrace.tokens_in), 0),
+                    func.coalesce(func.sum(QueryTrace.tokens_out), 0),
                 )
-            ).all()
-            for bot_id, day, questions, answered, refusals, no_llm, search_only, interrupted, hits, t_in, t_out in rows:
-                values = {
-                    "questions": int(questions),
-                    "answered": int(answered),
-                    "refused": int(refusals),
-                    "refused_without_llm": int(no_llm),
-                    "search_only": int(search_only),
-                    "interrupted": int(interrupted),
-                    "cache_hits": int(hits),
-                    "tokens_in": int(t_in),
-                    "tokens_out": int(t_out),
-                    "cost_micro_usd": self._prices.cost(int(t_in), int(t_out)),
-                    "computed_at": now,
-                }
-                stmt = insert(UsageDaily).values(institution_id=institution_id, bot_id=bot_id, day=day, **values)
-                await s.execute(
-                    stmt.on_conflict_do_update(index_elements=["institution_id", "bot_id", "day"], set_=self._kept(stmt, now))
+                .outerjoin(
+                    QueryTrace,
+                    and_(QueryTrace.message_id == Message.id, QueryTrace.institution_id == Message.institution_id),
                 )
+                .where(
+                    Message.institution_id == institution_id,
+                    Message.created_at >= since,
+                    Message.created_at < until,
+                )
+                .group_by(Message.bot_id, local_day)
+            )
+        ).all()
+        for bot_id, day, questions, answered, refusals, no_llm, search_only, interrupted, hits, t_in, t_out in rows:
+            values = {
+                "questions": int(questions),
+                "answered": int(answered),
+                "refused": int(refusals),
+                "refused_without_llm": int(no_llm),
+                "search_only": int(search_only),
+                "interrupted": int(interrupted),
+                "cache_hits": int(hits),
+                "tokens_in": int(t_in),
+                "tokens_out": int(t_out),
+                "cost_micro_usd": self._prices.cost(int(t_in), int(t_out)),
+                "computed_at": now,
+            }
+            stmt = insert(UsageDaily).values(institution_id=institution_id, bot_id=bot_id, day=day, **values)
+            await s.execute(
+                stmt.on_conflict_do_update(index_elements=["institution_id", "bot_id", "day"], set_=self._kept(stmt, now))
+            )
         return len(rows)
 
     def _kept(self, stmt: Any, now: datetime) -> dict[str, Any]:
@@ -184,11 +191,16 @@ class UsageAggregator:
         """Mail the owners the previous month's summary once; True when it was mailed now."""
         if self._mailer is None:
             return False
-        # `run_once` recomputes the last days first (the month's last one included), and skips
-        # the report when that failed.
         today = self._clock().astimezone(self._zone).date()
+        if today.day < RECOMPUTE_DAYS:
+            return False  # the month's last day is still being recounted (late traces)
         period, first, last = previous_period(today)
         async with tenant_session(self._db, institution_id) as s:
+            # Under the institution's lock, so no recount runs meanwhile; the whole month is
+            # counted again first: a month the hourly passes missed (a worker down for days, the
+            # first month after the rollout) is filled from what retention still keeps.
+            if not await self._lock(s, institution_id):
+                return False  # the next pass tries again
             claimed = (
                 await s.execute(
                     insert(UsageReport)
@@ -199,6 +211,7 @@ class UsageAggregator:
             ).scalar_one_or_none()
             if claimed is None:
                 return False
+            await self._recount(s, institution_id, first, last)
             totals = await month_totals(s, institution_id, first, last)
             name = (await s.execute(select(Institution.name).where(Institution.id == institution_id))).scalar_one()
             owners = list(

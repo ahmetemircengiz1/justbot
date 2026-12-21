@@ -162,7 +162,7 @@ async def test_the_owners_get_the_months_summary_once(panel_app, http, clock, su
             " cache_hits, tokens_in, tokens_out, cost_micro_usd) VALUES ($1, $2, $3, $4, $4, 0, 0, 1, 100, 10, $5)",
             iid, bot, day, questions, cost,
         )
-    clock.now = datetime(2027, 1, 1, 10, 0, tzinfo=UTC)
+    clock.now = datetime(2027, 1, 3, 10, 0, tzinfo=UTC)
     mailer = FakeMailer()
     usage = aggregator(panel_app, clock, mailer=mailer)
     assert await usage.report(iid) is True
@@ -174,10 +174,39 @@ async def test_the_owners_get_the_months_summary_once(panel_app, http, clock, su
     assert len(mailer.outbox) == 1
 
 
+async def test_the_month_waits_for_its_last_day_and_for_the_lock_and_is_counted_whole(
+    panel_app, http, clock, superuser_conn
+) -> None:
+    iid, _ = await new_institution(superuser_conn)
+    owner = await join(panel_app, http, clock, superuser_conn, iid, "owner")
+    content = await seed_content(superuser_conn, iid, "Ay")
+    await superuser_conn.execute("DELETE FROM conversations WHERE id = $1", content.conversation)
+    # December's questions that no hourly pass counted (the worker was down, or not yet rolled out).
+    mid = await conversation(superuser_conn, iid, content.bot, datetime(2026, 12, 10, 9, 0, tzinfo=UTC))
+    await message(superuser_conn, iid, content.bot, mid, "user", "Harç?")
+    await message(superuser_conn, iid, content.bot, mid, "user", "Yurt?")
+    mailer = FakeMailer()
+    usage = aggregator(panel_app, clock, mailer=mailer)
+
+    clock.now = datetime(2027, 1, 2, 10, 0, tzinfo=UTC)  # 2 January: the 31st may still get traces
+    assert await usage.report(iid) is False
+    clock.now = datetime(2027, 1, 3, 10, 0, tzinfo=UTC)
+    await superuser_conn.execute("SELECT pg_advisory_lock(6002, hashtext($1))", str(iid))
+    try:
+        assert await usage.report(iid) is False  # a recount is running: try again next pass
+    finally:
+        await superuser_conn.execute("SELECT pg_advisory_unlock(6002, hashtext($1))", str(iid))
+    assert await superuser_conn.fetchval("SELECT count(*) FROM usage_reports WHERE institution_id = $1", iid) == 0
+    assert mailer.outbox == []
+
+    assert await usage.report(iid) is True
+    assert [m.to for m in mailer.outbox] == [owner.email] and "Soru: 2" in mailer.outbox[0].text
+
+
 async def test_a_month_without_usage_is_marked_but_not_mailed(panel_app, http, clock, superuser_conn) -> None:
     iid, _ = await new_institution(superuser_conn)
     await join(panel_app, http, clock, superuser_conn, iid, "owner")
-    clock.now = datetime(2027, 1, 1, 10, 0, tzinfo=UTC)
+    clock.now = datetime(2027, 1, 3, 10, 0, tzinfo=UTC)
     mailer = FakeMailer()
     assert await aggregator(panel_app, clock, mailer=mailer).report(iid) is False
     assert mailer.outbox == []
