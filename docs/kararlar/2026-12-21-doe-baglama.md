@@ -69,13 +69,26 @@ Tarih: 2026-12-21 · Gereksinimler: EVL-060, EVL-064, ING-038, RAG-031, RAG-090
 Bulgular: kaynağı henüz etkin olmayan bir ikiz, reddedilmiş parçalar ve süresi dolmuş duyurular denetimden geçebiliyordu. Kural iki katmana ayrıldı:
 
 - **Alım:** güncel dosyaların bütün parçaları (etkin olsun olmasın) aynı belgeleri ve maddeleri adlandırmalı; ikizin parçalarının hepsi pencere olmalı. Uymazsa "yeniden al".
-- **Arama:** inceleme bekleyen parça iki tarafta da olmamalı (reddedilmiş parça için Ek inceleme 4'e bakın). Aramanın şu an bulabildiği parçalar (etkin, süresi geçmemiş ya da sabitlenmiş; retrieval'ın `_searchable` kuralı) iki tarafta aynı belgeleri ve maddeleri adlandırmalı. Uymazsa koşu nedeniyle durur: kaynak durumu ya da süre dolumu.
+- **Arama:** inceleme bekleyen parça iki tarafta da olmamalı (reddedilmiş parça için Ek inceleme 5'e bakın). Aramanın şu an bulabildiği parçalar (etkin, süresi geçmemiş ya da sabitlenmiş; retrieval'ın `_searchable` kuralı) iki tarafta aynı belgeleri ve maddeleri adlandırmalı. Uymazsa koşu nedeniyle durur: kaynak durumu ya da süre dolumu.
 
 ## Ek inceleme 4 (code review, 1 bulgu, düzeltildi; güvenlik)
 
 - **Sorun:** reddedilmiş tek bir parça, A − koşusunu kalıcı olarak durduruyordu. Durdurmayı kaldırmanın tek yolu enjeksiyon içeren parçayı onaylamaktı; bu da parçayı canlı botta yeniden etkinleştirirdi.
 - **Düzeltme:** koşuyu yalnız inceleme bekleyen parçalar durdurur. Ret nihai bir durumdur ve hiçbir koşu için geri alınması gerekmez.
-- Yalnız bir tarafta reddedilmiş bir metin, aramanın bulabildiklerinin karşılaştırmasında yakalanır. Çözüm, aynı metni diğer tarafta da reddetmektir.
+- Yalnız bir tarafta reddedilmiş bir metin, aramanın bulabildiklerinin karşılaştırmasında yakalanır. Çözüm, aynı metni diğer tarafta da reddetmektir. (Ek inceleme 5'te değişti.)
+
+## Ek inceleme 5 (code review, 2 bulgu, düzeltildi; güvenlik)
+
+1. **Gözden kaçan durumlar:** madde karşılaştırması bazı tek taraflı retleri görmüyordu:
+   - maddesi olmayan bir parça (giriş metni);
+   - birkaç parçaya bölünmüş bir maddenin yalnız bir parçası;
+   - maddeleri başka pencerelerde de geçen bir pencere.
+2. **Yapılamayan çözüm:** önerilen çözüm ("diğer tarafta da reddet") ürün API'sinde yapılamıyor. İnceleme ucu, işaretlenmemiş bir parça için 409 `not_in_review` döner; geriye tek yol olarak parçayı onaylamak kalırdı.
+
+**Son kural:**
+- İki botun herhangi birinde reddedilmiş parça varsa A − koşusu durur.
+- Hata mesajı onay değil, şu yolu gösterir: reddedilen metni tutan belgeyi iki bottan da çıkarın ya da DOE'yi o belge olmadan kopyalar üzerinde koşun.
+- Hiçbir koşu, bir enjeksiyon parçasının onaylanmasını gerektirmez. Bu bir testle sabitlendi: belge iki bottan da çıkınca koşu devam ediyor.
 
 ## Alternatifler
 

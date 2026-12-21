@@ -268,7 +268,8 @@ async def test_a_twin_flagged_for_review_is_named_as_such(app_db, superuser_conn
 
 
 @pytest.mark.parametrize(("change", "on", "message"), [
-    ("UPDATE chunks SET review_status = 'rejected', is_active = false WHERE bot_id = $1 AND article_no = '7'", "original", "rejected in the review on one side"),
+    ("UPDATE chunks SET review_status = 'rejected', is_active = false WHERE bot_id = $1 AND ordinal = 0", "original", "never approve them"),
+    ("UPDATE chunks SET review_status = 'rejected', is_active = false WHERE bot_id = $1 AND ordinal = 0", "twin", "never approve them"),
     ("UPDATE chunks SET is_active = false WHERE bot_id = $1", "twin", "search finds other"),
     ("UPDATE chunks SET expires_at = now() - interval '1 day' WHERE bot_id = $1", "original", "search finds other"),
 ])
@@ -308,8 +309,9 @@ async def test_a_twin_without_the_originals_collections_stops_the_run(app_db, su
         await _bots(app_db, iid, levels.parse({**LEVELS, "doe_a": -1}))
 
 
-async def test_text_rejected_on_both_sides_never_has_to_be_approved(app_db, superuser_conn) -> None:
-    """A rejection is final: rejected in the original and in the twin alike, the run goes on."""
+async def test_rejected_text_stops_the_run_until_its_document_leaves_both_bots(app_db, superuser_conn) -> None:
+    """A rejection is final and never approved for a run: the run goes on once the document
+    holding it is out of both bots."""
     from eval import levels
 
     iid = await _institution(superuser_conn, f"eval-{uuid.uuid4().hex[:8]}")
@@ -321,5 +323,12 @@ async def test_text_rejected_on_both_sides_never_has_to_be_approved(app_db, supe
     await superuser_conn.execute(
         "UPDATE chunks SET review_status = 'rejected', is_active = false WHERE bot_id = $1 AND ordinal = 0", twin
     )
+    with pytest.raises(RunError, match="remove the document holding them from both bots"):
+        await _bots(app_db, iid, levels.parse({**LEVELS, "doe_a": -1}))
+    for owner in (bot, twin):  # the document leaves both bots: its chunks and files with it
+        await superuser_conn.execute("DELETE FROM chunks WHERE bot_id = $1", owner)
+        await superuser_conn.execute("UPDATE documents SET current_version_id = NULL WHERE bot_id = $1", owner)
+        await superuser_conn.execute("DELETE FROM document_versions WHERE bot_id = $1", owner)
+        await superuser_conn.execute("DELETE FROM documents WHERE bot_id = $1", owner)
     loaded = await _bots(app_db, iid, levels.parse({**LEVELS, "doe_a": -1}))
-    assert loaded.bots and all(bot_ is not None for bot_ in loaded.bots.values())
+    assert loaded.bots[await superuser_conn.fetchval("SELECT slug FROM bots WHERE id = $1", bot)].bot_id == twin
