@@ -10,7 +10,7 @@ OPS-042, sağlayıcının dakika başına istek (RPM) ve token (TPM) sınırlar�
 - Sınır **bütün süreçler için ortak**: Redis'te dakikanın iki sayacı (istek, tahmini token). Tek Lua betiği ikisinde de yer varsa ayırır; eşzamanlı çağrılar hiçbir sunucuda sınırı aşamaz. Dakika Redis'in kendi saatinden (`TIME`) alınır: saatleri biraz farklı sunucular aynı dakikayı paylaşır. Token tahmini kota defterininkidir (`estimate_llm`: girdi uzunluktan, çıktı tavanından), sonradan düşürülmez (temkinli).
 - Sınırlayıcı (`RateLimitedLLM`) defterin `MeteredLLM`'inin **içinde**: önce botun bütçesi, sonra ortak dakika. Bütçesi bitmiş bir bot ortak dakikada yer tutamaz (başka kurumların sohbetini düşüremez); dakikanın reddettiği çağrının ayrılan bütçesi sıfırla kapanır.
 - Dakika doluysa sohbet sırada beklemez, hemen "yalnız arama" cevabı verir; iz bayrağı `llm_rate_limited` (bütçe dolmasından, `token_budget`, ayrı). Devre kesiciye hata sayılmaz. Redis yoksa çağrı reddedilir (SEC-065, kapalı başarısız).
-- Yayın kapısı (worker) aynı ortak dakikayı kullanır; dolu dakikayı en çok 3 kez bir sonraki dakikaya kadar bekler (sohbet beklemez). Yine dolarsa koşu "bütçe bitti" değil kesinti olarak biter; sahip yeniden başlatabilir.
+- Yayın kapısı (worker) aynı ortak dakikayı kullanır. Sınırlayıcı hiç beklemez; kapı, bir sonraki dakikayı **kendi denemeleri arasında** bekler (cevap: en çok 2 bekleme, soru üretimi: çağrının zaman aşımının dışında). Bekleme bir çağrının zaman aşımının ya da bütçe ayrımının içinde olsaydı kesilir, gönderilmemiş çağrı harcanmış sayılırdı. Yine dolarsa koşu "bütçe bitti" değil kesinti olarak biter; sahip yeniden başlatabilir.
 - LP: parametre dosyasına isteğe bağlı `provider` bloğu (RPM, TPM, hat başına çağrı tokenı t_j). Ortak iki kısıt eklenir: (6r) Σ yük ≤ RPM, (6t) Σ yük·t_j ≤ TPM. `--provider-from-settings` sınırları sohbetin uyguladığı ayarlardan okur; rapor tepedeki sağlayıcı yükünü gösterir.
 
 ## Alternatifler
@@ -31,3 +31,8 @@ OPS-042, sağlayıcının dakika başına istek (RPM) ve token (TPM) sınırlar�
 - Yayın kapısı dolu dakikada aynı dakika içinde yeniden deniyor ve koşu düşüyordu → bir sonraki dakikaya kadar bekleme (en çok 3), test.
 - Dakika her sürecin kendi saatinden geliyordu → Redis `TIME`.
 - Anahtarlar betikte kuruluyor; Redis tek sunucu (küme değil), diğer sınırlayıcılar gibi.
+
+## Ek inceleme 2: 1 önemli + 2 küçük bulgu, düzeltildi
+
+- Kapının beklemesi çağıranların zaman aşımlarının (TTFT 8 sn, condense 2 sn, soru 30 sn) ve bütçe ayrımının içindeydi: bekleme kesiliyor, çağrı zaman aşımı ve sağlayıcı hatası sayılıyor, gönderilmemiş çağrı tahminiyle bütçeye yazılıyordu → sınırlayıcı beklemez; kapı denemeler arasında bekler (`llm_rate_limited`), testler gerçek sarmalayıcıyla.
+- Testler: bütçe reddi tam türüyle doğrulanıyor; iki sürecin Redis saatindeki aynı dakikayı paylaştığı test ediliyor.

@@ -12,17 +12,17 @@ share one minute. Keys are built in the script: a single Redis, not a cluster (a
 
 A call without room is refused before anything goes out with `ProviderRateLimited` (a QUOTA
 kind, like the token ledger): the chat answers in search-only mode at once instead of queueing
-questions behind the limit; a background job (the publish gate) waits for the next minute a few
-times first. Redis unavailable refuses (fail closed, SEC-065). The limiter sits inside the
+questions behind the limit. Nothing here waits: a wait inside a caller's timeout and its budget
+reservation would be cut by the timeout and booked as spent; the publish gate waits between its
+own attempts instead (`retry_after_ms`). Redis unavailable refuses (fail closed, SEC-065). The limiter sits inside the
 ledger's `MeteredLLM`: a call the bot's budget refuses never takes a place in the shared minute,
 and a refused call settles its reservation at zero. Design: docs/kararlar/2026-12-24-llm-hiz-siniri.md.
 """
 
 from __future__ import annotations
 
-import asyncio
 import logging
-from collections.abc import AsyncIterator, Awaitable, Callable
+from collections.abc import AsyncIterator, Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
 
@@ -125,35 +125,15 @@ class ProviderRateLimiter:
 
 class RateLimitedLLM(LLMProvider):
     """An LLM whose every call first books its place under the provider's shared limits. Wrapped
-    by the ledger's `MeteredLLM` (budget first, then the shared minute).
+    by the ledger's `MeteredLLM` (budget first, then the shared minute). Never waits."""
 
-    `waits`: how many times a full minute is waited out before the refusal is raised. The chat
-    never waits (0: search-only at once); a background job may (the publish gate)."""
-
-    def __init__(
-        self,
-        inner: LLMProvider,
-        limiter: ProviderRateLimiter,
-        *,
-        waits: int = 0,
-        sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
-    ) -> None:
+    def __init__(self, inner: LLMProvider, limiter: ProviderRateLimiter) -> None:
         self._inner = inner
         self._limiter = limiter
-        self._waits = waits
-        self._sleep = sleep
         self.name = inner.name
         self.model_id = inner.model_id
 
     async def stream(self, request: LLMRequest) -> AsyncIterator[LLMEvent]:  # type: ignore[override]
-        tokens = estimate_llm(request)
-        for attempt in range(self._waits + 1):
-            try:
-                await self._limiter.acquire(self.name, tokens)
-                break
-            except ProviderRateLimited as refused:
-                if attempt == self._waits or refused.limit == "unavailable" or refused.retry_after_ms <= 0:
-                    raise
-                await self._sleep(refused.retry_after_ms / 1000 + 0.05)
+        await self._limiter.acquire(self.name, estimate_llm(request))
         async for event in self._inner.stream(request):
             yield event

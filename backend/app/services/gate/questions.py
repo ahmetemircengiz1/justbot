@@ -25,6 +25,7 @@ from app.prompts import load_prompt
 from app.providers.base import ProviderError, ProviderErrorKind
 from app.providers.llm import GenerationConfig, LLMMessage, LLMProvider, LLMRequest, TokenUsage
 from app.services.guard import input_guard
+from app.services.limits.provider_rate import ProviderRateLimited
 from app.services.rag.prompt import LANGUAGE_NAMES, _visible, escape, unescape_model_text
 from app.services.text.normalize import fold, normalize_text
 
@@ -44,6 +45,8 @@ MODEL_REFUSALS = frozenset({ProviderErrorKind.BLOCKED, ProviderErrorKind.EMPTY})
 # fails the run: one blip among ninety calls must not throw away what was paid.
 ATTEMPTS = 3
 RETRY_DELAY_S = 1.0  # doubled per attempt
+RATE_LIMIT_MARGIN_S = 0.5  # past the minute Redis named as the next
+_sleep = asyncio.sleep  # tests replace it
 PARALLEL = 4  # questions written at once: a burst no larger than a few chat users
 
 
@@ -144,6 +147,11 @@ async def generate(
                 result = await asyncio.wait_for(llm.generate(build_request(text, institution, lang)), CALL_TIMEOUT_S)
                 break
             except (ProviderError, TimeoutError) as error:
+                if isinstance(error, ProviderRateLimited) and error.limit != "unavailable" and attempt < ATTEMPTS:
+                    # The shared minute is full (OPS-042): wait for the next one here, outside the
+                    # call's timeout; nothing was sent or billed.
+                    await _sleep(error.retry_after_ms / 1000 + RATE_LIMIT_MARGIN_S)
+                    continue
                 if isinstance(error, ProviderError) and error.kind in MODEL_REFUSALS:
                     # The model would not write about this passage (a safety stop, nothing): it
                     # yields no question, as NONE would; the provider answered, so no outage.

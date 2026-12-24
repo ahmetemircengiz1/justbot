@@ -30,6 +30,7 @@ from datetime import UTC, datetime
 from typing import Any, Literal
 
 from app.providers.base import ProviderError, ProviderErrorKind
+from app.services.limits.provider_rate import ProviderRateLimited
 from app.providers.llm import Finished
 from app.services.chat.service import parse_student_format, refusal_text
 from app.services.content.chunking import chunk_document
@@ -75,7 +76,9 @@ class WatchedLLM:
     def _note(self, error: BaseException) -> None:
         if isinstance(error, GeneratorExit):
             return  # the reader closed the stream: no failure
-        if isinstance(error, ProviderError):
+        if isinstance(error, ProviderRateLimited):
+            self.failures.add("llm_rate_limited")  # the shared minute was full (OPS-042)
+        elif isinstance(error, ProviderError):
             if error.kind not in MODEL_OUTCOMES:
                 self.failures.add(f"llm_{error.kind.value}")
         elif isinstance(error, TimeoutError | asyncio.CancelledError):

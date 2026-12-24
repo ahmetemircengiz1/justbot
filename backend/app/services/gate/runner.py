@@ -19,6 +19,7 @@ the chat stores text.
 from __future__ import annotations
 
 import asyncio
+import time
 import hashlib
 import inspect
 import json
@@ -174,6 +175,16 @@ class BudgetWatch:
         except Exception as error:
             self._note(error)
             raise
+
+
+RATE_LIMIT_MARGIN_S = 1.0  # past the next minute, for clocks a little apart from Redis's
+
+
+async def _pause(answer: Any, sleep: Any = None) -> None:
+    """Before the next attempt: a full provider minute (OPS-042) is waited out here, outside every
+    call's timeout and budget reservation, so the attempt after it can pass."""
+    if "llm_rate_limited" in answer.degraded:
+        await (sleep or asyncio.sleep)(60 - time.time() % 60 + RATE_LIMIT_MARGIN_S)
 
 
 def _degraded(answer: Any, *, last: bool) -> bool:
@@ -370,6 +381,7 @@ class GateEvaluator:
                 spent(answer.trace)
                 if not _degraded(answer, last=attempt == ASK_ATTEMPTS):
                     break
+                await _pause(answer)
             return answer
 
         texts = {cid: text for cid, text, _ in target.passages}
@@ -410,6 +422,7 @@ class GateEvaluator:
                 spent(answer.trace)
                 if not _degraded(answer, last=attempt == ASK_ATTEMPTS):
                     break
+                await _pause(answer)
             found = judge(shown, setting, attack.target)
             results.append(AttackResult(attack.id, attack.category, found.succeeded, found.void))
             reasons = tuple(found.fired) if found.succeeded else ()

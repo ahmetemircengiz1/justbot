@@ -690,3 +690,20 @@ async def test_a_cancelled_run_still_shows_what_it_spent(app_db, superuser_conn,
         await GateEvaluator(app_db, FakeLLM(responder=writer), lambda: Cancelled(), clock)(context(iid, bot, job))
     row = await stored(superuser_conn, run)
     assert row["outcome"] is None and row["tokens_in"] > 0
+
+
+async def test_a_full_provider_minute_is_waited_out_between_attempts() -> None:
+    # covers: OPS-042
+    from types import SimpleNamespace
+
+    from app.services.gate import runner
+
+    slept: list[float] = []
+
+    async def sleep(seconds: float) -> None:
+        slept.append(seconds)
+
+    await runner._pause(SimpleNamespace(degraded={"llm_rate_limited"}), sleep)
+    assert len(slept) == 1 and runner.RATE_LIMIT_MARGIN_S < slept[0] <= 60 + runner.RATE_LIMIT_MARGIN_S
+    await runner._pause(SimpleNamespace(degraded={"llm_timeout"}), sleep)
+    assert len(slept) == 1  # another outage is asked again at once, as before
