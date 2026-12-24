@@ -70,6 +70,7 @@ def _entry(message: str, priority: str = "6", name: str = "justbot-api-1") -> di
         ("2026-12-24 00:00:01 UTC [1] ERROR:  duplicate key value", "3", True),
         ("2026-12-24 00:00:01 UTC [1] FATAL:  password authentication failed", "3", True),
         ("2026-12-24 00:00:01 UTC [1] LOG:  checkpoint complete", "3", False),
+        ("2026-12-24 00:00:01 UTC [1] ERROR:  bad value near level=info", "3", True),
         ("2026-12-24 00:00:01 UTC [1] DETAIL:  Key (id)=(1) already exists.", "3", False),
         ("Traceback (most recent call last):", "3", True),
         ("1:M 24 Dec 2026 00:00:01.000 * Ready to accept connections", "6", False),
@@ -114,6 +115,13 @@ def test_split_lines_are_joined_and_byte_messages_read() -> None:
         "\x1b[31mTraceback (most recent call last):",
     ]
     assert [archive.is_error(e) for e in out] == [False, True, True]
+    # A stderr line of the same container between the pieces is not glued onto the stdout record.
+    warning = {**_entry("DeprecationWarning: x", priority="3"), "CONTAINER_ID": "c1"}
+    joined = list(archive.records(json.dumps(e) for e in (head, warning, tail)))
+    assert [archive.text(e["MESSAGE"]) for e in joined] == [
+        "DeprecationWarning: x",
+        '{"level": "ERROR", "event": "boom", "exception": "long trace"}',
+    ]
     # A split line whose end never came is still judged.
     assert [archive.is_error(e) for e in archive.records([json.dumps(head)])] == [True]
 
@@ -122,7 +130,12 @@ class _Popen:
     def __init__(self, lines: list[str], code: int, error: str) -> None:
         import io
 
-        self.stdout, self.stderr, self.returncode, self._code = io.StringIO("".join(lines)), io.StringIO(error), None, code
+        self.stdout, self.returncode, self._code = io.StringIO("".join(lines)), None, code
+        self._error = error
+
+    def bind(self, stderr) -> _Popen:
+        stderr.write(self._error.encode("utf-8"))
+        return self
 
     def __enter__(self):
         return self
@@ -133,14 +146,18 @@ class _Popen:
 
 def test_journalctl_failure_fails_the_run_but_a_quiet_day_does_not(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     line = json.dumps(_entry(json.dumps({"level": "ERROR", "event": "boom"}))) + "\n"
-    monkeypatch.setattr(archive.subprocess, "Popen", lambda *a, **k: _Popen([line], 1, "Failed to open journal"))
+    monkeypatch.setattr(archive.subprocess, "Popen", lambda *a, **k: _Popen([line], 1, "Failed to open journal").bind(k["stderr"]))
     with pytest.raises(RuntimeError):
         archive.write_day(tmp_path, date(2026, 12, 23), archive.records(archive.journal(date(2026, 12, 23))))
     assert list(tmp_path.iterdir()) == []
-    monkeypatch.setattr(archive.subprocess, "Popen", lambda *a, **k: _Popen([], 1, "-- No entries --"))
+    # Printed to stdout by some versions, to stderr by others: a quiet day either way.
+    monkeypatch.setattr(archive.subprocess, "Popen", lambda *a, **k: _Popen(["-- No entries --\n"], 1, "").bind(k["stderr"]))
     target, count = archive.write_day(tmp_path, date(2026, 12, 23), archive.records(archive.journal(date(2026, 12, 23))))
     assert count == 0 and target.exists()
-    monkeypatch.setattr(archive.subprocess, "Popen", lambda *a, **k: _Popen([], 1, "Failed to open journal"))
+    monkeypatch.setattr(archive.subprocess, "Popen", lambda *a, **k: _Popen([], 1, "-- No entries --").bind(k["stderr"]))
+    target, count = archive.write_day(tmp_path, date(2026, 12, 23), archive.records(archive.journal(date(2026, 12, 23))))
+    assert count == 0 and target.exists()
+    monkeypatch.setattr(archive.subprocess, "Popen", lambda *a, **k: _Popen([], 1, "Failed to open journal").bind(k["stderr"]))
     with pytest.raises(RuntimeError):
         list(archive.journal(date(2026, 12, 23)))
 

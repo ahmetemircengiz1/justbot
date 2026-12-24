@@ -21,6 +21,7 @@ import os
 import re
 import subprocess
 import sys
+import tempfile
 import time
 from collections.abc import Iterable, Iterator
 from datetime import date, datetime, timedelta, timezone
@@ -57,12 +58,12 @@ def is_error(entry: dict[str, object]) -> bool:
         found_json = JSON_LEVEL.search(message)
         if found_json:
             return found_json.group(1).lower() in ERROR_LEVELS
-    found_logfmt = LOGFMT_LEVEL.search(message)
-    if found_logfmt:
-        return found_logfmt.group(2).lower() in ERROR_LEVELS | {"err", "eror", "crit"}
     found = POSTGRES_LEVEL.search(message)
     if found:
         return found.group(1) in POSTGRES_ERRORS
+    found_logfmt = LOGFMT_LEVEL.search(message)
+    if found_logfmt:
+        return found_logfmt.group(2).lower() in ERROR_LEVELS | {"err", "eror", "crit"}
     # A plain line on stderr (a crash before logging was configured, a traceback) is an error.
     return entry.get("PRIORITY") == STDERR_PRIORITY
 
@@ -80,7 +81,7 @@ def text(value: object) -> str:
 def records(lines: Iterable[str]) -> Iterator[dict[str, object]]:
     """journald records in order, with docker's split long lines (CONTAINER_PARTIAL_MESSAGE)
     joined back into one record per container."""
-    partial: dict[str, dict[str, object]] = {}
+    partial: dict[tuple[str, str], dict[str, object]] = {}
     for line in lines:
         line = line.strip()
         if not line:
@@ -91,13 +92,15 @@ def records(lines: Iterable[str]) -> Iterator[dict[str, object]]:
             continue
         if not isinstance(entry, dict):
             continue
+        # stdout and stderr of one container are copied apart and may interleave: one stream each.
         container = str(entry.get("CONTAINER_ID") or entry.get("CONTAINER_NAME") or "")
-        pending = partial.pop(container, None)
+        stream = (container, str(entry.get("PRIORITY") or ""))
+        pending = partial.pop(stream, None) if container else None
         if pending is not None:
             entry = {**pending, "MESSAGE": text(pending.get("MESSAGE")) + text(entry.get("MESSAGE")),
                      "CONTAINER_PARTIAL_MESSAGE": entry.get("CONTAINER_PARTIAL_MESSAGE")}
         if entry.get("CONTAINER_PARTIAL_MESSAGE") == "true" and container:
-            partial[container] = entry
+            partial[stream] = entry
             continue
         yield entry
     yield from partial.values()  # a split line whose end fell past the day
@@ -165,18 +168,26 @@ def journal(day: date) -> Iterator[str]:
     since = f"{day.isoformat()} 00:00:00 UTC"
     until = f"{(day + timedelta(days=1)).isoformat()} 00:00:00 UTC"
     command = ["journalctl", "--no-pager", "-o", "json", "--since", since, "--until", until, f"SYSLOG_IDENTIFIER={TAG}"]
-    read = 0
-    with subprocess.Popen(
-        command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8", errors="replace"
-    ) as proc:
-        assert proc.stdout is not None and proc.stderr is not None
-        for line in proc.stdout:
-            read += 1
-            yield line
-        error = proc.stderr.read()
+    found = 0  # records, not lines: `-- No entries --` is printed to stdout by some versions
+    said = ""
+    # stderr goes to a file, not a pipe: many warnings (rotated or corrupt journal files) would
+    # fill a pipe nobody reads while stdout is read, and both processes would wait forever.
+    with tempfile.TemporaryFile() as errors:
+        with subprocess.Popen(
+            command, stdout=subprocess.PIPE, stderr=errors, text=True, encoding="utf-8", errors="replace"
+        ) as proc:
+            assert proc.stdout is not None
+            for line in proc.stdout:
+                if line.lstrip().startswith("{"):
+                    found += 1
+                    yield line
+                else:
+                    said += line[:200]
+        errors.seek(0)
+        said += errors.read(4096).decode("utf-8", "replace")
     if proc.returncode != 0:
         # Some journalctl versions exit 1 on a day with no matching record: a quiet day, not a failure.
-        if read == 0 and "no entries" in error.lower():
+        if found == 0 and "no entries" in said.lower():
             return
         raise RuntimeError(f"journalctl failed exit={proc.returncode}")
 

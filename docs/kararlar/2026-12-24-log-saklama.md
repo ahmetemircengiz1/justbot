@@ -33,3 +33,9 @@ OPS-031 logların 30 gün döndürülerek, hata loglarının 90 gün tutulmasın
 - `datetime.UTC` Python 3.11 istiyordu → `timezone.utc` (3.8+).
 - Kurulumda ilk gece yarısına kadar yanlış alarm → runbook'ta ilk çalıştırma.
 - Testler: gerçek `journal()` dönüş kodu yolu, "kayıt yok" günü ve alarmın `absent` dalı eklendi.
+
+## Ek inceleme 2: 3 bulgu, düzeltildi
+
+- "No entries" bazı sürümlerde stdout'a yazılıyor; satır değil kayıt sayılıyor, iki akışa da bakılıyor. Sunucudaki davranış kurulumda bir komutla doğrulanıyor (runbook).
+- stderr bir boru yerine geçici dosyaya: çok uyarıda kilitlenme yok; birime `TimeoutStartSec=30min`.
+- Bölünmüş satırlar konteyner + akış (stdout/stderr) başına birleştiriliyor; Postgres seviyesi logfmt'tan önce okunuyor.

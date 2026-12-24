@@ -13,10 +13,11 @@ Kaynak: Spec 07 OPS-030, OPS-031. Karar: `docs/kararlar/2026-12-24-log-saklama.m
 
 1. `install -m 0644 deploy/logs/journald-justbot.conf /etc/systemd/system/journald.conf.d/justbot.conf` (dizin yoksa `mkdir -p`), sonra `systemctl restart systemd-journald`.
 2. Zamanlayıcı (`/etc/systemd/system/justbot-log-archive.service` + `.timer`):
-   - service: `Type=oneshot`, `ExecStart=/usr/bin/python3 /srv/justbot/deploy/logs/archive_errors.py`, `Environment=BACKUP_TEXTFILE_DIR=/var/lib/node-exporter`.
+   - service: `Type=oneshot`, `TimeoutStartSec=30min`, `ExecStart=/usr/bin/python3 /srv/justbot/deploy/logs/archive_errors.py`, `Environment=BACKUP_TEXTFILE_DIR=/var/lib/node-exporter`.
    - timer: `OnCalendar=*-*-* 00:20:00 UTC`, `Persistent=true`.
    - `systemctl daemon-reload && systemctl enable --now justbot-log-archive.timer`, sonra bir kez elle `systemctl start justbot-log-archive.service` (yoksa `LogArchiveStale` ilk gece yarısına kadar çalar).
    - Betik sunucunun `python3`'üyle çalışır (3.8 ve üstü, ek paket yok).
+   - Sunucuda bir kez: `journalctl -o json SYSLOG_IDENTIFIER=yok; echo $?`. Çıkış 1 ise ve çıktı "No entries" içermiyorsa betiğin sessiz gün kuralı bu sürüme uymuyor; `LogArchiveStale` sessiz günlerde çalar, bildirin.
 3. Kontrol: `deploy/compose.sh logs --since 10m api` log gösteriyor; `journalctl SYSLOG_IDENTIFIER=justbot --since -10m | head`; ertesi gün `/var/log/justbot/` altında dosya ve `LogArchiveStale` sessiz.
 
 ## Okuma
