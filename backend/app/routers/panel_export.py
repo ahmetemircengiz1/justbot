@@ -23,9 +23,15 @@ BotId = Annotated[str, Path(min_length=1, max_length=40)]
 DocumentId = Annotated[str, Path(min_length=1, max_length=40)]
 
 
+# Line breaks to readers that split on more than "\n" (Python's splitlines, some JSONL tools):
+# escaped, so every row stays one line. JSON only lets them appear inside strings, where the
+# escape reads back as the same character.
+_SEPARATORS = str.maketrans({"\u2028": "\\u2028", "\u2029": "\\u2029", "\x85": "\\u0085"})
+
+
 async def _jsonl(rows: AsyncIterator[dict]) -> AsyncIterator[str]:
     async for row in rows:
-        yield json.dumps(row, ensure_ascii=False) + "\n"
+        yield json.dumps(row, ensure_ascii=False).translate(_SEPARATORS) + "\n"
 
 
 async def _export(request: Request, part: str, ctx) -> StreamingResponse:

@@ -48,3 +48,7 @@ SEC-135: kurum sözleşmesi bitince belgeleri, chunk'ları, konuşmaları ve ana
 - Silme testi kurumun dosyalarının silindiğini de doğrular.
 - Test yorumu doğru satıra taşındı.
 - Uygulanmayan: silme `ctid` ile kalır (`memberships` birleşik anahtarlı; atlanan satırı damga kontrolü yakalar, en kötü bir gün gecikme); `knowledge_gap_backlog` testi ayrıca eklenmedi (aynı filtre, diğer üç fonksiyonla aynı biçimde).
+
+## Ek inceleme 3: property testi, 1 bulgu düzeltildi
+
+- Dışa aktarma akışı için property testi (`backend/tests/test_property_contract_export.py`): her satır tek JSON satırı ve aynen geri okunuyor. Test bir kenar durumu buldu: `ensure_ascii=False` ile U+2028, U+2029 ve U+0085 ham kalıyordu; bunları satır sonu sayan okuyucular (Python `splitlines`, bazı JSONL araçları) bir kaydı ikiye bölerdi → bu karakterler kaçışla yazılıyor; JSON'da yalnız dizgi içinde görünebildikleri için aynı karakter olarak geri okunuyorlar.
