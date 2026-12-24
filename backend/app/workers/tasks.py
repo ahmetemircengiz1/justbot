@@ -22,6 +22,7 @@ from app.clock import system_clock
 from app.config import Settings, get_settings
 from app.db import Database, create_database
 from app.providers import build_embedding, build_mailer, build_object_store, build_providers
+from app.providers.base import ProviderError, ProviderErrorKind
 from app.redis_client import create_redis
 from app.services import http
 from app.services.chat.gaps import GapClusterer, cluster_loop
@@ -98,6 +99,62 @@ def stage_handlers(
     return {**STAGE_HANDLERS, **pipeline.handlers()}, on_failed
 
 
+async def gate_handlers(settings: Settings, db: Database, meter: QuotaMeter | None, resources: list) -> dict:
+    """The publish gate's stage (#131): the chat's pipeline as the API builds it, every call
+    booked by `meter`. Without an LLM, an embedding or a meter the gate's jobs fail with
+    `internal` (the stage is missing) instead of the worker refusing to start. Clients this opens
+    are added to `resources` for shutdown."""
+    from app.providers import build_llm, build_reranker
+    from app.services.evaluation.asking import PipelineAsker
+    from app.services.gate.runner import BudgetWatch, GateEvaluator
+    from app.services.guard.attacks import AttackCorpus
+    from app.services.limits.quota import MeteredLLM
+    from app.services.rag.retrieval import HybridSearcher, search_settings
+
+    providers = build_providers(settings)
+    llm, embedding = build_llm(settings, providers), build_embedding(settings, providers)
+    if llm is None or embedding is None or meter is None:
+        logger.warning("gate_unavailable llm=%s embedding=%s ledger=%s", llm is not None, embedding is not None, meter is not None)
+        return {}
+    reranker = build_reranker(settings, providers)
+    if hasattr(reranker, "aclose"):
+        resources.append(reranker)
+    threshold, near = settings.guard_attack_threshold, settings.guard_attack_near
+    built: list[AttackCorpus] = []
+
+    async def corpus() -> AttackCorpus:
+        """Built on the first run that needs it and kept; a failed build is tried again on the next
+        run, so a provider outage at boot does not fail every later run (each would read as
+        degraded: the semantic check skipped)."""
+        if not built:
+            try:
+                built.append(await AttackCorpus.build(embedding, threshold=threshold, near=near))
+            except Exception as error:  # noqa: BLE001 - this run then fails as degraded
+                logger.error("guard_corpus_unavailable error=%s", type(error).__name__)
+                return AttackCorpus("unavailable", (), threshold, near)
+        return built[0]
+
+    metered_llm = BudgetWatch(MeteredLLM(llm, meter))
+    metered_embedding = BudgetWatch(MeteredEmbedding(embedding, meter))
+
+    async def asker() -> PipelineAsker:
+        attacks = await corpus()
+        if attacks.label == "unavailable":  # every answer would be degraded: fail before paying
+            raise ProviderError(ProviderErrorKind.UNAVAILABLE, "attack-corpus", "not built")
+        return PipelineAsker(
+            db=db,
+            settings=settings,
+            searcher=HybridSearcher(db, metered_embedding, search_settings(settings)),
+            llm=metered_llm,
+            embedding=metered_embedding,
+            reranker=reranker,
+            attack_corpus=attacks,
+            clock=system_clock,
+        )
+
+    return {("gate", "evaluating"): GateEvaluator(db, metered_llm, asker, system_clock)}
+
+
 def run_policy(settings: Settings) -> RunPolicy:
     return RunPolicy(
         lease=timedelta(seconds=settings.job_lease_seconds),
@@ -146,6 +203,8 @@ async def _start_jobs(state: TaskiqState) -> None:
     state.job_redis = create_redis(settings)
     state.quota_meter = quota_meter(settings, db, state.job_redis)
     handlers, on_failed = stage_handlers(settings, db, state.quota_meter)
+    state.gate_resources = []
+    handlers = {**handlers, **await gate_handlers(settings, db, state.quota_meter, state.gate_resources)}
     state.job_runner = JobRunner(db, handlers, run_policy(settings), on_failed=on_failed)
     # Spelling vocabularies of bots whose content changed (RAG-031).
     state.vocabulary_rebuild = asyncio.create_task(vocabulary_loop(db))
@@ -191,6 +250,8 @@ async def _stop_jobs(state: TaskiqState) -> None:
     meter = getattr(state, "quota_meter", None)
     if meter is not None:
         await meter.drain()
+    for client in getattr(state, "gate_resources", ()):
+        await client.aclose()
     db = getattr(state, "job_db", None)
     if db is not None:
         await db.dispose()

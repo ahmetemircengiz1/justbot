@@ -65,6 +65,7 @@ def test_every_prompt_file_renders_with_its_known_placeholders() -> None:
         "answer_update": {"announcements"},
         "condense": {"language"},
         "expand": {"language"},
+        "gate_questions": {"institution", "language"},
     }
     for name, version in available():
         text = (PROMPT_DIR / f"{name}.v{version}.md").read_text(encoding="utf-8")

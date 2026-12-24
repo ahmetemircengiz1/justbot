@@ -56,8 +56,9 @@ def test_provider_settings_reach_the_app_containers() -> None:
 
 
 def test_the_reranker_is_isolated_and_optional() -> None:
-    """RAG-040, SEC-110: its own internal network with the api as the only peer, hardened, its own
-    non-root user, and only under the `rerank` profile."""
+    """RAG-040, SEC-110: its own internal network, hardened, its own non-root user, and only under
+    the `rerank` profile. Its only peers are the api and the worker, whose publish gate asks
+    through the chat's pipeline (decision record 2026-12-19-yayin-kapisi)."""
     compose = yaml.safe_load((ROOT / "docker-compose.yml").read_text(encoding="utf-8"))
     reranker = compose["services"]["reranker"]
     assert reranker["profiles"] == ["rerank"] and reranker["networks"] == ["rerank"]
@@ -65,7 +66,7 @@ def test_the_reranker_is_isolated_and_optional() -> None:
     assert "volumes" not in reranker and "ports" not in reranker
     assert compose["networks"]["rerank"] == {"internal": True}
     peers = {name for name, service in compose["services"].items() if "rerank" in service.get("networks", [])}
-    assert peers == {"api", "reranker"}
+    assert peers == {"api", "worker", "reranker"}  # never the parser, which reads untrusted files
     dockerfile = (ROOT / "reranker" / "Dockerfile").read_text(encoding="utf-8")
     runtime = dockerfile[dockerfile.index("AS runtime"):]
     assert "USER 10003:10003" in runtime and "app.selfcheck" in runtime

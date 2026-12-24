@@ -221,7 +221,8 @@ services:
     cpus: 1.0
     # `egress` is for provider calls (Gemini) once real adapters land; the crawler gets its own network (SEC-081).
     # `sandbox` reaches only the parser (ARC-010).
-    networks: [backend, egress, sandbox]
+    # rerank: the publish gate (#131) asks through the reranker as the chat does.
+    networks: [backend, egress, sandbox, rerank]
     depends_on:
       migrate:
         condition: service_completed_successfully
@@ -266,8 +267,9 @@ services:
   # reranker (RAG-040; decision record 2026-12-13-reranker): local cross-encoder, int8 on CPU.
   # Optional profile `rerank` (the model is ~0.6 GB and its image build downloads the official
   # weights once); without it RERANKER_URL stays empty and the fusion order is used
-  # (rerank_skipped). Its own user, no volumes, only the `rerank` network: the api is its only
-  # peer, no internet, no Postgres or Redis. Every scoring call carries RERANKER_SECRET.
+  # (rerank_skipped). Its own user, no volumes, only the `rerank` network: the api and the worker
+  # (the publish gate asks through the chat's pipeline, #131) are its only peers, no internet, no
+  # Postgres or Redis. Every scoring call carries RERANKER_SECRET.
   reranker:
     <<: *hardening
     profiles: ["rerank"]
@@ -300,7 +302,7 @@ networks:
   sandbox:
     internal: true # worker <-> parser only; no route out (ARC-010)
   rerank:
-    internal: true # api <-> reranker only; no route out (RAG-040)
+    internal: true # api and worker <-> reranker only; no route out (RAG-040, #131)
 
 volumes:
   pgdata: {}

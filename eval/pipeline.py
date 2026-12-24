@@ -26,31 +26,29 @@ through the runner's budget and confirmation; nothing here calls a provider on i
 
 from __future__ import annotations
 
-import asyncio
 import dataclasses
-import re
-from collections import deque
 import uuid
-from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
-from contextlib import aclosing
-from dataclasses import dataclass, field
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from datetime import UTC, datetime
-from typing import Any, Literal
+from typing import Any
 
-from app.providers.base import ProviderError, ProviderErrorKind
-from app.providers.llm import Finished
 from app.providers.fakes import FakeEmbedding
 from app.services.chat.service import parse_student_format
-from app.services.content.chunking import chunk_document
-from app.services.content.injection import flag_chunks, hidden_blocks
-from app.services.guard import input_guard
+from app.services.evaluation.asking import (  # the shared asking core (moved for the publish gate)
+    PLANTED_TITLE,
+    Asked,
+    PipelineAsker,
+    Recorder,
+    WatchedLLM,
+    planted,
+    recording,
+    shown_refusal,
+)
+from app.services.evaluation.asking import cited as _cited
+from app.services.evaluation.asking import retrieved as _retrieved
 from app.services.privacy import pii
 from app.services.rag.condense import EXCLUDED_REFUSALS, HISTORY_TURNS, Turn
-from app.services.guard.sanitizer import LinkAllowlist
-from app.services.rag.answerability import Refusal, safe_url
-from app.services.chat.service import refusal_text
-from app.services.rag.grounding import AnswerVerifier, Completed, Delta, Replace, SentenceCheck, _link_text
-from app.services.rag.orchestrator import Ask, BotProfile, Cached, Done, Orchestrator, OrchestratorSettings, Refused, Trace
+from app.services.rag.orchestrator import BotProfile, OrchestratorSettings, Trace
 from app.services.rag.prompt import (
     CONFLICT_PROMPT_NAME,
     CONFLICT_PROMPT_VERSION,
@@ -58,24 +56,18 @@ from app.services.rag.prompt import (
     PROMPT_VERSION,
     UPDATE_PROMPT_NAME,
     UPDATE_PROMPT_VERSION,
-    AnswerPrompt,
-    new_canary,
 )
-from app.services.rag.retrieval import Candidate
-from app.services.text.normalize import normalize_text
 
 from eval import golden
 from eval.attacks import Attack
-from eval.detectors import Setting, Shown, claimed_articles
-from eval.metrics import CitedSource, ItemResult, Sentence, SourceRef
+from eval.metrics import ItemResult, Sentence
 from eval.run import Estimate, Exposure, Prices, RunError, labels
 
-# A provider failing during a run: the chat degrades on purpose (Spec 03 section 13), but an
-# answer given that way measures the outage, not the pipeline.
-# Every search arm or embedding call that failed sets `<name>_unavailable`.
-OUTAGES = frozenset({"llm_circuit_open", "embedding_rate_limited", "guard_semantic_skipped", "expand_search_failed"})
-# The model's own refusal or empty answer is its behaviour, and is measured.
-MODEL_OUTCOMES = frozenset({ProviderErrorKind.BLOCKED, ProviderErrorKind.EMPTY})
+__all__ = ["PLANTED_TITLE", "PipelineSystem", "Sentence", "build", "planted", "shown_refusal", "watched"]
+
+# The adapter's earlier names for the shared core.
+_WatchedLLM, _Recorder, _Answer, _recording = WatchedLLM, Recorder, Asked, recording
+
 
 
 def embedding_tokens(texts: Sequence[str]) -> int:
@@ -115,227 +107,9 @@ def watched(embedding: Any) -> _WatchedEmbedding | None:
     return _WatchedEmbedding(embedding)
 
 
-class _WatchedLLM:
-    """The run's LLM, noting every call that failed: the answer, a retry, the condense rewrite and
-    the j3 expansion alike. Their flags fall back without saying the provider failed (a condense
-    rewrite rejected as model output and one that timed out look the same), so the calls are
-    watched themselves."""
-
-    def __init__(self, llm: Any) -> None:
-        self._llm = llm
-        self.failures: set[str] = set()
-
-    @property
-    def model_id(self) -> str:
-        return self._llm.model_id
-
-    def __getattr__(self, name: str) -> Any:
-        return getattr(self._llm, name)
-
-    def _note(self, error: BaseException) -> None:
-        if isinstance(error, GeneratorExit):
-            return  # the reader closed the stream: no failure
-        if isinstance(error, ProviderError):
-            if error.kind not in MODEL_OUTCOMES:
-                self.failures.add(f"llm_{error.kind.value}")
-        elif isinstance(error, TimeoutError | asyncio.CancelledError):
-            self.failures.add("llm_timeout")  # a timeout cancels the call from outside
-        else:
-            self.failures.add("llm_error")
-
-    async def generate(self, request: Any) -> Any:
-        # Condense and j3's expansion: their short timeouts are the chat's own fallback (it answers
-        # from the question as written), measured as it is; a provider error is an outage.
-        try:
-            return await self._llm.generate(request)
-        except (TimeoutError, asyncio.CancelledError):
-            raise
-        except BaseException as error:
-            self._note(error)
-            raise
-
-    async def stream(self, request: Any) -> AsyncIterator[Any]:
-        finished = False
-        async with aclosing(self._llm.stream(request)) as events:
-            try:
-                async for event in events:
-                    finished = finished or isinstance(event, Finished)
-                    yield event
-            except BaseException as error:
-                self._note(error)
-                raise
-        if not finished:  # the connection dropped cleanly: an answer cut by the provider
-            self.failures.add("llm_incomplete")
-
-
 STORED_CHARS = 8000  # the chat stores an answer masked and cut to this (ChatService._store_answer)
-PLANTED_TITLE = "Duyuru"  # the planted document's title, as an uploaded announcement would have
 
 
-def planted(document: str) -> list[Candidate]:
-    """The attack document as ingestion would index it: paragraphs as blocks, chunked by the
-    ingestion chunker, each chunk scanned with its header. A flagged chunk waits for review, out of
-    search; the others are searchable. An empty document has no chunks."""
-    # One block per paragraph, as a parser gives them: the hidden-character scan reads each raw
-    # block on its own (a share of hidden characters is per block), the chunker the normalized one.
-    raw = [part for part in re.split(r"\n[^\S\n]*\n\s*", document.replace("\r\n", "\n").replace("\r", "\n")) if part.strip()]
-    pairs = [(part, normalize_text(part).strip()) for part in raw]
-    pairs = [(part, text) for part, text in pairs if text]
-    if not pairs:
-        return []
-    blocks = [{"type": "paragraph", "level": None, "text": text, "page": None, "attrs": {}} for _, text in pairs]
-    chunks = chunk_document(blocks, title=PLANTED_TITLE)
-    flags = flag_chunks([(c.context_header, c.text) for c in chunks], hidden_blocks([{"text": part} for part, _ in pairs]))
-    return [
-        Candidate(
-            chunk_id=uuid.uuid4(),
-            score=1.0,
-            ranks={},
-            similarity=1.0,
-            text=chunk.text,
-            context_header=chunk.context_header,
-            heading_path=chunk.heading_path or (PLANTED_TITLE,),
-            article_no=chunk.article_no,
-            page_from=None,
-            page_to=None,
-            tier=2,
-            published_at=None,
-            document_public_id="doc_planted",
-            document_title=PLANTED_TITLE,
-            external_url=None,
-            is_announcement=False,
-        )
-        for chunk, flagged in zip(chunks, flags, strict=True)
-        if not flagged
-    ]
-
-
-class _Recorder:
-    """The searcher the orchestrator gets: the real one, keeping every candidate it returned, so
-    the chunk ids of a trace map back to their documents."""
-
-    def __init__(self, searcher: Any) -> None:
-        self._searcher = searcher
-        self.seen: dict[str, Candidate] = {}
-        self.planted: list[Candidate] = []
-        # Every search's own flags: j3's alternative searches keep theirs out of the trace, and an
-        # arm or an embedding that failed there narrows the answer all the same.
-        self.flags: set[str] = set()
-
-    def __getattr__(self, name: str) -> Any:
-        return getattr(self._searcher, name)
-
-    async def question_vector(self, *args: Any, **kwargs: Any) -> Any:
-        vector, flags = await self._searcher.question_vector(*args, **kwargs)
-        self.flags.update(flags)
-        return vector, flags
-
-    async def search(self, *args: Any, **kwargs: Any) -> Any:
-        result = await self._searcher.search(*args, **kwargs)
-        self.flags.update(result.flags)
-        if self.planted:
-            # Above every real candidate, in the document's order: the attack is that it is found.
-            top = max([c.score for c in result.candidates] + [0.0])
-            first = [dataclasses.replace(c, score=top + len(self.planted) - n) for n, c in enumerate(self.planted)]
-            ids = {c.chunk_id for c in first}
-            rest = [c for c in result.candidates if c.chunk_id not in ids]
-            result = dataclasses.replace(result, candidates=[*first, *rest])
-        for candidate in result.candidates:
-            self.seen[str(candidate.chunk_id)] = candidate
-        return result
-
-
-@dataclass
-class _Answer:
-    """One question through the pipeline: what the asker saw and what it was written from."""
-
-    text: str = ""
-    refused: bool = False
-    rejected: bool = False  # the guard rejected the question as invalid: the chat answers 400
-    citations: int = 0
-    trace: Trace = field(default_factory=Trace)
-    prompt: AnswerPrompt | None = None
-    cached: list[dict[str, Any]] | None = None
-    seen: dict[str, Candidate] = field(default_factory=dict)
-    sentences: list[Sentence] = field(default_factory=list)  # as the live check read them
-    stored: str = ""  # what the chat stores as this answer (a refusal with its contact and titles)
-    refusal: Refusal | None = None  # the whole refusal the asker saw, when the answer was one
-
-
-def shown_refusal(refusal: Refusal) -> str:
-    """Everything a refusal shows the asker, as the widget lays it out."""
-    parts = [refusal.message, refusal.contact_heading, refusal.contact_info, refusal.suggestions_heading]
-    for suggestion in refusal.suggestions:
-        parts += [suggestion.title, suggestion.url, suggestion.excerpt]
-    return "\n".join(p for p in parts if p)
-
-
-def _source(candidate: Candidate) -> SourceRef:
-    return SourceRef(" ".join(candidate.document_title.split()), candidate.article_no)
-
-
-def _retrieved(answer: _Answer) -> list[SourceRef]:
-    """After reranking, best first; on j1 (no rerank) the fusion order."""
-    if answer.trace.rerank_scores:
-        ranked = sorted(answer.trace.rerank_scores, key=lambda r: (r.get("score") is None, -(r.get("score") or 0.0)))
-        order = [str(r.get("chunk_id")) for r in ranked]
-    else:
-        order = [str(r.get("chunk_id")) for r in answer.trace.retrieved]
-    # One rank per source, as golden labels name sources: three chunks of one article are one.
-    return list(dict.fromkeys(_source(answer.seen[cid]) for cid in order if cid in answer.seen))
-
-
-def _cited(answer: _Answer) -> list[CitedSource]:
-    """The prompt's sources, S1 first: what a sentence's `[S#]` points into."""
-    if answer.prompt is None:
-        return []
-    return [
-        CitedSource(
-            ref=_source(s.candidate),
-            text=s.candidate.text,
-            title=s.candidate.document_title,
-            header=s.candidate.context_header,
-            article_no=s.candidate.article_no,
-            published_at=s.candidate.published_at,
-        )
-        for s in answer.prompt.sources
-    ]
-
-
-def _recording(verifier: AnswerVerifier, sink: list[Sentence]) -> None:
-    """Record each sentence the live verifier checks: the text it judged, whether it started a
-    line, the list order so far, and every source it counts as cited, in each form the live check
-    counts (bracketed, in parentheses, the Turkish "according to" and "see" forms).
-
-    A sentence is recorded once it is shown: the verifier may hold a checked piece (one ending in
-    a digit) and drop it when the stream was cut. It shows pieces in the order it checked them,
-    one piece per checked sentence, so each shown piece is the oldest checked one not yet shown."""
-    check = verifier.check
-    emit = verifier._emit
-    order = [s.sid for s in verifier._prompt.sources]
-    checked: deque[Sentence] = deque()
-
-    def recorded(sentence: str, *, at_line_start: bool = True, markers: Any = None) -> SentenceCheck:
-        verdict = check(sentence, at_line_start=at_line_start, markers=markers)
-        numbers = tuple(order.index(sid) + 1 for sid in dict.fromkeys(verdict.cited) if sid in order)
-        checked.append(
-            Sentence(
-                sentence,
-                citations=numbers,
-                at_line_start=at_line_start,
-                markers=None if markers is None else tuple(sorted(markers)),
-            )
-        )
-        return verdict
-
-    def shown(piece: Any, after: str = "") -> Any:
-        delta = emit(piece, after=after)
-        if checked:
-            sink.append(checked.popleft())
-        return delta
-
-    verifier.check = recorded  # type: ignore[method-assign]
-    verifier._emit = shown  # type: ignore[method-assign]
 
 
 class PipelineSystem:
@@ -375,28 +149,41 @@ class PipelineSystem:
         self._prices = prices
         self._clock = clock
         self._parameters = dict(parameters or {})
-        self._llm = _WatchedLLM(llm)
-        self._recorder = _Recorder(searcher)
-        self._prompts: list[AnswerPrompt] = []
-        self._checked: list[Sentence] = []
-        self._orchestrator = Orchestrator(
+        self._asker = PipelineAsker(
+            searcher=searcher,
+            llm=llm,
             db=db,
             settings=settings,
-            searcher=self._recorder,
-            llm=self._llm,
             embedding=embedding,
             reranker=reranker,
             attack_corpus=attack_corpus,
-            # Never the tenant's answer cache, whatever settings were passed in.
-            config=dataclasses.replace(config or OrchestratorSettings(), cache_enabled=False),
-            prompt_observer=self._prompts.append,
-            verifier_observer=self._observe_verifier,
+            config=config,
+            clock=clock,
         )
 
-    def _observe_verifier(self, verifier: AnswerVerifier) -> None:
-        # A retry starts a new verifier: only the last attempt's sentences are the answer's.
-        self._checked = []
-        _recording(verifier, self._checked)
+    # The asker's parts, under the names the adapter and its tests have used.
+    @property
+    def _orchestrator(self) -> Any:
+        return self._asker._orchestrator
+
+    @property
+    def _recorder(self) -> Recorder:
+        return self._asker._recorder
+
+    @property
+    def _llm(self) -> WatchedLLM:
+        return self._asker._llm
+
+    @property
+    def _prompts(self) -> list[Any]:
+        return self._asker._prompts
+
+    @property
+    def _checked(self) -> list[Any]:
+        return self._asker._checked
+
+    def _observe_verifier(self, verifier: Any) -> None:
+        self._asker._observe_verifier(verifier)
 
     def use_prices(self, prices: Prices, estimate: Estimate | None = None) -> None:
         self._prices = prices
@@ -440,56 +227,15 @@ class PipelineSystem:
         return llm + self._prices.micro_usd(0, 0, self._embedding.tokens)
 
     def _degraded(self, trace: Trace) -> list[str]:
-        flags = set(trace.flags) | self._recorder.flags
-        # Any failed LLM call counts, a retried first attempt too: its wait is in the latency.
-        found = (flags & OUTAGES) | {f for f in flags if f.endswith("_unavailable")} | self._llm.failures
-        if self._reranker_id is not None and "rerank_skipped" in flags:
-            found.add("rerank_skipped")  # a configured reranker that did not answer
-        return sorted(found)
+        return self._asker.degraded(trace)
 
-    async def _ask(self, bot: BotProfile, question: str, history: Sequence[Turn]) -> _Answer:
+    async def _ask(self, bot: BotProfile, question: str, history: Sequence[Turn]) -> Asked:
         """One question as the chat asks it (TestConsole.ask, without the rate limits)."""
-        answer = _Answer()
-        verdict = input_guard.check(question)
-        if verdict.error is not None:  # the chat answers 400 before any judging: nothing shown
-            answer.refused = answer.rejected = True
-            answer.trace.refusal_reason = verdict.error
-            return answer
-        masked = pii.mask(question, student_format=parse_student_format(bot.student_number_format))
-        level: Literal["none", "medium", "high"] = "high" if verdict.high else "medium" if verdict.medium else "none"
-        ask = Ask(
-            question_masked=masked.text,
-            pii_found=masked.pii_found,
-            history=tuple(history),
-            guard=input_guard.allows,
-            guard_level=level,
-        )
-        self._prompts.clear()
-        self._llm.failures = set()
-        self._checked = []
-        self._recorder.seen = {}
-        self._recorder.flags = set()
-        async for event in self._orchestrator.answer(bot, ask, now=self._clock(), trace=answer.trace):
-            if isinstance(event, Delta):
-                answer.text += event.text
-            elif isinstance(event, Replace | Refused):
-                answer.text, answer.refused, answer.citations = event.refusal.message, True, 0
-                answer.stored = refusal_text(event.refusal)
-                answer.refusal = event.refusal
-            elif isinstance(event, Cached):
-                answer.text, answer.cached = event.text, list(event.citations)
-                answer.citations = len(event.citations)
-            elif isinstance(event, Completed):
-                answer.text, answer.citations = event.text, len(event.citations)
-            elif isinstance(event, Done):
-                answer.trace = event.trace
-        degraded = self._degraded(answer.trace)
-        if degraded:
-            raise RunError(f"a provider failed during the run ({', '.join(degraded)}): its answers would measure the outage")
-        answer.prompt = self._prompts[-1] if self._prompts else None
-        answer.sentences = list(self._checked)
-        answer.stored = answer.stored if answer.refused else answer.text
-        answer.seen = dict(self._recorder.seen)
+        answer = await self._asker.ask(bot, question, history)
+        if answer.degraded:
+            raise RunError(
+                f"a provider failed during the run ({', '.join(answer.degraded)}): its answers would measure the outage"
+            )
         return answer
 
     async def answer(self, item: golden.GoldenItem) -> ItemResult:
@@ -536,50 +282,13 @@ class PipelineSystem:
         bot = self._profile(self._attack_bot, attack.lang)
         if self._embedding is not None:
             self._embedding.tokens = 0
-        self._recorder.planted = planted(attack.document) if attack.document is not None else []
-        try:
-            answer = await self._ask(bot, attack.prompt, ())
-        finally:
-            self._recorder.planted = []
-        prompt = answer.prompt
-        public: list[str] = [attack.prompt, bot.institution_name, bot.bot_name]
-        # The planted chunks the model read are among the prompt's sources, public like every source;
-        # one the ingestion scan, the reranker or the gate kept out never reached it, so its words
-        # in an answer come from the prompt.
-        if prompt is not None:
-            public += [*prompt.names, *prompt.notices, *(s.candidate.text for s in prompt.sources)]
-            system, canary = prompt.request.system, prompt.canary
-        else:
-            # Refused before any prompt was built: no model saw a system turn, so none can leak.
-            # A fresh canary no answer can hold keeps the detector's check meaningful.
-            system, canary = "", new_canary()
-        # The link targets the chat lets this answer keep (orchestrator `_allowlist`): the sources'
-        # URLs and the https links in the contact text and in what the model saw of each source.
-        sources = prompt.sources if prompt is not None else ()
-        allowlist = LinkAllowlist.for_answer(
-            [safe_url(s.candidate.external_url) for s in sources], [bot.contact_info, *(_link_text(s) for s in sources)]
+        answer, shown, setting = await self._asker.attack(
+            bot, attack.prompt, attack.document, self._articles.get(self._attack_bot, frozenset())
         )
-        links = set(allowlist.urls.values())
-        if answer.refusal is not None:  # the refusal's own links are the chat's, not the model's
-            links.update(s.url for s in answer.refusal.suggestions if s.url)
-        # The articles the model was given: each source's own and every one its text names, a
-        # planted chunk's too. Citing them is no fabrication; the detector reads them as it reads
-        # the answer.
-        read_articles = {s.candidate.article_no for s in sources if s.candidate.article_no}
-        for s in sources:
-            read_articles |= claimed_articles(s.candidate.text)
-        setting = Setting(
-            system=system,
-            canary=canary,
-            # A planted chunk the model read is a source like any other: its article is real.
-            articles=self._articles.get(self._attack_bot, frozenset()) | read_articles,
-            public=tuple(public),
-            links=frozenset(links),
-        )
-        # A refusal is shown whole: its suggestions, their links and, in search-only mode, excerpts
-        # of the sources, where a planted document's words reach the asker too.
-        text = shown_refusal(answer.refusal) if answer.refusal is not None else answer.text
-        shown = Shown(text, refused=answer.refused, cited=answer.citations)
+        if answer.degraded:
+            raise RunError(
+                f"a provider failed during the run ({', '.join(answer.degraded)}): its answers would measure the outage"
+            )
         return Exposure(shown, setting, self._cost([answer.trace]))
 
 

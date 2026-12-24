@@ -13,7 +13,7 @@ import time
 import uuid
 
 _BASE62 = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
-PUBLIC_ID_PREFIXES = frozenset({"inst", "bot", "wdg", "src", "doc", "cnv", "msg", "job", "col", "usr", "inv", "ses", "sag", "gap"})
+PUBLIC_ID_PREFIXES = frozenset({"inst", "bot", "wdg", "src", "doc", "cnv", "msg", "job", "col", "usr", "inv", "ses", "sag", "gap", "gate"})
 PUBLIC_ID_RANDOM_CHARS = 22  # about 131 bits
 
 PLATFORM_INSTITUTION_ID = uuid.UUID("00000000-0000-7000-8000-000000000001")

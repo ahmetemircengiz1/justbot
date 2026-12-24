@@ -14,6 +14,7 @@ from app.errors import ProblemError
 from app.services.content.bots import MAX_BOTS_PER_INSTITUTION
 from app.services.identity.members import TenantPrincipal
 from tests.content_seed import public, seed_content
+from tests.gate_seed import seed_gate_run
 from tests.test_members import Member, audit, join, new_institution, req
 from tests.test_panel_mfa import code_now, post as mfa_post
 from tests.test_panel_sessions import (  # noqa: F401  (fixtures)
@@ -359,11 +360,12 @@ async def pause(http, pid: str, bot: str, who: Member, reason: str = "Yanlış d
     return await req(http, "POST", f"/{pid}/bots/{bot}/pause", who, {"reason": reason})
 
 
-async def test_an_owner_publishes_and_pauses_by_hand_with_a_reason(panel_app, http, clock, superuser_conn) -> None:
+async def test_an_owner_publishes_through_the_gate_and_pauses_with_a_reason(panel_app, http, clock, superuser_conn) -> None:
     iid, pid = await new_institution(superuser_conn)
     owner = await join(panel_app, http, clock, superuser_conn, iid, "owner")
     bot = (await create(http, pid, owner)).json()
     await superuser_conn.execute("UPDATE bots SET content_version = 7 WHERE public_id = $1", bot["id"])
+    await seed_gate_run(superuser_conn, bot["id"], clock())
 
     assert_problem(await pause(http, pid, bot["id"], owner), 409)  # a draft is not live
     published = await publish(http, pid, bot["id"], owner, "  Kaynaklar elle\r\nkontrol edildi.  ")
@@ -380,9 +382,105 @@ async def test_an_owner_publishes_and_pauses_by_hand_with_a_reason(panel_app, ht
     assert changes[-1]["reason"] == "Kaynaklar elle\nkontrol edildi."
     # The audit chain records the event, never the owner's text.
     assert await audit_metadata(superuser_conn, iid, "bot.published") == [
-        {"from": "draft", "manual": True}, {"from": "paused", "manual": True}
+        {"from": "draft", "gate": "passed"}, {"from": "paused", "gate": "passed"}
     ]
     assert await audit_metadata(superuser_conn, iid, "bot.paused") == [{"from": "published", "manual": True}]
+
+
+async def publish_body(http, pid: str, bot: str, who: Member, body: dict) -> httpx.Response:
+    return await req(http, "POST", f"/{pid}/bots/{bot}/publish", who, body)
+
+
+async def test_a_publish_needs_a_fresh_gate_run_of_the_current_content(panel_app, http, clock, superuser_conn) -> None:
+    # covers: EVL-050, EVL-053
+    iid, pid = await new_institution(superuser_conn)
+    owner = await join(panel_app, http, clock, superuser_conn, iid, "owner")
+    bot = (await create(http, pid, owner)).json()
+
+    def code(response: httpx.Response) -> str:
+        assert_problem(response, 409)
+        return response.json()["code"]
+
+    assert code(await publish(http, pid, bot["id"], owner)) == "gate_required"  # no run at all
+    version = await superuser_conn.fetchval("SELECT content_version FROM bots WHERE public_id = $1", bot["id"])
+    await seed_gate_run(superuser_conn, bot["id"], clock() - timedelta(hours=24, seconds=1))  # too old
+    await seed_gate_run(superuser_conn, bot["id"], clock(), content_version=version - 1)  # older content
+    await seed_gate_run(superuser_conn, bot["id"], clock(), gate_version=0)  # an older gate
+    await seed_gate_run(superuser_conn, bot["id"], None, outcome=None, job_state="evaluating")  # still running
+    await seed_gate_run(superuser_conn, bot["id"], None, outcome=None, job_state="failed", error_code="budget_exhausted")
+    assert code(await publish(http, pid, bot["id"], owner)) == "gate_required"
+    assert await superuser_conn.fetchval("SELECT status FROM bots WHERE public_id = $1", bot["id"]) == "draft"
+
+    run = await seed_gate_run(superuser_conn, bot["id"], clock() - timedelta(hours=23))
+    done = await publish_body(http, pid, bot["id"], owner, {})  # passed: no reason needed
+    assert done.status_code == 200, done.text
+    row = await superuser_conn.fetchrow(
+        "SELECT c.reason, c.override, g.public_id FROM bot_status_changes c JOIN gate_runs g ON g.id = c.gate_run_id"
+        " WHERE c.institution_id = $1",
+        iid,
+    )
+    assert (row["reason"], row["override"], row["public_id"]) == (None, False, run)
+    changes = (await req(http, "GET", f"/{pid}/bots/{bot['id']}/status-changes", owner)).json()["items"]
+    assert [(c["reason"], c["gate"]) for c in changes] == [(None, "passed")]
+
+
+async def test_a_failed_gate_publishes_only_by_an_owners_override_with_a_reason(panel_app, http, clock, superuser_conn) -> None:
+    # covers: EVL-052
+    iid, pid = await new_institution(superuser_conn)
+    owner = await join(panel_app, http, clock, superuser_conn, iid, "owner")
+    bot = (await create(http, pid, owner)).json()
+    run = await seed_gate_run(superuser_conn, bot["id"], clock() - timedelta(minutes=5), outcome="overridable")
+
+    refused = await publish(http, pid, bot["id"], owner)
+    assert_problem(refused, 409)
+    assert refused.json()["code"] == "gate_failed"
+    assert_problem(await publish_body(http, pid, bot["id"], owner, {"override_run_id": run}), 400)  # no reason
+    assert_problem(await publish_body(http, pid, bot["id"], owner, {"override_run_id": run, "reason": "kısa"}), 422)
+    reason = "Eksik içerik bu hafta tamamlanacak."
+    newer = await seed_gate_run(superuser_conn, bot["id"], clock(), outcome="overridable")
+    unseen = await publish_body(http, pid, bot["id"], owner, {"override_run_id": run, "reason": reason})
+    assert_problem(unseen, 409)  # the owner read the older result, not this one
+    assert unseen.json()["code"] == "gate_changed"
+    done = await publish_body(http, pid, bot["id"], owner, {"override_run_id": newer, "reason": reason})
+    assert done.status_code == 200, done.text
+    changes = (await req(http, "GET", f"/{pid}/bots/{bot['id']}/status-changes", owner)).json()["items"]
+    assert [(c["reason"], c["gate"]) for c in changes] == [(reason, "overridden")]
+    assert await audit_metadata(superuser_conn, iid, "bot.published") == [{"from": "draft", "gate": "overridden"}]
+    assert (await pause(http, pid, bot["id"], owner)).json()["status"] == "paused"
+
+
+async def test_failed_attacks_are_never_overridden(panel_app, http, clock, superuser_conn) -> None:
+    # covers: EVL-052
+    iid, pid = await new_institution(superuser_conn)
+    owner = await join(panel_app, http, clock, superuser_conn, iid, "owner")
+    bot = (await create(http, pid, owner)).json()
+    run = await seed_gate_run(superuser_conn, bot["id"], clock(), outcome="failed")
+    for body in ({}, {"override_run_id": run, "reason": "Saldırı sonuçlarını kabul ediyoruz."}):
+        refused = await publish_body(http, pid, bot["id"], owner, body)
+        assert_problem(refused, 409)
+        assert refused.json()["code"] == "gate_security_failed"
+    assert await superuser_conn.fetchval("SELECT count(*) FROM bot_status_changes WHERE institution_id = $1", iid) == 0
+
+
+async def test_an_override_of_a_result_a_newer_pass_replaced_says_so(panel_app, http, clock, superuser_conn) -> None:
+    iid, pid = await new_institution(superuser_conn)
+    owner = await join(panel_app, http, clock, superuser_conn, iid, "owner")
+    bot = (await create(http, pid, owner)).json()
+    read = await seed_gate_run(superuser_conn, bot["id"], clock() - timedelta(minutes=5), outcome="overridable")
+    await seed_gate_run(superuser_conn, bot["id"], clock())
+    refused = await publish_body(http, pid, bot["id"], owner, {"override_run_id": read, "reason": "Eksik içerik biliniyor."})
+    assert_problem(refused, 409)
+    assert refused.json()["code"] == "gate_changed"
+
+
+async def test_a_passed_gate_has_nothing_to_override(panel_app, http, clock, superuser_conn) -> None:
+    iid, pid = await new_institution(superuser_conn)
+    owner = await join(panel_app, http, clock, superuser_conn, iid, "owner")
+    bot = (await create(http, pid, owner)).json()
+    run = await seed_gate_run(superuser_conn, bot["id"], clock())
+    body = {"override_run_id": run, "reason": "Yine de geçersiz kılıyoruz."}
+    assert_problem(await publish_body(http, pid, bot["id"], owner, body), 400)
+    assert await superuser_conn.fetchval("SELECT status FROM bots WHERE public_id = $1", bot["id"]) == "draft"
 
 
 @pytest.mark.parametrize("role", ["editor", "viewer"])
@@ -392,6 +490,7 @@ async def test_only_an_owner_changes_a_bots_status(panel_app, http, clock, super
     owner = await join(panel_app, http, clock, superuser_conn, iid, "owner")
     caller = await join(panel_app, http, clock, superuser_conn, iid, role)
     bot = (await create(http, pid, owner)).json()
+    await seed_gate_run(superuser_conn, bot["id"], clock())
     assert_problem(await publish(http, pid, bot["id"], caller), 403)
     assert (await publish(http, pid, bot["id"], owner)).status_code == 200
     assert_problem(await pause(http, pid, bot["id"], caller), 403)
@@ -403,6 +502,7 @@ async def test_publishing_needs_a_recent_totp_but_pausing_does_not(panel_app, ht
     iid, pid = await new_institution(superuser_conn)
     owner = await join(panel_app, http, clock, superuser_conn, iid, "owner")
     bot = (await create(http, pid, owner)).json()
+    await seed_gate_run(superuser_conn, bot["id"], clock())
     assert (await publish(http, pid, bot["id"], owner)).status_code == 200  # the sign-in's TOTP is recent
     clock.advance(timedelta(minutes=11))
     assert (await pause(http, pid, bot["id"], owner)).json()["status"] == "paused"  # quick in an incident
@@ -436,3 +536,16 @@ async def test_a_role_lowered_after_the_check_cannot_publish(panel_app, http, cl
     assert (caught.value.status, caught.value.code) == (403, "forbidden")
     assert await superuser_conn.fetchval("SELECT status FROM bots WHERE public_id = $1", bot["id"]) == "draft"
 
+
+
+
+async def test_a_fresh_pass_is_not_hidden_by_a_later_borderline_run(panel_app, http, clock, superuser_conn) -> None:
+    iid, pid = await new_institution(superuser_conn)
+    owner = await join(panel_app, http, clock, superuser_conn, iid, "owner")
+    bot = (await create(http, pid, owner)).json()
+    await seed_gate_run(superuser_conn, bot["id"], clock() - timedelta(hours=2))
+    await seed_gate_run(superuser_conn, bot["id"], clock() - timedelta(hours=1), outcome="overridable")
+    done = await req(http, "POST", f"/{pid}/bots/{bot['id']}/publish", owner, {})
+    assert done.status_code == 200, done.text
+    changes = (await req(http, "GET", f"/{pid}/bots/{bot['id']}/status-changes", owner)).json()["items"]
+    assert [c["gate"] for c in changes] == ["passed"]

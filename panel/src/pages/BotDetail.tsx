@@ -1,6 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState, type FormEvent } from "react";
 import { ApiError } from "../api/client";
+import type { GateRun } from "../api/gate";
 import {
   botFormSchema,
   botSchema,
@@ -15,9 +16,11 @@ import {
 import { fieldErrors } from "../auth/formErrors";
 import { ErrorText } from "../components/ErrorText";
 import { Field, TextAreaField } from "../components/Field";
+import { GATE_POLL_LIMIT_MS, gateKey, GateSection, useGate } from "../components/GateSection";
 import { useStepUp } from "../components/StepUp";
 import { usePanel } from "../context";
 import type { Messages } from "../i18n";
+import { publishMode } from "../lib/gate";
 import { href, type Route } from "../router";
 
 
@@ -172,6 +175,7 @@ function SettingsForm({
     onSuccess: (saved) => {
       client.setQueryData(["bot", institution.id, bot.id], saved);
       void client.invalidateQueries({ queryKey: ["bots", institution.id] });
+      void client.invalidateQueries({ queryKey: gateKey(institution.id, bot.id) }); // a result holds only for the settings it measured
       onSaved();
     },
     onError: (error) => setErrors(serverFieldErrors(error, t)),
@@ -305,7 +309,33 @@ function SettingsForm({
   );
 }
 
+/** The publish gate and what its result allows: the gate for editors and owners, publishing and
+ * pausing for owners. */
 function StatusSection({ institution, bot, onChanged }: { institution: Institution; bot: Bot; onChanged: () => void }) {
+  const canMeasure = institution.role !== "viewer";
+  const [pollUntil, setPollUntil] = useState(() => Date.now() + GATE_POLL_LIMIT_MS);
+  const gate = useGate(institution, bot, canMeasure, pollUntil);
+  return (
+    <>
+      {canMeasure ? (
+        <GateSection institution={institution} bot={bot} gate={gate} pollUntil={pollUntil} onWatch={() => setPollUntil(Date.now() + GATE_POLL_LIMIT_MS)} />
+      ) : null}
+      <PublishSection institution={institution} bot={bot} governing={gate.data?.governing} onChanged={onChanged} />
+    </>
+  );
+}
+
+function PublishSection({
+  institution,
+  bot,
+  governing,
+  onChanged,
+}: {
+  institution: Institution;
+  bot: Bot;
+  governing: GateRun | null | undefined; // undefined: not known yet
+  onChanged: () => void;
+}) {
   const { api, t, lang } = usePanel();
   const client = useQueryClient();
   const [run, dialog] = useStepUp();
@@ -318,8 +348,10 @@ function StatusSection({ institution, bot, onChanged }: { institution: Instituti
     queryFn: ({ signal }) => api.get(`${botPath(institution.id, bot.id)}/status-changes`, statusChangesSchema, signal),
   });
   const action: "publish" | "pause" = bot.status === "published" ? "pause" : "publish";
+  const mode = action === "pause" ? "pause" : governing === undefined ? "unknown" : publishMode(governing);
+  const reasonNeeded = mode !== "publish";
   const change = useMutation({
-    mutationFn: (body: { reason: string }) => run(() => api.post(`${botPath(institution.id, bot.id)}/${action}`, botSchema, body)),
+    mutationFn: (body: { reason?: string; override_run_id?: string }) => run(() => api.post(`${botPath(institution.id, bot.id)}/${action}`, botSchema, body)),
     onSuccess: (saved) => {
       client.setQueryData(["bot", institution.id, bot.id], saved);
       void client.invalidateQueries({ queryKey: ["bots", institution.id] });
@@ -328,6 +360,8 @@ function StatusSection({ institution, bot, onChanged }: { institution: Instituti
       onChanged();
       setNotice(saved.status === "published" ? t.publishedNotice : t.pausedNotice);
     },
+    // A refused publish may mean the result changed meanwhile: read it again.
+    onError: () => void client.invalidateQueries({ queryKey: gateKey(institution.id, bot.id) }),
   });
   const when = (iso: string) => new Date(iso).toLocaleString(lang === "tr" ? "tr-TR" : "en-GB");
 
@@ -335,13 +369,19 @@ function StatusSection({ institution, bot, onChanged }: { institution: Instituti
     event.preventDefault();
     if (change.isPending) return;
     setNotice(null);
+    if (!reasonNeeded && reason.trim() === "") {
+      setError(null);
+      change.mutate({});
+      return;
+    }
     const parsed = reasonFormSchema.safeParse({ reason });
     if (!parsed.success) {
       setError(fieldErrors(parsed.error, t).reason ?? t.unexpectedError);
       return;
     }
     setError(null);
-    change.mutate(parsed.data);
+    // The run on this screen: the server refuses the override if another result counts by now.
+    change.mutate(mode === "override" && governing ? { ...parsed.data, override_run_id: governing.id } : parsed.data);
   };
   const cancelled = change.error instanceof ApiError && change.error.code === "step_up_cancelled";
 
@@ -353,17 +393,27 @@ function StatusSection({ institution, bot, onChanged }: { institution: Instituti
       <p role="status" className="jb-notice">
         {notice}
       </p>
-      {isOwner ? (
+      {isOwner ? <ErrorText error={cancelled ? null : change.error} /> : <p>{t.ownerOnlyStatus}</p>}
+      {isOwner && mode === "needs_gate" ? <p>{t.publishNeedsGate}</p> : null}
+      {isOwner && mode === "blocked" ? <p className="jb-warning">{t.publishBlocked}</p> : null}
+      {isOwner && (mode === "publish" || mode === "override" || mode === "pause") ? (
         <form onSubmit={submit} noValidate>
-          <ErrorText error={cancelled ? null : change.error} />
-          <TextAreaField label={t.reason} name="reason" hint={t.reasonHint} rows={2} value={reason} onChange={(e) => setReason(e.target.value)} error={error} />
-          <button type="submit" className={action === "publish" ? "jb-primary" : "jb-danger"} disabled={change.isPending}>
-            {action === "publish" ? t.publish : t.pause}
+          {mode === "publish" ? <p>{t.publishPassed}</p> : null}
+          {mode === "override" ? <p className="jb-warning">{t.publishOverride}</p> : null}
+          <TextAreaField
+            label={reasonNeeded ? t.reason : t.reasonOptional}
+            name="reason"
+            hint={mode === "publish" ? t.reasonOptionalHint : mode === "override" ? t.overrideHint : t.reasonHint}
+            rows={2}
+            value={reason}
+            onChange={(e) => setReason(e.target.value)}
+            error={error}
+          />
+          <button type="submit" className={mode === "publish" ? "jb-primary" : "jb-danger"} disabled={change.isPending}>
+            {mode === "publish" ? t.publish : mode === "override" ? t.publishAnyway : t.pause}
           </button>
         </form>
-      ) : (
-        <p>{t.ownerOnlyStatus}</p>
-      )}
+      ) : null}
       {dialog}
       <h3>{t.history}</h3>
       <ErrorText error={history.error} />
@@ -373,7 +423,8 @@ function StatusSection({ institution, bot, onChanged }: { institution: Instituti
           {history.data.items.map((item) => (
             <li key={`${item.created_at}-${item.status}`}>
               <strong>{t.historyEntry(t.botStatus[item.status], item.content_version)}</strong> · <time dateTime={item.created_at}>{when(item.created_at)}</time>
-              <p>{item.reason}</p>
+              {item.gate ? ` · ${t.gateHistory[item.gate]}` : null}
+              {item.reason ? <p>{item.reason}</p> : null}
             </li>
           ))}
         </ul>

@@ -60,6 +60,7 @@ PATH_PARAMS = {
     "widget_id": "widget",
     "conversation_id": "conversation",
     "gap_id": "gap",
+    "run_id": "run",
     # Not secret on their own: the foreign bot and document around them make the path foreign.
     "version_no": "version",
     "ordinal": "ordinal",
@@ -139,6 +140,19 @@ async def make_tenant(panel_app, http, clock, superuser_conn, label: str, grant_
         " SELECT gen_random_uuid(), institution_id, id, 'paused', $2, 0, 'usr_canary' FROM bots WHERE public_id = $1",
         content.bot_public, f"reason {tag}",
     )
+    # A publish gate run whose items carry the tag (#131), on its gate job.
+    gate_job, gate_public = uuid.uuid4(), public("gate")
+    await superuser_conn.execute(
+        "INSERT INTO jobs (id, public_id, institution_id, bot_id, kind) SELECT $2, $3, institution_id, id, 'gate'"
+        " FROM bots WHERE public_id = $1",
+        content.bot_public, gate_job, public("job"),
+    )
+    await superuser_conn.execute(
+        "INSERT INTO gate_runs (id, public_id, institution_id, bot_id, job_id, content_version, gate_version,"
+        " estimate_tokens, items, created_by) SELECT gen_random_uuid(), $2, institution_id, id, $3, 0, 1, 0, $4::jsonb,"
+        " 'usr_canary' FROM bots WHERE public_id = $1",
+        content.bot_public, gate_public, gate_job, json.dumps([{"question": f"question {tag}"}]),
+    )
     # Two widgets (the list pages), each offering the bot; names and origins carry the tag.
     widget_ids = []
     for n in range(2):
@@ -185,7 +199,7 @@ async def make_tenant(panel_app, http, clock, superuser_conn, label: str, grant_
         answer, content.message, gap_uuid, iid, content.bot, "[" + ",".join(["1"] + ["0"] * 767) + "]",
         FrozenClock().now - timedelta(hours=1),
     )
-    ids = {"conversation": conversation, "widget": widget_ids[0], "institution": pid, "member": viewer.public_id, "invite": invited.json()["id"], "session": session, "bot": content.bot_public, "job": content.job_public, "document": content.document_public, "version": "1", "ordinal": "0", "gap": gap_public}
+    ids = {"conversation": conversation, "widget": widget_ids[0], "institution": pid, "member": viewer.public_id, "invite": invited.json()["id"], "session": session, "bot": content.bot_public, "job": content.job_public, "document": content.document_public, "version": "1", "ordinal": "0", "gap": gap_public, "run": gate_public}
     tenant = Tenant(iid, ids, owner)
     for staff in grant_to:
         granted = await req(
@@ -196,7 +210,7 @@ async def make_tenant(panel_app, http, clock, superuser_conn, label: str, grant_
         ids.setdefault("grant", granted.json()["id"])
     tenant.target = f"{tag}-target"
     # Data: what only members (or staff under a grant) may read.
-    tenant.data_markers = {owner.email, viewer.email, invite_email, second_email, tenant.target, ids["member"], ids["invite"], ids["grant"], ids["session"], ids["bot"], ids["job"], ids["document"], ids["conversation"], ids["gap"], cited, *widget_ids, f"https://{tag.lower()}-0.edu.tr"}
+    tenant.data_markers = {owner.email, viewer.email, invite_email, second_email, tenant.target, ids["member"], ids["invite"], ids["grant"], ids["session"], ids["bot"], ids["job"], ids["document"], ids["conversation"], ids["gap"], ids["run"], cited, *widget_ids, f"https://{tag.lower()}-0.edu.tr"}
     # Everything, including the name, slug, domains and id that platform staff see in their list.
     tenant.markers = tenant.data_markers | {tag, tag.lower(), pid}
     return tenant

@@ -29,6 +29,7 @@ from app.routers import (
     panel_console,
     panel_conversations,
     panel_dashboard,
+    panel_gate,
     panel_widgets,
     panel_documents,
     panel_gaps,
@@ -230,6 +231,7 @@ def create_app(settings: Settings | None = None, providers: Providers | None = N
     app.include_router(panel_support.router)
     app.include_router(panel_audit.router)
     app.include_router(panel_bots.router)
+    app.include_router(panel_gate.router)
     app.include_router(panel_widgets.router)
     app.include_router(widget_public.router)
     app.include_router(hosted_page.router)
@@ -483,6 +485,14 @@ def _build_auth(app: FastAPI, settings: Settings, resources: AsyncExitStack) -> 
         QuotaSettings.from_settings(settings),
         Prices(settings.llm_price_input_micro_usd_per_mtok, settings.llm_price_output_micro_usd_per_mtok),
         clock,
+    )
+    from app.services.gate.service import GateService
+
+    app.state.gate = GateService(
+        app.state.db,
+        clock,
+        app.state.job_queue,
+        Prices(settings.llm_price_input_micro_usd_per_mtok, settings.llm_price_output_micro_usd_per_mtok),
     )
     app.state.review = ReviewService(app.state.db, list_cursors, clock)
     app.state.documents = DocumentService(app.state.db, list_cursors, clock, app.state.object_store)

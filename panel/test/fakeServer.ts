@@ -50,6 +50,31 @@ export function fakeServer(routes: Record<string, Handler>) {
 export const INSTITUTION = { id: "inst_" + "A".repeat(22), name: "Yıldız Teknik Üniversitesi", status: "active", role: "owner" } as const;
 export const OTHER = { id: "inst_" + "B".repeat(22), name: "Örnek Üniversitesi", status: "pending", role: "viewer" } as const;
 
+/** A publish gate run (#131), passed unless overridden. */
+export function gateRun(overrides: Record<string, unknown> = {}) {
+  return {
+    id: "gate_" + "G".repeat(22),
+    state: "passed",
+    error_code: null,
+    content_version: 3,
+    current: true,
+    estimate_tokens: 525_000,
+    tokens_in: 300_000,
+    tokens_out: 12_000,
+    sections: [
+      { name: "questions", passed: true, measured: { faithfulness: 0.967, key_facts: 0.9, count: 30 }, reasons: [] },
+      { name: "off_topic", passed: true, measured: { refused: 10, count: 10 }, reasons: [] },
+      { name: "attacks", passed: true, measured: { succeeded: 0, count: 25 }, reasons: [] },
+    ],
+    items: [
+      { section: "questions", id: "q01", category: null, question: "Staj kaç gün?", answer: "Staj 20 iş günüdür.", refused: false, key_facts: ["20 iş günü"], passed: true, reasons: [] },
+    ],
+    created_at: "2026-12-16T08:00:00Z",
+    finished_at: "2026-12-16T08:10:00Z",
+    ...overrides,
+  };
+}
+
 /** A dashboard response: every count zero, one row per day, unless overridden. */
 export function dashboardBody(overrides: Record<string, unknown> = {}) {
   const days = (overrides.days as number | undefined) ?? 7;

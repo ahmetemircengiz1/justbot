@@ -9,8 +9,9 @@ the institution row, so a role lowered a moment ago is already in force.
 That lock also serializes slug checks and the per-institution bot cap. Text
 fields are NFC-normalized and refuse control, invisible and bidirectional
 characters (a name is shown in the panel and the widget). Bots start as
-drafts; until the publish gate (M8) an owner publishes or pauses one by hand,
-with a reason kept in `bot_status_changes` (decision record 2026-12-17).
+drafts; an owner publishes one through the publish gate (Spec 06 section 7,
+decision record 2026-12-19) and pauses it with a reason; both are kept in
+`bot_status_changes`.
 """
 
 from __future__ import annotations
@@ -174,10 +175,11 @@ class BotChanges:
 @dataclass(frozen=True)
 class StatusChangeView:
     status: str
-    reason: str
+    reason: str | None  # None: published through a passed gate
     content_version: int
     actor_id: str
     created_at: datetime
+    gate: str | None = None  # passed | overridden for a publish through the gate; None otherwise
 
 
 _COLUMNS = (
@@ -404,14 +406,35 @@ class BotService:
         await remove_objects(self._store, ctx.institution_id, keys)
 
     async def set_status(
-        self, ctx: TenantPrincipal, bot_public_id: str, status: str, reason: str, *, ip_hash: str | None
+        self,
+        ctx: TenantPrincipal,
+        bot_public_id: str,
+        status: str,
+        reason: str | None,
+        *,
+        override_run: str | None = None,
+        ip_hash: str | None,
     ) -> BotView:
-        """An owner publishes (from draft or paused) or pauses (from published) a bot by hand, with
-        a reason (decision record 2026-12-17). Publishing pins the content version it opened;
-        anything else is a 409 `invalid_transition`. Roles re-read under the institution lock."""
+        """An owner publishes (from draft or paused) or pauses (from published) a bot; anything
+        else is a 409 `invalid_transition`. Roles re-read under the institution lock.
+
+        Publishing goes through the publish gate (Spec 06 section 7, decision record
+        2026-12-19-yayin-kapisi): it needs a run of the bot's current content version finished in
+        the last 24 hours. Passed, the bot publishes (a reason is optional). Failed outside the
+        attacks, the owner may override it with a reason, naming the run
+        whose result was read (`override_run`; a newer one is a 409 `gate_changed`). Failed in the attacks,
+        it never publishes. A pause still needs a reason. Publishing pins the content version the
+        run measured."""
+        from app.services.gate.service import bot_state, governing_run  # the gate builds on this module
+
         if status not in ("published", "paused"):
             raise _invalid()
-        text = clean_text(reason, min_length=MIN_STATUS_REASON, max_length=MAX_STATUS_REASON, multiline=True)
+        if status == "paused" and override_run is not None:
+            raise _invalid()
+        override = override_run is not None
+        text = None
+        if reason is not None or status == "paused" or override:
+            text = clean_text(reason or "", min_length=MIN_STATUS_REASON, max_length=MAX_STATUS_REASON, multiline=True)
         async with tenant_session(self._db, ctx.institution_id, user_id=ctx.user_id) as s:
             await self._lock(s, ctx, OWNER)
             row = await self._row(s, ctx.institution_id, bot_public_id, lock=True)
@@ -419,6 +442,21 @@ class BotService:
             if row.status not in allowed_from:
                 raise ProblemError(409, "invalid_transition")
             now = self._clock()
+            run_id, gate = None, None
+            if status == "published":
+                state = await bot_state(s, ctx.institution_id, bot_id=row.id)
+                run = await governing_run(s, state, now)  # type: ignore[arg-type]
+                if run is None:
+                    raise ProblemError(409, "gate_required")
+                if run.outcome == "failed":
+                    raise ProblemError(409, "gate_security_failed")  # EVL-052: never overridden
+                if run.outcome == "overridable" and not override:
+                    raise ProblemError(409, "gate_failed")
+                if override and run.public_id != override_run:
+                    raise ProblemError(409, "gate_changed")  # not the result the owner read
+                if run.outcome == "passed" and override:
+                    raise _invalid()  # nothing to override
+                run_id, gate = run.id, "overridden" if override else "passed"
             values: dict[str, Any] = {"status": status, "updated_at": now}
             if status == "published":
                 values["published_version"] = row.content_version
@@ -433,14 +471,21 @@ class BotService:
                     content_version=row.content_version,
                     actor_id=ctx.user_public_id,
                     created_at=now,
+                    gate_run_id=run_id,
+                    override=override,
                 )
             )
             action = "bot.published" if status == "published" else "bot.paused"
-            await self._audit(s, ctx, action, bot_public_id, {"from": row.status, "manual": True}, ip_hash)
+            metadata: dict[str, Any] = {"from": row.status}
+            if gate is not None:
+                metadata["gate"] = gate
+            else:
+                metadata["manual"] = True
+            await self._audit(s, ctx, action, bot_public_id, metadata, ip_hash)
             return _view(await self._row(s, ctx.institution_id, bot_public_id))
 
     async def status_changes(self, ctx: TenantPrincipal, bot_public_id: str) -> list[StatusChangeView]:
-        """The bot's latest manual status changes, newest first (at most MAX_STATUS_CHANGES_SHOWN)."""
+        """The bot's latest status changes, newest first (at most MAX_STATUS_CHANGES_SHOWN)."""
         async with tenant_session(self._db, ctx.institution_id, user_id=ctx.user_id) as s:
             row = await self._row(s, ctx.institution_id, bot_public_id)
             rows = (
@@ -451,13 +496,25 @@ class BotService:
                         BotStatusChange.content_version,
                         BotStatusChange.actor_id,
                         BotStatusChange.created_at,
+                        BotStatusChange.gate_run_id,
+                        BotStatusChange.override,
                     )
                     .where(BotStatusChange.institution_id == ctx.institution_id, BotStatusChange.bot_id == row.id)
                     .order_by(BotStatusChange.created_at.desc(), BotStatusChange.id.desc())
                     .limit(MAX_STATUS_CHANGES_SHOWN)
                 )
             ).all()
-        return [StatusChangeView(r.status, r.reason, r.content_version, r.actor_id, r.created_at) for r in rows]
+        return [
+            StatusChangeView(
+                r.status,
+                r.reason,
+                r.content_version,
+                r.actor_id,
+                r.created_at,
+                None if r.gate_run_id is None else "overridden" if r.override else "passed",
+            )
+            for r in rows
+        ]
 
     # --- helpers ----------------------------------------------------------------------------
 

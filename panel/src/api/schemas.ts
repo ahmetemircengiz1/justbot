@@ -61,10 +61,12 @@ export const botsSchema = z.object({ items: z.array(botSchema), next_cursor: z.s
 
 export const statusChangeSchema = z.object({
   status: z.enum(["published", "paused"]),
-  reason: z.string(),
+  // null: published through a passed publish gate (#131), which needs no reason
+  reason: z.string().nullable(),
   content_version: z.number().int(),
   actor_id: z.string(),
   created_at: z.string(),
+  gate: z.enum(["passed", "overridden"]).nullable().optional(),
 });
 export type StatusChange = z.infer<typeof statusChangeSchema>;
 export const statusChangesSchema = z.object({ items: z.array(statusChangeSchema).max(20) });
