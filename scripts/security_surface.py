@@ -54,6 +54,7 @@ SURFACE: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("deploy/*", ("infra",)),
     ("**/Dockerfile", ("infra",)),
     (".github/*", ("infra",)),
+    ("scripts/ci_scope.py", ("infra",)),  # it decides which checks run
     ("**/requirements*.txt", ("infra",)),
     ("**/package.json", ("infra",)),
     (".env.example", ("infra",)),
