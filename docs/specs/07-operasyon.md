@@ -117,6 +117,6 @@ Genel bakış · RAG kalitesi ve gecikme · Güvenlik · Maliyet ve bütçe · I
 
 ## 11. Süreç araçları (sinefil'den, bu projeye uyarlanmış)
 
-- **OPS-090 (MUST)** Script'ler: `check_rules.py` (kural kapısı), `verify_local.py` (pre-push yerel suite), `security_surface.py` (güvenlik sınıfı eşlemesi), `pr_review_gate.py` (PR gövdesi bölümleri), `claude_check_hook.py` (Claude Code kancası), `ci_health.py` (CI izleme).
+- **OPS-090 (MUST)** Script'ler: `check_rules.py` (kural kapısı), `verify_local.py` (pre-push yerel suite), `security_surface.py` (güvenlik sınıfı eşlemesi), `pr_review_gate.py` (PR gövdesi bölümleri), `ci_scope.py` (değişikliğin gerektirdiği CI işleri; şüphede hepsi), `claude_check_hook.py` (Claude Code kancası), `ci_health.py` (CI izleme).
 - **OPS-091 (MUST)** Skill'ler (`.claude/skills/`, İngilizce): `pr-flow`, `issue-protocol`, `decision-record`, `security-check`, `perf-measurement`, `code-catalog`, `project-brain`, `release`, `browser-verification`, `eval-run` (canlı değerlendirme akışı ve "koşmak ister misiniz?" sorusu), `planner`.
 - **OPS-092 (MUST)** Sinefil'e özgü parçalar alınmaz: Mac runner / CI kuyruğu / bekçi, iOS-mobil eşitliği, TestFlight, 4 kişilik sahiplik dosyası.

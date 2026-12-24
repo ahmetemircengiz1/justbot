@@ -1,4 +1,6 @@
 name: CI
+# The base branch comes first: scripts/ci_scope.py reads from it what a pull request's run tested.
+run-name: CI (${{ github.base_ref || github.ref_name }}) ${{ github.event.pull_request.title || github.event.head_commit.message }}
 
 on:
   pull_request:
@@ -6,23 +8,43 @@ on:
     branches: [main]
   # The release pipeline runs this whole suite first: red, no image (OPS-021).
   workflow_call:
+  workflow_dispatch: # a full run by hand
 
 permissions:
   contents: read
 
+# A newer push replaces a pull request's run. On main every merge keeps its own run: each tests only
+# what its merge changed, so a cancelled one would leave a change untested.
 concurrency:
-  group: ci-${{ github.ref }}
-  cancel-in-progress: true
+  group: ci-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  # Always runs, first: the cheap checks, then which of the jobs below this change needs
+  # (scripts/ci_scope.py). GitHub bills every job by the started minute, so they share one.
   rules:
-    name: Rule gate + script tests
+    name: Secret scan + rule gate + scope
     runs-on: ubuntu-24.04
     timeout-minutes: 15
+    permissions:
+      contents: read
+      actions: read # on main: did the pull request's run pass on this exact tree?
+    outputs:
+      backend: ${{ steps.scope.outputs.backend }}
+      eval: ${{ steps.scope.outputs.eval }}
+      widget: ${{ steps.scope.outputs.widget }}
+      panel: ${{ steps.scope.outputs.panel }}
+      parser: ${{ steps.scope.outputs.parser }}
+      reranker: ${{ steps.scope.outputs.reranker }}
+      image: ${{ steps.scope.outputs.image }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
+      - name: Secret scan (gitleaks)
+        run: |
+          # v8.24.0, read-only: the later steps run scripts from this checkout.
+          docker run --rm -v "$PWD:/repo:ro" zricethezav/gitleaks@sha256:2bcceac45179b3a91bff11a824d0fb952585b429e54fc928728b1d4d5c3e5176 detect --source /repo --redact --no-banner
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
@@ -50,8 +72,17 @@ jobs:
         env:
           HYPOTHESIS_PROFILE: ci
         run: python -m pytest -q scripts/tests
+      - name: Scope (which jobs this change needs)
+        id: scope
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BEFORE_SHA: ${{ github.event.before }}
+          GH_TOKEN: ${{ github.token }}
+        run: python scripts/ci_scope.py
 
   backend:
+    needs: rules
+    if: needs.rules.outputs.backend == 'true'
     name: Backend tests (incl. Postgres, no live)
     runs-on: ubuntu-24.04
     timeout-minutes: 20
@@ -90,6 +121,8 @@ jobs:
         run: python -m pytest -q -m "not live"
 
   eval:
+    needs: rules
+    if: needs.rules.outputs.eval == 'true'
     name: Eval tests (metrics, sets; fake providers only)
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -106,6 +139,8 @@ jobs:
         run: python -m pytest -q -m "not live" eval/tests
 
   widget:
+    needs: rules
+    if: needs.rules.outputs.widget == 'true'
     name: Hosted chat page and widget.js (vitest, axe, committed build, size budgets)
     runs-on: ubuntu-24.04
     timeout-minutes: 15
@@ -129,6 +164,8 @@ jobs:
           test -z "$(git status --porcelain -- backend/app/static/chat backend/app/static/loader)"
 
   panel:
+    needs: rules
+    if: needs.rules.outputs.panel == 'true'
     name: Admin panel (tsc, eslint, vitest, axe, committed build)
     runs-on: ubuntu-24.04
     timeout-minutes: 15
@@ -153,6 +190,8 @@ jobs:
           test -z "$(git status --porcelain -- backend/app/static/panel)"
 
   parser:
+    needs: rules
+    if: needs.rules.outputs.parser == 'true'
     name: Parser sandbox tests (limits on Linux)
     runs-on: ubuntu-24.04
     timeout-minutes: 15
@@ -168,6 +207,8 @@ jobs:
           justbot-parser-test:ci
 
   reranker:
+    needs: rules
+    if: needs.rules.outputs.reranker == 'true'
     name: Reranker service tests (no model)
     runs-on: ubuntu-24.04
     timeout-minutes: 15
@@ -181,6 +222,8 @@ jobs:
         run: docker run --rm --network none --tmpfs /tmp -e HOME=/tmp -e HYPOTHESIS_PROFILE=ci justbot-reranker-test:ci
 
   image:
+    needs: rules
+    if: needs.rules.outputs.image == 'true'
     name: Backend image build + compose config
     runs-on: ubuntu-24.04
     timeout-minutes: 20
@@ -209,15 +252,3 @@ jobs:
         run: |
           python -m pip install --require-hashes -r parser/requirements-dev.txt
           python -m pytest -q parser/tests/test_container.py
-
-  secrets:
-    name: Secret scan (gitleaks)
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          fetch-depth: 0
-      - name: gitleaks
-        run: |
-          docker run --rm -v "$PWD:/repo" zricethezav/gitleaks:v8.24.0 detect --source /repo --redact --no-banner
