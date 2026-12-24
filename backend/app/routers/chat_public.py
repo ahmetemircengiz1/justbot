@@ -23,7 +23,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from app.security.panel_auth import client_ip
 from app.models.chat import FEEDBACK_REASONS, MAX_FEEDBACK_COMMENT_CHARS
 from app.services.chat.helpers import ChatHelpers, FeedbackIn
-from app.services.chat.service import MAX_MESSAGE_CHARS, ChatService, Question, StreamEvent
+from app.services.chat.service import MAX_MESSAGE_CHARS, ChatService, Question, StreamEvent, Unrouted
 from app.routers.widget_public import bearer
 
 logger = logging.getLogger(__name__)
@@ -120,7 +120,7 @@ async def post_message(
 ) -> StreamingResponse:
     # PUBLIC ENDPOINT: the widget session token (Bearer) is the credential, re-checked per question; chat origin only.
     service: ChatService = request.app.state.chat
-    question: Question = await service.prepare(
+    question: Question | Unrouted = await service.prepare(
         bearer(authorization),
         request_origin=request.headers.get("origin"),
         ip=client_ip(request),

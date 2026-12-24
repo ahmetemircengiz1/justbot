@@ -12,7 +12,7 @@ from app.models.chat import (
     Message,
     QueryTrace,
 )
-from app.models.content import Bot, BotStatusChange, Chunk, Document, DocumentVersion, Job, Source
+from app.models.content import Bot, BotStatusChange, Chunk, Document, DocumentVersion, GateRun, Job, Source
 from app.models.identity import (
     Invite,
     Membership,
@@ -31,6 +31,7 @@ __all__ = [
     "Base",
     "Bot",
     "BotStatusChange",
+    "GateRun",
     "BotVocabulary",
     "Chunk",
     "Conversation",

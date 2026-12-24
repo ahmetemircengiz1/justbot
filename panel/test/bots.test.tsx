@@ -5,7 +5,7 @@ import userEvent from "@testing-library/user-event";
 import axe from "axe-core";
 import { beforeEach, describe, expect, it } from "vitest";
 import { App } from "../src/App";
-import { empty, fakeServer, INSTITUTION, json, problem } from "./fakeServer";
+import { empty, fakeServer, gateRun, INSTITUTION, json, problem } from "./fakeServer";
 
 const BOT_ID = "bot_" + "C".repeat(22);
 const BASE = `/institutions/${INSTITUTION.id}/bots`;
@@ -42,6 +42,8 @@ function server(role: "owner" | "editor" | "viewer", extra: Parameters<typeof fa
     [`GET ${BASE}`]: () => json(200, { items: [current], next_cursor: null }),
     [`GET ${BASE}/${BOT_ID}`]: () => json(200, current),
     [`GET ${BASE}/${BOT_ID}/status-changes`]: () => json(200, { items: history }),
+    [`GET ${BASE}/${BOT_ID}/gate`]: () => json(200, { run: gateRun(), governing: gateRun(), startable: false }),
+    [`GET ${BASE}/${BOT_ID}/gate/estimate`]: () => json(200, { tokens: 525_000, micro_usd: null }),
     [`PATCH ${BASE}/${BOT_ID}`]: (call) => {
       const body = call.body as Record<string, unknown>;
       current = { ...current, ...body, settings: { ...current.settings, ...(body.settings as object) }, updated_at: "2026-12-16T09:00:00Z" } as typeof current;
@@ -49,7 +51,7 @@ function server(role: "owner" | "editor" | "viewer", extra: Parameters<typeof fa
     },
     [`POST ${BASE}/${BOT_ID}/publish`]: (call) => {
       current = { ...current, status: "published", published_version: 3, updated_at: "2026-12-16T10:00:00Z" };
-      history.unshift({ status: "published", reason: (call.body as { reason: string }).reason, content_version: 3, actor_id: "usr_x", created_at: "2026-12-16T10:00:00Z" });
+      history.unshift({ status: "published", reason: (call.body as { reason?: string }).reason ?? null, gate: "passed", content_version: 3, actor_id: "usr_x", created_at: "2026-12-16T10:00:00Z" });
       return json(200, current);
     },
     [`POST ${BASE}/${BOT_ID}/pause`]: () => {
@@ -181,8 +183,8 @@ describe("the settings form", () => {
   });
 });
 
-describe("publishing by hand (decision record 2026-12-17)", () => {
-  it("needs a reason, asks for a fresh code when the server wants one, and shows the history", async () => {
+describe("publishing and pausing", () => {
+  it("checks a reason that is given, asks for a fresh code when the server wants one, and shows the history", async () => {
     const user = userEvent.setup();
     let fresh = false;
     const s = server("owner", {
@@ -194,12 +196,13 @@ describe("publishing by hand (decision record 2026-12-17)", () => {
     const publish = s.routes[`POST ${BASE}/${BOT_ID}/publish`]!;
     s.routes[`POST ${BASE}/${BOT_ID}/publish`] = (call) => (fresh ? publish(call) : problem(403, "step_up_required"));
     at(`/i/${INSTITUTION.id}/bots/${BOT_ID}`, s);
-    await screen.findByText("Henüz elle yapılmış bir durum değişikliği yok.");
+    await screen.findByText("Henüz bir durum değişikliği yok.");
+    await user.type(await screen.findByLabelText("Gerekçe (isteğe bağlı)"), "Kaynak");
     await user.click(screen.getByRole("button", { name: "Yayınla" }));
     expect(screen.getByText("Gerekçe en az 10 karakter olmalı.")).toBeTruthy();
     expect(calls(s, "POST", `${BASE}/${BOT_ID}/publish`)).toHaveLength(0);
 
-    await user.type(screen.getByLabelText("Gerekçe"), "Kaynaklar elle kontrol edildi.");
+    await user.type(screen.getByLabelText("Gerekçe (isteğe bağlı)"), "lar elle kontrol edildi.");
     await user.click(screen.getByRole("button", { name: "Yayınla" }));
     const dialog = await screen.findByRole("dialog");
     await user.type(within(dialog).getByLabelText("Doğrulama kodu"), "123456");
@@ -246,7 +249,7 @@ describe("review round 1", () => {
     expect(await screen.findByText("Kaydedildi.")).toBeTruthy();
     await user.clear(screen.getByLabelText("Açıklama"));
     await user.type(screen.getByLabelText("Açıklama"), "Henüz kaydedilmedi");
-    await user.type(screen.getByLabelText("Gerekçe"), "Kaynaklar elle kontrol edildi.");
+    await user.type(await screen.findByLabelText("Gerekçe (isteğe bağlı)"), "Kaynaklar elle kontrol edildi.");
     await user.click(screen.getByRole("button", { name: "Yayınla" }));
     expect(await screen.findByText("Bot yayına alındı.")).toBeTruthy();
     expect((screen.getByLabelText("Açıklama") as HTMLTextAreaElement).value).toBe("Henüz kaydedilmedi");

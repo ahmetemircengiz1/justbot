@@ -36,6 +36,10 @@ PROBLEM_TITLES: dict[str, dict[Lang, str]] = {
     },
     "slug_taken": {"tr": "Bu kısa ad bu kurumda zaten kullanılıyor.", "en": "This short name is already used in this institution."},
     "invalid_transition": {"tr": "Botun şu anki durumu bu değişikliğe izin vermiyor.", "en": "The bot's current status does not allow this change."},
+    "gate_required": {"tr": "Yayından önce botun güncel içeriği yayın kapısından geçmeli (son 24 saat).", "en": "Before publishing, the bot's current content must go through the publish gate (last 24 hours)."},
+    "gate_failed": {"tr": "Bot yayın kapısından geçemedi; yalnızca kurum sahibi gerekçe yazarak yine de yayınlayabilir.", "en": "The bot did not pass the publish gate; only an owner can still publish it, with a reason."},
+    "gate_changed": {"tr": "Bu arada yeni bir yayın kapısı sonucu çıktı; önce onu inceleyin.", "en": "A newer publish gate result came in meanwhile; read it first."},
+    "gate_security_failed": {"tr": "Bot yayın kapısının güvenlik testlerinden geçemedi; bu sonuçla yayınlanamaz.", "en": "The bot failed the publish gate's security tests; it cannot be published with this result."},
     "question_empty": {"tr": "Lütfen bir soru yazın.", "en": "Please type a question."},
     "invalid_student_number_format": {
         "tr": "Öğrenci numarası deseni geçersiz: # rakam, A harf yerine geçer; harf, rakam, nokta, eğik çizgi ve tire kullanılabilir; en çok 32 karakter ve en az altı # gerekir.",
@@ -140,6 +144,23 @@ JOB_MESSAGES: dict[str, dict[Lang, str]] = {
         "en": "The document could not be indexed right now (quota reached); try again later.",
     },
     "internal": {"tr": "Belge işlenirken beklenmeyen bir hata oluştu.", "en": "An unexpected error occurred while processing the document."},
+    # The publish gate's (#131).
+    "insufficient_content": {
+        "tr": "Yayın kapısı için yeterli içerik yok: botun belgelerinden 30 soru üretilemedi. Belge ekleyip yeniden deneyin.",
+        "en": "Not enough content for the publish gate: 30 questions could not be written from the bot's documents. Add documents and try again.",
+    },
+    "budget_exhausted": {
+        "tr": "Token bütçesi (kurumun aylık ya da botun günlük yayın kapısı bütçesi) yayın kapısını tamamlamaya yetmedi; bütçe yenilenince yeniden deneyin.",
+        "en": "The token budget (the institution's monthly or the bot's daily publish gate budget) ran out before the publish gate finished; try again when it renews.",
+    },
+    "content_changed": {
+        "tr": "Yayın kapısı sürerken botun içeriği ya da ayarları değişti; sonuç güncel botu ölçmediği için saklanmadı. Yeniden başlatın.",
+        "en": "The bot's content or settings changed while the publish gate ran; the result did not measure the current bot and was not kept. Start it again.",
+    },
+    "provider_failed": {
+        "tr": "Yayın kapısı sırasında yapay zekâ sağlayıcısına ulaşılamadı; sonuç ölçülemedi, daha sonra yeniden deneyin.",
+        "en": "The AI provider could not be reached during the publish gate; nothing was measured, try again later.",
+    },
 }
 
 

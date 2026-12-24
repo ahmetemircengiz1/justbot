@@ -29,6 +29,7 @@ from app.routers import (
     panel_console,
     panel_conversations,
     panel_dashboard,
+    panel_gate,
     panel_widgets,
     panel_documents,
     panel_gaps,
@@ -230,6 +231,7 @@ def create_app(settings: Settings | None = None, providers: Providers | None = N
     app.include_router(panel_support.router)
     app.include_router(panel_audit.router)
     app.include_router(panel_bots.router)
+    app.include_router(panel_gate.router)
     app.include_router(panel_widgets.router)
     app.include_router(widget_public.router)
     app.include_router(hosted_page.router)
@@ -269,6 +271,7 @@ async def _build_chat(app: FastAPI, settings: Settings, resources: AsyncExitStac
     from app.services.rag.orchestrator import Orchestrator
     from app.services.rag.resilience import ConversationLock
     from app.services.rag.retrieval import HybridSearcher, search_settings
+    from app.services.routing.router import RouteSettings
     from app.security.keys import GUARD_COOLDOWN_PURPOSE
 
     def clock():
@@ -323,6 +326,7 @@ async def _build_chat(app: FastAPI, settings: Settings, resources: AsyncExitStac
             rates=RateSettings.from_settings(settings),
             allowance=AllowanceSettings.from_settings(settings),
             zone=settings.content_timezone,
+            routing=RouteSettings.from_settings(settings),
         ),
     )
     resources.push_async_callback(chat.drain)  # answers still being stored finish before shutdown
@@ -483,6 +487,14 @@ def _build_auth(app: FastAPI, settings: Settings, resources: AsyncExitStack) -> 
         QuotaSettings.from_settings(settings),
         Prices(settings.llm_price_input_micro_usd_per_mtok, settings.llm_price_output_micro_usd_per_mtok),
         clock,
+    )
+    from app.services.gate.service import GateService
+
+    app.state.gate = GateService(
+        app.state.db,
+        clock,
+        app.state.job_queue,
+        Prices(settings.llm_price_input_micro_usd_per_mtok, settings.llm_price_output_micro_usd_per_mtok),
     )
     app.state.review = ReviewService(app.state.db, list_cursors, clock)
     app.state.documents = DocumentService(app.state.db, list_cursors, clock, app.state.object_store)

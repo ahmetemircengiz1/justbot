@@ -47,7 +47,8 @@ Platform yönetimi (personel) ayrı önek `/platform/api/*`, ayrı rol, IP allow
 | `GET …/{id}/bots`, `GET …/{id}/bots/{bot}` | her üye | Bot listesi (imleçli) ve ayrıntısı |
 | `POST …/{id}/bots` | Owner, Editor | Bot oluştur (taslak); `slug` verilmezse addan türetilir ve çakışırsa numaralanır; seçilen slug çakışırsa 409 `slug_taken`; kurum başına 50 bot, aşımda 409 `bot_limit_reached` (karar: `docs/kararlar/2026-12-10-bot-yonetimi.md`) |
 | `PATCH …/{id}/bots/{bot}` | Owner, Editor | Ad, slug, açıklama, konu profili, örnek sorular, diller, ayarlar (`announcement_ttl_days`, `contact_info`, `top_k` 4–10; `null` platform varsayılanına döner) |
-| `POST …/{id}/bots/{bot}/publish`, `POST …/{id}/bots/{bot}/pause`, `GET …/{id}/bots/{bot}/status-changes` | yayınlama: Owner + son 10 dk TOTP; duraklatma: Owner; geçmiş: her üye | Yayın kapısı (M8) gelene dek Owner'ın gerekçeli (10–500 karakter) elle yayınlaması (taslak/duraklatılmış → yayında, `published_version` = o anki içerik sürümü) ve duraklatması (yayında → duraklatıldı); başka geçiş 409 `invalid_transition`. Gerekçe `bot_status_changes`'ta, olay denetim kaydında (`bot.published`/`bot.paused`); geçmiş en yeni 20 kayıt (karar: `docs/kararlar/2026-12-17-elle-yayin.md`) |
+| `POST …/{id}/bots/{bot}/publish`, `POST …/{id}/bots/{bot}/pause`, `GET …/{id}/bots/{bot}/status-changes` | yayınlama: Owner + son 10 dk TOTP; duraklatma: Owner; geçmiş: her üye | Yayınlama yayın kapısından geçer (Spec 06 §7): botun **güncel içerik sürümünün** son 24 saatte biten bir koşusu gerekir; yoksa 409 `gate_required`. Geçtiyse yayınlanır (gerekçe isteğe bağlı); saldırılar dışında kaldıysa 409 `gate_failed`, Owner incelediği koşuyu adıyla vererek `{"override_run_id": "gate_…", "reason": "…"}` (10–500 karakter) yine de yayınlayabilir; bu arada başka bir sonuç geçerli olduysa 409 `gate_changed`; saldırılarda kaldıysa 409 `gate_security_failed`, geçersiz kılınamaz ve içerik değişene dek sonraki koşular da kaldırmaz (EVL-052). Duraklatma (yayında → duraklatıldı) gerekçe ister; başka geçiş 409 `invalid_transition`. `bot_status_changes` koşuyu (`gate_run_id`) ve geçersiz kılmayı tutar; geçmiş en yeni 20 kayıt, her biri `gate: passed|overridden|null` ile; denetim kaydında `{"gate": "passed"|"overridden"}` (kararlar: `2026-12-17-elle-yayin.md`, `2026-12-19-yayin-kapisi.md`) |
+| `GET …/{id}/bots/{bot}/gate/estimate`, `POST …/{id}/bots/{bot}/gate`, `GET …/{id}/bots/{bot}/gate`, `GET …/{id}/bots/{bot}/gate/{run}` | Editor+ | Yayın kapısı: koşu öncesi token tahmini ve (fiyat ayarlıysa) maliyet (EVL-053); koşu başlatma 202 (aynı içerik ve kapı sürümünün son 24 saatte geçen, saldırılarda kalan ya da hâlâ süren koşusu varsa o döner; saldırılar dışında kalan bir sonuç yeniden ölçülebilir; bot başına 24 saatte en çok 5 koşu, sonra 429 `rate_limited`; iş `gate` türünde kuyruğa girer, kurumun aylık bütçesinden düşer); en son koşu ya da `{"run": null}`; koşu sonucu: durum `queued·running·passed·failed·overridable·error` (+ `error_code`: `insufficient_content·budget_exhausted·provider_failed`), bölümler ve maskeli madde madde sonuç (EVL-052) |
 | `POST …/{id}/bots/{bot}/delete` | Owner + son 10 dk TOTP; gövdede `confirm_name` (API-061) | Bot silme; kaynakları, belgeleri, chunk'ları, işleri ve depodaki dosyalarıyla |
 | `POST …/{id}/bots/{bot}/sources/files` | Owner, Editor | Dosya yükleme: ham gövde akışla (rol ve kota kontrolünden sonra okunur), ad `X-Filename` başlığında (yüzde kodlu); tür baytlardan (PDF, DOCX, TXT, MD, HTML); 25 MB/dosya → 413, kurum kotası → 409 `storage_quota_exceeded`, aynı dosya → 409 `duplicate_document`, tür → 415, arşiv bombası/boş → 422; T.C. kimlik no/IBAN deseninde `warnings` (karar: `docs/kararlar/2026-12-10-yukleme-ve-notlar.md`) |
 | `POST …/{id}/bots/{bot}/sources/notes` | Owner, Editor | Kurum notu (kademe 1): `title`, `body_markdown` (≤ 20.000 karakter; ham HTML, görsel ve http(s)/mailto/tel dışı bağlantı yok), `pinned` |
@@ -100,13 +101,13 @@ Platform yönetimi (personel) ayrı önek `/platform/api/*`, ayrı rol, IP allow
 
 | Olay | Veri | Not |
 |---|---|---|
-| `meta` | `{conversation_id, message_id, bot: {id, name}}` | İlk olay |
+| `meta` | `{conversation_id, message_id, bot: {id, name}}` | İlk olay; bot seçilmeden `choose_bot` ile biten akışta `conversation_id` ve `bot` `null` |
 | `routed` | `{bot, confidence, alternatives[]}` | Otomatik yönlendirme yapıldıysa |
 | `choose_bot` | `{candidates[]}` | Yönlendirme emin değil; akış biter |
 | `delta` | `{text}` | Doğrulanmış cümle(ler) (RAG-094) |
 | `citations` | `[{id, n, title, article_no, page, date, url, snippet}]` | Cevap sonunda |
 | `replace` | `{text, reason}` | Doğrulama ihlali; önceki metni değiştirir (RAG-102) |
-| `suggest_switch` | `{bot}` | Başka bot önerisi (RAG-112) |
+| `suggest_switch` | `{bot, question}` | Başka bot önerisi (RAG-112); `question`, takip sorusunun tek başına anlaşılan (maskeli) hali, soru zaten öyleyse `null` |
 | `notice` | `{code}` | ör. `pii_masked`, `degraded_mode` |
 | `done` | `{usage: {remaining, resets_at}, refusal: bool, cached: bool}` | Son olay |
 | `error` | `problem+json` alt kümesi | Akış sonlanır |

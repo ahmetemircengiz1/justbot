@@ -460,7 +460,8 @@ def _query(institution_id: uuid.UUID):
             Document,
             and_(Document.id == DocumentVersion.document_id, Document.institution_id == Job.institution_id),
         )
-        .where(Job.institution_id == institution_id)
+        # Content jobs only: a publish gate run is read through its own endpoints (#131).
+        .where(Job.institution_id == institution_id, Job.kind != "gate")
     )
 
 

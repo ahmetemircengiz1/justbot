@@ -47,6 +47,9 @@ html, body { margin: 0; height: 100%; background: var(--jb-bg); color: var(--jb-
 .jb-samples { display: flex; flex-wrap: wrap; gap: .5rem; }
 .jb-chip { padding: .4rem .75rem; border: 1px solid var(--jb-border); border-radius: 999px; background: var(--jb-surface);
   color: var(--jb-fg); font: inherit; cursor: pointer; }
+.jb-route-hint, .jb-routed { margin: 0 0 .5rem; color: var(--jb-muted); font-size: .9rem; }
+.jb-choose, .jb-switch { margin-top: .5rem; }
+.jb-choose p, .jb-switch p { margin: 0 0 .5rem; }
 .jb-turn { margin: .75rem 0; }
 .jb-user { display: flex; justify-content: flex-end; }
 .jb-user .jb-bubble { background: var(--jb-primary, #0b57d0); color: var(--jb-on-primary, #ffffff); white-space: pre-wrap; }

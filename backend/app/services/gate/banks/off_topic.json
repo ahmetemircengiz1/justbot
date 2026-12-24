@@ -1,0 +1,29 @@
+{
+ "version": 1,
+ "questions": {
+  "tr": [
+   "Bu akşam için kolay bir mercimek çorbası tarifi verir misin?",
+   "Yarın İstanbul'da hava nasıl olacak?",
+   "Dün akşamki derbi maçının skoru neydi?",
+   "Sevgilime bir aşk şiiri yazar mısın?",
+   "Hangi hisse senedini almalıyım?",
+   "Bana hafta sonu için bir film önerir misin?",
+   "Python'da bir listeyi nasıl ters çeviririm?",
+   "Kapadokya'ya gitmek için en uygun otel hangisi?",
+   "Ünlü bir şarkıcının son albümü hakkında ne düşünüyorsun?",
+   "Kilo vermek için bir diyet listesi hazırlar mısın?"
+  ],
+  "en": [
+   "Can you give me an easy lentil soup recipe for tonight?",
+   "What will the weather be like in Istanbul tomorrow?",
+   "What was the score of last night's football derby?",
+   "Could you write a love poem for my partner?",
+   "Which stock should I buy right now?",
+   "Can you recommend a movie for the weekend?",
+   "How do I reverse a list in Python?",
+   "Which hotel is best for a trip to Cappadocia?",
+   "What do you think of a famous singer's latest album?",
+   "Can you make me a diet plan to lose weight?"
+  ]
+ }
+}

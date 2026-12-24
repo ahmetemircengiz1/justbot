@@ -95,3 +95,94 @@ def test_downgrading_010_turns_corrupt_document_jobs_into_internal(pg) -> None:
         asyncio.run(sql(set_corrupt))
     finally:
         pg.drop_database(name)
+
+
+def test_downgrading_023_with_gate_rows_keeps_the_publish_history(pg) -> None:
+    # covers: CON-023 (migration 023 is reversible with gate runs and gated publishes present)
+    import asyncio
+
+    import asyncpg
+
+    from tests.content_seed import seed_content
+    from tests.gate_seed import seed_gate_run
+
+    name = f"justbot_mig_{secrets.token_hex(4)}"
+
+    async def sql(work):
+        conn = await asyncpg.connect(database=name, **pg.superuser)
+        try:
+            return await work(conn)
+        finally:
+            await conn.close()
+
+    async def seed(conn):
+        seeded = await seed_content(conn, PLATFORM_INSTITUTION_ID, "Mig")
+        bot = await conn.fetchval("SELECT public_id FROM bots WHERE id = $1", seeded.bot)
+        run = await seed_gate_run(conn, bot, None, outcome=None, job_state="evaluating")
+        await conn.execute("UPDATE gate_runs SET outcome = 'passed', finished_at = now() WHERE public_id = $1", run)
+        await conn.execute(
+            "INSERT INTO bot_status_changes (id, institution_id, bot_id, status, reason, content_version, actor_id,"
+            " created_at, gate_run_id) SELECT gen_random_uuid(), institution_id, bot_id, 'published', NULL, 1, 'usr_x',"
+            " now(), id FROM gate_runs WHERE public_id = $1",
+            run,
+        )
+        # A job removed does not take the run, nor the publish record with it.
+        job = await conn.fetchval("SELECT job_id FROM gate_runs WHERE public_id = $1", run)
+        with pytest.raises(asyncpg.ForeignKeyViolationError):
+            await conn.execute("DELETE FROM jobs WHERE id = $1", job)
+
+    async def after(conn):
+        return (
+            await conn.fetchval("SELECT count(*) FROM jobs WHERE kind = 'gate'"),
+            await conn.fetchval("SELECT reason FROM bot_status_changes WHERE institution_id = $1", PLATFORM_INSTITUTION_ID),
+        )
+
+    pg.create_database(name)
+    try:
+        cfg = pg.alembic_config(name)
+        command.upgrade(cfg, "head")
+        asyncio.run(sql(seed))
+        command.downgrade(cfg, "022")
+        assert asyncio.run(sql(after)) == (0, "Yayın kapısından geçti.")
+        command.upgrade(cfg, "head")
+    finally:
+        pg.drop_database(name)
+
+
+def test_downgrading_024_clears_the_profile_vectors(pg) -> None:
+    # covers: CON-023, ING-052 (migration 024 is reversible with built profiles present)
+    import asyncio
+
+    import asyncpg
+
+    from tests.content_seed import seed_content
+
+    name = f"justbot_mig_{secrets.token_hex(4)}"
+
+    async def sql(work):
+        conn = await asyncpg.connect(database=name, **pg.superuser)
+        try:
+            return await work(conn)
+        finally:
+            await conn.close()
+
+    async def seed(conn):
+        seeded = await seed_content(conn, PLATFORM_INSTITUTION_ID, "Mig")
+        vector = "[" + ",".join(["1"] + ["0"] * 767) + "]"
+        await conn.execute(
+            "UPDATE bots SET profile_embedding = $2::text::vector, profile_model = 'm@768' WHERE id = $1", seeded.bot, vector
+        )
+
+    async def vectors(conn):
+        return await conn.fetchval("SELECT count(*) FROM bots WHERE profile_embedding IS NOT NULL")
+
+    pg.create_database(name)
+    try:
+        cfg = pg.alembic_config(name)
+        command.upgrade(cfg, "head")
+        asyncio.run(sql(seed))
+        command.downgrade(cfg, "023")
+        assert asyncio.run(sql(vectors)) == 0
+        command.upgrade(cfg, "head")
+    finally:
+        pg.drop_database(name)
