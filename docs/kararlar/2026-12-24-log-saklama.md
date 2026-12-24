@@ -43,3 +43,5 @@ OPS-031 logların 30 gün döndürülerek, hata loglarının 90 gün tutulmasın
 ## Ek inceleme 3: temiz, 1 küçük öneri uygulandı
 
 Postgres seviye deseni satır önekine (`%m [%p] `) bağlandı: başka bir servisin mesajındaki "ERROR:" kelimesi seviye sayılmıyor.
+
+## Ek inceleme 4: temiz
