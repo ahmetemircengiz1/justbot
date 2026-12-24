@@ -39,3 +39,7 @@ OPS-031 logların 30 gün döndürülerek, hata loglarının 90 gün tutulmasın
 - "No entries" bazı sürümlerde stdout'a yazılıyor; satır değil kayıt sayılıyor, iki akışa da bakılıyor. Sunucudaki davranış kurulumda bir komutla doğrulanıyor (runbook).
 - stderr bir boru yerine geçici dosyaya: çok uyarıda kilitlenme yok; birime `TimeoutStartSec=30min`.
 - Bölünmüş satırlar konteyner + akış (stdout/stderr) başına birleştiriliyor; Postgres seviyesi logfmt'tan önce okunuyor.
+
+## Ek inceleme 3: temiz, 1 küçük öneri uygulandı
+
+Postgres seviye deseni satır önekine (`%m [%p] `) bağlandı: başka bir servisin mesajındaki "ERROR:" kelimesi seviye sayılmıyor.

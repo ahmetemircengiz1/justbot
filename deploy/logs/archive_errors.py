@@ -32,8 +32,12 @@ TAG = "justbot"  # the journald `tag` every service sets (deploy/docker-compose.
 KEEP_DAYS = 90
 NAME = re.compile(r"^errors-(\d{4}-\d{2}-\d{2})\.jsonl\.gz$")
 ERROR_LEVELS = frozenset({"error", "critical", "fatal", "panic", "alert", "emerg", "emergency"})
-# Postgres writes every line to stderr; its own level says which are errors.
-POSTGRES_LEVEL = re.compile(r"\b(DEBUG\d?|LOG|INFO|NOTICE|WARNING|ERROR|FATAL|PANIC|DETAIL|HINT|STATEMENT|CONTEXT):\s")
+# Postgres writes every line to stderr; its own level says which are errors. Anchored to its line
+# prefix (`%m [%p] `), so a word like "ERROR:" inside another service's message is not read as one.
+POSTGRES_LEVEL = re.compile(
+    r"^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}(?:\.\d+)? \S+ \[\d+\] "
+    r"(DEBUG\d?|LOG|INFO|NOTICE|WARNING|ERROR|FATAL|PANIC|DETAIL|HINT|STATEMENT|CONTEXT):\s"
+)
 POSTGRES_ERRORS = frozenset({"ERROR", "FATAL", "PANIC"})
 # Go services (Prometheus, Alertmanager, node-exporter, Grafana) write logfmt: `level=info ...`.
 LOGFMT_LEVEL = re.compile(r'(?:^|\s)(?:level|lvl)=("?)([A-Za-z]+)\1(?=\s|$)')
