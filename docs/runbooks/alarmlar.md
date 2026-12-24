@@ -59,17 +59,18 @@ P2. Son 26 saatte biten yedek yok (ya da hiç yedek alınmamış).
 
 ## SyntheticIsolationFailed
 
-P1. Saatlik sonda: sentetik kurum A'nın anahtarı, sentetik kurum B'nin botuna 404 dışında bir cevap aldı. Kiracı izolasyonu mutlaktır (P3): olay gibi ele al.
-- `journalctl -u justbot-synthetic --since -3h`: `synthetic_isolation_failed status=…` satırı. 200 ise kesin sızıntı: `docs/runbooks/kiraci-sizintisi.md`.
-- 403/401 ya da 5xx ise sızıntı değil ama sonda yanlış kurulmuş ya da API bozuk: anahtarı ve bot kimliklerini kontrol et (`docs/runbooks/sentetik-kontroller.md`).
+P1. Saatlik sonda: sentetik kurum A'nın anahtarı, sentetik kurum B'nin botundan **cevap (2xx) aldı**. Kiracı izolasyonu mutlaktır (P3): olay gibi ele al, `docs/runbooks/kiraci-sizintisi.md`.
+- `journalctl -u justbot-synthetic --since -3h`: `synthetic_isolation_failed status=…` satırı.
+- Kesinti ya da anahtar sorunu bu alarmı çaldırmaz; onlar `SyntheticCheckFailed` (`isolation_reach`).
 - Kanıt: sondanın çıktısı ve api logu (istek kimliği) olay kaydına.
 
 ## SyntheticCheckFailed
 
-P2. Saatlik uçtan uca sohbet (`chat`) ya da güvenlik başlıkları (`headers`) kontrolü kenardan (Cloudflare → Caddy → api) geçemedi.
+P2. Saatlik uçtan uca sohbet (`chat`), güvenlik başlıkları (`headers`) kontrolü kenardan (Cloudflare → Caddy → api) geçemedi ya da izolasyon sondası bir sonuca varamadı (`isolation_reach`: 404 yerine 401/429/5xx, cevapsızlık ya da B'nin botu kendi anahtarına cevap vermiyor).
 - `journalctl -u justbot-synthetic --since -3h`: hangi kontrol, hangi durum kodu ya da eksik başlık.
 - `chat`: 429/503 bütçe ya da sağlayıcı kesintisi olabilir (`LlmCircuitOpen`, bütçe alarmlarına bak); 401: sentetik anahtar iptal edilmiş.
 - `headers`: son dağıtımda Caddy ya da ara katman değişti mi; `curl -sI https://$API_HOST/health`.
+- `isolation_reach`: anahtarlar ve bot kimlikleri (`docs/runbooks/sentetik-kontroller.md`); B'nin botu hâlâ yayında mı.
 
 ## SyntheticStale
 

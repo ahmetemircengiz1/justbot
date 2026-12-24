@@ -7,7 +7,10 @@ visitor would reach it:
 - chat: a synthetic institution's `chat` key asks its bot one fixed question (cached after the
   first time, so it costs almost nothing) and gets an answer or a proper refusal;
 - isolation: the same key asks the other synthetic institution's bot and must get 404 (P3: a
-  key never reaches another tenant; SEC-002).
+  key never reaches another tenant; SEC-002). Only an answer (2xx) is a leak; any other status,
+  or no answer at all, proves nothing either way and is reported as `isolation_reach` (P2), so
+  an outage or a rotated key never pages as a leak. With the other institution's own key set,
+  its bot is asked too: it must answer, or a 404 would only mean the bot is gone.
 
 Results go to node-exporter's textfile directory; the alerts in deploy/monitoring/alerts.yml
 page on a failed check (isolation P1) and on a probe that stopped running. The key is read
@@ -27,9 +30,9 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
-CHECKS = ("headers", "chat", "isolation")
+CHECKS = ("headers", "chat", "isolation", "isolation_reach")
 QUESTION = "Bu bir izleme sorusudur: akademik takvim nerede yayımlanır?"
-END_USER = "justbot-synthetic-probe"
+END_USER = "justbot-synthetic-probe"  # + the hour: each run its own subject under the allowance
 TIMEOUT_S = 30.0
 MAX_BODY = 1_000_000
 HOST_CHARS = set("abcdefghijklmnopqrstuvwxyz0123456789.-")
@@ -52,6 +55,7 @@ class Config:
     key: str
     bot: str
     other_bot: str
+    other_key: str = ""  # optional: proves the other bot exists, so its 404 means isolation
 
     @classmethod
     def from_env(cls, env: Mapping[str, str]) -> Config:
@@ -67,12 +71,15 @@ class Config:
             key=need("JUSTBOT_SYNTHETIC_KEY"),
             bot=need("JUSTBOT_SYNTHETIC_BOT"),
             other_bot=need("JUSTBOT_SYNTHETIC_OTHER_BOT"),
+            other_key=env.get("JUSTBOT_SYNTHETIC_OTHER_KEY", "").strip(),
         )
         for name, host in (("API_HOST", config.api_host), ("PANEL_HOST", config.panel_host)):
             if not set(host) <= HOST_CHARS or "." not in host or host.startswith((".", "-")):
                 raise SystemExit(f"error: {name} is not a host name")
         if not config.key.startswith("sk_"):
             raise SystemExit("error: JUSTBOT_SYNTHETIC_KEY is not an institution API key")
+        if config.other_key and (not config.other_key.startswith("sk_") or config.other_key == config.key):
+            raise SystemExit("error: JUSTBOT_SYNTHETIC_OTHER_KEY is not the other institution's API key")
         for name, bot in (("JUSTBOT_SYNTHETIC_BOT", config.bot), ("JUSTBOT_SYNTHETIC_OTHER_BOT", config.other_bot)):
             if not bot.isascii() or not all(c.isalnum() or c == "_" for c in bot) or len(bot) > 40:
                 raise SystemExit(f"error: {name} is not a bot id")
@@ -118,15 +125,28 @@ def chat_ok(reply: Reply) -> bool:
 
 
 def isolation_ok(reply: Reply) -> bool:
-    """The other tenant's bot is not found for this key: 404, nothing else (not 200, not 403)."""
+    """No answer from the other tenant's bot: anything but a 2xx (a 2xx is a leak)."""
+    return not 200 <= reply.status < 300
+
+
+def isolation_reached(reply: Reply) -> bool:
+    """The probe reached the bot lookup and it said "not found" (404). Anything else (401 for a
+    rotated key, 429, 5xx, an edge error) is an outage or a setup problem: it proves nothing."""
     return reply.status == 404
 
 
 # --- running ------------------------------------------------------------------------------------
 
 
-def run(config: Config, fetch: Fetch) -> dict[str, bool]:
-    results: dict[str, bool] = {}
+def _failed(check: str, error: BaseException) -> None:
+    # The type alone: a message could hold a header or a body.
+    print(f"synthetic_{check}_failed error={type(error).__name__}", file=sys.stderr)
+
+
+def run(config: Config, fetch: Fetch, now: float) -> dict[str, bool]:
+    """Every check gives a result: an error in one (any exception) fails that one, never the run,
+    so an old all-ok metrics file is never left in place."""
+    results = dict.fromkeys(CHECKS, False)
     try:
         api = fetch("GET", f"https://{config.api_host}/health", {}, None)
         panel = fetch("GET", f"https://{config.panel_host}/admin", {}, None)
@@ -134,20 +154,43 @@ def run(config: Config, fetch: Fetch) -> dict[str, bool]:
         if bad:
             print(f"synthetic_headers_failed problems={','.join(sorted(set(bad)))}", file=sys.stderr)
         results["headers"] = api.status == 200 and panel.status == 200 and not bad
-    except OSError as error:
-        print(f"synthetic_headers_failed error={type(error).__name__}", file=sys.stderr)
-        results["headers"] = False
-    auth = {"Authorization": f"Bearer {config.key}", "Content-Type": "application/json"}
-    body = json.dumps({"message": QUESTION, "end_user_ref": END_USER}).encode("utf-8")
-    for check, bot, judge in (("chat", config.bot, chat_ok), ("isolation", config.other_bot, isolation_ok)):
+    except Exception as error:  # noqa: BLE001 - one check's failure, reported by type
+        _failed("headers", error)
+    body = json.dumps({"message": QUESTION, "end_user_ref": f"{END_USER}-{int(now // 3600)}"}).encode("utf-8")
+
+    def ask(key: str, bot: str) -> Reply:
+        auth = {"Authorization": f"Bearer {key}", "Content-Type": "application/json"}
+        return fetch("POST", f"https://{config.api_host}/v1/bots/{bot}/messages", auth, body)
+
+    try:
+        reply = ask(config.key, config.bot)
+        results["chat"] = chat_ok(reply)
+        if not results["chat"]:
+            print(f"synthetic_chat_failed status={reply.status}", file=sys.stderr)
+    except Exception as error:  # noqa: BLE001
+        _failed("chat", error)
+    try:
+        reply = ask(config.key, config.other_bot)
+    except Exception as error:  # noqa: BLE001 - no answer: nothing leaked, nothing proven
+        results["isolation"] = True
+        _failed("isolation_reach", error)
+        return results
+    results["isolation"] = isolation_ok(reply)
+    reached = isolation_reached(reply)
+    if not results["isolation"]:
+        print(f"synthetic_isolation_failed status={reply.status}", file=sys.stderr)
+    elif not reached:
+        print(f"synthetic_isolation_inconclusive status={reply.status}", file=sys.stderr)
+    if reached and config.other_key:
         try:
-            reply = fetch("POST", f"https://{config.api_host}/v1/bots/{bot}/messages", auth, body)
-            results[check] = judge(reply)
-            if not results[check]:
-                print(f"synthetic_{check}_failed status={reply.status}", file=sys.stderr)
-        except OSError as error:
-            print(f"synthetic_{check}_failed error={type(error).__name__}", file=sys.stderr)
-            results[check] = False
+            own = ask(config.other_key, config.other_bot)
+            reached = chat_ok(own)
+            if not reached:
+                print(f"synthetic_isolation_inconclusive other_bot_status={own.status}", file=sys.stderr)
+        except Exception as error:  # noqa: BLE001
+            reached = False
+            _failed("isolation_reach", error)
+    results["isolation_reach"] = reached
     return results
 
 
@@ -182,8 +225,9 @@ def write_metrics(textfile_dir: Path, results: Mapping[str, bool], now: float) -
 def main(env: Mapping[str, str] | None = None, fetch: Fetch = https_fetch) -> int:
     env = os.environ if env is None else env
     config = Config.from_env(env)
-    results = run(config, fetch)
-    write_metrics(Path(env.get("BACKUP_TEXTFILE_DIR", "/var/lib/node-exporter")), results, time.time())
+    now = time.time()
+    results = run(config, fetch, now)
+    write_metrics(Path(env.get("BACKUP_TEXTFILE_DIR", "/var/lib/node-exporter")), results, now)
     print("synthetic_done " + " ".join(f"{c}={'ok' if results[c] else 'failed'}" for c in CHECKS))
     return 0 if all(results.values()) else 1
 

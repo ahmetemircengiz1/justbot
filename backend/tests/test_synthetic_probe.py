@@ -52,10 +52,13 @@ class Edge:
         }
         self.routes.update(routes)  # type: ignore[arg-type]
         self.seen: list[tuple[str, str, dict[str, str]]] = []
+        self.bodies: list[bytes] = []
 
     def __call__(self, method, url, headers, body):  # type: ignore[no-untyped-def]
         path = "/" + url.split("/", 3)[3]
         self.seen.append((method, url, dict(headers)))
+        if body is not None:
+            self.bodies.append(body)
         reply = self.routes[f"{method} {path}"]
         if isinstance(reply, Exception):
             raise reply
@@ -75,11 +78,57 @@ def test_all_checks_pass_on_a_healthy_edge(tmp_path, capsys) -> None:
     assert "sk_live_secretvalue" not in out.out + out.err  # the key is never printed
 
 
-@pytest.mark.parametrize("status", [200, 401, 403, 500])
-def test_isolation_accepts_only_404(tmp_path, status) -> None:
+def metrics_of(tmp_path) -> dict[str, int]:
+    found = {}
+    for line in (tmp_path / "justbot_synthetic.prom").read_text().splitlines():
+        if line.startswith("justbot_synthetic_check_ok"):
+            found[line.split('"')[1]] = int(line.rsplit(" ", 1)[1])
+    return found
+
+
+@pytest.mark.parametrize("status", [200, 201, 204])
+def test_an_answer_from_the_other_tenant_s_bot_is_a_leak(tmp_path, status) -> None:
     edge = Edge(**{"POST /v1/bots/bot_b/messages": probe.Reply(status, GOOD_HEADERS, answer())})
     assert probe.main({**ENV, "BACKUP_TEXTFILE_DIR": str(tmp_path)}, edge) == 1
-    assert 'check="isolation"} 0' in (tmp_path / "justbot_synthetic.prom").read_text()
+    assert metrics_of(tmp_path)["isolation"] == 0
+
+
+@pytest.mark.parametrize(
+    "reply",
+    [
+        probe.Reply(401, {}, b"{}"),  # a rotated key
+        probe.Reply(403, {}, b"{}"),
+        probe.Reply(429, {}, b"{}"),
+        probe.Reply(503, {}, b"{}"),
+        probe.Reply(522, {}, b""),  # the edge could not reach the origin
+        TimeoutError(),
+        ConnectionResetError(),
+    ],
+)
+def test_an_outage_never_pages_as_a_leak(tmp_path, reply) -> None:
+    edge = Edge(**{"POST /v1/bots/bot_b/messages": reply})
+    assert probe.main({**ENV, "BACKUP_TEXTFILE_DIR": str(tmp_path)}, edge) == 1
+    found = metrics_of(tmp_path)
+    assert found["isolation"] == 1 and found["isolation_reach"] == 0
+
+
+def test_the_other_institution_s_key_proves_its_bot_exists(tmp_path) -> None:
+    env = {**ENV, "JUSTBOT_SYNTHETIC_OTHER_KEY": "sk_other_value", "BACKUP_TEXTFILE_DIR": str(tmp_path)}
+
+    class ByKey(Edge):
+        def __call__(self, method, url, headers, body):  # type: ignore[no-untyped-def]
+            if url.endswith("/bot_b/messages") and "sk_other_value" in headers.get("Authorization", ""):
+                self.seen.append((method, url, dict(headers)))
+                return self.own
+            return super().__call__(method, url, headers, body)
+
+    edge = ByKey()
+    edge.own = probe.Reply(200, {}, answer())
+    assert probe.main(env, edge) == 0
+    edge = ByKey()
+    edge.own = probe.Reply(404, {}, b"{}")  # the other bot is gone: its 404 proves nothing
+    assert probe.main(env, edge) == 1
+    assert metrics_of(tmp_path) == {"headers": 1, "chat": 1, "isolation": 1, "isolation_reach": 0}
 
 
 @pytest.mark.parametrize(
@@ -113,11 +162,22 @@ def test_a_server_version_or_framework_banner_fails() -> None:
     assert probe.header_problems(probe.Reply(200, PANEL_HEADERS, b""), html=False)
 
 
-def test_a_network_error_fails_its_check_and_not_the_others(tmp_path) -> None:
-    edge = Edge(**{"GET /admin": ConnectionResetError()})
+@pytest.mark.parametrize("error", [ConnectionResetError(), ValueError("bad"), RuntimeError("x")])
+def test_any_error_fails_its_check_and_not_the_others(tmp_path, error) -> None:
+    # Not only OSError: http.client's IncompleteRead and others must not leave an old file.
+    (tmp_path / "justbot_synthetic.prom").write_text('justbot_synthetic_check_ok{check="headers"} 1\n')
+    edge = Edge(**{"GET /admin": error, "POST /v1/bots/bot_a/messages": error})
     assert probe.main({**ENV, "BACKUP_TEXTFILE_DIR": str(tmp_path)}, edge) == 1
-    metrics = (tmp_path / "justbot_synthetic.prom").read_text()
-    assert 'check="headers"} 0' in metrics and 'check="chat"} 1' in metrics and 'check="isolation"} 1' in metrics
+    assert metrics_of(tmp_path) == {"headers": 0, "chat": 0, "isolation": 1, "isolation_reach": 1}
+
+
+def test_each_hour_asks_as_its_own_subject() -> None:
+    edge = Edge()
+    config = probe.Config.from_env(ENV)
+    probe.run(config, edge, 3600 * 10)
+    probe.run(config, edge, 3600 * 11)
+    refs = {json.loads(b)["end_user_ref"] for b in edge.bodies}
+    assert len(refs) == 2
 
 
 @pytest.mark.parametrize(
@@ -130,6 +190,7 @@ def test_a_network_error_fails_its_check_and_not_the_others(tmp_path) -> None:
         ("JUSTBOT_SYNTHETIC_KEY", "pk_public"),
         ("JUSTBOT_SYNTHETIC_BOT", "../admin"),
         ("JUSTBOT_SYNTHETIC_OTHER_BOT", "bot_a"),  # the same bot proves nothing about isolation
+        ("JUSTBOT_SYNTHETIC_OTHER_KEY", "sk_live_secretvalue"),  # the same key proves nothing either
     ],
 )
 def test_a_bad_configuration_is_refused_before_any_request(name, value) -> None:
@@ -146,8 +207,10 @@ def test_plain_http_is_never_fetched() -> None:
 
 
 @given(status=st.integers(100, 599))
-def test_isolation_is_404_alone(status) -> None:
-    assert probe.isolation_ok(probe.Reply(status, {}, b"")) is (status == 404)
+def test_only_an_answer_is_a_leak_and_only_404_a_verdict(status) -> None:
+    reply = probe.Reply(status, {}, b"")
+    assert probe.isolation_ok(reply) is not (200 <= status < 300)
+    assert probe.isolation_reached(reply) is (status == 404)
 
 
 @given(body=st.binary(max_size=200))

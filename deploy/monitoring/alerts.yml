@@ -87,8 +87,9 @@ groups:
           runbook: docs/runbooks/alarmlar.md#backupstale
 
       - alert: SyntheticIsolationFailed
-        # deploy/synthetic/probe.py (hourly): a synthetic institution's key reached the other
-        # synthetic institution's bot (anything but 404). Tenant isolation is absolute (P3, SEC-002).
+        # deploy/synthetic/probe.py (hourly): a synthetic institution's key got an answer (2xx) from
+        # the other synthetic institution's bot. Tenant isolation is absolute (P3, SEC-002). A probe
+        # that could not tell (an outage, a rotated key) is `isolation_reach` below, never this.
         expr: min(justbot_synthetic_check_ok{check="isolation"}) == 0
         labels: {severity: P1}
         annotations:
@@ -96,8 +97,9 @@ groups:
           runbook: docs/runbooks/alarmlar.md#syntheticisolationfailed
 
       - alert: SyntheticCheckFailed
-        # The hourly end-to-end chat or the security headers check failed through the edge.
-        expr: min by (check) (justbot_synthetic_check_ok{check=~"chat|headers"}) == 0
+        # The hourly end-to-end chat or the security headers check failed through the edge, or the
+        # isolation probe could not reach a verdict (no 404 from the bot lookup).
+        expr: min by (check) (justbot_synthetic_check_ok{check=~"chat|headers|isolation_reach"}) == 0
         for: 5m
         labels: {severity: P2}
         annotations:
