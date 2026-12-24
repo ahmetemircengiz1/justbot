@@ -16,5 +16,5 @@ description: Branch, commit, PR and merge flow for justbot. Use before creating 
    - Run `/code-review` and write level + finding count + outcome in `## Code review`.
    - User-facing change → one line in `CHANGES.md` under `## Yayımlanmamış`.
 6. **Open the PR** with the template. The PR review gate (`scripts/pr_review_gate.py`, run from the base branch) must be green, CI must be green, no conflicts.
-7. **Merge** with a merge commit only (no squash/rebase). PRs touching the same files merge one after another. If `main` is red, fix `main` first.
+7. **Merge** with a merge commit only (no squash/rebase). If `main` moved, merge it into the branch first: `main` then reuses the PR's green run instead of testing again (`scripts/ci_scope.py`). PRs touching the same files merge one after another. If `main` is red, fix `main` first.
 8. **Close the issue** with a comment: PR, what was verified.
