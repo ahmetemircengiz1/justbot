@@ -36,6 +36,7 @@ from app.services.limits.tiers import RateSettings, Tier, TieredLimiter
 from app.services.privacy import pii
 from app.services.rag.grounding import Completed, Delta, Replace
 from app.services.rag.orchestrator import Ask, BotProfile, Cached, Done, Refused, Trace
+from app.services.rag.retrieval import bot_chunks
 
 logger = logging.getLogger(__name__)
 
@@ -210,7 +211,7 @@ class TestConsole:
                     select(Chunk.id, Chunk.ordinal, Document.public_id, Document.title)
                     .join(DocumentVersion, DocumentVersion.id == Chunk.document_version_id)
                     .join(Document, Document.id == DocumentVersion.document_id)
-                    .where(Chunk.institution_id == ctx.institution_id, Chunk.bot_id == bot_id, Chunk.id.in_(ids))
+                    .where(bot_chunks(ctx.institution_id, bot_id), Chunk.id.in_(ids))
                 )
                 names = {str(r.id): (r.public_id, r.title, r.ordinal) for r in rows}
         out = []

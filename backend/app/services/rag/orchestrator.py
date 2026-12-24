@@ -31,6 +31,7 @@ from app.providers.base import ProviderError, ProviderErrorKind
 from app.providers.embedding import EmbeddingProvider
 from app.providers.llm import Finished, LLMProvider, TextDelta, TokenUsage
 from app.providers.reranker import Reranker
+from app.services.content.conflict_store import open_pairs
 from app.services.content.embedding import embedding_label
 from app.services.guard.attacks import AttackCorpus
 from app.services.guard.output_guard import GUARD_VERSION, LEAK_ALARMS
@@ -537,8 +538,9 @@ class Orchestrator:
             yield Refused(refusal(reranked.candidates, bot.contact_info, lang, SEARCH_ONLY), SEARCH_ONLY)
             return
 
-        # [10] Prompt.
+        # [10] Prompt; open conflicts among the chosen sources ask for both values (RAG-062).
         t = time.perf_counter()
+        conflicts = await self._conflicts(bot, reranked.candidates, trace)
         prompt = build_answer_prompt(
             institution=bot.institution_name,
             bot_name=bot.bot_name,
@@ -547,6 +549,7 @@ class Orchestrator:
             lang=lang,
             pipeline=pipeline,
             generation=generation_settings(self._settings),
+            conflicts=conflicts,
         )
         trace.timings_ms["prompt"] = _ms(t)
         if self._prompt_observer is not None:
@@ -764,6 +767,19 @@ class Orchestrator:
             embedding_model=embedding_label(self._embedding),
             lang=lang,
         )
+
+    async def _conflicts(self, bot, candidates, trace: Trace) -> list[tuple[uuid.UUID, uuid.UUID]]:
+        # No database is the offline evaluation over a fake searcher: there is no conflict table to
+        # read, which is not an outage. The service always has one.
+        if len(candidates) < 2 or self._db is None:
+            return []
+        try:
+            async with tenant_session(self._db, bot.institution_id) as session:
+                return await open_pairs(session, bot.institution_id, [c.chunk_id for c in candidates])
+        except Exception as error:  # the general announcement rule still applies without them
+            logger.warning("conflict_lookup_failed error=%s", type(error).__name__)
+            trace.flag("conflicts_unavailable")
+            return []
 
     async def _cache_lookup(self, bot, scope, vector, now, trace: Trace):
         try:

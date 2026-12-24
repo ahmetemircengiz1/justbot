@@ -44,6 +44,7 @@ from app.models import Bot, Document, DocumentVersion, Job
 from app.models.content import JOB_KINDS, JOB_STATES
 from app.security.cursor import CursorCodec, Position
 from app.services.content.job_states import FINAL, PATHS, WARNING_CODES, JobFailure, LeaseLost, can_move, stages
+from app.services.api_keys.service import KeyPrincipal
 from app.services.identity.members import Page, TenantPrincipal, _paged
 
 logger = logging.getLogger(__name__)
@@ -58,7 +59,7 @@ async def create_job(
     session: AsyncSession,
     *,
     institution_id: uuid.UUID,
-    bot_id: uuid.UUID,
+    bot_id: uuid.UUID | None,  # None: a platform collection's work
     kind: str,
     document_version_id: uuid.UUID | None,
     created_by: uuid.UUID | None,
@@ -524,6 +525,19 @@ class JobService:
         if len(rows) > limit:
             next_cursor = self._cursors.encode(name, Position(items[-1].created_at, items[-1].id))
         return Page([_view(r) for r in items], next_cursor)
+
+    async def get_for_key(self, principal: KeyPrincipal, job_public_id: str) -> JobView:
+        """A job of a bot the key reaches; any other is 404."""
+        if not is_public_id(job_public_id, "job"):
+            raise _not_found()
+        query = _query(principal.institution_id).where(Job.public_id == job_public_id)
+        if principal.bot_ids:
+            query = query.where(Job.bot_id.in_(principal.bot_ids))
+        async with tenant_session(self._db, principal.institution_id) as s:
+            row = (await s.execute(query)).one_or_none()
+        if row is None:
+            raise _not_found()
+        return _view(row)
 
     async def get(self, ctx: TenantPrincipal, job_public_id: str) -> JobView:
         if not is_public_id(job_public_id, "job"):

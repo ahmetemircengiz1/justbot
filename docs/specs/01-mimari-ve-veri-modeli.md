@@ -136,7 +136,7 @@ Kimlikler: iç birincil anahtar `uuid` (v7); dışa görünen kimlikler önekli 
 | `widgets` | id, public_id, institution_id, name, allowed_origins[], theme (jsonb), auto_routing (bool), usage_limit (jsonb: soru sayısı, pencere saat), status |
 | `widget_bots` | widget_id, bot_id, position |
 | `publishable_keys` | id, institution_id, widget_id, prefix, key_hash, created_at, revoked_at |
-| `api_keys` | id, institution_id, name, prefix, key_hash, scopes[], bot_ids[] (boş = tüm botlar), ip_allowlist cidr[], rate_limit_per_min, expires_at, last_used_at, revoked_at, created_by |
+| `api_keys` | id, public_id (`key_`), institution_id, name, key_prefix, key_hash, previous_key_hash + previous_valid_until (yenileme, ≤ 24 saat), scopes[], bot_ids[] (boş = tüm botlar), ip_allowlist cidr[], rate_limit_per_min, expires_at, last_used_at, revoked_at, created_by |
 
 ### 5.3 Kaynak ve içerik
 
@@ -147,10 +147,14 @@ Kimlikler: iç birincil anahtar `uuid` (v7); dışa görünen kimlikler önekli 
 | `document_versions` | id, institution_id, document_id, bot_id (belgeninki), version_no, storage_key, sha256, byte_size, parsed_at, parser_version, page_count, quality (jsonb, ING-025), status (`pending/ready/failed`), error_code |
 | `chunks` | id, institution_id, bot_id, document_version_id, ordinal, heading_path (text[]), context_header (ING-036), article_no, page_from/page_to, text, text_folded, token_count, content_sha (ING-053), tsv (üretilmiş: `turkish`, bağlam başlığı + metin), tsv_folded (üretilmiş: `simple`, katlanmış bağlam başlığı + metin), embedding vector(768), embedding_model, tier, published_at, expires_at, pinned, is_active, flags[], review_status (`none/pending/approved/rejected`; ING-041: inceleme bitmeden `is_active` olamaz), attrs (jsonb, ör. `ocr`) |
 | `bot_vocabulary` | institution_id, bot_id, term_folded, frequency (terimi taşıyan aranabilir chunk sayısı) — yazım düzeltme sözlüğü (trigram indeksli); `content_version` ile aynı işlemde yeniden kurulur |
-| `conflicts` | id, institution_id, bot_id, chunk_a, chunk_b, kind (`date/number/policy`), detected_at, status (`open/resolved/dismissed`), resolved_by |
+| `collections` | id, public_id (`col_`), key, name, description, official_url (https), effective_date, source_id (platform kiracısının kaynağı), status (`active/retired`); kiracı tablosu değil, yalnız `justbot_maint` yazar (karar: `docs/kararlar/2026-12-20-ortak-mevzuat-koleksiyonlari.md`) |
+| `bot_collections` | institution_id, bot_id, collection_id, enabled_at, enabled_by; kiracı tablosu (RLS). `chunks.collection_id` platform parçasını koleksiyona bağlar; kiracı yalnız botlarından birinin açtığı koleksiyonun satırlarını okur (ARC-024) |
+| `conflicts` | id, public_id (`cfl_`), institution_id, bot_id, chunk_a < chunk_b, kind (`date/amount/percent/duration/count`), topic, value_a, value_b, detected_at, status (`open/resolved/dismissed`), resolved_at, resolved_by (karar: `docs/kararlar/2026-12-20-celiski-tespiti.md`) |
 | `crawl_targets` | id, institution_id, bot_id, domain_id, start_urls[], include_patterns[], exclude_patterns[], is_announcement_section, schedule, max_pages |
 | `crawl_pages` | id, target_id, url, etag, last_modified, content_hash, last_status, consecutive_failures, last_crawled_at, document_id |
-| `domains` | id, institution_id, hostname, verification_method (`dns_txt/meta`), token, verified_at, last_checked_at |
+| `domains` | id, public_id (`dom_`), institution_id, hostname (kurumda tekil), verification_method (`dns_txt/meta`), token (gizli değil; kurum yayınlar), verified_at (düşünce boşalır), last_checked_at, next_check_at, last_error (`not_found/unreachable`), failures |
+| `crawl_targets` | id, public_id (`crw_`), institution_id, bot_id, domain_id, source_id (`crawl_section`, tekil), name, start_urls[] (1–10), include_patterns[], exclude_patterns[] (≤ 50, yol kalıbı, `*`), is_announcement, max_pages (≤ 500), enabled, next_run_at, last_run_at, last_job_id, last_summary (jsonb: sayılar + ilk 50 değişiklik); okuduğu yer değişmez (yalnız ad, hariç tutma ekleme, enabled) |
+| `crawl_pages` | id, institution_id, target_id, url (hedefte tekil), etag, last_modified, content_hash (aramadaysa dolu), last_status, consecutive_failures, last_crawled_at, document_id (belge silinince boşalır) |
 
 İçerik tablolarında üst kayda bağlantı bileşik yabancı anahtarla (`(parent_id, institution_id)` → üstün `UNIQUE (id, institution_id)`) kurulur: FK denetimi RLS'den geçmediği için, bir kurumun satırı başka kurumun botuna/belgesine bağlanamaz. `bot_id` kaynak → belge → sürüm boyunca taşınır ve chunk/iş `(sürüm, kurum, bot)` ile bağlanır: chunk yalnız kendi botunun belgesine ait olabilir. Destek oturumu `metadata` kapsamıyla açıldığında `app.support_scope` ayarlanır ve `document_versions`, `chunks` politikaları (`app_content_readable()`) içeriği gizler; kapsam yazılmamışsa içeriği yalnız üye ya da kullanıcısız (worker) oturum okur (karar kaydı 2026-12-10-icerik-veri-modeli).
 

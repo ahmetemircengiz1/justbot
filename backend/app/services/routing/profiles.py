@@ -30,6 +30,7 @@ from app.providers.base import ProviderError
 from app.providers.embedding import EmbeddingProvider, EmbeddingTask, Vector, l2_normalize
 from app.services.content.embedding import embedding_label
 from app.services.limits.quota import QuotaExhausted, QuotaScope, metered
+from app.services.rag.retrieval import bot_chunks
 
 logger = logging.getLogger(__name__)
 
@@ -110,8 +111,7 @@ class ProfileBuilder:
             waiting = await s.scalar(
                 select(Chunk.id)
                 .where(
-                    Chunk.institution_id == institution_id,
-                    Chunk.bot_id == bot_id,
+                    bot_chunks(institution_id, bot_id),
                     Chunk.is_active.is_(True),
                     _UNEXPIRED,
                     Chunk.embedding_model != self._label,
@@ -133,8 +133,7 @@ class ProfileBuilder:
             budget = await s.scalar(select(Institution.monthly_token_budget).where(Institution.id == institution_id))
             centroid = await s.scalar(
                 select(func.avg(Chunk.embedding, type_=Chunk.embedding.type)).where(
-                    Chunk.institution_id == institution_id,
-                    Chunk.bot_id == bot_id,
+                    bot_chunks(institution_id, bot_id),
                     Chunk.is_active.is_(True),
                     _UNEXPIRED,
                     Chunk.embedding_model == self._label,

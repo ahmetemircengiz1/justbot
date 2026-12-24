@@ -137,11 +137,11 @@ export const documentsSchema = z.object({ items: z.array(documentSchema), next_c
 export const documentDetailSchema = documentSchema.extend({ versions: z.array(versionSchema) });
 export type DocumentDetail = z.infer<typeof documentDetailSchema>;
 
-export const jobStateSchema = z.enum(["queued", "sniffing", "parsing", "chunking", "scanning", "embedding", "indexing", "done", "failed"]);
+export const jobStateSchema = z.enum(["queued", "sniffing", "parsing", "chunking", "scanning", "embedding", "indexing", "done", "failed", "crawling"]);
 export type JobState = z.infer<typeof jobStateSchema>;
 export const jobSchema = z.object({
   id: z.string(),
-  kind: z.enum(["ingest", "reembed", "delete"]),
+  kind: z.enum(["ingest", "reembed", "delete", "crawl"]),
   state: jobStateSchema,
   error: z.object({ code: z.string(), message: z.string(), warning: z.boolean() }).nullable(),
   document_id: z.string().nullable(),

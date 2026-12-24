@@ -61,6 +61,12 @@ PATH_PARAMS = {
     "conversation_id": "conversation",
     "gap_id": "gap",
     "run_id": "run",
+    "key_id": "key",
+    "domain_id": "domain",
+    "target_id": "target",
+    "conflict_id": "conflict",
+    "collection_id": "collection",
+    "source_id": "source",
     # Not secret on their own: the foreign bot and document around them make the path foreign.
     "version_no": "version",
     "ordinal": "ordinal",
@@ -72,10 +78,12 @@ STATE_CHANGING = ("POST", "PUT", "PATCH", "DELETE")
 # subject's (another subject's, widget's or institution's are 404 in test_chat_messages.py and
 # test_chat_helpers.py). Their tables stay in the RLS catalog scan (forced RLS, no foreign rows);
 # the HTTP snapshot below does not read them.
+# The institution API (/v1/bots/, /v1/jobs/) takes a secret key, not a member's session: a key of
+# another institution gets 404 in test_push.py and test_api_keys.py.
 # The hosted page (/w/) is the same page for anyone holding a widget's id: it serves no data, only
 # the widget's frame policy (test_hosted_page.py). widget.js and its button theme (/widget/) are
 # the same file for all and a widget's color for its own allowed sites (test_widget_loader.py).
-PUBLIC_PREFIXES = ("/v1/widget/", "/v1/chat/", "/w/", "/widget/")
+PUBLIC_PREFIXES = ("/v1/widget/", "/v1/chat/", "/v1/bots/", "/v1/jobs/", "/w/", "/widget/")
 # The panel's static shell and its built files (/admin, /admin/{page}, /admin/assets/): the same
 # page for everyone, no data; everything it shows comes from /admin/api (test_panel_page.py).
 PUBLIC_PAGES = frozenset({"/admin", "/admin/{page}", "/admin/assets/{name}"})
@@ -168,6 +176,79 @@ async def make_tenant(panel_app, http, clock, superuser_conn, label: str, grant_
             widget_uuid, iid, content.bot_public,
         )
         widget_ids.append(widget_public)
+    # Two secret API keys (the list pages), named with the tag (#149).
+    key_ids = [public("key"), public("key")]
+    for n, key_public in enumerate(key_ids):
+        await superuser_conn.execute(
+            "INSERT INTO api_keys (id, public_id, institution_id, name, key_prefix, key_hash, scopes, expires_at, created_by)"
+            " VALUES ($1, $2, $3, $4, 'sk_test_xxxx', $5, '{chat}', $6, 'usr_canary')",
+            uuid.uuid4(), key_public, iid, f"{tag} key {n}", uuid.uuid4().bytes * 2, FrozenClock().now + timedelta(days=365),
+        )
+    # A domain, its host named with the tag (#152).
+    domain_public = public("dom")
+    await superuser_conn.execute(
+        "INSERT INTO domains (id, public_id, institution_id, hostname, verification_method, token)"
+        " VALUES ($1, $2, $3, $4, 'dns_txt', $5)",
+        uuid.uuid4(), domain_public, iid, re.sub("[^a-z0-9]", "-", tag.lower()) + ".edu.tr", f"{tag}-token",
+    )
+    # A crawl target of that domain, its name and start URL carrying the tag (#153).
+    target_public, crawl_source = public("crw"), uuid.uuid4()
+    await superuser_conn.execute(
+        "INSERT INTO sources (id, public_id, institution_id, bot_id, kind, tier, title, status)"
+        " VALUES ($1, $2, $3, $4, 'crawl_section', 3, $5, 'pending')",
+        crawl_source, public("src"), iid, content.bot, f"{tag} crawl",
+    )
+    await superuser_conn.execute(
+        "INSERT INTO crawl_targets (id, public_id, institution_id, bot_id, domain_id, source_id, name, start_urls, max_pages)"
+        " SELECT $1, $2, $3, $4, id, $5, $6, $7, 10 FROM domains WHERE public_id = $8",
+        uuid.uuid4(), target_public, iid, content.bot, crawl_source, f"{tag} target",
+        [f"https://{re.sub('[^a-z0-9]', '-', tag.lower())}.edu.tr/{tag}"], domain_public,
+    )
+    await superuser_conn.execute(
+        "INSERT INTO crawl_pages (id, institution_id, target_id, url, content_hash)"
+        " SELECT $1, $2, id, $3, $4 FROM crawl_targets WHERE public_id = $5",
+        uuid.uuid4(), iid, f"https://{tag.lower()}.edu.tr/{tag}/page", "0" * 64, target_public,
+    )
+    # Conflicts between two searchable chunks of the seed's version (#154); the seed's own chunk
+    # waits for review, so it is not listed.
+    pair = (uuid.uuid4(), uuid.uuid4())
+    for ordinal, chunk_id in enumerate(pair, 1000):
+        await superuser_conn.execute(
+            "INSERT INTO chunks (id, institution_id, bot_id, document_version_id, ordinal, heading_path, context_header,"
+            " text, text_folded, token_count, content_sha, tier, is_active)"
+            " SELECT $1, institution_id, bot_id, document_version_id, $4, heading_path, context_header, $2, lower($2),"
+            " token_count, content_sha, tier, true FROM chunks WHERE id = $3",
+            chunk_id, f"{tag} passage {ordinal}", content.chunk, ordinal,
+        )
+    conflict_public = public("cfl")
+    low, high = sorted(pair)
+    await superuser_conn.execute(
+        "INSERT INTO conflicts (id, public_id, institution_id, bot_id, chunk_a, chunk_b, kind, topic, value_a, value_b)"
+        " VALUES ($1, $2, $3, $4, $5, $6, 'date', 'kayit', $7, $8)",
+        uuid.uuid4(), conflict_public, iid, content.bot, low, high, f"{tag}-a"[:64], f"{tag}-b"[:64],
+    )
+    await superuser_conn.execute(  # a second one, so the list pages too
+        "INSERT INTO conflicts (id, public_id, institution_id, bot_id, chunk_a, chunk_b, kind, topic, value_a, value_b)"
+        " VALUES ($1, $2, $3, $4, $5, $6, 'amount', 'ucret', $7, $8)",
+        uuid.uuid4(), public("cfl"), iid, content.bot, low, high, f"{tag}-c"[:64], f"{tag}-d"[:64],
+    )
+    # A platform collection the tenant's bot reads (#155): the platform's rows (the catalogue is
+    # shared, so they carry no tenant marker), the tenant's switch.
+    collection_source = uuid.uuid4()
+    await superuser_conn.execute(
+        "INSERT INTO sources (id, public_id, institution_id, bot_id, kind, tier, title, status)"
+        " VALUES ($1, $2, '00000000-0000-7000-8000-000000000001', NULL, 'file', 1, $3, 'active')",
+        collection_source, public("src"), "Shared collection",
+    )
+    collection_public = public("col")
+    await superuser_conn.execute(
+        "INSERT INTO collections (id, public_id, key, name, official_url, source_id) VALUES ($1, $2, $3, $4, $5, $6)",
+        uuid.uuid4(), collection_public, f"c-{uuid.uuid4().hex[:20]}", "Shared collection", "https://example.org/law", collection_source,
+    )
+    await superuser_conn.execute(
+        "INSERT INTO bot_collections (institution_id, bot_id, collection_id) SELECT $1, $2, id FROM collections WHERE public_id = $3",
+        iid, content.bot, collection_public,
+    )
     # The seed's conversation (its question carries the tag) and a second one, so the list pages too.
     conversation = await superuser_conn.fetchval("SELECT public_id FROM conversations WHERE id = $1", content.conversation)
     await superuser_conn.execute(
@@ -199,7 +280,10 @@ async def make_tenant(panel_app, http, clock, superuser_conn, label: str, grant_
         answer, content.message, gap_uuid, iid, content.bot, "[" + ",".join(["1"] + ["0"] * 767) + "]",
         FrozenClock().now - timedelta(hours=1),
     )
-    ids = {"conversation": conversation, "widget": widget_ids[0], "institution": pid, "member": viewer.public_id, "invite": invited.json()["id"], "session": session, "bot": content.bot_public, "job": content.job_public, "document": content.document_public, "version": "1", "ordinal": "0", "gap": gap_public, "run": gate_public}
+    source_public = await superuser_conn.fetchval(
+        "SELECT s.public_id FROM sources s JOIN documents d ON d.source_id = s.id WHERE d.id = $1", content.document
+    )
+    ids = {"conversation": conversation, "widget": widget_ids[0], "institution": pid, "member": viewer.public_id, "invite": invited.json()["id"], "session": session, "bot": content.bot_public, "job": content.job_public, "document": content.document_public, "version": "1", "ordinal": "0", "gap": gap_public, "run": gate_public, "key": key_ids[0], "domain": domain_public, "source": source_public, "target": target_public, "conflict": conflict_public, "collection": collection_public}
     tenant = Tenant(iid, ids, owner)
     for staff in grant_to:
         granted = await req(

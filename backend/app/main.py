@@ -23,7 +23,10 @@ from app.providers import Providers, build_human_check, build_providers, build_r
 from app.redis_client import create_redis, redis_ping
 from app.security.route_auth import route_auth_violations
 from app.routers import (
+    api_chat,
+    api_sources,
     health,
+    panel_api_keys,
     panel_audit,
     panel_bots,
     panel_console,
@@ -32,6 +35,10 @@ from app.routers import (
     panel_gate,
     panel_widgets,
     panel_documents,
+    panel_collections,
+    panel_conflicts,
+    panel_crawl,
+    panel_domains,
     panel_gaps,
     panel_jobs,
     panel_review,
@@ -72,7 +79,7 @@ from app.services.auth.sessions import SessionService
 from app.services.limits import AccountLockout, SlidingWindowLimiter
 from app.services.limits.human import HumanGate
 from app.services.limits.quota import QuotaSettings, TokenLedger
-from app.services.limits.tiers import AllowanceSettings, TieredLimiter
+from app.services.limits.tiers import AllowanceSettings, RateSettings, TieredLimiter
 from app.providers import build_mailer, build_object_store
 from app.security.cursor import CursorCodec
 from app.security.platform_auth import parse_networks
@@ -81,6 +88,10 @@ from app.services.identity.invites import InviteService
 from app.services.identity.members import MemberService
 from app.services.audit.log import AuditLogService
 from app.services.content.bots import BotService
+from app.services.api_keys.keys import SecretKeys
+from app.services.api_keys.idempotency import IdempotentRequests
+from app.services.api_keys.service import ApiKeyService
+from app.services.content.push import PushService, SourceApprovals
 from app.services.widgets.keys import PublishableKeys
 from app.services.widgets.fields import canonical_origin
 from app.services.widgets.service import WidgetRules, WidgetService
@@ -95,6 +106,10 @@ from app.services.content.jobs import JobQueue, JobService
 from app.services.chat.conversations import ConversationBrowser
 from app.services.chat.gaps import GapBrowser
 from app.services.chat.dashboard import DashboardService, Prices
+from app.services.content.collections import CollectionService
+from app.services.content.conflict_store import ConflictService
+from app.services.crawl.domains import DomainService
+from app.services.crawl.targets import CrawlService
 from app.services.content.documents import DocumentService
 from app.services.content.review import ReviewService
 from app.services.content.sources import SourceService, UploadLimits
@@ -105,7 +120,12 @@ from app.services.identity.support import SupportService
 # Every JSON body the API accepts is far below this; uploads get the per-file limit.
 JSON_BODY_LIMIT = 1024 * 1024
 # The raw-file uploads: a new source and a new version of a document both take a whole file.
-UPLOAD_PATH = re.compile(r"/admin/api/institutions/[^/]+/bots/[^/]+/(?:sources/files|documents/[^/]+/versions)")
+UPLOAD_PATH = re.compile(
+    r"/admin/api/institutions/[^/]+/bots/[^/]+/(?:sources/files|documents/[^/]+/versions)|/v1/bots/[^/]+/sources/files"
+)
+PAGE_PATH = re.compile(r"/v1/bots/[^/]+/sources/pages")
+# A pushed page's 500,000 characters, escaped as JSON; read only up to this before the key is checked.
+PAGE_BODY_LIMIT = 4 * 1024 * 1024
 
 
 async def _start_job_queue(settings: Settings, resources: AsyncExitStack) -> JobQueue:
@@ -205,7 +225,7 @@ def create_app(settings: Settings | None = None, providers: Providers | None = N
     app.add_middleware(
         BodyLimitMiddleware,
         default_limit=JSON_BODY_LIMIT,
-        overrides=((UPLOAD_PATH, settings.upload_max_file_bytes),),
+        overrides=((UPLOAD_PATH, settings.upload_max_file_bytes), (PAGE_PATH, PAGE_BODY_LIMIT)),
     )
     app.add_middleware(
         RequestContextMiddleware,
@@ -233,6 +253,9 @@ def create_app(settings: Settings | None = None, providers: Providers | None = N
     app.include_router(panel_bots.router)
     app.include_router(panel_gate.router)
     app.include_router(panel_widgets.router)
+    app.include_router(panel_api_keys.router)
+    app.include_router(api_sources.router)
+    app.include_router(api_chat.router)
     app.include_router(widget_public.router)
     app.include_router(hosted_page.router)
     app.include_router(widget_loader.router)
@@ -244,6 +267,10 @@ def create_app(settings: Settings | None = None, providers: Providers | None = N
     app.include_router(panel_conversations.router)
     app.include_router(panel_dashboard.router)
     app.include_router(panel_documents.router)
+    app.include_router(panel_domains.router)
+    app.include_router(panel_crawl.router)
+    app.include_router(panel_collections.router)
+    app.include_router(panel_conflicts.router)
     app.include_router(platform_institutions.router)
     app.include_router(platform_support.router)
     # Last: its /admin/{page} shell must not shadow any /admin/api route.
@@ -262,7 +289,7 @@ async def _build_chat(app: FastAPI, settings: Settings, resources: AsyncExitStac
     provider (a platform cost); if that fails, the corpus carries no model label, so every
     question runs on the safe pipeline with the semantic check flagged as skipped."""
     from app.services.chat.helpers import ChatHelpers
-    from app.services.chat.service import ChatRules, ChatService
+    from app.services.chat.service import API_SUBJECT_PURPOSE, ChatRules, ChatService
     from app.services.guard.attacks import AttackCorpus
     from app.services.guard.cooldown import GuardCooldown
     from app.services.limits.quota import MeteredEmbedding, MeteredLLM, QuotaMeter, QuotaSettings, TokenLedger
@@ -328,6 +355,7 @@ async def _build_chat(app: FastAPI, settings: Settings, resources: AsyncExitStac
             zone=settings.content_timezone,
             routing=RouteSettings.from_settings(settings),
         ),
+        api_subject_key=derive_key(resolve_secret(settings, "widget_token_secret"), API_SUBJECT_PURPOSE),
     )
     resources.push_async_callback(chat.drain)  # answers still being stored finish before shutdown
     from app.services.chat.console import TestConsole
@@ -468,6 +496,11 @@ def _build_auth(app: FastAPI, settings: Settings, resources: AsyncExitStack) -> 
         ),
         clock,
     )
+    app.state.api_keys = ApiKeyService(
+        app.state.db, list_cursors, clock, SecretKeys.from_settings(settings), max_rate=settings.rate_api_key_per_minute
+    )
+    app.state.chat_rates = RateSettings.from_settings(settings)
+    app.state.domains = DomainService(app.state.db, clock)
     app.state.widgets = WidgetService(
         app.state.db,
         list_cursors,
@@ -497,20 +530,23 @@ def _build_auth(app: FastAPI, settings: Settings, resources: AsyncExitStack) -> 
         Prices(settings.llm_price_input_micro_usd_per_mtok, settings.llm_price_output_micro_usd_per_mtok),
     )
     app.state.review = ReviewService(app.state.db, list_cursors, clock)
+    app.state.conflicts = ConflictService(app.state.db, list_cursors, clock)
+    app.state.collections = CollectionService(app.state.db, clock)
     app.state.documents = DocumentService(app.state.db, list_cursors, clock, app.state.object_store)
-    app.state.sources = SourceService(
-        app.state.db,
-        app.state.object_store,
-        app.state.job_queue,
-        app.state.limiter,
-        UploadLimits(
-            max_file_bytes=settings.upload_max_file_bytes,
-            quota_bytes=settings.institution_storage_quota_bytes,
-            timeout_seconds=settings.upload_timeout_seconds,
-            rate_per_minute=settings.upload_rate_per_minute,
-        ),
-        clock,
+    upload_limits = UploadLimits(
+        max_file_bytes=settings.upload_max_file_bytes,
+        quota_bytes=settings.institution_storage_quota_bytes,
+        timeout_seconds=settings.upload_timeout_seconds,
+        rate_per_minute=settings.upload_rate_per_minute,
     )
+    content = (app.state.db, app.state.object_store, app.state.job_queue, app.state.limiter, upload_limits, clock)
+    app.state.sources = SourceService(*content)
+    app.state.push = PushService(*content)
+    app.state.approvals = SourceApprovals(app.state.db, clock)
+    app.state.crawl = CrawlService(
+        app.state.db, app.state.object_store, app.state.job_queue, app.state.limiter, clock
+    )
+    app.state.idempotent = IdempotentRequests(app.state.redis, running_seconds=settings.upload_timeout_seconds + 120)
     app.state.gaps = GapBrowser(app.state.db, app.state.sources, clock)
     app.state.support = SupportService(app.state.db, app.state.redis, app.state.mailer, list_cursors, clock)
     app.state.institutions = InstitutionService(

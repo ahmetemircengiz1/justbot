@@ -47,9 +47,10 @@ VERSION_STATUSES = ("pending", "ready", "failed")
 REVIEW_STATUSES = ("none", "pending", "approved", "rejected")
 # The content injection scanner's codes (ING-040); migration 011 holds the same list.
 CHUNK_FLAGS = ("instruction", "role_tag", "special_token", "encoded_instruction", "hidden_characters", "repetition")
-JOB_KINDS = ("ingest", "reembed", "delete", "gate")  # gate: migration 023
+JOB_KINDS = ("ingest", "reembed", "delete", "gate", "crawl")  # gate: migration 023, crawl: 027
 JOB_STATES = (
-    "queued", "sniffing", "parsing", "chunking", "scanning", "embedding", "indexing", "done", "failed", "evaluating"
+    "queued", "sniffing", "parsing", "chunking", "scanning", "embedding", "indexing", "done", "failed", "evaluating",
+    "crawling",
 )
 JOB_ERROR_CODES = (
     "unsupported_type",
@@ -69,6 +70,9 @@ JOB_ERROR_CODES = (
     "budget_exhausted",
     "provider_failed",
     "content_changed",
+    # The crawler's (migration 027).
+    "domain_unverified",
+    "site_unreachable",
 )
 GATE_OUTCOMES = ("passed", "failed", "overridable")
 _PLATFORM_ONLY_WITHOUT_BOT = f"bot_id IS NOT NULL OR institution_id = '{PLATFORM_INSTITUTION_ID}'::uuid"
@@ -354,6 +358,18 @@ class Chunk(Base):
         Index("ix_chunks_tsv_folded", "tsv_folded", postgresql_using="gin"),
         Index("ix_chunks_bot_id_active", "bot_id", postgresql_where=sql("is_active")),
         Index("ix_chunks_content_sha", "content_sha"),
+        # A platform collection's chunk (migration 029): read by tenants whose bots turned it on.
+        CheckConstraint(
+            f"collection_id IS NULL OR (institution_id = '{PLATFORM_INSTITUTION_ID}'::uuid AND bot_id IS NULL)",
+            name="collection",
+        ),
+        Index("ix_chunks_collection_id_active", "collection_id", postgresql_where=sql("is_active")),
+        # Announcements past their date, found by the worker (migration 027).
+        Index(
+            "ix_chunks_expires_at",
+            "expires_at",
+            postgresql_where=sql("is_active AND NOT pinned AND expires_at IS NOT NULL"),
+        ),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True)
@@ -386,6 +402,9 @@ class Chunk(Base):
     flags: Mapped[list[str]] = mapped_column(ARRAY(Text), server_default=sql("'{}'"))
     review_status: Mapped[str] = mapped_column(String(16), server_default=sql("'none'"))
     attrs: Mapped[dict[str, Any]] = mapped_column(JSONB, server_default=sql("'{}'::jsonb"))
+    collection_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("collections.id", ondelete="CASCADE", name="fk_chunks_collection_id_collections")
+    )
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 
