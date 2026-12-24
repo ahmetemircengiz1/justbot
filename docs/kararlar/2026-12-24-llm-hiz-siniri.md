@@ -36,3 +36,10 @@ OPS-042, sağlayıcının dakika başına istek (RPM) ve token (TPM) sınırlar�
 
 - Kapının beklemesi çağıranların zaman aşımlarının (TTFT 8 sn, condense 2 sn, soru 30 sn) ve bütçe ayrımının içindeydi: bekleme kesiliyor, çağrı zaman aşımı ve sağlayıcı hatası sayılıyor, gönderilmemiş çağrı tahminiyle bütçeye yazılıyordu → sınırlayıcı beklemez; kapı denemeler arasında bekler (`llm_rate_limited`), testler gerçek sarmalayıcıyla.
 - Testler: bütçe reddi tam türüyle doğrulanıyor; iki sürecin Redis saatindeki aynı dakikayı paylaştığı test ediliyor.
+
+## Ek inceleme 3: engelleyici yok; 2 küçük not + test eksiği, düzeltildi
+
+- Kapının beklemesi sürecin kendi saatinden hesaplanıyordu; Redis'in saati birkaç saniye farklıysa bekleme erken biter, bir deneme boşa giderdi → Redis'in söylediği süre (`retry_after_ms`) cevaba taşınır, yerel saat yalnız yedek.
+- İçe aktarma sırası düzeltildi.
+- Zincir testi: dolu dakika → `llm_rate_limited` → kapı bekler ve yeniden sorar → koşu "bütçe bitti" sayılmaz.
+
