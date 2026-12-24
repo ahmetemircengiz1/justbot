@@ -35,3 +35,6 @@ OPS-033 saatlik üç kontrol ister: uçtan uca sohbet, kiracı izolasyonu sondas
 - Metrik dizininin root'a ait olması gerektiği yazıldı (birim yetki aşamaz).
 - B'nin belgesine de aynı sorunun cevabı konur: B'nin kendi sorusu da önbellekten gelir.
 
+## Ek inceleme 3: temiz
+
+- Bir ifade düzeltmesi uygulandı (kurulum 1. adım B'nin belgesini de anar).

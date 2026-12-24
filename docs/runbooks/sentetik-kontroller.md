@@ -13,7 +13,7 @@ Betik hiç çalışmazsa `SyntheticStale` (P3). Sonuçlar node-exporter'ın text
 
 ## Kurulum (staging ve prod, bir kez)
 
-1. Panelde iki sentetik kurum aç: `Sentetik A`, `Sentetik B` (gerçek kurumlarla karışmasın diye adları böyle). Her birine tek bir küçük, herkese açık belgeyle bir bot kur ve yayınla. Sorunun cevabı A'nın belgesinde olsun.
+1. Panelde iki sentetik kurum aç: `Sentetik A`, `Sentetik B` (gerçek kurumlarla karışmasın diye adları böyle). Her birine tek bir küçük, herkese açık belgeyle bir bot kur ve yayınla. Sorunun cevabı A'nın belgesinde olsun (B'nin anahtarı da kullanılacaksa B'ninkinde de).
 2. A için, ayrıca B için, kapsamı **yalnız `chat`** olan birer kurum API anahtarı (`sk_…`) oluştur. B'nin anahtarı isteğe bağlıdır ama önerilir: onsuz B'nin botu yayından kalkarsa sonda bunu göremez. B'nin belgesine de aynı sorunun cevabını koy: B'nin kendi sorusu da önbellekten cevaplanır (ret önbelleğe alınmaz, her saat yeniden ödenirdi).
 3. Ortam dosyası, yalnız root okur:
    ```bash
