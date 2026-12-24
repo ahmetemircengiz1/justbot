@@ -1,7 +1,7 @@
 // The hosted chat page (Spec 05 sections 5.2-5.3). Text from the server is written with
 // textContent; an answer goes through lib/safeHtml.ts alone (SEC-026).
 
-import type { Api, BotCard, Citation, Refusal, StreamEvent, Usage, WidgetConfig } from "./api";
+import type { Api, BotCard, BotRef, Citation, Refusal, StreamEvent, Usage, WidgetConfig } from "./api";
 import { ApiError } from "./api";
 import { format, messages, type Lang, type Messages } from "./i18n";
 import { renderAnswer, safeUrl } from "./lib/safeHtml";
@@ -49,6 +49,8 @@ interface Turn {
   el: HTMLElement;
   body: HTMLElement;
   status: HTMLElement;
+  question: string; // as asked, for asking another bot
+  asked: HTMLElement; // the bubble showing it
   text: string;
   citations: Citation[];
   messageId: string | null;
@@ -116,16 +118,21 @@ export class ChatApp {
    * really asked, so the loader can send a waiting one again after a reload. */
   askFromHost(text: string, taken: () => void = () => undefined): void {
     this.hostQuestion = { text, taken };
-    if (!this.bot && !this.running) void this.ask(text, false); // says "choose an assistant first"
+    if (!this.bot && !this.routes && !this.running) void this.ask(text, false); // says "choose an assistant first"
     this.flushHostQuestion();
   }
 
   private flushHostQuestion(): void {
-    if (this.hostQuestion === null || this.running || !this.bot) return;
+    if (this.hostQuestion === null || this.running || (!this.bot && !this.routes)) return;
     const { text, taken } = this.hostQuestion;
     this.hostQuestion = null;
     taken(); // from here a failure gives it back into the box, not to the loader
     void this.ask(text, false, true);
+  }
+
+  /** A question may be asked without choosing: the server finds the bot (RAG-111, RAG-114). */
+  private get routes(): boolean {
+    return this.deps.config.auto_routing && this.deps.config.bots.length > 1;
   }
 
   get checkHost(): HTMLElement {
@@ -276,6 +283,7 @@ export class ChatApp {
     intro.append(note);
     if (!this.bot) {
       intro.append(this.make("h2", "jb-subtitle", t.chooseBot));
+      if (this.routes) intro.append(this.make("p", "jb-route-hint", t.routeHint));
       const cards = this.make("div", "jb-cards");
       for (const bot of this.deps.config.bots) {
         const card = this.make("button", "jb-card");
@@ -422,7 +430,7 @@ export class ChatApp {
   async ask(raw: string, fromInput = true, giveBack = fromInput): Promise<void> {
     const message = raw.trim();
     if (!message || this.running) return;
-    if (!this.bot) {
+    if (!this.bot && !this.routes) {
       // Asked on the card screen: say so rather than drop it (the text stays in the box).
       this.say(this.deps.config.bots.length === 0 ? this.t.errorUnavailable : this.t.chooseBotFirst);
       this.el.log.querySelector<HTMLElement>(".jb-card")?.focus();
@@ -435,10 +443,13 @@ export class ChatApp {
     }
     this.say("");
     this.el.log.querySelector(".jb-welcome")?.remove();
+    // The page moves on to this question: an older one no longer chooses its assistant.
+    const older = Array.from(this.el.log.querySelectorAll<HTMLButtonElement>(".jb-choose button:not(:disabled)"));
+    for (const choice of older) choice.disabled = true;
 
     const mine = this.make("div", "jb-turn jb-user");
     mine.append(this.make("span", "jb-visually-hidden", this.t.you + ": "), this.make("p", "jb-bubble", message));
-    const turn = this.newTurn();
+    const turn = this.newTurn(message, mine);
     this.el.log.append(mine, turn.el);
 
     const controller = new AbortController();
@@ -448,7 +459,8 @@ export class ChatApp {
     let started = false;
     let failed = false;
     try {
-      const body: Parameters<Api["ask"]>[1] = { message, bot_id: this.bot.id, language: this.lang };
+      const body: Parameters<Api["ask"]>[1] = { message, language: this.lang };
+      if (this.bot) body.bot_id = this.bot.id;
       if (this.conversationId) body.conversation_id = this.conversationId;
       for (let attempt = 0; ; attempt++) {
         // Stop (or a bot change) must not wait for the human check behind the token.
@@ -460,7 +472,7 @@ export class ChatApp {
             (event) => {
               // Only an answer's content counts as an answer: a refusal sent as an `error` event
               // (busy, used-up allowance) leaves the question to be asked again.
-              if (event.name === "delta" || event.name === "replace" || event.name === "citations") started = true;
+              if (event.name === "delta" || event.name === "replace" || event.name === "citations" || event.name === "choose_bot") started = true;
               if (event.name === "error") failed = true;
               if (!controller.signal.aborted) this.onEvent(turn, event);
             },
@@ -479,6 +491,8 @@ export class ChatApp {
         turn.status.textContent = this.t.interrupted;
       } else {
         this.fail(turn, error);
+        // The page's settings may be older than the widget's: routing was turned off since.
+        if (!this.bot && error instanceof ApiError && error.status === 400) this.offerBots(turn, this.deps.config.bots);
       }
       failed = true;
     } finally {
@@ -488,6 +502,8 @@ export class ChatApp {
         this.el.input.value = message;
         this.updateCounter();
       }
+      // Nor did the page move on: the older question can still choose its assistant.
+      if (failed && !started && this.running === controller) for (const choice of older) choice.disabled = false;
       turn.el.setAttribute("aria-busy", "false"); // the finished answer is announced once
       turn.status.classList.remove("jb-busy");
       if (turn.status.textContent === this.t.searching) turn.status.textContent = "";
@@ -502,7 +518,7 @@ export class ChatApp {
     }
   }
 
-  private newTurn(): Turn {
+  private newTurn(question: string, asked: HTMLElement): Turn {
     const el = this.make("article", "jb-turn jb-bot");
     // Busy while it streams: screen readers wait for the whole answer instead of re-reading
     // every piece of it (API-050).
@@ -511,7 +527,7 @@ export class ChatApp {
     const status = this.make("p", "jb-turn-status jb-busy", this.t.searching);
     const body = this.make("div", "jb-bubble jb-answer");
     el.append(status, body);
-    return { el, body, status, text: "", citations: [], messageId: null, refused: false, degraded: false };
+    return { el, body, status, question, asked, text: "", citations: [], messageId: null, refused: false, degraded: false };
   }
 
   private onEvent(turn: Turn, event: StreamEvent): void {
@@ -519,6 +535,26 @@ export class ChatApp {
       case "meta":
         turn.messageId = event.data.message_id;
         if (event.data.conversation_id) this.conversationId = event.data.conversation_id;
+        if (!this.bot) {
+          this.bot = this.botCard(event.data.bot); // the only one left on the widget answers
+          this.renderBotLine();
+        }
+        break;
+      case "routed": {
+        const bot = this.botCard(event.data.bot);
+        if (!bot) break;
+        this.bot = bot;
+        this.renderBotLine();
+        turn.body.before(this.make("p", "jb-routed", `${bot.name} ${this.t.answering}`));
+        break;
+      }
+      case "choose_bot":
+        turn.status.textContent = "";
+        turn.messageId = null; // nothing was answered: nothing to rate
+        this.offerBots(turn, Array.isArray(event.data.candidates) ? event.data.candidates : []);
+        break;
+      case "suggest_switch":
+        this.suggest(turn, event.data.bot, event.data.question);
         break;
       case "notice":
         if (event.data.code === "pii_masked" && !this.piiNoticeShown) {
@@ -555,6 +591,62 @@ export class ChatApp {
         this.fail(turn, new ApiError(event.data.status, event.data.code, null, event.data.resets_at ?? null));
         break;
     }
+  }
+
+  /** The page's own card of a bot the stream names; only a bot of this widget can be chosen. */
+  private botCard(ref: BotRef | null | undefined): BotCard | null {
+    return this.deps.config.bots.find((b) => b.id === ref?.id) ?? null;
+  }
+
+  /** Buttons for a question no bot was chosen for: a choice asks it again, in place of this turn. */
+  private offerBots(turn: Turn, candidates: readonly BotRef[]): void {
+    const bots = candidates.map((c) => this.botCard(c)).filter((b): b is BotCard => b !== null);
+    if (bots.length === 0) return;
+    const box = this.make("div", "jb-choose");
+    box.append(this.make("p", "", this.t.chooseForQuestion));
+    const options = this.make("div", "jb-samples");
+    for (const bot of bots) {
+      const option = this.make("button", "jb-chip", bot.name);
+      option.type = "button";
+      option.addEventListener("click", () => {
+        if (this.running) return;
+        turn.asked.remove();
+        turn.el.remove();
+        this.bot = bot;
+        this.conversationId = null;
+        this.renderBotLine();
+        this.el.input.focus(); // the button is gone
+        void this.ask(turn.question, false, true);
+      });
+      options.append(option);
+    }
+    box.append(options);
+    turn.el.append(box);
+  }
+
+  /** Another bot suits the question better (RAG-112): offered, never switched to by itself. It
+   * stands in place of a refusal, and under an answer. `standalone`: a follow-up as it reads
+   * without this conversation, which the other bot does not know. */
+  private suggest(turn: Turn, ref: BotRef, standalone: string | null): void {
+    const bot = this.botCard(ref);
+    if (!bot || bot.id === this.bot?.id) return;
+    const box = this.make("div", "jb-switch");
+    const go = this.make("button", "jb-chip", this.t.switchBot);
+    go.type = "button";
+    go.setAttribute("aria-label", `${this.t.switchBot}: ${bot.name}`);
+    go.addEventListener("click", () => {
+      if (this.running) return;
+      // A bot answers in a conversation of its own, so the page starts anew, as with "change".
+      this.bot = bot;
+      this.conversationId = null;
+      this.el.log.replaceChildren();
+      this.renderBotLine();
+      this.el.input.focus();
+      void this.ask(typeof standalone === "string" && standalone ? standalone : turn.question, false, true);
+    });
+    box.append(this.make("p", "", format(this.t.suggestSwitch, { bot: bot.name })), go);
+    if (turn.refused) turn.body.replaceChildren(box);
+    else turn.el.append(box);
   }
 
   private renderTurn(turn: Turn): void {

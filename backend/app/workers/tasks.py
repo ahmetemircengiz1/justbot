@@ -35,6 +35,7 @@ from app.services.content.vocabulary import vocabulary_loop
 from app.services.limits.quota import MeteredEmbedding, QuotaMeter, QuotaSettings, TokenLedger
 from app.services.limits.quota_notice import OwnerBudgetNotifier
 from app.services.rag.cache import purge_loop
+from app.services.routing.profiles import ProfileBuilder, profile_loop
 from app.workers.broker import broker
 
 logger = logging.getLogger(__name__)
@@ -219,8 +220,12 @@ async def _start_jobs(state: TaskiqState) -> None:
             call_tokens=settings.embedding_batch_tokens,
         )
         state.gap_clustering = asyncio.create_task(cluster_loop(clusterer))
+        # The vectors questions are routed by (RAG-110).
+        profiles = ProfileBuilder(db, MeteredEmbedding(gap_embedding, state.quota_meter), state.job_redis)
+        state.bot_profiles = asyncio.create_task(profile_loop(profiles))
     else:
         logger.warning("knowledge_gaps_unavailable embedding=False")
+        logger.warning("bot_profiles_unavailable embedding=False")
     # Expired semantic cache rows (RAG-072).
     state.cache_purge = asyncio.create_task(purge_loop(db))
     store = build_object_store(settings)
@@ -239,7 +244,7 @@ async def _start_jobs(state: TaskiqState) -> None:
 
 @broker.on_event(TaskiqEvents.WORKER_SHUTDOWN)
 async def _stop_jobs(state: TaskiqState) -> None:
-    for name in ("job_recovery", "orphan_sweep", "vocabulary_rebuild", "cache_purge", "gap_clustering"):
+    for name in ("job_recovery", "orphan_sweep", "vocabulary_rebuild", "cache_purge", "gap_clustering", "bot_profiles"):
         loop_task = getattr(state, name, None)
         if loop_task is not None:
             loop_task.cancel()

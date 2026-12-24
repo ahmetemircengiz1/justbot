@@ -72,8 +72,17 @@ export interface Source {
   snippet: string | null;
 }
 
+/** A bot as the stream names it. */
+export interface BotRef {
+  id: string;
+  name: string;
+}
+
 export type StreamEvent =
-  | { name: "meta"; data: { conversation_id: string | null; message_id: string; bot: { id: string; name: string } } }
+  | { name: "meta"; data: { conversation_id: string | null; message_id: string; bot: BotRef | null } }
+  | { name: "routed"; data: { bot: BotRef; confidence: number; alternatives: BotRef[] } }
+  | { name: "choose_bot"; data: { candidates: BotRef[] } }
+  | { name: "suggest_switch"; data: { bot: BotRef; question: string | null } }
   | { name: "notice"; data: { code: string } }
   | { name: "delta"; data: { text: string } }
   | { name: "replace"; data: { text: string; reason: string; refusal: Refusal | null } }
@@ -81,7 +90,7 @@ export type StreamEvent =
   | { name: "done"; data: { usage: Usage | null; refusal: boolean; cached: boolean } }
   | { name: "error"; data: { code: string; status: number; resets_at?: string } };
 
-const STREAM_EVENTS = new Set(["meta", "notice", "delta", "replace", "citations", "done", "error"]);
+const STREAM_EVENTS = new Set(["meta", "routed", "choose_bot", "suggest_switch", "notice", "delta", "replace", "citations", "done", "error"]);
 
 export class ApiError extends Error {
   constructor(

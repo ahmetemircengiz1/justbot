@@ -271,6 +271,7 @@ async def _build_chat(app: FastAPI, settings: Settings, resources: AsyncExitStac
     from app.services.rag.orchestrator import Orchestrator
     from app.services.rag.resilience import ConversationLock
     from app.services.rag.retrieval import HybridSearcher, search_settings
+    from app.services.routing.router import RouteSettings
     from app.security.keys import GUARD_COOLDOWN_PURPOSE
 
     def clock():
@@ -325,6 +326,7 @@ async def _build_chat(app: FastAPI, settings: Settings, resources: AsyncExitStac
             rates=RateSettings.from_settings(settings),
             allowance=AllowanceSettings.from_settings(settings),
             zone=settings.content_timezone,
+            routing=RouteSettings.from_settings(settings),
         ),
     )
     resources.push_async_callback(chat.drain)  # answers still being stored finish before shutdown

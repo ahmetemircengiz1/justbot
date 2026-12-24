@@ -101,13 +101,13 @@ Platform yönetimi (personel) ayrı önek `/platform/api/*`, ayrı rol, IP allow
 
 | Olay | Veri | Not |
 |---|---|---|
-| `meta` | `{conversation_id, message_id, bot: {id, name}}` | İlk olay |
+| `meta` | `{conversation_id, message_id, bot: {id, name}}` | İlk olay; bot seçilmeden `choose_bot` ile biten akışta `conversation_id` ve `bot` `null` |
 | `routed` | `{bot, confidence, alternatives[]}` | Otomatik yönlendirme yapıldıysa |
 | `choose_bot` | `{candidates[]}` | Yönlendirme emin değil; akış biter |
 | `delta` | `{text}` | Doğrulanmış cümle(ler) (RAG-094) |
 | `citations` | `[{id, n, title, article_no, page, date, url, snippet}]` | Cevap sonunda |
 | `replace` | `{text, reason}` | Doğrulama ihlali; önceki metni değiştirir (RAG-102) |
-| `suggest_switch` | `{bot}` | Başka bot önerisi (RAG-112) |
+| `suggest_switch` | `{bot, question}` | Başka bot önerisi (RAG-112); `question`, takip sorusunun tek başına anlaşılan (maskeli) hali, soru zaten öyleyse `null` |
 | `notice` | `{code}` | ör. `pii_masked`, `degraded_mode` |
 | `done` | `{usage: {remaining, resets_at}, refusal: bool, cached: bool}` | Son olay |
 | `error` | `problem+json` alt kümesi | Akış sonlanır |
