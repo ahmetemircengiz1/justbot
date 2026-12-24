@@ -265,7 +265,8 @@ async def purge_ended(
                 partial = True  # the rest next run
                 continue
             await stamp(db, institution_id)
-            await notify(db, institution_id, mailer)
+            if not await notify(db, institution_id, mailer):
+                partial = True  # a notice is pending: the backlog alarm fires if it lasts
         except Exception as error:  # noqa: BLE001 - the others still run; the job fails below
             failed += 1
             logger.error("contract_end_purge_failed error=%s", type(error).__name__)

@@ -41,3 +41,10 @@ SEC-135: kurum sözleşmesi bitince belgeleri, chunk'ları, konuşmaları ve ana
 - `Partial` dönüşü hata sayısını yutuyordu → hata varsa iş her durumda başarısız.
 - Downgrade: verisi silinmiş kurumun yeniden etkinleştirilebilmesi Sonuçlar'a yazıldı; downgrade RLS'li tabloda satırları göremiyordu → `NO FORCE` ile güncelleniyor.
 - Test: silme testi izolasyon taramasının her tabloyu dolduran kiracısıyla; dört yeni silme yetkisi gerçek satır siliyor; e-posta hatası, kalan satır ve işçi atlama testleri eklendi.
+
+## Ek inceleme 2: temiz, 3 küçük öneri uygulandı
+
+- Bekleyen onay e-postası işi `Partial` sayar: SMTP uzun süre çalışmazsa zamanlayıcının birikim alarmı çalar.
+- Silme testi kurumun dosyalarının silindiğini de doğrular.
+- Test yorumu doğru satıra taşındı.
+- Uygulanmayan: silme `ctid` ile kalır (`memberships` birleşik anahtarlı; atlanan satırı damga kontrolü yakalar, en kötü bir gün gecikme); `knowledge_gap_backlog` testi ayrıca eklenmedi (aynı filtre, diğer üç fonksiyonla aynı biçimde).

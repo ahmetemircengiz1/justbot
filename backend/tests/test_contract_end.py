@@ -29,8 +29,8 @@ from tests.test_tenant_isolation import TENANT_TABLES_SQL, make_tenant
 
 pytestmark = [pytest.mark.db, pytest.mark.redis]
 
-KEPT = {"institutions", "audit_log"}
-NEW_DELETE_TABLES = ("api_keys", "usage_daily", "usage_reports", "support_access_grants")  # the row anchors the audit chain; audit records stay by law
+KEPT = {"institutions", "audit_log"}  # the row anchors the audit chain; audit records stay by law
+NEW_DELETE_TABLES = ("api_keys", "usage_daily", "usage_reports", "support_access_grants")
 
 
 class Store:
@@ -114,7 +114,7 @@ async def test_the_purge_leaves_nothing_but_the_audit_chain(panel_app, http, clo
     left = await rows_of(superuser_conn, iid)
     assert {table: n for table, n in left.items() if n} == {}, "rows of the ended institution remain"
     assert await rows_of(superuser_conn, other.iid) == before_other  # another tenant untouched
-    assert all(i == iid for _, i in store.deleted)
+    assert store.deleted and all(i == iid for _, i in store.deleted)  # its files, and only its
     row = await superuser_conn.fetchrow("SELECT status, data_deleted_at, owners_notified_at FROM institutions WHERE id = $1", iid)
     assert row["status"] == "ended" and row["data_deleted_at"] is not None and row["owners_notified_at"] is not None
     assert [m.to for m in mailer.outbox[sent:]] == [owner.email]
