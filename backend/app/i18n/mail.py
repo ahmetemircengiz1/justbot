@@ -104,6 +104,21 @@ def domain_lapsed_message(*, to: str, institution_name: str, hostname: str) -> M
     return MailMessage(to=to, subject="justbot: alan adı doğrulaması düştü / domain no longer verified", text=text, tag="domain_lapsed")
 
 
+def contract_data_deleted_message(*, to: str, institution_name: str) -> MailMessage:
+    """The owners' confirmation that an ended institution's data was deleted (SEC-135)."""
+    text = (
+        "Merhaba,\n\n"
+        f"\"{institution_name}\" kurumunun sözleşmesi sona erdiği için verileri (belgeler, içerik parçaları, "
+        "konuşmalar, API anahtarları, widget'lar ve kullanım kayıtları) silindi. Yasal olarak saklanması gereken "
+        "denetim kayıtları dışında kurumdan veri kalmadı. Hesabınız başka kurumlara üyeliğiniz için durur.\n\n"
+        "---\n\nHello,\n\n"
+        f"The contract of \"{institution_name}\" has ended, so its data (documents, content chunks, conversations, "
+        "API keys, widgets and usage records) has been deleted. Nothing of the institution remains except the audit "
+        "records the law requires us to keep. Your account stays for your other memberships.\n"
+    )
+    return MailMessage(to=to, subject="justbot: kurum verileri silindi / institution data deleted", text=text, tag="contract_data_deleted")
+
+
 def budget_message(*, to: str, budget: str, institution_name: str, bot_name: str, percent: int) -> MailMessage:
     """The owners' notice when a token budget passes its warning share (SEC-063): once a period."""
     names = BUDGET_NAMES[budget]

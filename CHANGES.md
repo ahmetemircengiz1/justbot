@@ -4,6 +4,7 @@ Kullanıcıya dönük her değişiklik `## Yayımlanmamış` altına tek satır 
 
 ## Yayımlanmamış
 
+- Sözleşme sonu: platform yöneticisi bir kurumun sözleşmesini sonlandırabilir; API anahtarları hemen iptal olur, Owner'lar 28 gün boyunca konuşmaları (maskeli) ve belgeleri dışa aktarabilir, ardından kurumun tüm verisi ve dosyaları silinir, Owner'lara onay e-postası gider (#174).
 - Deney tasarımı koşuları: altı faktörün düzeyleri (chunking, arama, reranker, top_k, Türkçe toleransı, prompt) değerlendirme hattında uygulanır; kısa kurallı cevap prompt'u v2 ve 512 token'lık ikiz botu işaretleyen komut eklendi (#168).
 - Deney tasarımı: altı faktörlü kesirli ve tam faktöriyel tasarım, karışma yapısı, etki ve ANOVA analizi, Pareto, yarı-normal ve ana etki grafikleri üreten araç (#137).
 - Sorgu yönlendirme modeli: soru türü başına hangi hattın kullanılacağı maliyet, kalite, gecikme ve güvenlik kısıtlarıyla çevrimdışı hesaplanır; Pareto ve duyarlılık raporu üretilir, bir türü güvene göre iki hatta bölen politika dosyası desteklenir (#138).

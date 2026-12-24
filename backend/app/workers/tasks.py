@@ -43,6 +43,7 @@ from app.services.limits.quota import MeteredEmbedding, QuotaMeter, QuotaSetting
 from app.services.limits.quota_notice import OwnerBudgetNotifier
 from app.services.ops.cleanup import purge_finished_jobs, purge_identity
 from app.services.ops.schedule import Job, Scheduler
+from app.services.privacy.contract_end import purge_ended
 from app.services.rag.cache import PURGE_BATCH, PURGE_EVERY
 from app.services.rag.cache import purge_expired as purge_cache
 from app.services.routing.profiles import REBUILD_EVERY as PROFILES_EVERY
@@ -295,6 +296,11 @@ async def _start_jobs(state: TaskiqState) -> None:
         # Files whose rows are gone (a failed delete, an upload that never committed).
         # Lists the whole bucket before deleting: a large one takes long (limit 5.4 h).
         jobs.append(Job("orphan_sweep", ORPHAN_SWEEP_EVERY, lambda: sweep_orphans(db, store)))
+    # Ended institutions past their export window: every row and file of theirs, then the
+    # owners are told (SEC-135). Daily, so the data is gone well within the 30 days allowed.
+    jobs.append(
+        Job("contract_end_purge", CLEANUP_EVERY, lambda: purge_ended(db, store, mailer), timeout=CLEANUP_LIMIT)
+    )
     idle = timedelta(seconds=settings.job_idle_requeue_seconds)
     jobs.append(
         Job(
