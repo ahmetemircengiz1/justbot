@@ -25,7 +25,7 @@ import time
 import uuid
 from datetime import UTC, datetime, timedelta
 
-from sqlalchemy import select, text, update
+from sqlalchemy import func, select, text, update
 
 from app.db import Database, tenant_session, unscoped_session
 from app.i18n.mail import contract_data_deleted_message
@@ -43,7 +43,7 @@ BUDGET = timedelta(minutes=25)  # within the daily job's 30-minute limit
 
 # Deleted in this order, children first, so no cascade is larger than one parent's rows.
 # A bot goes alone: its cascade holds its jobs, gate runs, traces, cache and gaps. Memberships
-# go last, after the owners were told (`finish`). audit_log stays (append-only, by law).
+# go last, after the owners were told (`notify`). audit_log stays (append-only, by law).
 _PLAIN = ("conversations", "chunks")
 _AFTER_DOCUMENTS = (
     ("bots", 1),
@@ -57,7 +57,16 @@ _AFTER_DOCUMENTS = (
     ("support_access_grants", BATCH),
     ("invites", BATCH),
 )
-TABLES = (*_PLAIN, "documents", *(t for t, _ in _AFTER_DOCUMENTS), "memberships")
+# Every tenant table but the kept ones (`institutions`, `audit_log`) and `memberships` (gone once
+# the owners were told): all must be empty before the institution is stamped as deleted. A test
+# holds this list to the database catalogue.
+CHECKED_EMPTY = (
+    "answer_cache", "api_keys", "bot_collections", "bot_status_changes", "bot_vocabulary", "bots", "chunks",
+    "conflicts", "conversations", "crawl_pages", "crawl_targets", "document_versions", "documents", "domains",
+    "feedback", "gate_runs", "invites", "jobs", "knowledge_gap_members", "knowledge_gaps", "messages",
+    "query_traces", "sources", "support_access_grants", "usage_daily", "usage_reports", "widget_bots", "widgets",
+)
+NOTICE_GIVE_UP = timedelta(days=7)  # memberships go then even if no owner could be mailed
 
 
 def _delete(table: str) -> str:
@@ -66,6 +75,11 @@ def _delete(table: str) -> str:
         f"DELETE FROM {table} WHERE ctid IN "
         f"(SELECT ctid FROM {table} WHERE institution_id = :iid LIMIT :n)"
     )
+
+
+def _exists(table: str) -> str:
+    # `table` is one of CHECKED_EMPTY, never input; the value is bound.
+    return f"SELECT EXISTS (SELECT 1 FROM {table} WHERE institution_id = :iid)"
 
 
 _DOCUMENTS = text(
@@ -89,7 +103,10 @@ async def purge_institution(
     db: Database, institution_id: uuid.UUID, store=None, *, batch: int = BATCH, deadline: float | None = None
 ) -> int:
     """Delete every row of the ended institution but its memberships, institution row and audit
-    log; returns how many rows (cascades not counted). Partial when the deadline came first."""
+    log; returns how many rows (cascades not counted). Partial when the deadline came first.
+
+    A table is done only when a batch deletes nothing: a row another transaction changed while
+    the batch ran is skipped by it (its version moved) and taken by the next."""
     total = 0
 
     def late() -> bool:
@@ -112,15 +129,69 @@ async def purge_institution(
             if keys:
                 await remove_objects(store, institution_id, keys)
             total += gone
-            if gone < size:
+            if gone == 0:
                 break
     return total
 
 
-async def finish(db: Database, institution_id: uuid.UUID, mailer=None, *, clock=None) -> int:
-    """Tell the owners, delete the memberships, stamp the row and audit it. Returns the owners
-    told. Called once the rest is gone."""
+async def _left(s, institution_id: uuid.UUID) -> list[str]:
+    """The tables that still hold a row of the institution."""
+    left = []
+    for table in CHECKED_EMPTY:
+        found = await s.scalar(text(_exists(table)), {"iid": institution_id})
+        if found:
+            left.append(table)
+    return left
+
+
+async def stamp(db: Database, institution_id: uuid.UUID) -> bool:
+    """Stamp `data_deleted_at` and audit it, only when no row of the institution is left; raises
+    otherwise (the next run deletes the rest). True when this call stamped."""
     async with tenant_session(db, institution_id) as s:
+        if not await _ended(s, institution_id):
+            raise RuntimeError("institution is not ended")
+        left = await _left(s, institution_id)
+        if left:
+            logger.error("contract_end_rows_left tables=%d", len(left))
+            raise RuntimeError("rows of the ended institution remain")
+        public_id = (
+            await s.execute(
+                update(Institution)
+                .where(Institution.id == institution_id, Institution.data_deleted_at.is_(None))
+                .values(data_deleted_at=text("now()"))
+                .returning(Institution.public_id)
+            )
+        ).scalar_one_or_none()
+        if public_id is None:
+            return False
+        await audit_record(
+            s,
+            institution_id=institution_id,
+            actor_type="system",
+            actor_id=None,
+            action="institution.data_deleted",
+            target=public_id,
+            metadata={"tables_checked": len(CHECKED_EMPTY)},
+            ip_hash=None,
+        )
+    return True
+
+
+async def notify(db: Database, institution_id: uuid.UUID, mailer=None) -> bool:
+    """Mail the owners that the data is gone, then delete the memberships and stamp
+    `owners_notified_at`. When a mail fails, everything stays for the next daily run (an owner
+    already mailed may get it again); after NOTICE_GIVE_UP the memberships go regardless.
+    True when finished."""
+    async with tenant_session(db, institution_id) as s:
+        row = (
+            await s.execute(
+                select(Institution.name, Institution.data_deleted_at, Institution.owners_notified_at).where(
+                    Institution.id == institution_id
+                )
+            )
+        ).one()
+        if row.data_deleted_at is None or row.owners_notified_at is not None:
+            return row.owners_notified_at is not None
         owners = list(
             (
                 await s.execute(
@@ -130,18 +201,21 @@ async def finish(db: Database, institution_id: uuid.UUID, mailer=None, *, clock=
                 )
             ).scalars()
         )
-        name = await s.scalar(select(Institution.name).where(Institution.id == institution_id))
-    told = 0
-    if mailer is None:
-        logger.warning("contract_end_notice_skipped reason=no_mailer")
+        overdue = (await s.scalar(select(func.now()))) - row.data_deleted_at >= NOTICE_GIVE_UP
+    told, failed = 0, 0
     for owner in owners:
         if mailer is None:
-            break
+            failed += 1
+            continue
         try:
-            await mailer.send(contract_data_deleted_message(to=owner, institution_name=name or "-"))
+            await mailer.send(contract_data_deleted_message(to=owner, institution_name=row.name or "-"))
             told += 1
-        except Exception as error:  # noqa: BLE001 - best effort per owner, logged without the address
+        except Exception as error:  # noqa: BLE001 - retried next run, logged without the address
+            failed += 1
             logger.error("contract_end_notice_failed error=%s", type(error).__name__)
+    if failed and not overdue:
+        logger.warning("contract_end_notice_retry owners=%d failed=%d", len(owners), failed)
+        return False
     async with tenant_session(db, institution_id) as s:
         if not await _ended(s, institution_id):
             raise RuntimeError("institution is not ended")
@@ -149,8 +223,8 @@ async def finish(db: Database, institution_id: uuid.UUID, mailer=None, *, clock=
         public_id = (
             await s.execute(
                 update(Institution)
-                .where(Institution.id == institution_id, Institution.data_deleted_at.is_(None))
-                .values(data_deleted_at=text("now()"))
+                .where(Institution.id == institution_id, Institution.owners_notified_at.is_(None))
+                .values(owners_notified_at=text("now()"))
                 .returning(Institution.public_id)
             )
         ).scalar_one_or_none()
@@ -160,39 +234,44 @@ async def finish(db: Database, institution_id: uuid.UUID, mailer=None, *, clock=
                 institution_id=institution_id,
                 actor_type="system",
                 actor_id=None,
-                action="institution.data_deleted",
+                action="institution.owners_notified",
                 target=public_id,
-                metadata={"memberships": int(memberships or 0), "owners_notified": told},
+                metadata={"memberships": int(memberships or 0), "owners_notified": told, "failed": failed},
                 ip_hash=None,
             )
-    logger.info("contract_end_purged owners_notified=%d", told)
-    return told
+    logger.info("contract_end_finished owners_notified=%d failed=%d", told, failed)
+    return True
 
 
 async def purge_ended(
     db: Database, store=None, mailer=None, *, window: timedelta = EXPORT_WINDOW, budget: timedelta = BUDGET
 ) -> int:
-    """The daily job: every institution whose window is over is emptied and stamped. One that
-    fails does not stop the others; the job fails after all were tried."""
+    """The daily job: every institution whose window is over is emptied, stamped and its owners
+    told. The budget is shared fairly: each due institution gets an equal slice of what is
+    left, so one large tenant never holds the others past their deadline. One that fails does
+    not stop the others; the job fails after all were tried."""
     async with unscoped_session(db) as s:
         due = list(
             (await s.execute(text("SELECT ended_institutions_due(:days)"), {"days": max(1, window.days)})).scalars()
         )
-    deadline = time.monotonic() + budget.total_seconds()
-    total, failed = 0, 0
-    for institution_id in due:
+    end = time.monotonic() + budget.total_seconds()
+    total, failed, partial = 0, 0, False
+    for n, institution_id in enumerate(due):
+        share = (end - time.monotonic()) / (len(due) - n)
         try:
-            gone = await purge_institution(db, institution_id, store, deadline=deadline)
+            gone = await purge_institution(db, institution_id, store, deadline=time.monotonic() + share)
             total += gone
             if isinstance(gone, Partial):
-                return Partial(total)  # the rest next run
-            await finish(db, institution_id, mailer)
+                partial = True  # the rest next run
+                continue
+            await stamp(db, institution_id)
+            await notify(db, institution_id, mailer)
         except Exception as error:  # noqa: BLE001 - the others still run; the job fails below
             failed += 1
             logger.error("contract_end_purge_failed error=%s", type(error).__name__)
     if failed:
         raise RuntimeError(f"{failed} institution(s) not purged")
-    return total
+    return Partial(total) if partial else total
 
 
 # --- the owners' export (during the window, or any time while active) ---------------------------

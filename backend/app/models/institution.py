@@ -27,7 +27,8 @@ class Institution(Base):
         ),
         CheckConstraint("conversation_retention_days BETWEEN 1 AND 90", name="conversation_retention_days"),
         CheckConstraint(
-            "(status = 'ended') = (ended_at IS NOT NULL) AND (data_deleted_at IS NULL OR status = 'ended')",
+            "(status = 'ended') = (ended_at IS NOT NULL) AND (data_deleted_at IS NULL OR status = 'ended')"
+            " AND (owners_notified_at IS NULL OR data_deleted_at IS NOT NULL)",
             name="ended",
         ),
     )
@@ -48,5 +49,6 @@ class Institution(Base):
     # export window, then `data_deleted_at` is stamped. The row stays for the audit chain.
     ended_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     data_deleted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    owners_notified_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())

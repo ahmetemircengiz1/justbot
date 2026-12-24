@@ -7,12 +7,14 @@ from __future__ import annotations
 
 import json
 import uuid
+from datetime import timedelta
 
 import pytest
 from sqlalchemy import text
 
-from app.db import tenant_session
-from app.services.privacy.contract_end import purge_ended, purge_institution
+from app.db import tenant_session, unscoped_session
+from app.services.content.jobs import JobRunner, RunPolicy
+from app.services.privacy.contract_end import CHECKED_EMPTY, purge_ended, purge_institution, stamp
 from tests.content_seed import seed_content
 from tests.test_members import join, req
 from tests.test_panel_sessions import (  # noqa: F401  (fixtures)
@@ -23,11 +25,12 @@ from tests.test_panel_sessions import (  # noqa: F401  (fixtures)
 )
 from tests.test_platform_invites import call, gate_open, make_staff  # noqa: F401  (fixture)
 from tests.test_push import api, ready
-from tests.test_tenant_isolation import TENANT_TABLES_SQL
+from tests.test_tenant_isolation import TENANT_TABLES_SQL, make_tenant
 
 pytestmark = [pytest.mark.db, pytest.mark.redis]
 
-KEPT = {"institutions", "audit_log"}  # the row anchors the audit chain; audit records stay by law
+KEPT = {"institutions", "audit_log"}
+NEW_DELETE_TABLES = ("api_keys", "usage_daily", "usage_reports", "support_access_grants")  # the row anchors the audit chain; audit records stay by law
 
 
 class Store:
@@ -92,34 +95,100 @@ async def test_only_the_owners_export_while_ended(panel_app, http, clock, superu
 
 
 async def test_the_purge_leaves_nothing_but_the_audit_chain(panel_app, http, clock, superuser_conn, gate_open) -> None:
-    iid, pid, owner, _, _ = await ready(panel_app, http, clock, superuser_conn)
-    await seed_content(superuser_conn, iid, "Silinen")
-    other, other_pid, _, _, _ = await ready(panel_app, http, clock, superuser_conn)
-    await seed_content(superuser_conn, other, "Kalan")
-    before_other = await rows_of(superuser_conn, other)
-    assert (await end(panel_app, http, clock, superuser_conn, pid))[0].status_code == 200
+    staff = await make_staff(panel_app, http, clock, superuser_conn)
+    # Every tenant table holds rows of both: the isolation scan's canary tenants.
+    ending = await make_tenant(panel_app, http, clock, superuser_conn, "End", [staff])
+    other = await make_tenant(panel_app, http, clock, superuser_conn, "Kept", [staff])
+    iid, pid, owner = ending.iid, ending.ids["institution"], ending.owner
+    before = await rows_of(superuser_conn, iid)
+    assert all(before[t] for t in NEW_DELETE_TABLES), before  # the new grants delete real rows
+    before_other = await rows_of(superuser_conn, other.iid)
+    assert (await call(http, "POST", f"/institutions/{pid}/end", staff.access)).status_code == 200
     # Not due yet: the window is still open.
     store, mailer = Store(), panel_app.state.mailer
     await purge_ended(panel_app.state.db, store, mailer)
-    assert (await rows_of(superuser_conn, iid))["conversations"] == 1
+    assert await rows_of(superuser_conn, iid) == before
     await superuser_conn.execute("UPDATE institutions SET ended_at = ended_at - interval '29 days' WHERE id = $1", iid)
     sent = len(mailer.outbox)
     await purge_ended(panel_app.state.db, store, mailer)
     left = await rows_of(superuser_conn, iid)
     assert {table: n for table, n in left.items() if n} == {}, "rows of the ended institution remain"
-    assert await rows_of(superuser_conn, other) == before_other  # another tenant untouched
-    assert any(key.startswith(str(iid)) for key, _ in store.deleted) and all(i == iid for _, i in store.deleted)
-    row = await superuser_conn.fetchrow("SELECT status, data_deleted_at FROM institutions WHERE id = $1", iid)
-    assert row["status"] == "ended" and row["data_deleted_at"] is not None
+    assert await rows_of(superuser_conn, other.iid) == before_other  # another tenant untouched
+    assert all(i == iid for _, i in store.deleted)
+    row = await superuser_conn.fetchrow("SELECT status, data_deleted_at, owners_notified_at FROM institutions WHERE id = $1", iid)
+    assert row["status"] == "ended" and row["data_deleted_at"] is not None and row["owners_notified_at"] is not None
     assert [m.to for m in mailer.outbox[sent:]] == [owner.email]
-    assert await superuser_conn.fetchval(
-        "SELECT count(*) FROM audit_log WHERE institution_id = $1 AND action = 'institution.data_deleted'", iid
-    ) == 1
-    assert await superuser_conn.fetchval("SELECT count(*) FROM audit_log WHERE institution_id = $1", iid) > 1
+    actions = [r["action"] for r in await superuser_conn.fetch("SELECT action FROM audit_log WHERE institution_id = $1", iid)]
+    assert actions.count("institution.data_deleted") == 1 and actions.count("institution.owners_notified") == 1
     # Rerun: nothing more, nobody told twice; the export is closed now.
     await purge_ended(panel_app.state.db, store, mailer)
     assert len(mailer.outbox) == sent + 1
     assert (await req(http, "POST", f"/{pid}/export/conversations", owner)).status_code in (403, 404)
+
+
+class Down:
+    async def send(self, message) -> None:
+        raise ConnectionError("smtp down")
+
+
+async def test_a_failed_notice_keeps_the_owners_until_it_is_sent(panel_app, http, clock, superuser_conn, gate_open) -> None:
+    iid, pid, owner, _, _ = await ready(panel_app, http, clock, superuser_conn)
+    assert (await end(panel_app, http, clock, superuser_conn, pid))[0].status_code == 200
+    await superuser_conn.execute("UPDATE institutions SET ended_at = ended_at - interval '29 days' WHERE id = $1", iid)
+    await purge_ended(panel_app.state.db, Store(), Down())
+    row = await superuser_conn.fetchrow("SELECT data_deleted_at, owners_notified_at FROM institutions WHERE id = $1", iid)
+    assert row["data_deleted_at"] is not None and row["owners_notified_at"] is None
+    assert await superuser_conn.fetchval("SELECT count(*) FROM memberships WHERE institution_id = $1", iid) == 1
+    # The data is gone: the owner's export is closed even before the notice.
+    assert (await req(http, "POST", f"/{pid}/export/conversations", owner)).status_code == 403
+    mailer = panel_app.state.mailer
+    sent = len(mailer.outbox)
+    await purge_ended(panel_app.state.db, Store(), mailer)
+    assert [m.to for m in mailer.outbox[sent:]] == [owner.email]
+    assert await superuser_conn.fetchval("SELECT count(*) FROM memberships WHERE institution_id = $1", iid) == 0
+
+
+async def test_a_row_left_behind_blocks_the_stamp(panel_app, http, clock, superuser_conn, gate_open) -> None:
+    iid, pid, _, _, _ = await ready(panel_app, http, clock, superuser_conn)
+    assert (await end(panel_app, http, clock, superuser_conn, pid))[0].status_code == 200
+    await purge_institution(panel_app.state.db, iid)
+    await superuser_conn.execute("INSERT INTO usage_reports (institution_id, period) VALUES ($1, '2026-11')", iid)
+    with pytest.raises(RuntimeError):
+        await stamp(panel_app.state.db, iid)
+    assert await superuser_conn.fetchval("SELECT data_deleted_at FROM institutions WHERE id = $1", iid) is None
+
+
+async def test_the_emptiness_check_covers_every_tenant_table(superuser_conn) -> None:
+    tables = {row["relname"] for row in await superuser_conn.fetch(TENANT_TABLES_SQL)}
+    assert set(CHECKED_EMPTY) == tables - KEPT - {"memberships"}
+
+
+async def test_the_workers_skip_an_ended_institution(panel_app, http, clock, superuser_conn, gate_open) -> None:
+    iid, pid, _, _, _ = await ready(panel_app, http, clock, superuser_conn)
+    seeded = await seed_content(superuser_conn, iid, "Durdu")
+    await superuser_conn.execute("UPDATE bots SET content_version = content_version + 1 WHERE institution_id = $1", iid)
+    job = uuid.uuid4()
+    await superuser_conn.execute(
+        "INSERT INTO jobs (id, public_id, institution_id, bot_id, document_version_id, kind, state, updated_at)"
+        " VALUES ($1, $2, $3, $4, $5, 'ingest', 'queued', now() - interval '1 day')",
+        job, "job_" + uuid.uuid4().hex[:22], iid, seeded.bot, seeded.version,
+    )
+
+    async def listed() -> tuple[set, set, set]:
+        async with unscoped_session(panel_app.state.db) as s:
+            vocab = {r[0] for r in (await s.execute(text("SELECT institution_id FROM stale_vocabularies(1000)"))).all()}
+            profiles = {r[0] for r in (await s.execute(text("SELECT institution_id FROM stale_bot_profiles(1000, 'x')"))).all()}
+            jobs = {r[1] for r in (await s.execute(text("SELECT * FROM jobs_due(interval '1 minute', 1000)"))).all()}
+        return vocab, profiles, jobs
+
+    assert all(iid in found for found in await listed())
+    assert (await end(panel_app, http, clock, superuser_conn, pid))[0].status_code == 200
+    await superuser_conn.execute("UPDATE jobs SET locked_until = NULL, updated_at = now() - interval '1 day' WHERE id = $1", job)
+    assert not any(iid in found for found in await listed())
+    # A message already queued for the job does not run it either.
+    runner = JobRunner(panel_app.state.db, {}, RunPolicy(lease=timedelta(minutes=5), max_attempts=3, retry_base=timedelta(seconds=1)))
+    assert await runner.run(iid, job) is None
+    assert await superuser_conn.fetchval("SELECT attempts FROM jobs WHERE id = $1", job) == 0
 
 
 async def test_an_institution_not_ended_is_never_purged(panel_app, http, clock, superuser_conn) -> None:

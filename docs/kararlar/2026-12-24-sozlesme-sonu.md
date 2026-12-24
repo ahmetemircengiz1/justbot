@@ -12,7 +12,11 @@ SEC-135: kurum sözleşmesi bitince belgeleri, chunk'ları, konuşmaları ve ana
   - `POST .../export/documents`: belge listesi (JSONL), her belgenin özgün dosyası `GET .../export/bots/{bot}/documents/{doc}/original` ile;
   - her dışa aktarım `institution.exported` ile denetlenir; satırlar kısa transaction'larda, 500'lük partilerle okunur.
 - Pencere 28 gün (`EXPORT_WINDOW`). Günlük iş `contract_end_purge` vadesi gelen kurumları (`ended_institutions_due`, yalnız kiracısız oturumda kimlik döndüren SECURITY DEFINER) siler; günlük iş olduğu için silme en geç 29. günde biter.
-- Silme app rolüyle, kurumun kendi kiracı oturumunda, 1.000 satırlık partilerle; bir bot (gate koşuları, izler, önbellek kendi kaskadında) tek başına. Her partide kurumun hâlâ `ended` olduğu yeniden okunur. Belge sürümlerinin dosyaları parti commit'lendikten sonra silinir (başarısız olanı yetim süpürücüsü yakalar). Sonra Owner'lara iki dilli onay e-postası, üyelikler silinir, `data_deleted_at` yazılır, `institution.data_deleted` denetim kaydı (`actor_type=system`).
+- Silme app rolüyle, kurumun kendi kiracı oturumunda, 1.000 satırlık partilerle; bir bot (gate koşuları, izler, önbellek kendi kaskadında) tek başına. Bir tablo ancak bir parti hiç satır silmediğinde biter. Her partide kurumun hâlâ `ended` olduğu yeniden okunur. Belge sürümlerinin dosyaları parti commit'lendikten sonra silinir (başarısız olanı yetim süpürücüsü yakalar).
+- `data_deleted_at` yalnız kurumun hiçbir kiracı tablosunda satırı kalmadıysa yazılır (`CHECKED_EMPTY`, test katalogla eşler), `institution.data_deleted` denetim kaydıyla. Satır kalırsa iş hata verir, ertesi gün devam eder.
+- Sonra Owner'lara iki dilli onay e-postası; hepsi gidince üyelikler silinir, `owners_notified_at` yazılır, `institution.owners_notified` denetim kaydı. Gönderim başarısızsa ertesi gün yeniden denenir (önceden alan bir Owner ikinci kez alabilir); 7 gün sonra üyelikler yine de silinir ve kayıt başarısız sayıyı tutar.
+- Sonlandırılan kurum için arka plan işleri durur: `jobs_due`, `stale_vocabularies`, `stale_bot_profiles`, `knowledge_gap_backlog` onu atlar; kuyruğa girmiş bir iş de çalıştırılmaz (`JobRunner._claim`). Sağlayıcı harcaması olmaz, silme sırasında satırlarına yazan kalmaz.
+- Günlük bütçe (25 dk) vadesi gelen kurumlar arasında eşit paylaştırılır: büyük bir kurum diğerlerini 30 gün sınırının ötesine itmez; yarım kalan iş `Partial` döner, zamanlayıcının birikim alarmı uzarsa çalar.
 - App rolünün silemediği dört tabloya (`api_keys`, `usage_daily`, `usage_reports`, `support_access_grants`) DELETE grant'i, yalnız `ended` kurum satırlarını gösteren RESTRICTIVE politika ile verildi: aktif bir kurumun satırları bu yetkiyle silinemez (testte doğrulanır).
 - Kalanlar: `institutions` satırı ve `audit_log` (yasal saklama; denetim zinciri kurum satırına bağlı). Kullanıcı hesapları global olduğu için silinmez; yalnız üyelikler gider.
 
@@ -25,5 +29,15 @@ SEC-135: kurum sözleşmesi bitince belgeleri, chunk'ları, konuşmaları ve ana
 ## Sonuçlar
 
 - Panelde `ended` için ayrı ekran yok (takip işi): Owner dışa aktarım uçlarını panel API'siyle kullanır; panel yalnız 403 görür.
-- `downgrade` `ended` kurumları `suspended` yapar (cevap vermemeye devam eder); silinmemiş verileri artık silme işine düşmez.
+- `downgrade` `ended` kurumları `suspended` yapar (cevap vermemeye devam eder); silinmemiş verileri artık silme işine düşmez. Verisi silinmiş bir kurum o hâlde platform yöneticisince yeniden etkinleştirilebilir (boş ve üyesiz); geri alma yalnız acil durumda, bu bilinerek yapılır.
 - Silme yarıda kalırsa (bütçe 25 dk) iş `Partial` döner, ertesi gün kaldığı yerden devam eder; tekrar çalıştırmak güvenli.
+
+## Ek inceleme 1: 7 bulgu (3 orta, 4 düşük), düzeltildi
+
+- Partili silme, eşzamanlı güncellenen satırı atlayıp tabloyu bitmiş sayabiliyordu; ardından `data_deleted_at` kontrolsüz yazılıyordu → tablo, hiç satır silinmeyen partiyle biter; damga yalnız bütün kiracı tabloları boşken yazılır (`CHECKED_EMPTY`, katalog testi).
+- İş kuyruğu, sözlük ve profil yeniden kurulumu, bilgi boşluğu geçişi sonlandırılan kurum için sürüyordu → dört due fonksiyonu ve iş alma onu atlar (migration 033).
+- İlk kurumda `Partial` dönülünce sonrakiler bekliyordu → bütçe kurumlar arasında paylaştırılır.
+- Onay e-postası yeniden denenmiyordu ve damgadan önce gönderiliyordu → damga, e-posta, sonra üyelik silme; başarısız e-posta ertesi gün yeniden (`owners_notified_at`).
+- `Partial` dönüşü hata sayısını yutuyordu → hata varsa iş her durumda başarısız.
+- Downgrade: verisi silinmiş kurumun yeniden etkinleştirilebilmesi Sonuçlar'a yazıldı; downgrade RLS'li tabloda satırları göremiyordu → `NO FORCE` ile güncelleniyor.
+- Test: silme testi izolasyon taramasının her tabloyu dolduran kiracısıyla; dört yeni silme yetkisi gerçek satır siliyor; e-posta hatası, kalan satır ve işçi atlama testleri eklendi.
