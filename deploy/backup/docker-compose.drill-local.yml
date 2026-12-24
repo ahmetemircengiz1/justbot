@@ -1,0 +1,57 @@
+# A local proof of the drill (no object store): `source` archives to a local repository volume
+# with the same encryption, the drill restores from it. Never on a server.
+x-drill-hardening: &drill-hardening
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  init: true
+  user: "999:999"
+  tmpfs:
+    - /tmp:size=64m,uid=999,gid=999
+    - /var/run/postgresql:size=8m,uid=999,gid=999,mode=0775
+
+services:
+  source:
+    <<: *drill-hardening
+    image: ${JUSTBOT_POSTGRES_IMAGE:?set the postgres image}
+    profiles: [local]
+    environment:
+      POSTGRES_PASSWORD: ${DRILL_LOCAL_PASSWORD:?set by restore_drill.py}
+      POSTGRES_DB: justbot
+      PGDATA: /var/lib/postgresql/data/pgdata
+      PGBACKREST_REPO1_TYPE: posix
+      PGBACKREST_REPO1_CIPHER_PASS: ${DRILL_LOCAL_PASSPHRASE:?set by restore_drill.py}
+    command:
+      - postgres
+      - -c
+      - wal_level=replica
+      - -c
+      - archive_mode=on
+      - -c
+      - archive_command=pgbackrest archive-push %p
+      - -c
+      - listen_addresses=
+    volumes:
+      - source-data:/var/lib/postgresql/data
+      - repo:/var/lib/pgbackrest
+    shm_size: 128m
+    mem_limit: 512m
+    cpus: 1.0
+    network_mode: none
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h /var/run/postgresql -U postgres -q"]
+      interval: 2s
+      timeout: 3s
+      retries: 60
+
+  restore:
+    environment:
+      PGBACKREST_REPO1_TYPE: posix
+      PGBACKREST_REPO1_CIPHER_PASS: ${DRILL_LOCAL_PASSPHRASE:?set by restore_drill.py}
+    volumes:
+      - repo:/var/lib/pgbackrest:ro
+    network_mode: none
+
+volumes:
+  source-data: {}
+  repo: {}

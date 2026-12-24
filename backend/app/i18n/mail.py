@@ -4,6 +4,7 @@ invitee has no account yet, so there is no language preference to honour."""
 from __future__ import annotations
 
 from datetime import datetime
+from typing import Any
 
 from app.providers.mailer import MailMessage
 
@@ -117,3 +118,37 @@ def budget_message(*, to: str, budget: str, institution_name: str, bot_name: str
         "The budget renews at the start of its period.\n"
     )
     return MailMessage(to=to, subject="justbot: token bütçesi uyarısı / token budget warning", text=text, tag=f"budget_{budget}")
+
+
+def _usd(micro: int | None, unknown: str) -> str:
+    return unknown if micro is None else f"${micro / 1_000_000:,.2f}"
+
+
+def _share(part: int, whole: int) -> str:
+    return "-" if whole <= 0 else f"{100 * part / whole:.1f}"
+
+
+def usage_report_message(*, to: str, institution_name: str, period: str, totals: Any) -> MailMessage:
+    """The owners' monthly usage summary (OPS-080): figures only, no question text."""
+    answers = totals.answered + totals.refused
+    tr_cost = _usd(totals.cost_micro_usd, "fiyat tanımlı değil")
+    en_cost = _usd(totals.cost_micro_usd, "no price set")
+    per_q = None if totals.cost_micro_usd is None or totals.questions == 0 else totals.cost_micro_usd // totals.questions
+    text = (
+        "Merhaba,\n\n"
+        f"\"{institution_name}\" kurumunun {period} kullanım özeti:\n"
+        f"- Soru: {totals.questions}, cevaplanan: {totals.answered}, reddedilen: {totals.refused}"
+        f" (LLM'e gitmeden: {totals.refused_without_llm})\n"
+        f"- Önbellek isabeti: %{_share(totals.cache_hits, answers)}\n"
+        f"- Token: {totals.tokens_in} girdi, {totals.tokens_out} çıktı\n"
+        f"- Tahmini maliyet: {tr_cost} (soru başına {_usd(per_q, '-')})\n\n"
+        "Günlük ayrıntı panelin gösterge sayfasında.\n\n---\n\nHello,\n\n"
+        f"Usage summary of \"{institution_name}\" for {period}:\n"
+        f"- Questions: {totals.questions}, answered: {totals.answered}, refused: {totals.refused}"
+        f" (without the LLM: {totals.refused_without_llm})\n"
+        f"- Cache hits: {_share(totals.cache_hits, answers)}%\n"
+        f"- Tokens: {totals.tokens_in} in, {totals.tokens_out} out\n"
+        f"- Estimated cost: {en_cost} (per question {_usd(per_q, '-')})\n\n"
+        "The daily figures are on the dashboard page of the panel.\n"
+    )
+    return MailMessage(to=to, subject=f"justbot: {period} kullanım özeti / usage summary", text=text, tag="usage_report")

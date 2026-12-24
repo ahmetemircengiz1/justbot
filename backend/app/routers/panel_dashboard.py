@@ -8,6 +8,7 @@ from typing import Annotated, Literal
 from fastapi import APIRouter, Depends, Query, Request
 
 from app.schemas.dashboard import DashboardOut, dashboard_out
+from app.schemas.usage import UsageReportOut, usage_out
 from app.security.panel_auth import require_csrf
 from app.security.tenant_auth import AnyMember
 
@@ -25,3 +26,13 @@ async def get_dashboard(
 ) -> DashboardOut:
     # A query string is text: the two windows are matched as text, then counted as days.
     return dashboard_out(await request.app.state.dashboard.summary(ctx, int(days)))
+
+
+@router.get("/{institution_id}/usage", responses=ERRORS)
+async def get_usage(
+    request: Request,
+    ctx: AnyMember,
+    days: Annotated[Literal["7", "30"], Query()] = "30",
+) -> UsageReportOut:
+    """Daily usage and cost per bot (OPS-080), as the worker last computed it."""
+    return usage_out(await request.app.state.usage_report.summary(ctx, int(days)))

@@ -1,0 +1,139 @@
+# Alert rules (Spec 07 section 5.4). Severity P1 pages at once, P2 within the hour, P3 by day.
+# Rules for the hourly isolation check, budgets (#161), crawl failures and
+# domain checks come with the issues that add their metrics.
+groups:
+  - name: justbot
+    rules:
+      - alert: ApiDown
+        expr: up{job="api"} == 0
+        for: 2m
+        labels: {severity: P1}
+        annotations:
+          summary: The api does not answer its scrape.
+          runbook: docs/runbooks/alarmlar.md#apidown
+
+      - alert: HighErrorRate
+        # Visitor traffic (not the scrapes or the liveness probe; /health/deep stays: its 503 is a
+        # dependency down). From 50 answered requests the ratio decides; below that, five errors
+        # do: one error at night is no page, a quiet outage is.
+        expr: |
+          (
+            sum(rate(justbot_http_requests_total{status_class="5xx",route!~"/metrics|/health"}[5m]))
+              / clamp_min(sum(rate(justbot_http_requests_total{status_class!="none",route!~"/metrics|/health"}[5m])), 1e-9) > 0.02
+            and sum(increase(justbot_http_requests_total{status_class!="none",route!~"/metrics|/health"}[5m])) >= 50
+          )
+          or (
+            sum(increase(justbot_http_requests_total{status_class="5xx",route!~"/metrics|/health"}[5m])) >= 5
+            and sum(increase(justbot_http_requests_total{status_class!="none",route!~"/metrics|/health"}[5m])) < 50
+          )
+        for: 5m
+        labels: {severity: P1}
+        annotations:
+          summary: Visitor requests end in server errors (over 2%, or five in 5 minutes at low traffic).
+          runbook: docs/runbooks/alarmlar.md#higherrorrate
+
+      - alert: PromptLeak
+        expr: increase(justbot_prompt_leaks_total[10m]) > 0
+        labels: {severity: P1}
+        annotations:
+          summary: The output guard caught a canary or prompt leak.
+          runbook: docs/runbooks/alarmlar.md#promptleak
+
+      - alert: LlmCircuitOpen
+        expr: increase(justbot_rag_flags_total{flag="llm_circuit_open"}[2m]) > 0
+        for: 2m
+        labels: {severity: P2}
+        annotations:
+          summary: Answers have met an open LLM circuit for more than two minutes.
+          runbook: docs/runbooks/alarmlar.md#llmcircuitopen
+
+      - alert: SlowFirstToken
+        expr: histogram_quantile(0.95, sum by (le) (rate(justbot_rag_ttft_seconds_bucket[15m]))) > 2.5
+        for: 15m
+        labels: {severity: P2}
+        annotations:
+          summary: The 95th percentile time to the first token is over 2.5 s.
+          runbook: docs/runbooks/alarmlar.md#slowfirsttoken
+
+      - alert: GroundingReplaceRate
+        expr: |
+          sum(increase(justbot_rag_refusals_total{reason="grounding_failed"}[1h]))
+            / clamp_min(sum(increase(justbot_rag_answers_total[1h])), 1) > 0.05
+          and sum(increase(justbot_rag_answers_total[1h])) >= 20
+        labels: {severity: P2}
+        annotations:
+          summary: More than 5% of answers were replaced for missing grounding in the last hour.
+          runbook: docs/runbooks/alarmlar.md#groundingreplacerate
+
+      - alert: AttackSignalSpike
+        expr: |
+          sum(rate(justbot_rag_flags_total{flag=~"attack_similar|attack_near|guard_medium"}[15m]))
+            > 5 * clamp_min(sum(rate(justbot_rag_flags_total{flag=~"attack_similar|attack_near|guard_medium"}[7d])), 0.001)
+        for: 15m
+        labels: {severity: P2}
+        annotations:
+          summary: Attack signals are at five times their weekly rate.
+          runbook: docs/runbooks/alarmlar.md#attacksignalspike
+
+      - alert: BackupStale
+        # Written by deploy/backup/backup.sh after a run that finished; absent: never backed up.
+        expr: |
+          time() - max(justbot_backup_last_success_timestamp_seconds) > 26 * 3600
+          or absent(justbot_backup_last_success_timestamp_seconds)
+        for: 30m
+        labels: {severity: P2}
+        annotations:
+          summary: No backup has finished in the last 26 hours.
+          runbook: docs/runbooks/alarmlar.md#backupstale
+
+      - alert: WalArchiveFailing
+        # deploy/backup/archive_status.sh: archiving has failed since its last success; the 15
+        # minute RPO is being missed and pg_wal grows.
+        expr: max(justbot_wal_last_failed_timestamp_seconds) > max(justbot_wal_last_archived_timestamp_seconds)
+        for: 15m
+        labels: {severity: P2}
+        annotations:
+          summary: WAL archiving to the backup store is failing.
+          runbook: docs/runbooks/alarmlar.md#walarchivefailing
+
+      - alert: WalArchiveUnchecked
+        expr: |
+          time() - max(justbot_wal_checked_timestamp_seconds) > 30 * 60
+          or absent(justbot_wal_checked_timestamp_seconds)
+        for: 15m
+        labels: {severity: P2}
+        annotations:
+          summary: The WAL archive status has not been read for 30 minutes.
+          runbook: docs/runbooks/alarmlar.md#walarchiveunchecked
+
+      - alert: ScheduledJobStale
+        expr: |
+          time() - justbot_scheduled_job_last_ok_timestamp_seconds
+            > 3 * justbot_scheduled_job_interval_seconds + 900
+          or absent(justbot_scheduled_job_last_ok_timestamp_seconds)
+        for: 15m
+        labels: {severity: P2}
+        annotations:
+          summary: A scheduled worker job has not succeeded for three of its intervals.
+          runbook: docs/runbooks/alarmlar.md#scheduledjobstale
+
+      - alert: ScheduledJobBacklog
+        expr: |
+          justbot_scheduled_job_backlog_since_timestamp_seconds > 0
+          and time() - justbot_scheduled_job_backlog_since_timestamp_seconds
+            > clamp_min(2 * justbot_scheduled_job_interval_seconds, 24 * 3600) + 3600
+        for: 15m
+        labels: {severity: P2}
+        annotations:
+          summary: A scheduled job has run out of its budget with work left for a day.
+          runbook: docs/runbooks/alarmlar.md#scheduledjobbacklog
+
+      - alert: DiskFilling
+        expr: |
+          1 - node_filesystem_avail_bytes{fstype!~"tmpfs|overlay|squashfs"}
+            / node_filesystem_size_bytes{fstype!~"tmpfs|overlay|squashfs"} > 0.8
+        for: 10m
+        labels: {severity: P2}
+        annotations:
+          summary: A disk is over 80% full.
+          runbook: docs/runbooks/alarmlar.md#diskfilling

@@ -1,6 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
 import { useId, useState } from "react";
-import { dashboardSchema, type Dashboard, type Institution } from "../api/schemas";
+import { dashboardSchema, usageSchema, type Dashboard, type Institution, type Usage } from "../api/schemas";
 import { ErrorText } from "../components/ErrorText";
 import { usePanel } from "../context";
 import { bars, dollars, percent, share } from "../lib/dashboard";
@@ -51,6 +51,7 @@ export function Overview({ institution }: { institution: Institution }) {
       {summary.isPending && <p role="status">{t.loading}</p>}
       {summary.isError && <ErrorText error={summary.error} />}
       {summary.data && <DashboardView data={summary.data} />}
+      <UsageSection institution={institution} days={days} />
     </section>
   );
 }
@@ -107,6 +108,77 @@ function DashboardView({ data }: { data: Dashboard }) {
           </tbody>
         </table>
       )}
+    </>
+  );
+}
+
+type Figures = Usage["totals"];
+
+/** Usage and cost per bot (OPS-080, OPS-081), as the worker last computed it. */
+function UsageSection({ institution, days }: { institution: Institution; days: Days }) {
+  const { api, t, lang } = usePanel();
+  const locale = lang === "tr" ? "tr-TR" : "en-GB";
+  const usage = useQuery({
+    queryKey: ["usage", institution.id, days],
+    queryFn: ({ signal }) => api.get(`/institutions/${institution.id}/usage?days=${days}`, usageSchema, signal),
+  });
+  const number = (n: number) => new Intl.NumberFormat(locale).format(n);
+  const money = (micro: number | null) => (micro === null ? "–" : dollars(micro, locale));
+  const cells = (f: Figures) => [
+    number(f.questions),
+    percent(share(f.cache_hits, f.answered + f.refused), locale),
+    percent(share(f.refused_without_llm, f.answered + f.refused), locale),
+    number(f.tokens_in + f.tokens_out),
+    money(f.cost_micro_usd),
+    money(f.cost_per_question_micro_usd),
+  ];
+  const heads = [t.usageQuestions, t.usageCacheHits, t.usageNoLlm, t.usageTokens, t.usageCost, t.usagePerQuestion];
+  return (
+    <>
+      <h3>{t.usageTitle}</h3>
+      <p className="jb-hint">{t.usageNote}</p>
+      {usage.isPending && <p role="status">{t.loading}</p>}
+      {usage.isError && <ErrorText error={usage.error} />}
+      {usage.data &&
+        (usage.data.computed_at === null ? (
+          <p>{t.usageNotYet}</p>
+        ) : (
+          <>
+            <p className="jb-hint">
+              {t.usageComputedAt(new Intl.DateTimeFormat(locale, { dateStyle: "medium", timeStyle: "short" }).format(new Date(usage.data.computed_at)))}
+            </p>
+            <table className="jb-table">
+              <thead>
+                <tr>
+                  <th scope="col">{t.usageBot}</th>
+                  {heads.map((h) => (
+                    <th key={h} scope="col">
+                      {h}
+                    </th>
+                  ))}
+                </tr>
+              </thead>
+              <tbody>
+                {usage.data.bots.map((bot, i) => (
+                  <tr key={bot.bot_id ?? `deleted-${i}`}>
+                    <th scope="row">{bot.bot_name ?? t.usageDeletedBot}</th>
+                    {cells(bot).map((c, j) => (
+                      <td key={heads[j]}>{c}</td>
+                    ))}
+                  </tr>
+                ))}
+              </tbody>
+              <tfoot>
+                <tr>
+                  <th scope="row">{t.usageTotal}</th>
+                  {cells(usage.data.totals).map((c, j) => (
+                    <td key={heads[j]}>{c}</td>
+                  ))}
+                </tr>
+              </tfoot>
+            </table>
+          </>
+        ))}
     </>
   );
 }

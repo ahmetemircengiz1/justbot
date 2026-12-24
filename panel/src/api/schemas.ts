@@ -516,6 +516,33 @@ export const dashboardSchema = z.object({
 });
 export type Dashboard = z.infer<typeof dashboardSchema>;
 
+// --- usage and cost per bot (#161) ---
+
+const usageFigures = {
+  questions: count,
+  answered: count,
+  refused: count,
+  refused_without_llm: count,
+  search_only: count,
+  cache_hits: count,
+  tokens_in: count,
+  tokens_out: count,
+  cost_micro_usd: count.nullable(), // null: no price was set on a day of it
+  cost_per_question_micro_usd: count.nullable(),
+};
+
+export const usageSchema = z.object({
+  days: z.union([z.literal(7), z.literal(30)]),
+  first_day: z.string().max(10),
+  last_day: z.string().max(10),
+  computed_at: z.string().max(40).nullable(),
+  totals: z.object(usageFigures),
+  daily: z.array(z.object({ day: z.string().max(10), ...usageFigures })).max(31),
+  // A bot deleted since keeps its usage, without an id or a name.
+  bots: z.array(z.object({ bot_id: z.string().max(40).nullable(), bot_name: z.string().max(200).nullable(), ...usageFigures })).max(500),
+});
+export type Usage = z.infer<typeof usageSchema>;
+
 // --- members, invites, audit log (#113) ---
 
 export const memberSchema = z.object({

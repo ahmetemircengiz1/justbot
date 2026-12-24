@@ -1,0 +1,65 @@
+# Public edge (OPS-010, SEC-110; decision record 2026-12-21-prod-kenar). The only published
+# service. Cloudflare terminates the visitor's TLS; this origin serves a Cloudflare origin
+# certificate (Full strict), mounted read-only, so there is no ACME state to keep.
+{
+	admin off
+	auto_https disable_redirects
+	servers {
+		# The visitor's address comes only from Cloudflare's header, and only when the peer is
+		# Cloudflare; anyone else is refused below.
+		trusted_proxies static {$CLOUDFLARE_RANGES}
+		client_ip_headers CF-Connecting-IP
+	}
+}
+
+# Defence in depth: the server firewall already admits only Cloudflare. The peer address must be
+# the real one: Docker's userland proxy must be off (runbook), or every peer reads as the gateway.
+(cloudflare_only) {
+	@not_cloudflare not remote_ip {$CLOUDFLARE_RANGES}
+	abort @not_cloudflare
+}
+
+(edge) {
+	tls /certs/origin.pem /certs/origin.key
+
+	header {
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		-Server
+		-Via
+	}
+	request_body {
+		max_size 30MB
+	}
+	# `route` keeps this order: Caddy otherwise sorts directives, and `abort` would run only after
+	# `reverse_proxy` (and `respond`) had answered.
+	route {
+		import cloudflare_only
+		# Internal only: deep health and metrics are read inside the host, never through the edge.
+		@internal path /health/deep /health/deep/* /metrics /metrics/*
+		respond @internal 404
+		reverse_proxy api:8000 {
+			# One trusted hop: the api trusts X-Forwarded-For only from this container and reads
+			# the visitor's address as Caddy resolved it, never a value the visitor sent.
+			header_up X-Forwarded-For {client_ip}
+			header_up -CF-Connecting-IP
+			flush_interval -1
+		}
+	}
+}
+
+# The three hosts must differ: Caddy refuses a site address given twice.
+{$API_HOST}, {$CHAT_HOST}, {$PANEL_HOST} {
+	import edge
+}
+
+# Plain HTTP: only the known hosts, only from Cloudflare, are sent to HTTPS; anything else is cut.
+http://{$API_HOST}, http://{$CHAT_HOST}, http://{$PANEL_HOST} {
+	route {
+		import cloudflare_only
+		redir https://{host}{uri} 308
+	}
+}
+
+http:// {
+	abort
+}

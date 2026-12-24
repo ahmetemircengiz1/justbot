@@ -28,6 +28,10 @@ from app.models.identity import (
     UserSession,
 )
 from app.models.institution import Institution
+from app.models.platform import PlatformSwitch
+from app.models.schedule import ScheduledJob
+from app.models.usage import UsageDaily, UsageReport
+from app.models.usage import UsageDaily, UsageReport
 from app.models.widget import Widget, WidgetBot
 
 __all__ = [
@@ -58,11 +62,15 @@ __all__ = [
     "Membership",
     "Message",
     "PlatformStaff",
+    "PlatformSwitch",
     "QueryTrace",
+    "ScheduledJob",
     "RecoveryCode",
     "Source",
     "SupportAccessGrant",
     "User",
+    "UsageDaily",
+    "UsageReport",
     "UserSession",
     "Widget",
     "WidgetBot",

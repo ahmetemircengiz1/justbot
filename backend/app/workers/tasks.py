@@ -25,21 +25,29 @@ from app.providers import build_embedding, build_mailer, build_object_store, bui
 from app.providers.base import ProviderError, ProviderErrorKind
 from app.redis_client import create_redis
 from app.services import http
-from app.services.chat.gaps import GapClusterer, cluster_loop
+from app.services.chat.dashboard import Prices
+from app.services.chat.gaps import CLUSTER_EVERY, GapClusterer
+from app.services.chat.retention import purge_expired as purge_conversations
 from app.services.content.embedding import EmbeddingPipeline, policy_from
 from app.services.content.ingest import IngestPipeline, mark_version_failed
-from app.services.content.jobs import FailureHook, JobRunner, RunPolicy, StageHandler, recovery_loop
+from app.services.content.jobs import FailureHook, JobRunner, RunPolicy, StageHandler, recover_jobs
 from app.services.content.parser_client import ParserClient
-from app.services.content.storage import orphan_sweep_loop
-from app.services.content.vocabulary import vocabulary_loop
-from app.services.crawl.domains import DNS_HOST, DomainVerifier, ProofLookup, domain_loop
+from app.services.content.storage import sweep_orphans
+from app.services.content.vocabulary import REBUILD_EVERY as VOCABULARY_EVERY
+from app.services.content.vocabulary import rebuild_stale
+from app.services.crawl.domains import DNS_HOST, LOOK_EVERY, DomainVerifier, ProofLookup
 from app.services.crawl.fetcher import Fetcher
 from app.services.crawl.runner import CrawlRunner, HostPace
-from app.services.crawl.targets import crawl_loop
+from app.services.crawl.targets import EXPIRE_EVERY, SCHEDULE_EVERY, expire_announcements, schedule_due
 from app.services.limits.quota import MeteredEmbedding, QuotaMeter, QuotaSettings, TokenLedger
 from app.services.limits.quota_notice import OwnerBudgetNotifier
-from app.services.rag.cache import purge_loop
-from app.services.routing.profiles import ProfileBuilder, profile_loop
+from app.services.ops.cleanup import purge_finished_jobs, purge_identity
+from app.services.ops.schedule import Job, Scheduler
+from app.services.rag.cache import PURGE_BATCH, PURGE_EVERY
+from app.services.rag.cache import purge_expired as purge_cache
+from app.services.routing.profiles import REBUILD_EVERY as PROFILES_EVERY
+from app.services.routing.profiles import ProfileBuilder
+from app.services.usage.daily import USAGE_EVERY, UsageAggregator
 from app.workers.broker import broker
 
 logger = logging.getLogger(__name__)
@@ -47,7 +55,10 @@ logger = logging.getLogger(__name__)
 # Stage handlers by (job kind, stage), built at worker start (`stage_handlers`). A kind
 # without all of its stages fails with `internal`.
 STAGE_HANDLERS: dict[tuple[str, str], StageHandler] = {}
-ORPHAN_SWEEP_EVERY = timedelta(hours=1)
+ORPHAN_SWEEP_EVERY = timedelta(hours=6)
+RETENTION_EVERY = timedelta(hours=1)
+CLEANUP_EVERY = timedelta(days=1)
+CLEANUP_LIMIT = timedelta(minutes=30)
 
 
 class TaskiqJobQueue:
@@ -114,6 +125,7 @@ async def gate_handlers(settings: Settings, db: Database, meter: QuotaMeter | No
     from app.services.gate.runner import BudgetWatch, GateEvaluator
     from app.services.guard.attacks import AttackCorpus
     from app.services.limits.quota import MeteredLLM
+    from app.services.platform.switches import PlatformSwitches, SwitchedLLM
     from app.services.rag.retrieval import HybridSearcher, search_settings
 
     providers = build_providers(settings)
@@ -139,13 +151,18 @@ async def gate_handlers(settings: Settings, db: Database, meter: QuotaMeter | No
                 return AttackCorpus("unavailable", (), threshold, near)
         return built[0]
 
-    metered_llm = BudgetWatch(MeteredLLM(llm, meter))
+    # The platform's search-only switch (OPS-073) holds here too: no gate call reaches the LLM,
+    # and it refuses outside the meter, so a refused call reserves and bills nothing.
+    switches = PlatformSwitches(db, system_clock)
+    metered_llm = BudgetWatch(SwitchedLLM(MeteredLLM(llm, meter), switches.search_only))
     metered_embedding = BudgetWatch(MeteredEmbedding(embedding, meter))
 
     async def asker() -> PipelineAsker:
         attacks = await corpus()
         if attacks.label == "unavailable":  # every answer would be degraded: fail before paying
             raise ProviderError(ProviderErrorKind.UNAVAILABLE, "attack-corpus", "not built")
+        if await switches.search_only():  # every answer would be search-only: fail, never retry
+            raise ProviderError(ProviderErrorKind.UNAVAILABLE, "platform-switch", "search-only")
         return PipelineAsker(
             db=db,
             settings=settings,
@@ -155,6 +172,7 @@ async def gate_handlers(settings: Settings, db: Database, meter: QuotaMeter | No
             reranker=reranker,
             attack_corpus=attacks,
             clock=system_clock,
+            search_only=switches.search_only,
         )
 
     return {("gate", "evaluating"): GateEvaluator(db, metered_llm, asker, system_clock)}
@@ -227,8 +245,10 @@ async def _start_jobs(state: TaskiqState) -> None:
         )
         handlers = {**handlers, **crawler.handlers()}
     state.job_runner = JobRunner(db, handlers, run_policy(settings), on_failed=on_failed)
+    # Every periodic job runs through the scheduler: once per interval across workers (OPS-060).
+    jobs: list[Job] = []
     # Spelling vocabularies of bots whose content changed (RAG-031).
-    state.vocabulary_rebuild = asyncio.create_task(vocabulary_loop(db))
+    jobs.append(Job("vocabulary_rebuild", VOCABULARY_EVERY, lambda: rebuild_stale(db)))
     # Questions the bots could not answer, clustered hourly (RAG-141); embeddings are booked.
     gap_embedding = build_embedding(settings, build_providers(settings))
     if gap_embedding is not None:
@@ -239,47 +259,66 @@ async def _start_jobs(state: TaskiqState) -> None:
             redis=state.job_redis,
             call_tokens=settings.embedding_batch_tokens,
         )
-        state.gap_clustering = asyncio.create_task(cluster_loop(clusterer))
+        jobs.append(Job("gap_clustering", CLUSTER_EVERY, clusterer.run_once))
         # The vectors questions are routed by (RAG-110).
         profiles = ProfileBuilder(db, MeteredEmbedding(gap_embedding, state.quota_meter), state.job_redis)
-        state.bot_profiles = asyncio.create_task(profile_loop(profiles))
+        jobs.append(Job("bot_profiles", PROFILES_EVERY, profiles.run_once))
     else:
         logger.warning("knowledge_gaps_unavailable embedding=False")
         logger.warning("bot_profiles_unavailable embedding=False")
     # Domain proofs, asked for and monthly (ING-080).
-    verifier = DomainVerifier(
+    mailer = build_mailer(settings, build_providers(settings))
+    verifier = DomainVerifier(db, ProofLookup(http.shared_client(), state.crawl_fetcher), system_clock, mailer)
+    jobs.append(Job("domain_checks", LOOK_EVERY, verifier.run_once))
+    # Daily usage per bot and the owners' monthly summary (OPS-080).
+    usage = UsageAggregator(
         db,
-        ProofLookup(http.shared_client(), state.crawl_fetcher),
+        Prices(settings.llm_price_input_micro_usd_per_mtok, settings.llm_price_output_micro_usd_per_mtok),
+        settings.content_timezone,
         system_clock,
-        build_mailer(settings, build_providers(settings)),
+        mailer,
     )
-    state.domain_checks = asyncio.create_task(domain_loop(verifier))
+    jobs.append(Job("usage_daily", USAGE_EVERY, usage.run_once))
     # Crawls that are due (ING-090) and announcements past their date (ING-071).
-    state.crawl_schedule = asyncio.create_task(crawl_loop(db, TaskiqJobQueue(), system_clock))
+    jobs.append(Job("crawl_schedule", SCHEDULE_EVERY, lambda: schedule_due(db, TaskiqJobQueue(), system_clock)))
+    jobs.append(Job("announcement_expiry", EXPIRE_EVERY, lambda: expire_announcements(db, system_clock)))
     # Expired semantic cache rows (RAG-072).
-    state.cache_purge = asyncio.create_task(purge_loop(db))
+    jobs.append(Job("cache_purge", PURGE_EVERY, lambda: _purge_cache(db)))
+    # Conversations past their retention, with their messages and traces (SEC-132).
+    jobs.append(Job("conversation_retention", RETENTION_EVERY, lambda: purge_conversations(db)))
+    # Expired sessions and invites, finished jobs past their history (Spec 07 section 8).
+    # Batched and short: a hung call is cut at 30 min, not most of a day.
+    jobs.append(Job("identity_cleanup", CLEANUP_EVERY, lambda: purge_identity(db), timeout=CLEANUP_LIMIT))
+    jobs.append(Job("job_cleanup", CLEANUP_EVERY, lambda: purge_finished_jobs(db), timeout=CLEANUP_LIMIT))
     store = build_object_store(settings)
     if store is not None:
         # Files whose rows are gone (a failed delete, an upload that never committed).
-        state.orphan_sweep = asyncio.create_task(orphan_sweep_loop(db, store, every=ORPHAN_SWEEP_EVERY))
-    state.job_recovery = asyncio.create_task(
-        recovery_loop(
-            db,
-            TaskiqJobQueue(),
-            every=timedelta(seconds=settings.job_recovery_interval_seconds),
-            idle=timedelta(seconds=settings.job_idle_requeue_seconds),
+        # Lists the whole bucket before deleting: a large one takes long (limit 5.4 h).
+        jobs.append(Job("orphan_sweep", ORPHAN_SWEEP_EVERY, lambda: sweep_orphans(db, store)))
+    idle = timedelta(seconds=settings.job_idle_requeue_seconds)
+    jobs.append(
+        Job(
+            "job_recovery",
+            timedelta(seconds=settings.job_recovery_interval_seconds),
+            lambda: recover_jobs(db, TaskiqJobQueue(), idle=idle),
         )
     )
+    scheduler = Scheduler(db)
+    state.scheduled = [asyncio.create_task(scheduler.forever(job)) for job in jobs]
+    state.scheduled.append(asyncio.create_task(scheduler.announce(jobs)))
+
+
+async def _purge_cache(db: Database) -> None:
+    while await purge_cache(db) >= PURGE_BATCH:
+        pass  # a backlog: keep going in batches
 
 
 @broker.on_event(TaskiqEvents.WORKER_SHUTDOWN)
 async def _stop_jobs(state: TaskiqState) -> None:
-    for name in ("job_recovery", "orphan_sweep", "vocabulary_rebuild", "cache_purge", "gap_clustering", "bot_profiles", "domain_checks", "crawl_schedule"):
-        loop_task = getattr(state, name, None)
-        if loop_task is not None:
-            loop_task.cancel()
-            with contextlib.suppress(asyncio.CancelledError):
-                await loop_task
+    for loop_task in getattr(state, "scheduled", []):
+        loop_task.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await loop_task
     # Ledger corrections and budget notices still running finish before the database and
     # Redis they use are closed.
     meter = getattr(state, "quota_meter", None)

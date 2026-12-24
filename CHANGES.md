@@ -4,6 +4,14 @@ Kullanıcıya dönük her değişiklik `## Yayımlanmamış` altına tek satır 
 
 ## Yayımlanmamış
 
+- Zamanlanmış işler: işçinin periyodik işleri birden çok işçide aralık başına bir kez çalışır; saklama süresi dolan konuşmalar mesaj ve izleriyle silinir, eski oturum, davet ve işler temizlenir; duran iş alarm verir (#163).
+- Olay müdahalesi: LLM kesintisi, veritabanı geri yükleme, Redis kaybı, anahtar/prompt/kiracı sızıntısı, maliyet patlaması, zararlı içerik ve alan adı doğrulama kaybı için runbook'lar ve olay değerlendirme şablonu; platform yöneticisi bir kurumun aylık token bütçesini değiştirebilir (#162).
+- Kullanım ve maliyet raporu: gösterge sayfasında bot bazında soru, önbellek isabeti, LLM'siz ret, token ve tahmini maliyet; Owner'lara aylık özet e-postası (#161).
+- Platform genelinde yalnız-arama modu: platform yöneticisi tek anahtarla bütün botlarda LLM'i kapatabilir; sorular kaynak listesiyle cevaplanır, değişiklik denetim kaydına yazılır (#160).
+- Sürüm hattı: `v*` etiketi tam suite'ten geçmeden imaj üretmez; imajlar taranır, SBOM'la ve digest'le yayımlanır, staging'e dağıtılır, prod elle onaylanır; sunucuda tek komutla dağıtım ve geri dönüş (#159).
+- Yedekleme: Postgres için şifreli tam/fark yedek ve sürekli WAL arşivi (pgBackRest), yüklenen dosyalar için şifreli günlük yedek (restic), yedek alarmı ve aylık geri yükleme provası betiği (#158).
+- İzleme: api metrikleri (yalnız iç token'la), Prometheus alarmları, Alertmanager bildirimleri ve Grafana genel bakış panosu; alarmların her biri için runbook (#157).
+- Üretim katmanı: yayımlanmış imajlarla çalışan prod compose dosyası ve yalnız Cloudflare'den trafik kabul eden Caddy kenarı (#156).
 - Panel: alan adları, API anahtarları, site taraması (son taramada değişenler), çelişki uyarıları ve ortak mevzuat koleksiyonları ekranları (#115).
 - Ortak mevzuat koleksiyonları: platformun tuttuğu KVKK, YÖK mevzuatı gibi koleksiyonlar bot başına açılıp kapatılabilir; açılan koleksiyon botun kendi belgeleriyle birlikte aranır, yeni sürümü onu okuyan bütün botların önbelleğini yeniler (#155).
 - Çelişki uyarıları: yeni yüklenen içerik bottaki en benzer parçalarla karşılaştırılır; aynı konuda (kayıt, harç, staj…) farklı tarih, tutar, yüzde, süre ya da AKTS veren kaynaklar kayda alınır, panelden çözüldü/yok say işaretlenir; cevapta iki bilgi de tarihleriyle verilir (#154).

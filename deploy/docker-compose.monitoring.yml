@@ -1,0 +1,101 @@
+# Monitoring layer (Spec 07 sections 5.2-5.4, #157): Prometheus scrapes the api and the host, evaluates
+# the alert rules and hands them to Alertmanager; Grafana shows the versioned dashboards.
+# Usage on the server: JUSTBOT_MONITORING=1 deploy/compose.sh up -d --no-build
+# Nothing is public: Grafana answers on the host's loopback only (reach it over SSH).
+x-monitoring-hardening: &monitoring-hardening
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  restart: unless-stopped
+  init: true
+
+services:
+  api:
+    # The api joins the scrape network; /metrics still needs the internal token.
+    networks: [metrics]
+
+  prometheus:
+    <<: *monitoring-hardening
+    image: prom/prometheus@sha256:2b6f734e372c1b4717008f7d0a0152316aedd4d13ae17ef1e3268dbfaf68041b # v3.8.1
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.path=/prometheus
+      - --storage.tsdb.retention.time=30d
+      - --web.listen-address=:9090
+    volumes:
+      - ./deploy/monitoring/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ./deploy/monitoring/alerts.yml:/etc/prometheus/alerts.yml:ro
+      - prometheus:/prometheus
+    secrets: [metrics_token]
+    mem_limit: 512m
+    cpus: 0.5
+    networks: [metrics]
+
+  alertmanager:
+    <<: *monitoring-hardening
+    image: prom/alertmanager@sha256:88743b63b3e09ea6e31e140ced5bf45f4a8e82c617c2a963f78841f4995ad1d7 # v0.29.0
+    command:
+      - --config.file=/etc/alertmanager/alertmanager.yml
+      - --storage.path=/alertmanager
+    volumes:
+      # The operator's directory, outside the repo: alertmanager.yml (from alertmanager.example.yml),
+      # smtp_password and chat_webhook_url. The secrets never enter the repo.
+      - ${ALERTMANAGER_CONFIG_DIR:?set the directory of the alertmanager config}:/etc/alertmanager:ro
+      - alertmanager:/alertmanager
+    mem_limit: 128m
+    cpus: 0.25
+    # `egress` sends the mail and the chat message; `metrics` hears Prometheus.
+    networks: [metrics, egress]
+
+  node-exporter:
+    <<: *monitoring-hardening
+    image: prom/node-exporter@sha256:3ac34ce007accad95afed72149e0d2b927b7e42fd1c866149b945b84737c62c3 # v1.10.2
+    # The textfile directory holds the backup script's last success time (deploy/backup/backup.sh).
+    command: ["--path.rootfs=/host", "--collector.textfile.directory=/host/var/lib/node-exporter"]
+    volumes:
+      - /:/host:ro,rslave
+    pid: host
+    mem_limit: 64m
+    cpus: 0.25
+    networks: [metrics]
+
+  grafana:
+    <<: *monitoring-hardening
+    image: grafana/grafana@sha256:70d9599b186ce287be0d2c5ba9a78acb2e86c1a68c9c41449454d0fc3eeb84e8 # 12.3.0
+    environment:
+      GF_SECURITY_ADMIN_PASSWORD__FILE: /run/secrets/grafana_admin_password
+      GF_USERS_ALLOW_SIGN_UP: "false"
+      GF_AUTH_ANONYMOUS_ENABLED: "false"
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+      GF_ANALYTICS_CHECK_FOR_UPDATES: "false"
+      GF_ANALYTICS_CHECK_FOR_PLUGIN_UPDATES: "false"
+      GF_PLUGINS_PREINSTALL_DISABLED: "true"
+      GF_NEWS_NEWS_FEED_ENABLED: "false"
+    volumes:
+      - ./deploy/monitoring/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./deploy/monitoring/grafana/dashboards:/var/lib/grafana-dashboards:ro
+      - grafana:/var/lib/grafana
+    tmpfs: ["/tmp:size=32m"]
+    secrets: [grafana_admin_password]
+    mem_limit: 256m
+    cpus: 0.5
+    ports:
+      - "127.0.0.1:3000:3000"
+    # `monitor_ui` exists only to publish the loopback port; Grafana reads Prometheus over `metrics`.
+    networks: [metrics, monitor_ui]
+
+secrets:
+  metrics_token:
+    environment: HEALTH_DEEP_TOKEN
+  grafana_admin_password:
+    environment: GRAFANA_ADMIN_PASSWORD
+
+networks:
+  metrics:
+    internal: true # scrape traffic only; no route out
+  monitor_ui: {}
+
+volumes:
+  prometheus: {}
+  alertmanager: {}
+  grafana: {}

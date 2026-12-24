@@ -145,6 +145,27 @@ async def set_institution_domains(
     return _out(view)
 
 
+class BudgetIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    # Tokens a month; 0 falls back to the platform default (QUOTA_INSTITUTION_MONTHLY_TOKENS).
+    monthly_token_budget: int = Field(ge=0, le=10**12)
+
+
+class BudgetOut(BaseModel):
+    monthly_token_budget: int
+
+
+@router.put("/institutions/{institution_id}/budget", responses=ERRORS)
+async def set_institution_budget(
+    request: Request, institution_id: InstitutionId, body: BudgetIn, staff: PlatformAdmin
+) -> BudgetOut:
+    service = request.app.state.institutions
+    internal_id = await service.resolve(staff.actor, institution_id)
+    tokens = await service.set_monthly_budget(staff.actor, internal_id, body.monthly_token_budget, ip_hash=_ip_hash(request))
+    return BudgetOut(monthly_token_budget=tokens)
+
+
 @router.post("/institutions/{institution_id}/owner-invites", status_code=201, responses=MAIL_ERRORS)
 async def invite_first_owner(
     request: Request, institution_id: InstitutionId, body: OwnerInviteIn, staff: PlatformAdmin

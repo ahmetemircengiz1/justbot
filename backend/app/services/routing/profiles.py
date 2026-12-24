@@ -12,7 +12,6 @@ A bot with nothing to describe it has no vector: it is never routed to, only cho
 
 from __future__ import annotations
 
-import asyncio
 import logging
 import math
 import uuid
@@ -182,14 +181,3 @@ class ProfileBuilder:
 
 def _inputs(row: Any) -> tuple[Any, ...]:
     return row.content_version, row.description, tuple(row.sample_questions or [])
-
-
-async def profile_loop(builder: ProfileBuilder, *, every: timedelta = REBUILD_EVERY) -> None:
-    while True:
-        try:
-            await builder.run_once()
-        except asyncio.CancelledError:
-            raise
-        except Exception:
-            logger.exception("bot_profile_loop_failed")
-        await asyncio.sleep(every.total_seconds())

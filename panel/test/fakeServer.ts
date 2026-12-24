@@ -41,6 +41,9 @@ export function fakeServer(routes: Record<string, Handler>) {
     if (!handler && call.method === "GET" && /^\/institutions\/[^/]+\/dashboard$/.test(call.path.split("?")[0] ?? "")) {
       return json(200, dashboardBody({ days: call.path.includes("days=30") ? 30 : 7 }));
     }
+    if (!handler && call.method === "GET" && /^\/institutions\/[^/]+\/usage$/.test(call.path.split("?")[0] ?? "")) {
+      return json(200, usageBody({ days: call.path.includes("days=30") ? 30 : 7 }));
+    }
     if (!handler) return problem(404, "not_found");
     return handler(call);
   });
@@ -76,6 +79,27 @@ export function gateRun(overrides: Record<string, unknown> = {}) {
 }
 
 /** A dashboard response: every count zero, one row per day, unless overridden. */
+const ZERO_USAGE = {
+  questions: 0,
+  answered: 0,
+  refused: 0,
+  refused_without_llm: 0,
+  search_only: 0,
+  cache_hits: 0,
+  tokens_in: 0,
+  tokens_out: 0,
+  cost_micro_usd: 0,
+  cost_per_question_micro_usd: null,
+};
+
+/** The usage report (#161): nothing computed yet unless overridden. */
+export function usageBody(overrides: Record<string, unknown> = {}) {
+  const days = (overrides.days as number | undefined) ?? 7;
+  const first = Date.UTC(2026, 11, 7) - (days - 1) * 86_400_000;
+  const daily = Array.from({ length: days }, (_, i) => ({ day: new Date(first + i * 86_400_000).toISOString().slice(0, 10), ...ZERO_USAGE }));
+  return { days, first_day: daily[0]?.day, last_day: "2026-12-07", computed_at: null, totals: ZERO_USAGE, daily, bots: [], ...overrides };
+}
+
 export function dashboardBody(overrides: Record<string, unknown> = {}) {
   const days = (overrides.days as number | undefined) ?? 7;
   const first = Date.UTC(2026, 11, 7) - (days - 1) * 86_400_000;

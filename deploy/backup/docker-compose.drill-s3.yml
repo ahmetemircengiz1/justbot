@@ -1,0 +1,17 @@
+# The drill reads the real backup store, with the same settings as the production layer.
+services:
+  restore:
+    environment:
+      PGBACKREST_REPO1_TYPE: s3
+      PGBACKREST_REPO1_PATH: /justbot/postgres
+      PGBACKREST_REPO1_S3_BUCKET: ${BACKUP_S3_BUCKET:?set the backup bucket}
+      PGBACKREST_REPO1_S3_ENDPOINT: ${BACKUP_S3_ENDPOINT:?set the backup endpoint host}
+      PGBACKREST_REPO1_S3_REGION: ${BACKUP_S3_REGION:?set the backup region}
+      PGBACKREST_REPO1_S3_URI_STYLE: ${BACKUP_S3_URI_STYLE:-host}
+      PGBACKREST_REPO1_S3_KEY: ${BACKUP_S3_ACCESS_KEY_ID:?set the backup access key id}
+      PGBACKREST_REPO1_S3_KEY_SECRET: ${BACKUP_S3_SECRET_ACCESS_KEY:?set the backup secret key}
+      PGBACKREST_REPO1_CIPHER_PASS: ${BACKUP_POSTGRES_PASSPHRASE:?set the postgres backup passphrase}
+    networks: [drill]
+
+networks:
+  drill: {} # outbound to the backup store

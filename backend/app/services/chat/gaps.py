@@ -435,17 +435,6 @@ class GapClusterer:
         return inserted.rowcount or 0
 
 
-async def cluster_loop(clusterer: GapClusterer, *, every: timedelta = CLUSTER_EVERY) -> None:
-    while True:
-        try:
-            await clusterer.run_once()
-        except asyncio.CancelledError:
-            raise
-        except Exception:
-            logger.exception("knowledge_gap_loop_failed")
-        await asyncio.sleep(every.total_seconds())
-
-
 # --- the panel ---------------------------------------------------------------------------------
 
 
