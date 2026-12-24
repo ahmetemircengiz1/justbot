@@ -188,3 +188,16 @@ tests:
             exp_annotations:
               summary: The daily error-log archive has not run for 26 hours.
               runbook: docs/runbooks/alarmlar.md#logarchivestale
+  - interval: 1h
+    input_series:
+      # Monitoring is up, the archive never ran: the absent branch.
+      - series: 'up{job="node"}'
+        values: "1x3"
+    alert_rule_test:
+      - eval_time: 1h
+        alertname: LogArchiveStale
+        exp_alerts:
+          - exp_labels: {severity: P3}
+            exp_annotations:
+              summary: The daily error-log archive has not run for 26 hours.
+              runbook: docs/runbooks/alarmlar.md#logarchivestale

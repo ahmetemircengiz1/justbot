@@ -48,7 +48,8 @@ def test_journald_keeps_thirty_days_with_daily_rotation() -> None:
     conf.read(ROOT / "deploy" / "logs" / "journald-justbot.conf", encoding="utf-8")
     journal = conf["Journal"]
     assert journal["Storage"] == "persistent"
-    assert journal["MaxRetentionSec"] == "30day"
+    assert journal["MaxRetentionSec"] == "31day"  # a daily file goes by its first entry: 30 full days kept
+    assert int(journal["RateLimitBurst"]) >= 100_000
     assert journal["MaxFileSec"] == "1day"
     assert journal["SystemMaxUse"]
 
@@ -73,6 +74,11 @@ def _entry(message: str, priority: str = "6", name: str = "justbot-api-1") -> di
         ("Traceback (most recent call last):", "3", True),
         ("1:M 24 Dec 2026 00:00:01.000 * Ready to accept connections", "6", False),
         ("", "3", False),
+        ('ts=2026-12-24T00:00:01Z caller=main.go:1 level=info msg="Server is ready"', "3", False),
+        ('time=2026-12-24T00:00:01Z level=ERROR source=notify.go msg="notify failed"', "3", True),
+        ('logger=sqlstore t=2026-12-24T00:00:01Z level=error msg="db locked"', "6", True),
+        ('logger=server t=2026-12-24T00:00:01Z level=warn msg="slow"', "6", False),
+        ('{"ts": "2026-12-24", "level": "ERROR", "event": "boom", "exception": "Traceback (cut', "6", True),
     ],
 )
 def test_what_counts_as_an_error(message: str, priority: str, expected: bool) -> None:
@@ -93,6 +99,50 @@ def test_a_day_is_written_owner_only_with_only_its_errors(tmp_path: Path) -> Non
     if os.name == "posix":
         assert target.stat().st_mode & 0o777 == 0o600
     assert [p.name for p in tmp_path.iterdir()] == [target.name]  # no temporary file left
+
+
+def test_split_lines_are_joined_and_byte_messages_read() -> None:
+    head = {**_entry('{"level": "ERROR", "event": "boom", "exception": "'), "CONTAINER_ID": "c1", "CONTAINER_PARTIAL_MESSAGE": "true"}
+    other = {**_entry(json.dumps({"level": "INFO", "event": "fine"}), name="justbot-worker-1"), "CONTAINER_ID": "c2"}
+    tail = {**_entry('long trace"}'), "CONTAINER_ID": "c1"}
+    coloured = {**_entry(""), "CONTAINER_ID": "c3", "MESSAGE": list(b"\x1b[31mTraceback (most recent call last):")}
+    coloured["PRIORITY"] = "3"
+    out = list(archive.records(json.dumps(e) for e in (head, other, tail, coloured)))
+    assert [archive.text(e["MESSAGE"]) for e in out] == [
+        json.dumps({"level": "INFO", "event": "fine"}),
+        '{"level": "ERROR", "event": "boom", "exception": "long trace"}',
+        "\x1b[31mTraceback (most recent call last):",
+    ]
+    assert [archive.is_error(e) for e in out] == [False, True, True]
+    # A split line whose end never came is still judged.
+    assert [archive.is_error(e) for e in archive.records([json.dumps(head)])] == [True]
+
+
+class _Popen:
+    def __init__(self, lines: list[str], code: int, error: str) -> None:
+        import io
+
+        self.stdout, self.stderr, self.returncode, self._code = io.StringIO("".join(lines)), io.StringIO(error), None, code
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc: object) -> None:
+        self.returncode = self._code
+
+
+def test_journalctl_failure_fails_the_run_but_a_quiet_day_does_not(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    line = json.dumps(_entry(json.dumps({"level": "ERROR", "event": "boom"}))) + "\n"
+    monkeypatch.setattr(archive.subprocess, "Popen", lambda *a, **k: _Popen([line], 1, "Failed to open journal"))
+    with pytest.raises(RuntimeError):
+        archive.write_day(tmp_path, date(2026, 12, 23), archive.records(archive.journal(date(2026, 12, 23))))
+    assert list(tmp_path.iterdir()) == []
+    monkeypatch.setattr(archive.subprocess, "Popen", lambda *a, **k: _Popen([], 1, "-- No entries --"))
+    target, count = archive.write_day(tmp_path, date(2026, 12, 23), archive.records(archive.journal(date(2026, 12, 23))))
+    assert count == 0 and target.exists()
+    monkeypatch.setattr(archive.subprocess, "Popen", lambda *a, **k: _Popen([], 1, "Failed to open journal"))
+    with pytest.raises(RuntimeError):
+        list(archive.journal(date(2026, 12, 23)))
 
 
 def test_a_failed_read_leaves_no_archive(tmp_path: Path) -> None:

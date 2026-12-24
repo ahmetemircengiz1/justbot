@@ -9,7 +9,7 @@ deletes archives older than 90 days, and writes a textfile metric for node-expor
 LogArchiveStale alert fires when this job stops.
 
 Logs are already redacted at the source (backend/app/logging_setup.py); nothing is added here.
-Standard library only: the server's python3, no virtualenv.
+Standard library only, Python 3.8 or later: the server's python3, no virtualenv.
 """
 
 from __future__ import annotations
@@ -23,9 +23,10 @@ import subprocess
 import sys
 import time
 from collections.abc import Iterable, Iterator
-from datetime import UTC, date, datetime, timedelta
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
+UTC = timezone.utc
 TAG = "justbot"  # the journald `tag` every service sets (deploy/docker-compose.prod.yml)
 KEEP_DAYS = 90
 NAME = re.compile(r"^errors-(\d{4}-\d{2}-\d{2})\.jsonl\.gz$")
@@ -33,14 +34,18 @@ ERROR_LEVELS = frozenset({"error", "critical", "fatal", "panic", "alert", "emerg
 # Postgres writes every line to stderr; its own level says which are errors.
 POSTGRES_LEVEL = re.compile(r"\b(DEBUG\d?|LOG|INFO|NOTICE|WARNING|ERROR|FATAL|PANIC|DETAIL|HINT|STATEMENT|CONTEXT):\s")
 POSTGRES_ERRORS = frozenset({"ERROR", "FATAL", "PANIC"})
+# Go services (Prometheus, Alertmanager, node-exporter, Grafana) write logfmt: `level=info ...`.
+LOGFMT_LEVEL = re.compile(r'(?:^|\s)(?:level|lvl)=("?)([A-Za-z]+)\1(?=\s|$)')
+# A JSON record cut by docker's 16 KB line split still names its level near the start.
+JSON_LEVEL = re.compile(r'"level"\s*:\s*"([A-Za-z]+)"')
 STDERR_PRIORITY = "3"  # docker's journald driver: stdout 6, stderr 3
 
 
 def is_error(entry: dict[str, object]) -> bool:
     """Whether one journald record (journalctl -o json) is an error."""
-    message = entry.get("MESSAGE")
-    if not isinstance(message, str) or not message.strip():
-        return False  # binary or empty messages are not archived
+    message = text(entry.get("MESSAGE"))
+    if not message.strip():
+        return False
     try:
         payload = json.loads(message)
     except ValueError:
@@ -48,6 +53,13 @@ def is_error(entry: dict[str, object]) -> bool:
     if isinstance(payload, dict):
         level = payload.get("level")
         return isinstance(level, str) and level.strip().lower() in ERROR_LEVELS
+    if message.lstrip().startswith("{"):
+        found_json = JSON_LEVEL.search(message)
+        if found_json:
+            return found_json.group(1).lower() in ERROR_LEVELS
+    found_logfmt = LOGFMT_LEVEL.search(message)
+    if found_logfmt:
+        return found_logfmt.group(2).lower() in ERROR_LEVELS | {"err", "eror", "crit"}
     found = POSTGRES_LEVEL.search(message)
     if found:
         return found.group(1) in POSTGRES_ERRORS
@@ -55,7 +67,20 @@ def is_error(entry: dict[str, object]) -> bool:
     return entry.get("PRIORITY") == STDERR_PRIORITY
 
 
+def text(value: object) -> str:
+    """journald's MESSAGE: a string, or a byte array when it holds non-printable bytes (colour
+    codes); anything else is no message."""
+    if isinstance(value, str):
+        return value
+    if isinstance(value, list) and all(isinstance(b, int) and 0 <= b < 256 for b in value):
+        return bytes(value).decode("utf-8", "replace")
+    return ""
+
+
 def records(lines: Iterable[str]) -> Iterator[dict[str, object]]:
+    """journald records in order, with docker's split long lines (CONTAINER_PARTIAL_MESSAGE)
+    joined back into one record per container."""
+    partial: dict[str, dict[str, object]] = {}
     for line in lines:
         line = line.strip()
         if not line:
@@ -64,8 +89,18 @@ def records(lines: Iterable[str]) -> Iterator[dict[str, object]]:
             entry = json.loads(line)
         except ValueError:
             continue
-        if isinstance(entry, dict):
-            yield entry
+        if not isinstance(entry, dict):
+            continue
+        container = str(entry.get("CONTAINER_ID") or entry.get("CONTAINER_NAME") or "")
+        pending = partial.pop(container, None)
+        if pending is not None:
+            entry = {**pending, "MESSAGE": text(pending.get("MESSAGE")) + text(entry.get("MESSAGE")),
+                     "CONTAINER_PARTIAL_MESSAGE": entry.get("CONTAINER_PARTIAL_MESSAGE")}
+        if entry.get("CONTAINER_PARTIAL_MESSAGE") == "true" and container:
+            partial[container] = entry
+            continue
+        yield entry
+    yield from partial.values()  # a split line whose end fell past the day
 
 
 def archived(entry: dict[str, object]) -> dict[str, object]:
@@ -74,7 +109,7 @@ def archived(entry: dict[str, object]) -> dict[str, object]:
     ts = None
     if isinstance(stamp, str) and stamp.isdigit():
         ts = datetime.fromtimestamp(int(stamp) / 1_000_000, tz=UTC).isoformat(timespec="milliseconds")
-    return {"ts": ts, "container": entry.get("CONTAINER_NAME"), "message": entry.get("MESSAGE")}
+    return {"ts": ts, "container": entry.get("CONTAINER_NAME"), "message": text(entry.get("MESSAGE"))}
 
 
 def write_day(directory: Path, day: date, entries: Iterable[dict[str, object]]) -> tuple[Path, int]:
@@ -130,10 +165,19 @@ def journal(day: date) -> Iterator[str]:
     since = f"{day.isoformat()} 00:00:00 UTC"
     until = f"{(day + timedelta(days=1)).isoformat()} 00:00:00 UTC"
     command = ["journalctl", "--no-pager", "-o", "json", "--since", since, "--until", until, f"SYSLOG_IDENTIFIER={TAG}"]
-    with subprocess.Popen(command, stdout=subprocess.PIPE, text=True, encoding="utf-8", errors="replace") as proc:
-        assert proc.stdout is not None
-        yield from proc.stdout
+    read = 0
+    with subprocess.Popen(
+        command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8", errors="replace"
+    ) as proc:
+        assert proc.stdout is not None and proc.stderr is not None
+        for line in proc.stdout:
+            read += 1
+            yield line
+        error = proc.stderr.read()
     if proc.returncode != 0:
+        # Some journalctl versions exit 1 on a day with no matching record: a quiet day, not a failure.
+        if read == 0 and "no entries" in error.lower():
+            return
         raise RuntimeError(f"journalctl failed exit={proc.returncode}")
 
 
