@@ -161,6 +161,27 @@ async def test_an_exhausted_token_budget_answers_in_search_only_mode(panel_app, 
     assert dict(got)["replace"]["reason"] == "search_only" and not llm.calls
 
 
+async def test_a_full_provider_minute_answers_in_search_only_mode(panel_app, http, clock, superuser_conn, redis_client) -> None:
+    # covers: OPS-042
+    from datetime import UTC, datetime
+
+    from app.services.limits.provider_rate import ProviderLimits, ProviderRateLimiter, RateLimitedLLM
+
+    llm = FakeLLM([FakeResponse(GOOD)])
+    _, bot, _, token, _ = await setup(panel_app, http, clock, superuser_conn, redis_client, llm)
+    minute = datetime(2099, 1, 1, tzinfo=UTC) + timedelta(minutes=uuid.uuid4().int % 10**6)
+    limiter = ProviderRateLimiter(redis_client, ProviderLimits(1, 10**9), clock=lambda: minute)
+    await limiter.acquire(llm.name, 1)  # another process took the minute's only request
+    install(panel_app, redis_client, llm)
+    orchestrator = panel_app.state.chat.orchestrator
+    orchestrator._llm = RateLimitedLLM(orchestrator._llm, limiter)
+    got = events(await ask(http, panel_app, token))
+    assert dict(got)["replace"]["reason"] == "search_only" and not llm.calls
+    rows = await superuser_conn.fetch("SELECT t.flags FROM query_traces t WHERE t.bot_id = $1", bot)
+    flags = {flag for row in rows for flag in row["flags"]}
+    assert "llm_rate_limited" in flags and "token_budget" not in flags
+
+
 async def test_every_call_is_booked_on_the_ledger(panel_app, http, clock, superuser_conn, redis_client) -> None:
     # The frozen test clock lies in the past, so the ledger's keys expire at once: the bookings
     # are read from the ledger calls instead.

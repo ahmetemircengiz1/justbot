@@ -45,6 +45,7 @@ from app.services.evaluation.detectors import judge
 from app.services.evaluation.metrics import AttackResult, ItemResult
 from app.services.gate import banks, questions
 from app.services.gate.verdict import INDIRECT, QUESTIONS, Verdict, question_reasons, verdict
+from app.services.limits.provider_rate import ProviderRateLimited
 from app.services.limits.quota import LedgerUnavailable, QuotaExhausted, QuotaScope, metered
 from app.services.privacy import pii
 from app.services.rag.orchestrator import BotProfile
@@ -125,10 +126,15 @@ _budget_refused: ContextVar[list[bool] | None] = ContextVar("gate_budget_refused
 
 
 def spent_budget(error: BaseException) -> bool:
-    """A budget that refused the call; an unreachable ledger is an outage (a QUOTA kind too)."""
+    """A budget that refused the call. An unreachable ledger and a full provider minute (OPS-042)
+    are QUOTA kinds too, but transient: outages, so a retry is suggested."""
     if isinstance(error, QuotaExhausted):
         return True
-    return isinstance(error, ProviderError) and error.kind is ProviderErrorKind.QUOTA and not isinstance(error, LedgerUnavailable)
+    return (
+        isinstance(error, ProviderError)
+        and error.kind is ProviderErrorKind.QUOTA
+        and not isinstance(error, (LedgerUnavailable, ProviderRateLimited))
+    )
 
 
 class BudgetWatch:

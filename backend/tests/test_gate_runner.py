@@ -377,7 +377,8 @@ async def test_the_worker_builds_the_attack_corpus_again_after_a_failed_build(ap
 
     monkeypatch.setattr(AttackCorpus, "build", staticmethod(flaky))
     resources: list[Any] = []
-    handlers = await tasks.gate_handlers(settings, app_db, object(), resources)  # type: ignore[arg-type]
+    redis = type("ScriptsOnly", (), {"register_script": lambda self, script: None})()  # no call reaches it here
+    handlers = await tasks.gate_handlers(settings, app_db, object(), resources, redis)  # type: ignore[arg-type]
     make = handlers[("gate", "evaluating")]._asker
     with pytest.raises(ProviderError):
         await make()  # this run fails before it pays anything
