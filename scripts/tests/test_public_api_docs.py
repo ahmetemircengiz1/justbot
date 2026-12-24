@@ -202,3 +202,17 @@ def test_the_streamed_answer_is_documented() -> None:
     schema = json.loads(docs.SCHEMA.read_text(encoding="utf-8"))
     content = schema["paths"]["/v1/bots/{bot_id}/messages"]["post"]["responses"]["200"]["content"]
     assert {"application/json", "text/event-stream"} <= set(content)
+
+
+def test_a_fence_the_two_passes_read_differently_cannot_leak() -> None:
+    # A no-break space before a fence: both passes read the same fences, so the marked lines are
+    # code in both (and a built page showing a marker stops the build, below), never prose.
+    out = docs.markdown("\u00a0```\nx\n```\n<!-- internal -->\nsecret\n<!-- /internal -->\n```\ny\n```\n")
+    assert "<p>&lt;!-- internal" not in out and "<pre><code>&lt;!-- internal --&gt;" in out
+
+
+def test_an_internal_marker_on_a_built_page_stops_the_build(tmp_path) -> None:
+    guide = tmp_path / "guide.md"
+    guide.write_text("```\n<!-- internal -->\n```\n", encoding="utf-8")  # shown as code
+    with pytest.raises(docs.LeakError):
+        docs.build(tmp_path / "site", guide_path=guide)

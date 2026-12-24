@@ -226,11 +226,11 @@ def markdown(text: str) -> str:
         line = lines[i]
         stripped = line.strip()
         indent = len(line) - len(line.lstrip(" "))
-        if stripped.startswith("```"):
+        if line.lstrip(" \t").startswith("```"):  # the same rule as FENCE
             flush()
             code: list[str] = []
             i += 1
-            while i < len(lines) and not lines[i].strip().startswith("```"):
+            while i < len(lines) and not lines[i].lstrip(" \t").startswith("```"):
                 code.append(lines[i][indent:] if lines[i][:indent].strip() == "" else lines[i])
                 i += 1
             out.append(f"<pre><code>{html.escape(chr(10).join(code))}</code></pre>")
@@ -389,6 +389,8 @@ def build(out: Path, schema_path: Path = SCHEMA, guide_path: Path = GUIDE) -> li
     }
     for name in ("index.html", "widget.html"):
         lowered = files[name].lower()
+        if re.search(r"&lt;!--\s*/?\s*internal", lowered):
+            raise LeakError(f"{name} shows an internal marker")
         for word in PRIVATE_WORDS:
             if word in lowered:
                 raise LeakError(f"{name} names {word}")

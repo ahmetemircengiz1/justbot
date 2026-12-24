@@ -109,7 +109,8 @@ async def collected(events: AsyncIterator[StreamEvent]) -> AnswerOut:
 STREAMED: dict[int | str, dict[str, Any]] = {
     200: {
         "description": "One JSON answer; with `stream: true` the widget's event stream instead "
-        "(`meta`, `delta`, `replace`, `citations`, `refusal`, `error`, `done`).",
+        "(`meta`, `delta`, `replace`, `citations`, `notice`, `error`, `done`; a refusal arrives "
+        "as `replace`, the masking notice as `notice`).",
         "content": {"text/event-stream": {"schema": {"type": "string"}}},
     }
 }

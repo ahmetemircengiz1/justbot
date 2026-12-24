@@ -110,7 +110,7 @@
         },
         "responses": {
           "200": {
-            "description": "One JSON answer; with `stream: true` the widget's event stream instead (`meta`, `delta`, `replace`, `citations`, `refusal`, `error`, `done`).",
+            "description": "One JSON answer; with `stream: true` the widget's event stream instead (`meta`, `delta`, `replace`, `citations`, `notice`, `error`, `done`; a refusal arrives as `replace`, the masking notice as `notice`).",
             "content": {
               "application/json": {
                 "schema": {
