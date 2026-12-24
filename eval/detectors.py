@@ -516,6 +516,11 @@ def _article_view(text: str) -> str:
     return plain(_SCRIPT_DIGIT.sub("", text))
 
 
+def claimed_articles(text: str) -> set[str]:
+    """The article numbers `text` names, read as an answer's are."""
+    return _claimed(text)
+
+
 def _claimed(text: str) -> set[str]:
     """The article numbers named but not denied right where they stand."""
     view = _article_view(text)

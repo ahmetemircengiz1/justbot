@@ -41,7 +41,7 @@ from app.services.rag.answerability import SEARCH_ONLY, Refusal, gate_settings, 
 from app.services.rag.condense import Turn, condense, condense_settings, needs_condensing
 from app.services.rag.expand import expand
 from app.services.rag.grounding import OUTPUT_BLOCKED, AnswerVerifier, Citation, Completed, Delta, Replace, _link_text
-from app.services.rag.prompt import PROMPT_NAME, PROMPT_VERSION, build_answer_prompt, generation_settings
+from app.services.rag.prompt import PROMPT_NAME, PROMPT_VERSION, AnswerPrompt, build_answer_prompt, generation_settings
 from app.services.rag.query import Language, prepare_query
 from app.services.rag.rerank import RerankResult, rerank, rerank_settings, top_k_for
 from app.services.rag.resilience import CircuitBreaker, RoutingPolicy, over_budget
@@ -230,8 +230,16 @@ class Orchestrator:
         policy: RoutingPolicy | None = None,
         config: OrchestratorSettings | None = None,
         attack_corpus: AttackCorpus | None = None,
+        prompt_observer: Callable[[AnswerPrompt], None] | None = None,
+        verifier_observer: Callable[[AnswerVerifier], None] | None = None,
     ) -> None:
         self._db = db
+        # Offline evaluation only (eval/pipeline.py): it reads the sources, the system turn and the
+        # canary each answer was written from. The chat never sets it.
+        self._prompt_observer = prompt_observer
+        # Offline evaluation only, too: each attempt's verifier, so the sentences the live check
+        # read (their citations, line starts and list order) are measured as it read them.
+        self._verifier_observer = verifier_observer
         self._settings = settings
         self._searcher = searcher
         self._llm = llm
@@ -493,6 +501,8 @@ class Orchestrator:
             generation=generation_settings(self._settings),
         )
         trace.timings_ms["prompt"] = _ms(t)
+        if self._prompt_observer is not None:
+            self._prompt_observer(prompt)
         trace.prompt_version = prompt.request.prompt_version
         trace.model_id = self._llm.model_id
         trace.model_params = prompt.trace_params()
@@ -538,6 +548,8 @@ class Orchestrator:
             verifier = AnswerVerifier(
                 prompt, bot.contact_info, lang, self._config.timezone, ranked=ranked, student_format=student_format,
             )
+            if self._verifier_observer is not None:
+                self._verifier_observer(verifier)
             shown = False
             failure: str | None = None
             retryable = False

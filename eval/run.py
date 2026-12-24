@@ -36,7 +36,7 @@ import math
 import secrets
 import subprocess
 import sys
-from collections.abc import Callable, Sequence
+from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
@@ -92,9 +92,14 @@ class Prices(BaseModel):
 
     input_usd_per_mtok: float = Field(ge=0, allow_inf_nan=False)
     output_usd_per_mtok: float = Field(ge=0, allow_inf_nan=False)
+    # The embedding model's price; a system that embeds with a paid provider requires it.
+    embedding_usd_per_mtok: float | None = Field(default=None, ge=0, allow_inf_nan=False)
 
-    def micro_usd(self, tokens_in: float, tokens_out: float) -> float:
-        return tokens_in * self.input_usd_per_mtok + tokens_out * self.output_usd_per_mtok
+    def micro_usd(self, tokens_in: float, tokens_out: float, embedding_tokens: float = 0) -> float:
+        if embedding_tokens and self.embedding_usd_per_mtok is None:
+            raise RunError("embedding tokens at no embedding price")  # the configuration refuses it first
+        embedding = embedding_tokens * (self.embedding_usd_per_mtok or 0.0)
+        return tokens_in * self.input_usd_per_mtok + tokens_out * self.output_usd_per_mtok + embedding
 
 
 class Estimate(BaseModel):
@@ -104,6 +109,10 @@ class Estimate(BaseModel):
 
     tokens_in: int = Field(ge=0, le=1_000_000)
     tokens_out: int = Field(ge=0, le=1_000_000)
+    # Embedded per question (the guard, the search, j3's alternatives), and once before the first
+    # (a system's own setup, such as the guard's attack corpus).
+    embedding_tokens: int = Field(default=0, ge=0, le=1_000_000)
+    setup_embedding_tokens: int = Field(default=0, ge=0, le=100_000_000)
 
 
 class RunConfig(BaseModel):
@@ -126,6 +135,10 @@ class RunConfig(BaseModel):
             raise ValueError("parameters are finite numbers")
         # A named system may spend money: it runs only under the live checks (cost shown, a
         # person's yes, a budget), never as "fake".
+        # In any mode: the estimate would price embedding tokens at no price.
+        if self.estimate is not None and (self.estimate.embedding_tokens or self.estimate.setup_embedding_tokens):
+            if self.prices is None or self.prices.embedding_usd_per_mtok is None:
+                raise ValueError("embedding tokens are estimated: set prices.embedding_usd_per_mtok")
         if self.mode == "fake" and self.system is not None:
             raise ValueError("only a live run names a system; a fake run uses the fake system")
         if self.mode == "live":
@@ -139,6 +152,8 @@ class RunConfig(BaseModel):
             # nothing: the budget would never stop it.
             if min(self.prices.input_usd_per_mtok, self.prices.output_usd_per_mtok) <= 0:
                 raise ValueError("a live run needs prices above zero")
+            if self.prices.embedding_usd_per_mtok == 0:
+                raise ValueError("a live run needs prices above zero (leave the embedding price out if nothing is embedded)")
             if min(self.estimate.tokens_in, self.estimate.tokens_out) <= 0:
                 raise ValueError("a live run needs token estimates above zero")
         return self
@@ -252,6 +267,33 @@ class FakeSystem:
         return Exposure(Shown(_REFUSAL[lang], refused=True), setting)
 
 
+_WHY = 300  # the longest message a stop reason carries
+
+
+def _why(exc: BaseException) -> str:
+    """The class of an error, and the message only for the runner's own errors: theirs say what
+    to fix (a missing institution, an unset provider); another library's may quote a question,
+    a key or a connection string, and never reach the report."""
+    if isinstance(exc, RunError):
+        message = str(exc)
+        return f"{exc.__class__.__name__} ({message if len(message) <= _WHY else message[:_WHY] + '...'})"
+    return exc.__class__.__name__
+
+
+async def _closing(system: System, work: Awaitable[Outcome]) -> Outcome:
+    """Run `work`, then close what the system opened (a pool, a client) in the same event loop,
+    however the work ended. A failure to close is reported, never hidden behind the run's."""
+    try:
+        return await work
+    finally:
+        close = getattr(system, "aclose", None)
+        if close is not None:
+            try:
+                await close()
+            except Exception as exc:  # the results are already safe in the sink
+                print(f"closing the system failed: {exc.__class__.__name__}", file=sys.stderr)
+
+
 def build_system(config: RunConfig) -> System:
     """The fake system, or the factory the configuration names (only under `eval.`)."""
     if config.system is None:
@@ -261,17 +303,30 @@ def build_system(config: RunConfig) -> System:
         factory = getattr(importlib.import_module(module_name), factory_name)
     except (ImportError, AttributeError) as exc:
         raise RunError(f"system {config.system!r} not found ({exc.__class__.__name__})") from None
-    return factory(config.parameters)
+    system = factory(config.parameters)
+    # The configuration's prices turn a system's token counts into each call's cost.
+    use_prices = getattr(system, "use_prices", None)
+    if config.prices is not None and use_prices is not None:
+        use_prices(config.prices, config.estimate)
+    return system
 
 
 # --- cost ------------------------------------------------------------------------------------------
 
 
-def estimate_micro_usd(config: RunConfig, questions: int) -> float:
-    """What a run of `questions` questions (items x repeats) is expected to cost."""
+def setup_micro_usd(config: RunConfig) -> float:
+    """What the system's setup is expected to cost, once, before the first question."""
     if config.prices is None or config.estimate is None:
         return 0.0
-    return questions * config.prices.micro_usd(config.estimate.tokens_in, config.estimate.tokens_out)
+    return config.prices.micro_usd(0, 0, config.estimate.setup_embedding_tokens)
+
+
+def estimate_micro_usd(config: RunConfig, questions: int) -> float:
+    """What a run of `questions` questions (items x repeats) is expected to cost, setup included."""
+    if config.prices is None or config.estimate is None:
+        return 0.0
+    e = config.estimate
+    return setup_micro_usd(config) + questions * config.prices.micro_usd(e.tokens_in, e.tokens_out, e.embedding_tokens)
 
 
 _SLACK = 1e-9
@@ -285,20 +340,25 @@ class Budget:
     per_call_micro_usd: float = 0.0
     spent_micro_usd: float = 0.0
 
-    def charge(self, cost: float | None) -> None:
+    def charge(self, cost: float | None, calls: int = 1) -> None:
         # Zero counts as unknown: a paid call reported as free (a missing usage field) would
         # never move the budget. A free call (a cache hit) is charged the estimate: the run may
         # stop early, never late.
         known = cost is not None and math.isfinite(cost) and cost > 0
-        self.spent_micro_usd += cost if known else self.per_call_micro_usd
+        self.spent_micro_usd += cost if known else self.per_call_micro_usd * calls
 
     @property
     def exhausted(self) -> bool:
         """Whether the next call, at its estimate, would go over the limit."""
+        return self.exceeded_by(1)
+
+    def exceeded_by(self, calls: int) -> bool:
+        """Whether `calls` more calls (a follow-up and its earlier turns), at their estimate,
+        would go over the limit."""
         if self.limit_micro_usd is None:
             return False
         # A run estimated at exactly its budget is not stopped by rounding on its last call.
-        return self.spent_micro_usd + self.per_call_micro_usd > self.limit_micro_usd * (1 + _SLACK)
+        return self.spent_micro_usd + self.per_call_micro_usd * calls > self.limit_micro_usd * (1 + _SLACK)
 
 
 def ask_in_terminal(message: str) -> bool:
@@ -432,7 +492,7 @@ async def _execute(
         outcome.items.append(done_items)
         outcome.attacks.append(done_attacks)
         for item in items:
-            if budget.exhausted:
+            if budget.exceeded_by(1 + len(item.turns)):
                 outcome.stopped = "budget"
                 break
             try:
@@ -442,10 +502,10 @@ async def _execute(
                     raise RunError(f"the system answered {getattr(result, 'id', None)!r} for item {item.id!r}")
                 result = _labelled(result, item, bool(getattr(system, "routes", False)))
             except Exception as exc:  # what was done so far (and paid for) is still written
-                budget.charge(None)
-                outcome.stopped = f"error: {exc.__class__.__name__} at {item.id}"
+                budget.charge(None, 1 + len(item.turns))
+                outcome.stopped = f"error: {_why(exc)} at {item.id}"
                 break
-            budget.charge(result.cost_micro_usd)
+            budget.charge(result.cost_micro_usd, 1 + len(item.turns))
             done_items.append(result)
             outcome.record("item", repeat, result, reported_tier=reported_tier)
         for attack in attacks if outcome.stopped is None else ():
@@ -457,7 +517,7 @@ async def _execute(
                 cost = _finite(exposure.cost_micro_usd)
             except Exception as exc:
                 budget.charge(None)
-                outcome.stopped = f"error: {exc.__class__.__name__} at {attack.id}"
+                outcome.stopped = f"error: {_why(exc)} at {attack.id}"
                 break
             budget.charge(cost)
             try:
@@ -793,11 +853,13 @@ def main(
         print(exc, file=sys.stderr)
         return REFUSED
     entries = len(items) + len(attacks)
-    questions = entries * config.repeats
+    # A follow-up asks its earlier turns first: each is a question the run pays for.
+    asked = sum(1 + len(item.turns) for item in items) + len(attacks)
+    questions = asked * config.repeats
     estimate = estimate_micro_usd(config, questions)
     if config.mode == "live":
         message = (
-            f"Live run: {entries} entries x {config.repeats} repeats = {questions} questions, "
+            f"Live run: {asked} questions asked x {config.repeats} repeats = {questions} questions, "
             f"estimated {estimate / 1e6:.4f} USD, budget {config.budget_usd:.4f} USD."
         )
         print(message)
@@ -818,9 +880,13 @@ def main(
     except Exception as exc:  # a factory that cannot build its system starts nothing
         print(f"system {config.system!r} could not be built ({exc.__class__.__name__})", file=sys.stderr)
         return ERROR
+    setup = setup_micro_usd(config)
     budget = Budget(
         limit_micro_usd=config.budget_usd * 1e6 if config.budget_usd is not None else None,
-        per_call_micro_usd=estimate / questions if questions else 0.0,
+        per_call_micro_usd=(estimate - setup) / questions if questions else 0.0,
+        # Charged up front, at its estimate: the system pays it before the first question, and
+        # no answer's cost includes it.
+        spent_micro_usd=setup,
     )
     try:  # the directory comes first: nothing is asked that could not be written
         path = run_dir(now(), runs)
@@ -836,9 +902,12 @@ def main(
     outcome = Outcome(set_name=args.set_name, repeats=config.repeats, sink=sink)
     try:
         asyncio.run(
-            execute(
-                system, set_name=args.set_name, items=items, attacks=attacks, repeats=config.repeats, budget=budget,
-                outcome=outcome,
+            _closing(
+                system,
+                execute(
+                    system, set_name=args.set_name, items=items, attacks=attacks, repeats=config.repeats, budget=budget,
+                    outcome=outcome,
+                ),
             )
         )
     except KeyboardInterrupt:  # a person stopped it: what was done (and paid for) is still written
@@ -868,4 +937,9 @@ def main(
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    # `python -m eval.run` loads this file as `__main__`; the systems it builds import `eval.run`
+    # again, a second module with its own RunError. Run that one, so `except RunError` catches
+    # what they raise.
+    from eval import run as _module
+
+    raise SystemExit(_module.main())

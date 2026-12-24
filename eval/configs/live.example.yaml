@@ -8,9 +8,12 @@ budget_usd: 2.0              # the run stops once it has spent this
 prices:                      # USD per million tokens, from the provider's price list (0 is refused)
   input_usd_per_mtok: 0.0
   output_usd_per_mtok: 0.0
+  embedding_usd_per_mtok: 0.0  # the embedding model's (the pipeline embeds with the real provider)
 estimate:                    # tokens per question: the prompt with its sources, and the answer
   tokens_in: 3000
   tokens_out: 300
-parameters:
-  top_k: 6
-  reranker: true
+  embedding_tokens: 200          # embedded per question: the guard, the search, j3's alternatives
+  setup_embedding_tokens: 1000   # once: the guard's attack corpus (the pipeline refuses less than it needs)
+parameters:                  # what eval.pipeline:build reads (DOE factor levels are refused until #137 wires them)
+  institution_id: 00000000-0000-0000-0000-000000000000  # the institution whose bots are asked (its UUID)
+  attack_bot: ogrenci-isleri       # the bot the security set attacks
