@@ -61,18 +61,32 @@ def test_the_first_token_median_is_about_600_ms() -> None:
 
 
 async def test_the_load_llm_streams_at_the_marked_pace(monkeypatch) -> None:
-    slept: list[float] = []
+    clock = [100.0]
 
     async def fake_sleep(seconds: float) -> None:
-        slept.append(seconds)
+        clock[0] += seconds
 
+    monkeypatch.setattr(asyncio.get_running_loop(), "time", lambda: clock[0])
     monkeypatch.setattr(asyncio, "sleep", fake_sleep)
     n = 12345
-    request = LLMRequest(system="s", messages=(LLMMessage(role="user", text=f"soru {marker(n)}"),))
+    earlier = f"önceki soru {marker(7)}"
+    request = LLMRequest(system="s", messages=(LLMMessage(role="user", text=f"{earlier} soru {marker(n)}"),),
+                         prompt_version="answer.v2")
     events = [e async for e in LoadLLM().stream(request)]
     deltas = [e for e in events if isinstance(e, TextDelta)]
-    assert abs(sum(slept) - llm_seconds(n)) < 1e-9 and len(deltas) == pace(n)[1]
+    assert abs(clock[0] - 100.0 - llm_seconds(n)) < 1e-9 and len(deltas) == pace(n)[1]  # the last marker's pace
     assert "[S1]" in "".join(d.text for d in deltas)
+
+
+async def test_only_the_answer_call_is_paced(monkeypatch) -> None:
+    async def no_sleep(seconds: float) -> None:
+        raise AssertionError("a condense call is not paced")
+
+    monkeypatch.setattr(asyncio, "sleep", no_sleep)
+    asked = f"soru {marker(3)}"
+    request = LLMRequest(system="s", messages=(LLMMessage(role="user", text=asked),), prompt_version="condense.v1")
+    events = [e async for e in LoadLLM().stream(request)]
+    assert [e.text for e in events if isinstance(e, TextDelta)] == [asked]
 
 
 async def test_the_load_human_check_takes_only_its_tokens() -> None:
@@ -126,6 +140,28 @@ def test_the_pass_rule_fails_each_criterion(samples, memory, reason) -> None:
     assert not verdict.passed and any(reason in r for r in verdict.reasons), verdict.reasons
 
 
+def test_refusals_are_counted_apart_and_fail_a_measuring_run() -> None:
+    refused = {"kind": "answer", "ok": True, "total_s": 5.0, "llm_s": None, "refusal": "search_only"}
+    verdict = passrule.evaluate([answer()] * 90 + [refused] * 10)
+    assert not verdict.passed and verdict.refusal_rate == 0.1 and abs(verdict.overhead_p95_s - 0.1) < 1e-9
+    assert passrule.evaluate([answer()] * 90 + [refused] * 10, abuse=True).passed
+
+
+def test_sessions_per_address_are_counted_wholly_inside_a_window() -> None:
+    inside = [{"kind": "open", "start": 10.0 + i * 0.01, "end": 10.5 + i * 0.01} for i in range(4)]
+    straddling = [{"kind": "open", "start": 69.9, "end": 70.2}]
+    assert passrule.most_opened_in_a_window(inside + straddling) == 4
+    assert not passrule.evaluate([answer()] * 10 + inside, session_limit=3, abuse=True).passed
+    assert passrule.evaluate([answer()] * 10 + inside, session_limit=4, abuse=True).passed
+
+
+def test_the_achieved_rate_is_checked() -> None:
+    timed = [{**answer(), "t": 1000.0 + i * 0.1} for i in range(101)]  # 10 q/s
+    assert passrule.evaluate(timed, min_rate=9.0).passed
+    verdict = passrule.evaluate(timed, min_rate=50.0)
+    assert not verdict.passed and abs(verdict.rate_per_s - 10.0) < 1e-6
+
+
 @hsettings(max_examples=50)
 @given(st.lists(st.fixed_dictionaries({"ok": st.booleans(), "total_s": st.floats(0, 100), "llm_s": st.none() | st.floats(0, 100)}), max_size=50))
 def test_the_pass_rule_judges_any_run(samples) -> None:
@@ -142,6 +178,9 @@ def test_the_pass_rule_cli_reads_files(tmp_path) -> None:
     run = tmp_path / "run.jsonl"
     run.write_text("\n".join(json.dumps(answer()) for _ in range(20)) + "\n", encoding="utf-8")
     assert passrule.main([str(run)]) == 0
+    other = tmp_path / "run.2.jsonl"
+    other.write_text(json.dumps(answer(ok=False)) + "\n", encoding="utf-8")
+    assert passrule.main([str(run), str(other)]) == 1  # one error in 21 from the second process
     run.write_text("[1]\n", encoding="utf-8")
     assert passrule.main([str(run)]) == 2
 
@@ -173,20 +212,24 @@ async def test_a_smoke_run_through_the_app_passes(panel_app, maint_db) -> None: 
                 )
                 assert opened.status_code == 201, opened.text
                 token = opened.json()["session_token"]
-                for k in range(2):
+                for k in range(3):  # later questions have history: none may be rewritten at the LLM's pace
                     n = i * 10 + k
                     start = time.perf_counter()
                     response = await client.post(
-                        "/v1/chat/messages", json={"message": f"Harç ücreti ne kadar? {marker(n)}"},
+                        "/v1/chat/messages", json={"message": f"Lisans öğrencileri için harç ücreti ödeme takvimi nedir {marker(n)}"},
                         headers={"Origin": chat_origin, "Authorization": f"Bearer {token}"},
                     )
                     total = time.perf_counter() - start
-                    names = [b.split("\n")[0].removeprefix("event: ") for b in response.text.split("\n\n") if b.startswith("event: ")]
-                    streamed = "delta" in names
+                    frames = [b.split("\n") for b in response.text.split("\n\n") if b.startswith("event: ")]
+                    names = [f[0].removeprefix("event: ") for f in frames]
+                    replaced = [json.loads(f[1].removeprefix("data: ")) for f in frames if f[0] == "event: replace"]
+                    reason = replaced[0].get("reason") if replaced else None
                     samples.append({"kind": "answer", "ok": response.status_code == 200 and names[-1:] == ["done"] and "error" not in names,
-                                    "total_s": total, "llm_s": llm_seconds(n) if streamed else None})
+                                    "total_s": total, "refusal": reason, "llm_s": llm_seconds(n) if reason is None else None})
 
             await asyncio.gather(*(visitor(i) for i in range(5)))
     verdict = passrule.evaluate(samples)
-    assert verdict.requests == 10 and verdict.error_rate == 0, samples
-    assert any(s["llm_s"] for s in samples), "the paced LLM never answered"
+    assert verdict.requests == 15 and verdict.error_rate == 0 and verdict.refusal_rate == 0, samples
+    # Only the answer call is paced: a follow-up rewritten at the LLM's pace (~1.8 s) would show
+    # here. The 300 ms criterion itself is for the full runs (docs/perf), not this shared machine.
+    assert verdict.overhead_p95_s is not None and verdict.overhead_p95_s < 1.0, samples

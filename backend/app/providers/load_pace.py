@@ -24,10 +24,10 @@ def marker(n: int) -> str:
 
 
 def number_of(text: str) -> int | None:
-    found = MARKER.search(text)
-    if found is None:
+    found = MARKER.findall(text)  # the last one: the question asked now, after any earlier turns
+    if not found:
         return None
-    return int("".join(f"{ord(c) - ord('a'):x}" for c in found.group(1)), 16)
+    return int("".join(f"{ord(c) - ord('a'):x}" for c in found[-1]), 16)
 
 
 def pace(n: int | None) -> tuple[float, int]:

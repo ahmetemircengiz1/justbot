@@ -31,16 +31,23 @@ class LoadLLM(LLMProvider):
 
     async def stream(self, request: LLMRequest) -> AsyncIterator[LLMEvent]:
         asked = request.messages[-1].text if request.messages else ""
+        prompt = request.system + "".join(m.text for m in request.messages)
+        if not (request.prompt_version or "").startswith("answer"):
+            # Condense, expand and the like answer at once with the question unchanged: only the
+            # answer call is paced, the one the client subtracts (the others would read as overhead).
+            yield TextDelta(asked)
+            yield Finished("stop", TokenUsage(_count_tokens(prompt), _count_tokens(asked)))
+            return
         ttft, words = pace(number_of(asked))
-        await asyncio.sleep(ttft)
+        loop = asyncio.get_running_loop()
+        start = loop.time()
         text = []
         for i in range(words):
-            if i:
-                await asyncio.sleep(1 / TOKENS_PER_S)
+            # Absolute deadlines: the event loop's lag is not added up word after word.
+            await asyncio.sleep(max(0.0, start + ttft + i / TOKENS_PER_S - loop.time()))
             word = WORDS[i % len(WORDS)] + (" [S1]." if i == words - 1 else " ")
             text.append(word)
             yield TextDelta(word)
-        prompt = request.system + "".join(m.text for m in request.messages)
         yield Finished("stop", TokenUsage(_count_tokens(prompt), _count_tokens("".join(text))))
 
 
