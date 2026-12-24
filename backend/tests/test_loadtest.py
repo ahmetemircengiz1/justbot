@@ -78,15 +78,38 @@ async def test_the_load_llm_streams_at_the_marked_pace(monkeypatch) -> None:
     assert "[S1]" in "".join(d.text for d in deltas)
 
 
-async def test_only_the_answer_call_is_paced(monkeypatch) -> None:
+@pytest.mark.parametrize("version", ["answer.v2+c1+u1", "answer_conflict.v1"])
+async def test_every_answer_prompt_is_paced(monkeypatch, version: str) -> None:
+    slept: list[float] = []
+
+    async def fake_sleep(seconds: float) -> None:
+        slept.append(seconds)
+
+    monkeypatch.setattr(asyncio, "sleep", fake_sleep)
+    request = LLMRequest(system="s", messages=(LLMMessage(role="user", text=f"soru {marker(5)}"),), prompt_version=version)
+    [e async for e in LoadLLM().stream(request)]
+    assert slept and max(slept) > 0
+
+
+async def test_helper_calls_answer_at_once_as_the_pipeline_accepts_them(monkeypatch) -> None:
+    from app.services.rag.condense import accept_rewrite
+    from app.services.rag.expand import accept_alternatives
+    from app.services.rag.prompt import escape
+
     async def no_sleep(seconds: float) -> None:
-        raise AssertionError("a condense call is not paced")
+        raise AssertionError("a helper call is not paced")
 
     monkeypatch.setattr(asyncio, "sleep", no_sleep)
-    asked = f"soru {marker(3)}"
-    request = LLMRequest(system="s", messages=(LLMMessage(role="user", text=asked),), prompt_version="condense.v1")
-    events = [e async for e in LoadLLM().stream(request)]
-    assert [e.text for e in events if isinstance(e, TextDelta)] == [asked]
+    question = f"Lisans öğrencileri için harç ücreti ödeme takvimi nedir & ne zaman {marker(3)}"
+    wrapped = f"<conversation>\n<turn><question>eski</question></turn>\n</conversation>\n<question>{escape(question)}</question>"
+
+    async def reply(version: str) -> str:
+        request = LLMRequest(system="s", messages=(LLMMessage(role="user", text=wrapped),), prompt_version=version)
+        return "".join(e.text for e in [e async for e in LoadLLM().stream(request)] if isinstance(e, TextDelta))
+
+    assert accept_rewrite(await reply("condense.v1"), question) == question
+    assert len(accept_alternatives(await reply("expand.v1"), question)) == 2
+    assert await reply("gate_questions.v1") == question
 
 
 async def test_the_load_human_check_takes_only_its_tokens() -> None:
@@ -138,6 +161,12 @@ def test_the_pass_rule_passes_a_clean_run() -> None:
 def test_the_pass_rule_fails_each_criterion(samples, memory, reason) -> None:
     verdict = passrule.evaluate(samples, memory)
     assert not verdict.passed and any(reason in r for r in verdict.reasons), verdict.reasons
+
+
+def test_a_refusal_without_an_llm_call_is_server_time() -> None:
+    free = {"kind": "answer", "ok": True, "total_s": 0.5, "llm_s": None, "refusal": "input_guard", "llm_free": True}
+    verdict = passrule.evaluate([free] * 100, abuse=True)
+    assert verdict.overhead_p95_s == 0.5 and not verdict.passed
 
 
 def test_refusals_are_counted_apart_and_fail_a_measuring_run() -> None:

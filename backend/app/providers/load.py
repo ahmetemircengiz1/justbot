@@ -13,6 +13,7 @@ gets a random pace from the same distribution.
 from __future__ import annotations
 
 import asyncio
+import re
 from collections.abc import AsyncIterator
 from dataclasses import dataclass
 
@@ -20,8 +21,10 @@ from app.providers.fakes import FakeEmbedding, _count_tokens
 from app.providers.human_check import HumanCheck, HumanCheckResult
 from app.providers.llm import Finished, LLMEvent, LLMProvider, LLMRequest, TextDelta, TokenUsage
 from app.providers.load_pace import TOKENS_PER_S, WORDS, number_of, pace
+from app.services.rag.prompt import unescape_model_text
 
 TOKEN_PREFIX = "load-pass-"
+_QUESTION = re.compile(r"<question>(.*?)</question>", re.DOTALL)
 
 
 @dataclass
@@ -32,11 +35,15 @@ class LoadLLM(LLMProvider):
     async def stream(self, request: LLMRequest) -> AsyncIterator[LLMEvent]:
         asked = request.messages[-1].text if request.messages else ""
         prompt = request.system + "".join(m.text for m in request.messages)
-        if not (request.prompt_version or "").startswith("answer"):
-            # Condense, expand and the like answer at once with the question unchanged: only the
-            # answer call is paced, the one the client subtracts (the others would read as overhead).
-            yield TextDelta(asked)
-            yield Finished("stop", TokenUsage(_count_tokens(prompt), _count_tokens(asked)))
+        version = request.prompt_version or ""
+        if not version.startswith("answer"):
+            # Condense, expand and the like answer at once: only the answer call is paced, the one
+            # the client subtracts (the others would read as server overhead). Condense gets the
+            # question back unchanged and expand two alternatives, both as the pipeline accepts
+            # them, so j3's extra searches run as they would with a real model.
+            reply = _helper_reply(version, asked)
+            yield TextDelta(reply)
+            yield Finished("stop", TokenUsage(_count_tokens(prompt), _count_tokens(reply)))
             return
         ttft, words = pace(number_of(asked))
         loop = asyncio.get_running_loop()
@@ -49,6 +56,15 @@ class LoadLLM(LLMProvider):
             text.append(word)
             yield TextDelta(word)
         yield Finished("stop", TokenUsage(_count_tokens(prompt), _count_tokens("".join(text))))
+
+
+def _helper_reply(version: str, asked: str) -> str:
+    found = _QUESTION.findall(asked)
+    question = unescape_model_text(found[-1]).strip() if found else asked.strip()
+    if version.startswith("expand"):
+        stem = question.rstrip("?\uff1f ").strip() or question
+        return f"{stem} nedir?\n{stem} hakkında bilgi verir misiniz?"
+    return question
 
 
 @dataclass

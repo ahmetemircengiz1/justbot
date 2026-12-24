@@ -101,8 +101,9 @@ def evaluate(samples: list[dict], memory: list[float] | None = None, *, min_rate
     refusal_rate = refused / len(answers)
     if not abuse and refusal_rate > MAX_REFUSAL_RATE:
         reasons.append(f"refusal rate {refusal_rate:.4f} > {MAX_REFUSAL_RATE}: the run measured refusals")
+    # A refusal that called no LLM (llm_free) is all server time; any other one is left out.
     overheads = [max(0.0, float(s["total_s"]) - float(s.get("llm_s") or 0.0))
-                 for s in answers if s.get("ok") and not s.get("refusal")]
+                 for s in answers if s.get("ok") and (not s.get("refusal") or s.get("llm_free"))]
     p95 = percentile(overheads, 95) if overheads else None
     if p95 is None or p95 >= MAX_OVERHEAD_P95_S:
         reasons.append(f"server overhead p95 {p95} s >= {MAX_OVERHEAD_P95_S} s" if p95 is not None else "no successful request")

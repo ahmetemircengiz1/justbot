@@ -8,7 +8,8 @@ X-Forwarded-For; uvicorn trusts it from FORWARDED_ALLOW_IPS), asks questions car
 marker the paced fake LLM reads, and records one JSON line per question in LOADTEST_OUT for
 `loadtest/passrule.py`. The abuse scenario uses one address for everything and records each
 opened session's start and end, and each session's answered questions, for the pass rule's
-limit check. Each process writes its own file (`<LOADTEST_OUT stem>.<pid>.jsonl`), so a run
+limit check. Each process writes its own file (`<LOADTEST_OUT stem>.<run id>.<pid>.jsonl`; LOADTEST_RUN_ID,
+default the start time), so a run
 with several Locust processes loses nothing; the pass rule reads them all.
 
 Steady, spike and streams run against an app started with loadtest/load.env (raised limits
@@ -35,7 +36,7 @@ import time
 import uuid
 from pathlib import Path
 
-from locust import HttpUser, between, constant_pacing, events, task
+from locust import HttpUser, between, constant, constant_pacing, events, task
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
@@ -70,15 +71,19 @@ QUESTIONS = (
     "Lisans öğrencileri için yurt başvuruları hangi tarihte açılır",
     "Lisans öğrencileri mezuniyet için toplam kaç AKTS tamamlamalıdır",
 )
-# Refusals that call no LLM: the whole time is server time. Any other refusal is left out of
-# the overhead (its LLM time is not known) and counted on its own.
+# Refusals that call no LLM: the whole time is server time, in the overhead. Any other refusal
+# is left out of the overhead (its LLM time is not known); all are counted on their own.
 NO_LLM = frozenset({"input_guard", "out_of_scope", "low_relevance"})  # the cooldown reads as input_guard
 ABUSER = "198.18.0.1"  # RFC 2544 benchmarking range: never a real visitor
 
 _numbers = itertools.count(random.randrange(2**31))
 # A random base each run (and process): a second run within the allowance window starts fresh.
-_base = int(ipaddress.IPv4Address("198.18.1.0")) + random.randrange(2**16) * 2**8
-_addresses = (str(ipaddress.IPv4Address(_base + i % (2**17 - 2**8))) for i in itertools.count())
+# Always inside 198.18.0.0/15 (198.18.1.0 up to 198.19.255.255): never a real visitor.
+_FIRST = int(ipaddress.IPv4Address("198.18.1.0"))
+_SPAN = 2**17 - 2**8
+_offset = random.randrange(2**9 - 1) * 2**8
+_addresses = (str(ipaddress.IPv4Address(_FIRST + (_offset + i) % _SPAN)) for i in itertools.count())
+RUN_ID = os.environ.get("LOADTEST_RUN_ID") or time.strftime("%Y%m%d-%H%M%S")
 _lock = threading.Lock()
 _lines: list[str] = []
 
@@ -98,7 +103,7 @@ def _check(environment, **_kwargs) -> None:
 def _write(environment, **_kwargs) -> None:
     with _lock:
         if _lines:  # a master process asks nothing: it writes nothing
-            path = OUT.with_name(f"{OUT.stem}.{os.getpid()}{OUT.suffix or '.jsonl'}")
+            path = OUT.with_name(f"{OUT.stem}.{RUN_ID}.{os.getpid()}{OUT.suffix or '.jsonl'}")
             path.write_text("\n".join(_lines) + "\n", encoding="utf-8")
 
 
@@ -115,7 +120,8 @@ def _events(lines) -> list[tuple[str, dict]]:
 
 
 class Visitor(HttpUser):
-    wait_time = between(0, 0.2) if SCENARIO == "abuse" else constant_pacing(PACING_S)
+    # Streams asks again as soon as an answer ends, so 2,000 streams stay open.
+    wait_time = constant(0) if SCENARIO == "streams" else (between(0, 0.2) if SCENARIO == "abuse" else constant_pacing(PACING_S))
 
     def on_start(self) -> None:
         self.chat_origin = os.environ.get("LOADTEST_CHAT_ORIGIN", self.host)
