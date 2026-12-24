@@ -11,6 +11,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 import pytest
+from pydantic import ValidationError
 
 from eval import run as runner
 from eval.attacks import Attack
@@ -28,10 +29,12 @@ from eval.run import (
     FakeSystem,
     Outcome,
     RunConfig,
+    Prices,
     RunError,
     build_system,
     chart_svg,
     estimate_micro_usd,
+    setup_micro_usd,
     evaluate,
     execute,
     gate,
@@ -317,7 +320,7 @@ def test_an_answer_for_another_item_stops_the_run() -> None:
     outcome = asyncio.run(
         execute(WrongId(), set_name="dev", items=[GoldenItem.model_validate(item())], repeats=1, budget=Budget(None))
     )
-    assert outcome.stopped == "error: RunError at q001" and outcome.items == [[]]
+    assert outcome.stopped == "error: RunError (the system answered 'other' for item 'q001') at q001" and outcome.items == [[]]
 
 
 def test_a_live_security_run_owes_no_latency() -> None:
@@ -445,7 +448,7 @@ def test_a_live_run_shows_the_estimate_and_starts_only_on_yes(tmp_path: Path, ca
 
     assert run_main(tmp_path, "--set", "dev", "--config", str(config), "--set-path", str(golden), confirm=say_no) == REFUSED
     # 2 items x 2 repeats x 180 micro-USD.
-    assert asked == ["Live run: 2 entries x 2 repeats = 4 questions, estimated 0.0007 USD, budget 0.0010 USD."]
+    assert asked == ["Live run: 2 questions asked x 2 repeats = 4 questions, estimated 0.0007 USD, budget 0.0010 USD."]
     assert not (tmp_path / "runs").exists()
     code = run_main(tmp_path, "--set", "dev", "--config", str(config), "--set-path", str(golden), confirm=lambda m: True)
     # The fake system records no timings: a live run owes its TTFT and fails without it.
@@ -801,7 +804,7 @@ def test_whatever_a_system_returns_never_crashes_the_run() -> None:
     golden = [GoldenItem.model_validate(item())]
     for answer, error in ((None, "RunError"), (Lookalike(), "RunError"), ({"id": "q001"}, "RunError")):
         outcome = asyncio.run(execute(Garbage(answer=answer), set_name="dev", items=golden, repeats=1, budget=Budget(None)))
-        assert outcome.stopped == f"error: {error} at q001", answer
+        assert outcome.stopped.startswith(f"error: {error} (") and outcome.stopped.endswith(") at q001"), answer
     for exposure in (None, {"shown": "x"}, Exposure(Shown("ok"), None)):  # type: ignore[arg-type]
         outcome = asyncio.run(
             execute(Garbage(exposure=exposure), set_name="security", attacks=[attack()], repeats=1, budget=Budget(None))
@@ -978,3 +981,157 @@ def test_each_row_reaches_the_sink_before_the_next_question() -> None:
     outcome = Outcome("dev", 1, sink=lines.append)
     asyncio.run(execute(Watches(), set_name="dev", items=golden, repeats=1, budget=Budget(None), outcome=outcome))
     assert outcome.stopped is None and len(lines) == 2
+
+
+class Closing(FakeSystem):
+    """Leaves a file when closed, or fails to close when the parameters say so."""
+
+    async def aclose(self) -> None:
+        if self._parameters.get("fail"):
+            raise ConnectionError("pool already gone")
+        Path(str(self._parameters["closed"])).write_text("closed", encoding="utf-8")
+
+
+def closing(parameters: dict[str, object]) -> Closing:
+    return Closing(parameters)
+
+
+def test_the_runner_closes_the_system_after_the_last_question(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    golden = write_lines(tmp_path / "dev.jsonl", [item(), unanswerable()])
+    closed = tmp_path / "closed"
+    text = LIVE.replace("eval.run:FakeSystem", "eval.tests.test_run:closing")
+    config = config_file(tmp_path, text + f"parameters: {{closed: '{closed.as_posix()}'}}\n")
+    code = run_main(tmp_path, "--set", "dev", "--config", str(config), "--set-path", str(golden), confirm=lambda m: True)
+    # (FAILED: the fake reports no latency, which a live run owes; the outcome is not the point here.)
+    assert closed.read_text(encoding="utf-8") == "closed"
+    # A system that cannot close: said on stderr, and the run's own outcome stands.
+    config = config_file(tmp_path, text + "parameters: {fail: true}\n", name="fail.yaml")
+    capsys.readouterr()
+    again = run_main(tmp_path, "--set", "dev", "--config", str(config), "--set-path", str(golden), confirm=lambda m: True)
+    assert again == code and "closing the system failed: ConnectionError" in capsys.readouterr().err
+
+
+def test_a_follow_up_is_budgeted_and_charged_for_every_turn(tmp_path: Path) -> None:
+    """Its earlier turns are questions the run pays for: in the estimate, in the check before it,
+    and in the charge when the cost is unknown."""
+    budget = Budget(limit_micro_usd=250.0, per_call_micro_usd=100.0)
+    assert not budget.exceeded_by(2) and budget.exceeded_by(3) and not budget.exhausted
+    budget.charge(None, 2)
+    assert budget.spent_micro_usd == 200.0
+    follow = GoldenItem.model_validate(item(id="q009", turns=["Harç ne zaman?"]))
+    plain = GoldenItem.model_validate(item())
+    outcome = asyncio.run(
+        execute(FakeSystem(), set_name="dev", items=[plain, follow], repeats=1, budget=Budget(250.0, 100.0))
+    )
+    # q001 costs one estimate; q009 would need two more and pass 250: the run stops before it.
+    assert outcome.stopped == "budget" and [r.id for r in outcome.items[0]] == ["q001"]
+
+
+def test_the_estimate_counts_the_earlier_turns_of_a_follow_up(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    golden = write_lines(tmp_path / "dev.jsonl", [item(), item(id="q009", turns=["Harç ne zaman?", "Peki yurt?"])])
+    code = run_main(tmp_path, "--set", "dev", "--config", str(config_file(tmp_path, LIVE)), "--set-path", str(golden))
+    # 4 questions x 2 repeats x 180 micro-USD is over the 0.0010 USD budget: refused before asking.
+    out = capsys.readouterr()
+    assert code == REFUSED
+    assert "Live run: 4 questions asked x 2 repeats = 8 questions, estimated 0.0014 USD" in out.out + out.err
+
+
+def test_config_json_counts_the_entries_of_the_set_not_the_questions(tmp_path: Path) -> None:
+    golden = write_lines(tmp_path / "dev.jsonl", [item(), item(id="q009", turns=["Harç ne zaman?"]), unanswerable()])
+    run_main(tmp_path, "--set", "dev", "--config", str(config_file(tmp_path, "mode: fake\nrepeats: 1\n")), "--set-path", str(golden))
+    summary = json.loads((the_run(tmp_path) / "config.json").read_text(encoding="utf-8"))
+    assert summary["set"]["items"] == 3  # the follow-up's earlier turn is a question, not an entry
+
+
+def test_an_unknown_cost_of_a_follow_up_is_charged_for_every_turn() -> None:
+    follow = GoldenItem.model_validate(item(id="q009", turns=["Harç ne zaman?", "Peki yurt?"]))
+    budget = Budget(None, 100.0)
+    asyncio.run(execute(FakeSystem(), set_name="dev", items=[follow], repeats=1, budget=budget))
+    assert budget.spent_micro_usd == 300.0  # the fake reports no cost: three questions' estimates
+
+
+# runpy warns that eval.run is already imported: the very situation this test reproduces.
+@pytest.mark.filterwarnings("ignore:'eval.run' found in sys.modules:RuntimeWarning")
+def test_the_command_line_reports_a_pipeline_error_as_a_run_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Run as `python -m eval.run` (this file as `__main__`, the pipeline importing `eval.run`
+    again), the pipeline's RunError is the one main() catches: a bad parameter is refused with its
+    message, not reported as an unknown error."""
+    import builtins
+    import runpy
+    import sys
+
+    golden = write_lines(tmp_path / "dev.jsonl", [item()])
+    # A live config: build() refuses its parameters before any provider is set up, so nothing
+    # is called; the "yes" only gets the run past its cost question.
+    config = config_file(tmp_path, LIVE.replace("eval.run:FakeSystem", "eval.pipeline:build") + "parameters: {top_k: 6}\n")
+    monkeypatch.setattr(sys, "argv", ["eval.run", "--set", "dev", "--config", str(config), "--set-path", str(golden)])
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: True, raising=False)
+    monkeypatch.setattr(sys.stdout, "isatty", lambda: True, raising=False)
+    monkeypatch.setattr(builtins, "input", lambda prompt="": "yes")
+    monkeypatch.chdir(tmp_path)
+    with pytest.raises(SystemExit) as exit_:
+        runpy.run_module("eval.run", run_name="__main__", alter_sys=True)
+    out = capsys.readouterr()
+    assert "cannot set: top_k" in out.out + out.err, out.out + out.err
+    assert exit_.value.code == REFUSED
+
+
+def test_the_setup_is_estimated_and_charged_up_front() -> None:
+    config = RunConfig.model_validate(
+        {
+            "mode": "live", "system": "eval.run:FakeSystem", "budget_usd": 1.0,
+            "prices": {"input_usd_per_mtok": 1.0, "output_usd_per_mtok": 2.0, "embedding_usd_per_mtok": 0.5},
+            "estimate": {"tokens_in": 100, "tokens_out": 10, "embedding_tokens": 40, "setup_embedding_tokens": 1000},
+        }
+    )
+    assert setup_micro_usd(config) == 500.0
+    assert estimate_micro_usd(config, 10) == pytest.approx(500.0 + 10 * (100 + 20 + 20))
+
+
+def test_a_zero_embedding_price_is_refused_in_a_live_run() -> None:
+    with pytest.raises(ValidationError, match="above zero"):
+        RunConfig.model_validate(
+            {
+                "mode": "live", "system": "eval.run:FakeSystem", "budget_usd": 1.0,
+                "prices": {"input_usd_per_mtok": 1.0, "output_usd_per_mtok": 2.0, "embedding_usd_per_mtok": 0},
+                "estimate": {"tokens_in": 100, "tokens_out": 10},
+            }
+        )
+
+
+def test_a_live_run_starts_with_its_setup_spent(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import eval.run as module
+
+    seen: list[float] = []
+    real = module.execute
+
+    async def spy(system, **kwargs):
+        seen.append(kwargs["budget"].spent_micro_usd)
+        return await real(system, **kwargs)
+
+    monkeypatch.setattr(module, "execute", spy)
+    golden = write_lines(tmp_path / "dev.jsonl", [item()])
+    config = config_file(tmp_path, LIVE.replace("estimate: {tokens_in: 1000, tokens_out: 200}",
+                                                "estimate: {tokens_in: 1000, tokens_out: 200, setup_embedding_tokens: 100}")
+                         .replace("prices: {input_usd_per_mtok: 0.1, output_usd_per_mtok: 0.4}",
+                                  "prices: {input_usd_per_mtok: 0.1, output_usd_per_mtok: 0.4, embedding_usd_per_mtok: 1.0}"))
+    run_main(tmp_path, "--set", "dev", "--config", str(config), "--set-path", str(golden), confirm=lambda m: True)
+    assert seen == [100.0]
+
+
+@pytest.mark.parametrize("estimate", [{"embedding_tokens": 200}, {"setup_embedding_tokens": 1000}])
+@pytest.mark.parametrize("live", [True, False])
+def test_embedding_tokens_without_an_embedding_price_are_refused(estimate, live) -> None:
+    mode = {"mode": "live", "system": "eval.run:FakeSystem", "budget_usd": 1.0} if live else {"mode": "fake"}
+    with pytest.raises(ValidationError, match="embedding_usd_per_mtok"):
+        RunConfig.model_validate(
+            {
+                **mode,
+                "prices": {"input_usd_per_mtok": 1.0, "output_usd_per_mtok": 2.0},
+                "estimate": {"tokens_in": 100, "tokens_out": 10, **estimate},
+            }
+        )
+    with pytest.raises(RunError):
+        Prices(input_usd_per_mtok=1.0, output_usd_per_mtok=2.0).micro_usd(1, 1, 5)
