@@ -4,6 +4,7 @@ Kullanıcıya dönük her değişiklik `## Yayımlanmamış` altına tek satır 
 
 ## Yayımlanmamış
 
+- Herkese açık API dokümanı: kurum API'sinin (`/v1`) şeması ve widget gömme kılavuzu betiksiz statik siteye dönüşür; panel uçları hiç girmez (#176).
 - Deney tasarımı koşuları: altı faktörün düzeyleri (chunking, arama, reranker, top_k, Türkçe toleransı, prompt) değerlendirme hattında uygulanır; kısa kurallı cevap prompt'u v2 ve 512 token'lık ikiz botu işaretleyen komut eklendi (#168).
 - Deney tasarımı: altı faktörlü kesirli ve tam faktöriyel tasarım, karışma yapısı, etki ve ANOVA analizi, Pareto, yarı-normal ve ana etki grafikleri üreten araç (#137).
 - Sorgu yönlendirme modeli: soru türü başına hangi hattın kullanılacağı maliyet, kalite, gecikme ve güvenlik kısıtlarıyla çevrimdışı hesaplanır; Pareto ve duyarlılık raporu üretilir, bir türü güvene göre iki hatta bölen politika dosyası desteklenir (#138).
