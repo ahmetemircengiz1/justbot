@@ -22,6 +22,7 @@ Kaynak: Spec 07 §9 (OPS-070…073). Her olayda önce önem seviyesi, sonra ilgi
 | Alan adı doğrulaması düştü | `alan-adi-dogrulama.md` |
 | Sürüm / geri alma | `dagitim.md` |
 | Denetim zinciri | `denetim-zinciri-dogrulama.md` |
+| Sentetik kontroller (kurulum, alarmlar) | `sentetik-kontroller.md` |
 
 ## Ortak araçlar
 

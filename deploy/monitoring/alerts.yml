@@ -86,6 +86,35 @@ groups:
           summary: No backup has finished in the last 26 hours.
           runbook: docs/runbooks/alarmlar.md#backupstale
 
+      - alert: SyntheticIsolationFailed
+        # deploy/synthetic/probe.py (hourly): a synthetic institution's key reached the other
+        # synthetic institution's bot (anything but 404). Tenant isolation is absolute (P3, SEC-002).
+        expr: min(justbot_synthetic_check_ok{check="isolation"}) == 0
+        labels: {severity: P1}
+        annotations:
+          summary: The hourly tenant isolation probe failed.
+          runbook: docs/runbooks/alarmlar.md#syntheticisolationfailed
+
+      - alert: SyntheticCheckFailed
+        # The hourly end-to-end chat or the security headers check failed through the edge.
+        expr: min by (check) (justbot_synthetic_check_ok{check=~"chat|headers"}) == 0
+        for: 5m
+        labels: {severity: P2}
+        annotations:
+          summary: 'The hourly synthetic check "{{ $labels.check }}" failed.'
+          runbook: docs/runbooks/alarmlar.md#syntheticcheckfailed
+
+      - alert: SyntheticStale
+        # The probe stopped running (timer, network, the host): its checks say nothing any more.
+        expr: |
+          time() - max(justbot_synthetic_last_run_timestamp_seconds) > 2 * 3600
+          or absent(justbot_synthetic_last_run_timestamp_seconds)
+        for: 15m
+        labels: {severity: P3}
+        annotations:
+          summary: The synthetic checks have not run for two hours.
+          runbook: docs/runbooks/alarmlar.md#syntheticstale
+
       - alert: WalArchiveFailing
         # deploy/backup/archive_status.sh: archiving has failed since its last success; the 15
         # minute RPO is being missed and pg_wal grows.
