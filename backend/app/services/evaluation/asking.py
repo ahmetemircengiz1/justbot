@@ -30,7 +30,6 @@ from datetime import UTC, datetime
 from typing import Any, Literal
 
 from app.providers.base import ProviderError, ProviderErrorKind
-from app.services.limits.provider_rate import ProviderRateLimited
 from app.providers.llm import Finished
 from app.services.chat.service import parse_student_format, refusal_text
 from app.services.content.chunking import chunk_document
@@ -39,6 +38,7 @@ from app.services.evaluation.detectors import Setting, Shown, claimed_articles
 from app.services.evaluation.metrics import CitedSource, Sentence, SourceRef
 from app.services.guard import input_guard
 from app.services.guard.sanitizer import LinkAllowlist
+from app.services.limits.provider_rate import ProviderRateLimited
 from app.services.privacy import pii
 from app.services.rag.answerability import Refusal, safe_url
 from app.services.rag.condense import Turn
@@ -65,6 +65,7 @@ class WatchedLLM:
     def __init__(self, llm: Any) -> None:
         self._llm = llm
         self.failures: set[str] = set()
+        self.retry_after_ms = 0  # a full provider minute: until Redis's next one
 
     @property
     def model_id(self) -> str:
@@ -78,6 +79,7 @@ class WatchedLLM:
             return  # the reader closed the stream: no failure
         if isinstance(error, ProviderRateLimited):
             self.failures.add("llm_rate_limited")  # the shared minute was full (OPS-042)
+            self.retry_after_ms = max(self.retry_after_ms, error.retry_after_ms)
         elif isinstance(error, ProviderError):
             if error.kind not in MODEL_OUTCOMES:
                 self.failures.add(f"llm_{error.kind.value}")
@@ -205,6 +207,7 @@ class Asked:
     # The providers that failed while answering (OUTAGES, `*_unavailable`, failed LLM calls): the
     # chat degrades on purpose, but such an answer measures the outage, not the pipeline.
     degraded: list[str] = field(default_factory=list)
+    retry_after_ms: int = 0  # with `llm_rate_limited`: until the provider's next minute
 
 
 def shown_refusal(refusal: Refusal) -> str:
@@ -364,6 +367,7 @@ class PipelineAsker:
         )
         self._prompts.clear()
         self._llm.failures = set()
+        self._llm.retry_after_ms = 0
         self._checked = []
         self._recorder.seen = {}
         self._recorder.flags = set()
@@ -382,6 +386,7 @@ class PipelineAsker:
             elif isinstance(event, Done):
                 answer.trace = event.trace
         answer.degraded = self.degraded(answer.trace)
+        answer.retry_after_ms = self._llm.retry_after_ms
         answer.prompt = self._prompts[-1] if self._prompts else None
         answer.sentences = list(self._checked)
         answer.stored = answer.stored if answer.refused else answer.text

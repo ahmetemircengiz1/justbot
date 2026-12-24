@@ -692,6 +692,55 @@ async def test_a_cancelled_run_still_shows_what_it_spent(app_db, superuser_conn,
     assert row["outcome"] is None and row["tokens_in"] > 0
 
 
+class RateLimitedOnceAsker(StubAsker):
+    """The shared provider minute is full on the first answer only (OPS-042)."""
+
+    async def ask(self, bot: Any, question: str, history: Any = ()) -> Asked:
+        self.degraded = not self.asked
+        answer = await super().ask(bot, question, history)
+        if self.degraded:
+            answer.retry_after_ms = 1_500
+        return answer
+
+
+async def test_a_full_provider_minute_is_waited_out_and_asked_again(app_db, superuser_conn, clock, monkeypatch) -> None:
+    # covers: OPS-042
+    from app.services.gate import runner
+
+    slept: list[float] = []
+
+    async def sleep(seconds: float) -> None:
+        slept.append(seconds)
+
+    monkeypatch.setattr(runner.asyncio, "sleep", sleep)
+    iid, bot, run, job = await gate_bot(superuser_conn)
+    asker = RateLimitedOnceAsker(flags=("llm_rate_limited",))
+    await GateEvaluator(app_db, FakeLLM(responder=writer), lambda: asker, clock)(context(iid, bot, job))
+    assert (await stored(superuser_conn, run))["outcome"] == "overridable"  # not budget_exhausted
+    assert len(asker.asked) == 65 + 1 and slept == [1.5 + runner.RATE_LIMIT_MARGIN_S]
+
+
+async def test_the_watched_llm_notes_a_full_minute_and_redis_s_wait() -> None:
+    # covers: OPS-042
+    from app.services.evaluation.asking import WatchedLLM
+    from app.services.limits.provider_rate import ProviderRateLimited, RateLimitedLLM
+
+    class Full:
+        async def acquire(self, provider: str, tokens: int) -> None:
+            raise ProviderRateLimited(provider, "tokens", 2_000)
+
+    watched = WatchedLLM(RateLimitedLLM(FakeLLM(), Full()))  # type: ignore[arg-type]
+    with pytest.raises(ProviderRateLimited):
+        await watched.generate(request_for_watch())
+    assert watched.failures == {"llm_rate_limited"} and watched.retry_after_ms == 2_000
+
+
+def request_for_watch():
+    from app.providers.llm import LLMMessage, LLMRequest
+
+    return LLMRequest(system="s", messages=(LLMMessage(role="user", text="q"),), prompt_version="t.v1")
+
+
 async def test_a_full_provider_minute_is_waited_out_between_attempts() -> None:
     # covers: OPS-042
     from types import SimpleNamespace
@@ -703,7 +752,9 @@ async def test_a_full_provider_minute_is_waited_out_between_attempts() -> None:
     async def sleep(seconds: float) -> None:
         slept.append(seconds)
 
-    await runner._pause(SimpleNamespace(degraded={"llm_rate_limited"}), sleep)
+    await runner._pause(SimpleNamespace(degraded={"llm_rate_limited"}, retry_after_ms=0), sleep)
     assert len(slept) == 1 and runner.RATE_LIMIT_MARGIN_S < slept[0] <= 60 + runner.RATE_LIMIT_MARGIN_S
-    await runner._pause(SimpleNamespace(degraded={"llm_timeout"}), sleep)
-    assert len(slept) == 1  # another outage is asked again at once, as before
+    await runner._pause(SimpleNamespace(degraded={"llm_rate_limited"}, retry_after_ms=700), sleep)
+    assert slept[1] == 0.7 + runner.RATE_LIMIT_MARGIN_S  # Redis's own count wins over the local clock
+    await runner._pause(SimpleNamespace(degraded={"llm_timeout"}, retry_after_ms=0), sleep)
+    assert len(slept) == 2  # another outage is asked again at once, as before

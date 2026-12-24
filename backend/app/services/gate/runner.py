@@ -19,11 +19,11 @@ the chat stores text.
 from __future__ import annotations
 
 import asyncio
-import time
 import hashlib
 import inspect
 import json
 import logging
+import time
 import uuid
 from collections.abc import Awaitable, Callable, Sequence
 from contextvars import ContextVar
@@ -184,7 +184,10 @@ async def _pause(answer: Any, sleep: Any = None) -> None:
     """Before the next attempt: a full provider minute (OPS-042) is waited out here, outside every
     call's timeout and budget reservation, so the attempt after it can pass."""
     if "llm_rate_limited" in answer.degraded:
-        await (sleep or asyncio.sleep)(60 - time.time() % 60 + RATE_LIMIT_MARGIN_S)
+        # Redis named the next minute; the local clock is only a fallback.
+        wait_ms = getattr(answer, "retry_after_ms", 0)
+        seconds = wait_ms / 1000 if wait_ms > 0 else 60 - time.time() % 60
+        await (sleep or asyncio.sleep)(seconds + RATE_LIMIT_MARGIN_S)
 
 
 def _degraded(answer: Any, *, last: bool) -> bool:
