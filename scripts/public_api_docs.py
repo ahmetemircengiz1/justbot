@@ -32,6 +32,10 @@ PUBLIC_TAG = "institution-api"
 METHODS = ("get", "post", "put", "patch", "delete")
 INTERNAL = re.compile(r"<!-- internal -->.*?<!-- /internal -->\n?", re.S)
 COMMENT = re.compile(r"<!--.*?-->\n?", re.S)  # notes for the repository's readers
+MARKER = re.compile(r"<!--\s*/?\s*internal", re.I)  # a marker the exact pair did not take
+FENCE = re.compile(r"^[ \t]*```.*?^[ \t]*```[^\n]*\n?", re.S | re.M)
+BUILD_MARK = ".public-docs"  # written into every build: only such a directory is emptied
+PRIVATE_WORDS = ("backend/", "docs/kararlar", "loader-release", "/admin/api", "x-internal-token")
 CSP = "default-src 'none'; style-src 'self'; img-src 'self'; base-uri 'none'; form-action 'none'"
 TITLE = "justbot kurum API'si"
 DESCRIPTION = (
@@ -65,10 +69,13 @@ def _refs(node: Any) -> set[str]:
 
 def _public_names(names: set[str]) -> dict[str, str]:
     """FastAPI names a model defined twice after its module (`app__routers__x__Out`): the public
-    name drops the module path, which says how the code is laid out; a clash keeps the module."""
+    name drops the module path, which says how the code is laid out. Two models left with one
+    name would overwrite each other: refused, the code renames one."""
     short = {name: name.rsplit("__", 1)[-1] for name in names}
-    clashes = {v for v in short.values() if list(short.values()).count(v) > 1}
-    return {name: (name.split("__")[-2] + "_" + s if s in clashes and "__" in name else s) for name, s in short.items()}
+    if len(set(short.values())) != len(short):
+        clash = sorted(v for v in set(short.values()) if list(short.values()).count(v) > 1)
+        raise LeakError(f"two public models would share a name: {', '.join(clash)}")
+    return short
 
 
 def _renamed(node: Any, names: dict[str, str]) -> Any:
@@ -97,6 +104,10 @@ def public_schema(doc: dict[str, Any], version: str) -> dict[str, Any]:
             if not path.startswith("/v1/"):
                 raise LeakError(f"an institution-api route outside /v1: {path}")
             kept = copy.deepcopy(op)
+            # The key is the security scheme below; FastAPI also lists the header it reads.
+            kept["parameters"] = [p for p in kept.get("parameters", []) if p.get("name", "").lower() != "authorization"]
+            if not kept["parameters"]:
+                del kept["parameters"]
             kept["tags"] = [PUBLIC_TAG]
             kept["security"] = [{"institutionKey": []}]
             paths.setdefault(path, {})[method] = kept
@@ -162,21 +173,39 @@ def export(target: Path = SCHEMA) -> None:
 
 
 def _inline(text: str) -> str:
-    """Escaped text with `code` and **bold**; nothing else becomes markup."""
-    out = []
-    for n, part in enumerate(re.split(r"(`[^`]*`)", text)):
-        if n % 2:
-            out.append(f"<code>{html.escape(part[1:-1])}</code>")
-        else:
-            escaped = html.escape(part)
-            out.append(re.sub(r"\*\*(.+?)\*\*", r"<strong>\1</strong>", escaped))
+    """Escaped text with `code` and **bold** (bold may hold code); nothing else becomes markup."""
+    codes: list[str] = []
+
+    def keep(match: re.Match[str]) -> str:
+        codes.append(f"<code>{html.escape(match.group(1))}</code>")
+        return f"\x00{len(codes) - 1}\x00"
+
+    held = re.sub(r"`([^`]*)`", keep, text.replace("\x00", ""))
+    out = re.sub(r"\*\*(.+?)\*\*", r"<strong>\1</strong>", html.escape(held))
+    return re.sub("\x00(\\d+)\x00", lambda m: codes[int(m.group(1))], out)
+
+
+def _without_notes(text: str) -> str:
+    """Internal blocks and repository notes removed, outside code fences only. A marker left
+    over (a typo, an unclosed block) stops the build rather than publish what it guards."""
+    out, last = [], 0
+    for fence in FENCE.finditer(text):
+        out.append(text[last : fence.start()])
+        out.append(fence.group(0))
+        last = fence.end()
+    out.append(text[last:])
+    for n in range(0, len(out), 2):  # the even pieces are outside fences
+        part = INTERNAL.sub("", out[n])
+        if MARKER.search(part):
+            raise LeakError("an internal marker is not closed or is misspelt")
+        out[n] = COMMENT.sub("", part)
     return "".join(out)
 
 
 def markdown(text: str) -> str:
     """The small Markdown the guide uses: headings, paragraphs, lists (nested by indent), fenced
     code. Internal blocks (`<!-- internal -->`) are dropped; raw HTML is shown as text."""
-    text = COMMENT.sub("", INTERNAL.sub("", text))
+    text = _without_notes(text)
     lines = text.splitlines()
     out: list[str] = []
     depth: list[int] = []  # indents of the open lists
@@ -219,11 +248,12 @@ def markdown(text: str) -> str:
             out.append(f"<h{level}>{_inline(heading.group(2))}</h{level}>")
         elif stripped.startswith(("- ", "* ")):
             flush()
+            if depth and indent <= depth[-1]:
+                close_lists(indent)
             if not depth or indent > depth[-1]:
                 depth.append(indent)
                 out.append("<ul><li>")
             else:
-                close_lists(indent)
                 out.append("</li><li>")
             out.append(_inline(stripped[2:]))
         elif depth and indent > depth[-1]:
@@ -328,19 +358,41 @@ table{border-collapse:collapse;margin:8px 0 24px;width:100%}td,th{border:1px sol
 """
 
 
+def safe_target(out: Path) -> Path:
+    """The output directory, if it may be emptied: never the repository, one of its parents or
+    any folder of it but build/, and never a non-empty folder that no earlier build wrote."""
+    target = out.resolve()
+    inside = target == ROOT or ROOT in target.parents
+    if target in (ROOT, *ROOT.parents) or (inside and ROOT / "build" not in (target, *target.parents)):
+        raise SystemExit(f"error: refusing to build into {out}: use a directory under build/ or outside the repository")
+    if target == ROOT / "build":
+        raise SystemExit("error: build/ itself is shared: use a directory under it")
+    if target.exists() and (not target.is_dir() or (any(target.iterdir()) and not (target / BUILD_MARK).is_file())):
+        raise SystemExit(f"error: {out} is not empty and holds no earlier build: not emptied")
+    return target
+
+
 def build(out: Path, schema_path: Path = SCHEMA, guide_path: Path = GUIDE) -> list[Path]:
     """Writes the site into `out` (emptied first) and returns the files written."""
     schema = json.loads(schema_path.read_text(encoding="utf-8"))
     check(schema)
-    if out.exists():
-        shutil.rmtree(out)
-    out.mkdir(parents=True)
+    target = safe_target(out)
+    if target.exists():
+        shutil.rmtree(target)
+    target.mkdir(parents=True)
+    out = target
     files = {
         "index.html": page(TITLE, api_page(schema)),
         "widget.html": page("Widget gömme", markdown(guide_path.read_text(encoding="utf-8"))),
         "openapi.json": json.dumps(schema, ensure_ascii=False, indent=2) + "\n",
         "style.css": STYLE,
     }
+    for name in ("index.html", "widget.html"):
+        lowered = files[name].lower()
+        for word in PRIVATE_WORDS:
+            if word in lowered:
+                raise LeakError(f"{name} names {word}")
+    files[BUILD_MARK] = "justbot public docs build\n"
     written = []
     for name, content in files.items():
         (out / name).write_text(content, encoding="utf-8", newline="\n")

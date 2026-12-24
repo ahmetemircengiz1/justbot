@@ -21,7 +21,10 @@ Sayfanın `</body>` etiketinden hemen önce:
         data-widget="wdg_…" data-key="pk_live_…" async></script>
 ```
 
-- `integrity` değeri panelde gösterilir (kaynak: `backend/app/static/loader/manifest.json`). Değeri değiştirmeyin; tarayıcı uyuşmayan dosyayı çalıştırmaz.
+- `integrity` değeri panelde gösterilir. Değeri değiştirmeyin; tarayıcı uyuşmayan dosyayı çalıştırmaz.
+<!-- internal -->
+- Kaynağı: `backend/app/static/loader/manifest.json`.
+<!-- /internal -->
 <!-- internal -->
 - Platform ekibi için: bir sürümün snippet'i ilk kez bir kuruma verilmeden önce o sürüm `widget/loader-release.json` → `released` altına özetiyle yazılır. Üretim ortamı sabitlenmemiş sürümle açılmaz; sabitlenmiş sürüm bir daha değişmez, değişiklik yeni sürümle gelir.
 <!-- /internal -->

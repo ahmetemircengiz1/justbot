@@ -15,7 +15,7 @@ Kaynak: Spec 07 §3, karar `docs/kararlar/2026-12-21-prod-kenar.md`. Sunucu kuru
 
 ## Sürüm kesme (OPS-020)
 
-1. `VERSION`'ı yeni SemVer'e al; `CHANGES.md`'de `## Yayımlanmamış` altındakiler `## X.Y.Z — YYYY-MM-DD` başlığına taşınır, `## Yayımlanmamış` boş kalır. Bu bir PR'dır (CI yeşil, merge commit).
+1. `VERSION`'ı yeni SemVer'e al ve herkese açık API şemasını yenile (`python scripts/public_api_docs.py export`; şema sürümü taşır, test eşitliği denetler); `CHANGES.md`'de `## Yayımlanmamış` altındakiler `## X.Y.Z — YYYY-MM-DD` başlığına taşınır, `## Yayımlanmamış` boş kalır. Bu bir PR'dır (CI yeşil, merge commit).
 2. `main`'de: `git tag vX.Y.Z && git push origin vX.Y.Z` (etiketli commit `main`'de değilse hat durur).
 3. `Release` iş akışı: etiket = `VERSION` ve `CHANGES` başlığı → tam suite (`ci.yml`) → dört imaj (backend, parser, reranker, postgres) → trivy (düzeltilebilir HIGH/CRITICAL varsa durur) + SBOM → GHCR'a digest'le → GitHub release (`release.env` + SBOM'lar) → staging (sunucu tanımlıysa) + duman testi.
 4. Staging'de kontrol, sonra **elle**: Actions → "Promote to production" → etiket. Yalnız staging işi o etiketin release koşusunda başarılı olduysa çalışır. (Özel depoda ortam onayı ücretli; elle çalıştırma onay adımıdır.)

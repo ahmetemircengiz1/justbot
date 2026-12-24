@@ -17,3 +17,14 @@ API-007: OpenAPI şeması uygulamadan üretilir. Herkese açık statik sitede ya
 ## Sonuçlar
 - `/v1` kurum API'sine dokunan her PR şemayı yeniden üretir (`python scripts/public_api_docs.py export`).
 - Kılavuza iç bilgi eklenirken `<!-- internal -->` işareti şarttır; test, kararlar ve sürüm dosyası yollarının sitede görünmediğini denetler.
+
+## Ek inceleme 1: 7 bulgu, düzeltildi
+
+- Yanlış yazılmış ya da kapanmamış `internal` işareti iç bloğu yayımlıyordu → artakalan işaret derlemeyi durdurur; derlenen sayfalar iç yollar (`backend/`, `docs/kararlar`…) için de denetlenir.
+- `build --out` verilen dizini koşulsuz siliyordu → yalnız `build/` altı ya da repo dışı, ve yalnız daha önceki bir derlemenin (işaret dosyası) dizini boşaltılır.
+- Girintili başlayan listede bozuk HTML; kod bloğundaki yorumlar siliniyordu; kalın yazı kod içeremiyordu → düzeltildi.
+- İki modelin aynı açık adı alması birini sessizce eziyordu → reddedilir.
+- `stream: true` cevabı (`text/event-stream`) belgelenmemişti → uçta belgelendi.
+- `authorization` başlığı isteğe bağlı parametre gibi görünüyordu → güvenlik şemasında kalır, parametre listesinden çıkarıldı.
+- Kılavuzdaki kaynak yolu iç bloğa alındı; sürüm yükseltilirken şemanın yenilenmesi dağıtım kılavuzuna yazıldı.
+
