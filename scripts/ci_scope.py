@@ -33,6 +33,8 @@ NONE: frozenset[str] = frozenset()
 # every area its tests or build read (`test_ci_scope.py` checks the backend's reads).
 RULES: tuple[tuple[str, frozenset[str]], ...] = (
     (".github/pull_request_template.md", NONE),
+    # Runbooks: backend tests check that every endpoint and alert they name exists.
+    ("docs/runbooks/", frozenset({"backend"})),
     # Documents and Claude's own files: no job reads them, the rule gate checks them.
     ("docs/", NONE),
     (".claude/", NONE),
