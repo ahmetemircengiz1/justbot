@@ -33,3 +33,5 @@ API-007: OpenAPI şeması uygulamadan üretilir. Herkese açık statik sitede ya
 - İki geçiş kod bloğunu farklı tanıyabiliyordu (satır başında bölünmez boşluk): aynı kural kullanılır; derlenen sayfada görünen bir `internal` işareti de derlemeyi durdurur.
 - Akış olaylarının adları yanlıştı (`refusal` yok, `notice` eksikti) → düzeltildi, şema yenilendi.
 
+
+## Ek inceleme 3: temiz
