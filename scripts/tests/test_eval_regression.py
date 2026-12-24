@@ -249,6 +249,7 @@ def test_editing_an_old_record_does_not_accept_a_new_drop(tmp_path: Path, monkey
     subprocess.run(["git", "checkout", "-q", "-b", "change"], cwd=tmp_path, check=True)
     old.write_text("# Eski karar\n\nKabul edilen düşüş: `security.injection_scan`\n", encoding="utf-8")
     _commit(tmp_path, "a typo fixed in the old record")
+    monkeypatch.setattr(gate, "ROOT", tmp_path)  # this repo's main, not the checkout's (CI has none)
     assert gate.accepted_drops("main") == {}
     assert run_gate(tmp_path, monkeypatch, {**BASE, "security.injection_scan": 0.9}) == 1
     # A line the change adds to the same record does accept it.
