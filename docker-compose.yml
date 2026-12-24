@@ -30,6 +30,7 @@ x-app-env: &app-env
   REDIS_PORT: "6379"
   REDIS_PASSWORD: ${REDIS_PASSWORD:?set in .env}
   PROVIDER_MODE: ${PROVIDER_MODE:-fake}
+  FAKE_PROFILE: ${FAKE_PROFILE:-scripted}
   LLM_MODEL_ID: ${LLM_MODEL_ID:-}
   EMBEDDING_MODEL_ID: ${EMBEDDING_MODEL_ID:-gemini-embedding-001}
   # Both api and worker call Gemini: the worker embeds documents, the api embeds queries and

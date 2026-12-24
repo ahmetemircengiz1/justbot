@@ -40,12 +40,28 @@ def fake_providers() -> Providers:
     )
 
 
+def load_providers(settings: Settings) -> Providers:
+    """The load test's fakes (EVL-080): reachable only in fake mode, local/test only."""
+    from urllib.parse import urlsplit
+
+    from app.providers.fakes import FakeMailer, FakeReranker
+    from app.providers.load import LoadEmbedding, LoadHumanCheck, LoadLLM
+
+    return Providers(
+        llm=LoadLLM(),
+        embedding=LoadEmbedding(),
+        reranker=FakeReranker(),
+        mailer=FakeMailer(),
+        human_check=LoadHumanCheck(hostname=urlsplit(settings.public_chat_origin).hostname or "localhost"),
+    )
+
+
 def build_providers(settings: Settings) -> Providers | None:
     """Fakes in local/test. Real adapters (Gemini, reranker service, SMTP, Turnstile) arrive with M3-M5;
     until then real mode starts without providers: features that need them answer 503 and
     /health/deep reports `providers: fail`, instead of the whole service refusing to boot."""
     if settings.provider_mode == "fake":
-        return fake_providers()
+        return load_providers(settings) if settings.fake_profile == "load" else fake_providers()
     logger.warning("providers_unavailable mode=real reason=no_adapters")
     return None
 
