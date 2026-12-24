@@ -29,3 +29,9 @@ OPS-033 saatlik üç kontrol ister: uçtan uca sohbet, kiracı izolasyonu sondas
 - systemd birimi: dizin yoksa düşmez (`-`), sıkılaştırma eklendi.
 - B'nin botu yayından kalkarsa 404 sonsuza dek geçerdi → isteğe bağlı B anahtarıyla doğrulama.
 
+## Ek inceleme 2: kod temiz; kılavuzda 3 not, düzeltildi
+
+- Ortam dosyası örneğinde satır sonu yorumu değere karışırdı → yorum ayrı satırda; betik boşluklu ya da ASCII dışı anahtarı reddeder.
+- Metrik dizininin root'a ait olması gerektiği yazıldı (birim yetki aşamaz).
+- B'nin belgesine de aynı sorunun cevabı konur: B'nin kendi sorusu da önbellekten gelir.
+

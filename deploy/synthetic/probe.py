@@ -76,6 +76,9 @@ class Config:
         for name, host in (("API_HOST", config.api_host), ("PANEL_HOST", config.panel_host)):
             if not set(host) <= HOST_CHARS or "." not in host or host.startswith((".", "-")):
                 raise SystemExit(f"error: {name} is not a host name")
+        for name, key in (("JUSTBOT_SYNTHETIC_KEY", config.key), ("JUSTBOT_SYNTHETIC_OTHER_KEY", config.other_key)):
+            if key and (not key.isascii() or any(c.isspace() or not c.isprintable() for c in key)):
+                raise SystemExit(f"error: {name} holds spaces or other characters (a comment on its line?)")
         if not config.key.startswith("sk_"):
             raise SystemExit("error: JUSTBOT_SYNTHETIC_KEY is not an institution API key")
         if config.other_key and (not config.other_key.startswith("sk_") or config.other_key == config.key):

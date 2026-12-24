@@ -191,6 +191,8 @@ def test_each_hour_asks_as_its_own_subject() -> None:
         ("JUSTBOT_SYNTHETIC_BOT", "../admin"),
         ("JUSTBOT_SYNTHETIC_OTHER_BOT", "bot_a"),  # the same bot proves nothing about isolation
         ("JUSTBOT_SYNTHETIC_OTHER_KEY", "sk_live_secretvalue"),  # the same key proves nothing either
+        ("JUSTBOT_SYNTHETIC_OTHER_KEY", "sk_other   # B'nin anahtarı"),  # a comment copied into the value
+        ("JUSTBOT_SYNTHETIC_KEY", "sk_a\u0131"),
     ],
 )
 def test_a_bad_configuration_is_refused_before_any_request(name, value) -> None:
