@@ -115,6 +115,9 @@ def stage_handlers(
     return {**STAGE_HANDLERS, **pipeline.handlers()}, on_failed
 
 
+GATE_RATE_WAITS = 3  # full provider minutes a gate call waits out (OPS-042)
+
+
 async def gate_handlers(
     settings: Settings, db: Database, meter: QuotaMeter | None, resources: list, redis: Redis | None = None
 ) -> dict:
@@ -161,9 +164,12 @@ async def gate_handlers(
     # and it refuses outside the meter, so a refused call reserves and bills nothing.
     switches = PlatformSwitches(db, system_clock)
     # The provider's per-minute limits are the chat's too (OPS-042): the gate takes its place in
-    # the same shared minute, and a full minute is retried by the job like a full budget.
+    # the same shared minute, after its budget; a full minute is waited out up to GATE_RATE_WAITS
+    # times (the chat keeps its room: the gate only takes what is left), then the run fails as an
+    # outage the owner may start again.
     limiter = ProviderRateLimiter(redis, ProviderLimits.llm(settings))
-    metered_llm = BudgetWatch(SwitchedLLM(RateLimitedLLM(MeteredLLM(llm, meter), limiter), switches.search_only))
+    limited = RateLimitedLLM(llm, limiter, waits=GATE_RATE_WAITS)
+    metered_llm = BudgetWatch(SwitchedLLM(MeteredLLM(limited, meter), switches.search_only))
     metered_embedding = BudgetWatch(MeteredEmbedding(embedding, meter))
 
     async def asker() -> PipelineAsker:

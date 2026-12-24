@@ -339,7 +339,7 @@ async def _build_chat(app: FastAPI, settings: Settings, resources: AsyncExitStac
             db=app.state.db,
             settings=settings,
             searcher=HybridSearcher(app.state.db, embedding, search_settings(settings)),
-            llm=RateLimitedLLM(MeteredLLM(providers.llm, meter), ProviderRateLimiter(app.state.redis, ProviderLimits.llm(settings))),
+            llm=MeteredLLM(RateLimitedLLM(providers.llm, ProviderRateLimiter(app.state.redis, ProviderLimits.llm(settings))), meter),
             embedding=embedding,
             reranker=app.state.reranker,
             attack_corpus=corpus or AttackCorpus("unavailable", (), threshold, near),

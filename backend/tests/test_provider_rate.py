@@ -22,7 +22,16 @@ from app.services.limits.provider_rate import (
     ProviderRateLimiter,
     RateLimitedLLM,
 )
-from app.services.limits.quota import QuotaExhausted, estimate_llm
+from app.services.limits.quota import (
+    MeteredLLM,
+    QuotaExhausted,
+    QuotaMeter,
+    QuotaScope,
+    QuotaSettings,
+    TokenLedger,
+    estimate_llm,
+    metered,
+)
 
 pytestmark = pytest.mark.redis
 
@@ -83,6 +92,95 @@ async def test_the_booked_tokens_are_the_ledger_estimate(redis_client) -> None:
     await limited.generate(req)
     with pytest.raises(ProviderRateLimited):
         await limited.generate(request(max_out=50))
+
+
+async def test_redis_s_own_clock_names_the_minute(redis_client) -> None:
+    # Production: no clock is passed; the script reads Redis's TIME.
+    limiter = ProviderRateLimiter(redis_client, ProviderLimits(2, 10**9))
+    provider = f"p{uuid.uuid4().hex}"
+    await limiter.acquire(provider, 1)
+    await limiter.acquire(provider, 1)
+    try:
+        await limiter.acquire(provider, 1)
+    except ProviderRateLimited as refused:
+        assert refused.limit == "requests" and 0 < refused.retry_after_ms <= 60_000
+    else:  # the two first calls fell in two minutes: the third has room, which is right too
+        pass
+
+
+def _meter(redis_client, bot_daily: int) -> QuotaMeter:
+    quota = QuotaSettings(platform_daily=10**9, institution_monthly=10**9, bot_daily=bot_daily, bot_daily_max=10**9, warn_percent=80, zone="UTC")
+    return QuotaMeter(TokenLedger(redis_client), quota, lambda: datetime(2099, 1, 1, tzinfo=UTC) + timedelta(days=uuid.uuid4().int % 10**5))
+
+
+async def test_a_call_the_budget_refuses_takes_no_place_in_the_shared_minute(redis_client) -> None:
+    limiter = ProviderRateLimiter(redis_client, ProviderLimits(1, 10**9), clock=clock_at(0))
+    llm = FakeLLM()
+    inner = RateLimitedLLM(llm, limiter)
+    inner.name = f"p{uuid.uuid4().hex}"
+    spent = MeteredLLM(inner, _meter(redis_client, bot_daily=1))
+    with metered(QuotaScope(institution_id=uuid.uuid4().hex, bot_id=uuid.uuid4().hex)):
+        with pytest.raises(Exception):  # the bot's own budget refuses
+            await spent.generate(request())
+    other = MeteredLLM(inner, _meter(redis_client, bot_daily=10**6))
+    with metered(QuotaScope(institution_id=uuid.uuid4().hex, bot_id=uuid.uuid4().hex)):
+        await other.generate(request())  # the minute's only request is still there for another tenant
+    assert len(llm.calls) == 1
+
+
+async def test_a_call_the_minute_refuses_settles_its_budget_at_zero(redis_client) -> None:
+    limiter = ProviderRateLimiter(redis_client, ProviderLimits(1, 10**9), clock=clock_at(0))
+    inner = RateLimitedLLM(FakeLLM(), limiter)
+    inner.name = f"p{uuid.uuid4().hex}"
+    settled: list[int] = []
+
+    class Recording(TokenLedger):
+        async def settle(self, reservation, billed):
+            settled.append(billed)
+            return await super().settle(reservation, billed)
+
+    meter = _meter(redis_client, bot_daily=10**6)
+    meter._ledger = Recording(redis_client)
+    llm = MeteredLLM(inner, meter)
+    with metered(QuotaScope(institution_id=uuid.uuid4().hex, bot_id=uuid.uuid4().hex)):
+        await llm.generate(request())
+        with pytest.raises(ProviderRateLimited):
+            await llm.generate(request())
+    await meter.drain()
+    assert settled[-1] == 0 and settled[0] > 0
+
+
+class _Scripted:
+    """A limiter that refuses `full` times, then books."""
+
+    def __init__(self, full: int, limit: str = "tokens") -> None:
+        self.full, self.limit, self.calls = full, limit, 0
+
+    async def acquire(self, provider: str, tokens: int) -> None:
+        self.calls += 1
+        if self.calls <= self.full:
+            raise ProviderRateLimited(provider, self.limit, 1_500)
+
+
+async def test_a_background_job_waits_out_a_full_minute_and_the_chat_does_not() -> None:
+    slept: list[float] = []
+
+    async def sleep(seconds: float) -> None:
+        slept.append(seconds)
+
+    llm = FakeLLM()
+    waiting = RateLimitedLLM(llm, _Scripted(full=2), waits=3, sleep=sleep)  # type: ignore[arg-type]
+    await waiting.generate(request())
+    assert len(llm.calls) == 1 and len(slept) == 2 and all(1.5 <= s < 2 for s in slept)
+    with pytest.raises(ProviderRateLimited):
+        await RateLimitedLLM(FakeLLM(), _Scripted(full=5), waits=3, sleep=sleep).generate(request())  # type: ignore[arg-type]
+    slept.clear()
+    with pytest.raises(ProviderRateLimited):
+        await RateLimitedLLM(FakeLLM(), _Scripted(full=1), sleep=sleep).generate(request())  # type: ignore[arg-type]
+    assert slept == []  # the chat's default: no wait
+    with pytest.raises(ProviderRateLimited):
+        await RateLimitedLLM(FakeLLM(), _Scripted(full=1, limit="unavailable"), waits=3, sleep=sleep).generate(request())  # type: ignore[arg-type]
+    assert slept == []  # Redis down is never waited for
 
 
 class _DownRedis:

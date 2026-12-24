@@ -174,7 +174,7 @@ async def test_a_full_provider_minute_answers_in_search_only_mode(panel_app, htt
     await limiter.acquire(llm.name, 1)  # another process took the minute's only request
     install(panel_app, redis_client, llm)
     orchestrator = panel_app.state.chat.orchestrator
-    orchestrator._llm = RateLimitedLLM(orchestrator._llm, limiter)
+    orchestrator._llm = MeteredLLM(RateLimitedLLM(llm, limiter), orchestrator._llm._meter)  # as main.py builds it
     got = events(await ask(http, panel_app, token))
     assert dict(got)["replace"]["reason"] == "search_only" and not llm.calls
     rows = await superuser_conn.fetch("SELECT t.flags FROM query_traces t WHERE t.bot_id = $1", bot)

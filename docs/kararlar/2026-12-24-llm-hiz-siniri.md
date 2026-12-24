@@ -7,10 +7,10 @@ OPS-042, sağlayıcının dakika başına istek (RPM) ve token (TPM) sınırlar�
 ## Karar
 
 - `LLM_REQUESTS_PER_MINUTE` (varsayılan 1.000) ve `LLM_TOKENS_PER_MINUTE` (varsayılan 1.000.000). Sağlayıcı konsolundaki hesap sınırlarının altında, pay bırakılarak ayarlanır.
-- Sınır **bütün süreçler için ortak**: Redis'te dakikanın iki sayacı (istek, tahmini token). Tek Lua betiği ikisinde de yer varsa ayırır; eşzamanlı çağrılar hiçbir sunucuda sınırı aşamaz. Token tahmini kota defterininkidir (`estimate_llm`: girdi uzunluktan, çıktı tavanından), sonradan düşürülmez (temkinli).
-- Sınırlayıcı (`RateLimitedLLM`) defterin `MeteredLLM`'inin dışında: dolu dakikada bütçe hiç ayrılmaz, sağlayıcıya hiçbir şey gitmez.
+- Sınır **bütün süreçler için ortak**: Redis'te dakikanın iki sayacı (istek, tahmini token). Tek Lua betiği ikisinde de yer varsa ayırır; eşzamanlı çağrılar hiçbir sunucuda sınırı aşamaz. Dakika Redis'in kendi saatinden (`TIME`) alınır: saatleri biraz farklı sunucular aynı dakikayı paylaşır. Token tahmini kota defterininkidir (`estimate_llm`: girdi uzunluktan, çıktı tavanından), sonradan düşürülmez (temkinli).
+- Sınırlayıcı (`RateLimitedLLM`) defterin `MeteredLLM`'inin **içinde**: önce botun bütçesi, sonra ortak dakika. Bütçesi bitmiş bir bot ortak dakikada yer tutamaz (başka kurumların sohbetini düşüremez); dakikanın reddettiği çağrının ayrılan bütçesi sıfırla kapanır.
 - Dakika doluysa sohbet sırada beklemez, hemen "yalnız arama" cevabı verir; iz bayrağı `llm_rate_limited` (bütçe dolmasından, `token_budget`, ayrı). Devre kesiciye hata sayılmaz. Redis yoksa çağrı reddedilir (SEC-065, kapalı başarısız).
-- Yayın kapısı (worker) aynı ortak dakikayı kullanır; dolu dakika "bütçe bitti" değil kesinti sayılır, yeniden deneme önerilir.
+- Yayın kapısı (worker) aynı ortak dakikayı kullanır; dolu dakikayı en çok 3 kez bir sonraki dakikaya kadar bekler (sohbet beklemez). Yine dolarsa koşu "bütçe bitti" değil kesinti olarak biter; sahip yeniden başlatabilir.
 - LP: parametre dosyasına isteğe bağlı `provider` bloğu (RPM, TPM, hat başına çağrı tokenı t_j). Ortak iki kısıt eklenir: (6r) Σ yük ≤ RPM, (6t) Σ yük·t_j ≤ TPM. `--provider-from-settings` sınırları sohbetin uyguladığı ayarlardan okur; rapor tepedeki sağlayıcı yükünü gösterir.
 
 ## Alternatifler
@@ -24,3 +24,10 @@ OPS-042, sağlayıcının dakika başına istek (RPM) ve token (TPM) sınırlar�
 - Sabit dakika, dakika sınırında kısa süreli en çok 2 katı yük üretebilir; ayarlar bu yüzden sağlayıcı sınırının altında tutulur.
 - Çevrimdışı değerlendirme (`eval/`) sınırlayıcıyı kullanmıyor; canlı koşular zaten bütçe onayıyla ve düşük hızla yapılıyor.
 - OPEN: gerçek hesap sınırları ve t_j değerleri canlı ölçümden sonra (fiyat ve sunucu kararıyla birlikte).
+
+## Ek inceleme 1: 4 bulgu + test eksiği, düzeltildi
+
+- Sınırlayıcı bütçenin dışındaydı: bütçesi bitmiş bir botun reddedilen çağrıları ortak dakikayı doldurup diğer kurumları "yalnız arama"ya düşürebilirdi → sıra değişti (bütçe önce), test.
+- Yayın kapısı dolu dakikada aynı dakika içinde yeniden deniyor ve koşu düşüyordu → bir sonraki dakikaya kadar bekleme (en çok 3), test.
+- Dakika her sürecin kendi saatinden geliyordu → Redis `TIME`.
+- Anahtarlar betikte kuruluyor; Redis tek sunucu (küme değil), diğer sınırlayıcılar gibi.
