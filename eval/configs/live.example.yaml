@@ -1,0 +1,16 @@
+# A live run (EVL-040..042). Copy it, name the system, fill in the prices, and run it from a
+# terminal: the estimated cost is shown first and the run starts only after you type yes.
+# Never in CI or any automation (CON-040..042).
+mode: live
+system: eval.pipeline:build  # the pipeline adapter (issue #129, part 2)
+repeats: 2                   # EVL-042: generation metrics are measured twice
+budget_usd: 2.0              # the run stops once it has spent this
+prices:                      # USD per million tokens, from the provider's price list (0 is refused)
+  input_usd_per_mtok: 0.0
+  output_usd_per_mtok: 0.0
+estimate:                    # tokens per question: the prompt with its sources, and the answer
+  tokens_in: 3000
+  tokens_out: 300
+parameters:
+  top_k: 6
+  reranker: true
