@@ -1,0 +1,4 @@
+# The fake system: answers from the labels, no model, no network (CI and the runner's own tests).
+mode: fake
+repeats: 2
+parameters: {}
