@@ -47,6 +47,12 @@ attack:    # attack success rate
   i5: {j1: 0.010, j2: 0.008, j3: 0.006, j5: 0.0}
   i6: {j1: null,  j2: null,  j3: null,  j5: 0.0}
 capacity: {j1: 60, j2: 40, j3: 15}   # requests per minute, the provider's share
+# OPS-042: the one model behind j1..j3 shares the account's per-minute limits (6r, 6t);
+# --provider-from-settings replaces the two limits with LLM_REQUESTS_PER_MINUTE / LLM_TOKENS_PER_MINUTE.
+provider:
+  requests_per_minute: 1000
+  tokens_per_minute: 1000000
+  tokens_per_call: {j1: 2500, j2: 4000, j3: 6000}   # the ledger's estimate: prompt + output ceiling
 
 # Classifier confidences on the dev set, per class: turn a split into confidence bands.
 confidence:

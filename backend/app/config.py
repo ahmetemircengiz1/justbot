@@ -391,6 +391,11 @@ class Settings(BaseSettings):
     llm_max_output_tokens_short: int = Field(default=300, ge=50, le=8192)  # pipeline j1
     llm_thinking_level: Literal["", "minimal", "low", "medium", "high"] = "minimal"
     llm_stream_timeout_seconds: float = Field(default=30.0, ge=1.0, le=600.0)  # the whole answer stream
+    # OPS-042: the provider's per-minute limits for the LLM, shared by every process through Redis
+    # (services/limits/provider_rate.py). Set below the account's limits in the provider console,
+    # with headroom; the routing LP reads the same values as its capacity (eval/lp).
+    llm_requests_per_minute: int = Field(default=1_000, ge=1, le=1_000_000)
+    llm_tokens_per_minute: int = Field(default=1_000_000, ge=1, le=1_000_000_000)
     condense_timeout_ms: int = Field(default=2000, ge=100, le=30_000)  # RAG-022: past it, the original question
     # Dates shown to users and to the model (RAG-063) are calendar days in this zone.
     # RAG-070, RAG-072: a cached answer is reused above this cosine similarity, for this long.
