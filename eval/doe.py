@@ -516,6 +516,45 @@ def main_effects_svg(analysis: Analysis) -> str:
     return _svg(width, height, body, f"Main effects: {analysis.response}")
 
 
+def interaction_svg(analysis: Analysis) -> str:
+    """One panel per pair AB (EVL-062): the response's mean against A, one line for each level of
+    B. Parallel lines, no interaction; the B lines are told apart by their dash and their end
+    labels, not by color alone."""
+    pairs = list(analysis.interaction_means.items())
+    columns = 5
+    rows = max(1, math.ceil(len(pairs) / columns))
+    cell_w, cell_h, top = 170, 170, 44
+    width, height = 40 + columns * cell_w, top + rows * cell_h + 10
+    values = [v for cell in analysis.interaction_means.values() for v in cell] or [0.0]
+    low, high = min(values), max(values)
+    span = high - low or 1.0
+    body = []
+    for n, (pair, (mm, pm, mp, pp)) in enumerate(pairs):
+        first, second = pair[0], pair[1:]
+        x0, y0 = 40 + (n % columns) * cell_w, top + (n // columns) * cell_h
+        base = y0 + cell_h - 40
+
+        def y(v: float, base: float = base) -> float:
+            return base - (v - low) / span * (cell_h - 70)
+
+        body.append(f'<line x1="{x0}" y1="{base}" x2="{x0 + 120}" y2="{base}" stroke="{MUTED}"/>')
+        # End labels at least 12 px apart: lines that meet at A+ would print one over the other.
+        gap = y(pm) - y(pp)
+        nudge = (12 - abs(gap)) / 2 if abs(gap) < 12 else 0.0
+        shift = {"-": nudge if gap >= 0 else -nudge, "+": -nudge if gap >= 0 else nudge}
+        for (minus, plus), dash, stroke, tag in (((mm, pm), ' stroke-dasharray="5 3"', MUTED, "-"), ((mp, pp), "", MARK, "+")):
+            body.append(f'<polyline points="{x0 + 15},{y(minus):.1f} {x0 + 95},{y(plus):.1f}" fill="none" '
+                        f'stroke="{stroke}" stroke-width="2"{dash}/>')
+            for x, v in ((x0 + 15, minus), (x0 + 95, plus)):
+                body.append(f'<circle cx="{x}" cy="{y(v):.1f}" r="4" fill="{stroke}" stroke="{SURFACE}" stroke-width="2"/>')
+            body.append(f'<text x="{x0 + 101}" y="{y(plus) + 4 + shift[tag]:.1f}" font-size="10" fill="{INK}">{_escape(second)}{tag}</text>')
+        body.append(f'<text x="{x0 + 15}" y="{base + 14}" font-size="11" fill="{MUTED}" text-anchor="middle">-</text>')
+        body.append(f'<text x="{x0 + 95}" y="{base + 14}" font-size="11" fill="{MUTED}" text-anchor="middle">+</text>')
+        body.append(f'<text x="{x0 + 55}" y="{base + 30}" font-size="12" fill="{INK}" text-anchor="middle">'
+                    f'{_escape(first)} × {_escape(second)}</text>')
+    return _svg(width, height, body, f"Interactions: {analysis.response}")
+
+
 def write_analysis(analysis: Analysis, out: Path) -> list[Path]:
     out.mkdir(parents=True, exist_ok=True)
     name = "".join(c if c.isalnum() or c in "-_" else "_" for c in analysis.response)
@@ -524,6 +563,7 @@ def write_analysis(analysis: Analysis, out: Path) -> list[Path]:
         out / f"{name}-pareto.svg": pareto_svg(analysis),
         out / f"{name}-half-normal.svg": half_normal_svg(analysis),
         out / f"{name}-main-effects.svg": main_effects_svg(analysis),
+        out / f"{name}-interactions.svg": interaction_svg(analysis),
     }
     for path, text in files.items():
         path.write_text(text, encoding="utf-8", newline="\n")

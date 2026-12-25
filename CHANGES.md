@@ -4,6 +4,7 @@ Kullanıcıya dönük her değişiklik `## Yayımlanmamış` altına tek satır 
 
 ## Yayımlanmamış
 
+- DOE analizi etkileşim grafiklerini de çizer: her faktör çifti için bir panel (EVL-062).
 - LLM hız sınırı: sağlayıcının dakikalık istek ve token sınırı bütün sunucularda ortak uygulanır; sınır dolunca sohbet beklemeden yalnız arama cevabı verir; yönlendirme modeli aynı sınırı ortak kapasite olarak hesaba katar (#175).
 - CI değerlendirmesi ve regresyon kapısı (Spec 06 §5): her PR'da sahte sağlayıcılarla retrieval (recall@6/20, MRR) ve modelsiz güvenlik ölçümleri; taban dalın `eval/baselines/ci.json` tabanına göre kalitede 2 puandan fazla ya da güvenlikte herhangi bir düşüş CI'ı kırmızı yapar (#130).
 - Log saklama: sunucuda bütün loglar 30 gün, hata kayıtları 90 gün tutulur; günlük hata arşivi durursa alarm verir (#173).
