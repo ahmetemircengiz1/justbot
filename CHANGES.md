@@ -5,6 +5,7 @@ Kullanıcıya dönük her değişiklik `## Yayımlanmamış` altına tek satır 
 ## Yayımlanmamış
 
 - DOE analizi etkileşim grafiklerini de çizer: her faktör çifti için bir panel (EVL-062).
+- CI değerlendirmesi ve regresyon kapısı (Spec 06 §5): her PR'da sahte sağlayıcılarla retrieval (recall@6/20, MRR) ve modelsiz güvenlik ölçümleri; taban dalın `eval/baselines/ci.json` tabanına göre kalitede 2 puandan fazla ya da güvenlikte herhangi bir düşüş CI'ı kırmızı yapar (#130).
 - Log saklama: sunucuda bütün loglar 30 gün, hata kayıtları 90 gün tutulur; günlük hata arşivi durursa alarm verir (#173).
 - Deney tasarımı koşuları: altı faktörün düzeyleri (chunking, arama, reranker, top_k, Türkçe toleransı, prompt) değerlendirme hattında uygulanır; kısa kurallı cevap prompt'u v2 ve 512 token'lık ikiz botu işaretleyen komut eklendi (#168).
 - Deney tasarımı: altı faktörlü kesirli ve tam faktöriyel tasarım, karışma yapısı, etki ve ANOVA analizi, Pareto, yarı-normal ve ana etki grafikleri üreten araç (#137).
