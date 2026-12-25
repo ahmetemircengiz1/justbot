@@ -27,10 +27,13 @@ GOOD_HEADERS = {
     "referrer-policy": "strict-origin-when-cross-origin",
 }
 PANEL_HEADERS = {**GOOD_HEADERS, "content-security-policy": "default-src 'self'; frame-ancestors 'none'"}
+# Built, not written out: a literal "sk_live_..." reads as a Stripe key to the secret scan.
+KEY = "sk_live_" + "0" * 24
+
 ENV = {
     "API_HOST": "api.example.edu",
     "PANEL_HOST": "panel.example.edu",
-    "JUSTBOT_SYNTHETIC_KEY": "sk_live_secretvalue",
+    "JUSTBOT_SYNTHETIC_KEY": KEY,
     "JUSTBOT_SYNTHETIC_BOT": "bot_a",
     "JUSTBOT_SYNTHETIC_OTHER_BOT": "bot_b",
 }
@@ -75,7 +78,7 @@ def test_all_checks_pass_on_a_healthy_edge(tmp_path, capsys) -> None:
     assert "justbot_synthetic_last_run_timestamp_seconds " in metrics
     assert all(url.startswith("https://") for _, url, _ in edge.seen)
     out = capsys.readouterr()
-    assert "sk_live_secretvalue" not in out.out + out.err  # the key is never printed
+    assert KEY not in out.out + out.err  # the key is never printed
 
 
 def metrics_of(tmp_path) -> dict[str, int]:
@@ -190,7 +193,7 @@ def test_each_hour_asks_as_its_own_subject() -> None:
         ("JUSTBOT_SYNTHETIC_KEY", "pk_public"),
         ("JUSTBOT_SYNTHETIC_BOT", "../admin"),
         ("JUSTBOT_SYNTHETIC_OTHER_BOT", "bot_a"),  # the same bot proves nothing about isolation
-        ("JUSTBOT_SYNTHETIC_OTHER_KEY", "sk_live_secretvalue"),  # the same key proves nothing either
+        ("JUSTBOT_SYNTHETIC_OTHER_KEY", KEY),  # the same key proves nothing either
         ("JUSTBOT_SYNTHETIC_OTHER_KEY", "sk_other   # B'nin anahtarı"),  # a comment copied into the value
         ("JUSTBOT_SYNTHETIC_KEY", "sk_a\u0131"),
     ],
@@ -199,7 +202,7 @@ def test_a_bad_configuration_is_refused_before_any_request(name, value) -> None:
     edge = Edge()
     with pytest.raises(SystemExit) as stopped:
         probe.main({**ENV, name: value}, edge)
-    assert "sk_live_secretvalue" not in str(stopped.value)
+    assert KEY not in str(stopped.value)
     assert edge.seen == []
 
 
