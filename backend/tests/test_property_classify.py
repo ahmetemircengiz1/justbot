@@ -4,7 +4,9 @@ known class with a real probability."""
 
 from __future__ import annotations
 
-from hypothesis import given
+import json
+
+from hypothesis import HealthCheck, given, settings
 from hypothesis import strategies as st
 
 from app.services.rag.classify import LEARNED_CLASSES, QuestionClassifier, RoutingFileError, parse_classifier
@@ -50,3 +52,26 @@ def test_a_prediction_is_a_known_class_with_a_probability(classifier, vector) ->
         assert 1 / len(classifier.classes) - 1e-9 <= found.confidence <= 1 + 1e-9
         pipeline = RoutingPolicy().choose(found.query_class, found.confidence)
         assert pipeline in {"j1", "j2", "j3", "j5"} and (found.confidence >= 0.5 or pipeline == "j2")
+
+
+@settings(max_examples=60, suppress_health_check=[HealthCheck.function_scoped_fixture])
+@given(
+    st.lists(st.floats(min_value=0.51, max_value=1.0), min_size=1, max_size=3, unique=True),
+    st.floats(min_value=0, max_value=1) | st.just(float("nan")),
+)
+def test_a_banded_class_always_gets_one_of_its_bands(tmp_path_factory, bounds, confidence) -> None:
+    # covers: EVL-070, RAG-082
+    from app.services.rag.classify import load_policy
+
+    bounds = sorted(bounds)
+    pipelines = ["j1", "j3", "j5", "j2"][: len(bounds) + 1]
+    rows = [{"below": b, "pipeline": p} for b, p in zip(bounds, pipelines)] + [{"pipeline": pipelines[-1]}]
+    table = {"i1": "j1", "i2": "j2", "i3": pipelines[-1], "i4": "j3", "i5": "j5", "i6": "j5"}
+    directory = tmp_path_factory.mktemp("bands")
+    (directory / "routing_policy.p.json").write_text(json.dumps({"version": "p", "table": table, "bands": {"i3": rows}}))
+    chosen = load_policy("p", directory).choose("i3", confidence)
+    if not confidence >= 0.5:
+        assert chosen == "j2"
+    else:
+        expected = next((p for b, p in zip(bounds, pipelines) if confidence < b), pipelines[-1])
+        assert chosen == expected

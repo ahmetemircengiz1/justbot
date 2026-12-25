@@ -22,7 +22,7 @@ from operator import mul
 from pathlib import Path
 from typing import Any
 
-from app.services.rag.resilience import RoutingPolicy
+from app.services.rag.resilience import MIN_CONFIDENCE, RoutingPolicy
 
 logger = logging.getLogger(__name__)
 
@@ -120,7 +120,36 @@ def load_policy(name: str, directory: Path = POLICY_DIR) -> RoutingPolicy:
         raise RoutingFileError(f"{path.name}: a class goes to one of {', '.join(sorted(_PIPELINES))}")
     if table["i6"] != "j5":  # SEC-011: no policy answers an attack
         raise RoutingFileError(f"{path.name}: i6 is always refused (j5)")
-    return RoutingPolicy(version=name, table=dict(table))
+    return RoutingPolicy(version=name, table=dict(table), bands=_bands(path, data.get("bands", {}), table))
+
+
+def _bands(path: Path, raw: object, table: dict[str, str]) -> dict[str, tuple[tuple[float | None, str], ...]]:
+    """A class split by the classifier's confidence (EVL-070): rising thresholds in (0.5, 1], the
+    last band open, every pipeline a known one, and the class's table entry the open band's."""
+    if not isinstance(raw, dict):
+        raise RoutingFileError(f"{path.name}: bands is an object")
+    found: dict[str, tuple[tuple[float | None, str], ...]] = {}
+    for query_class, rows in raw.items():
+        if query_class not in LEARNED_CLASSES or not isinstance(rows, list) or not 2 <= len(rows) <= len(_PIPELINES):
+            raise RoutingFileError(f"{path.name}: bands split a learned class into 2 to 4 pipelines")
+        bands: list[tuple[float | None, str]] = []
+        last = MIN_CONFIDENCE
+        for n, row in enumerate(rows):
+            open_band = n == len(rows) - 1
+            if not isinstance(row, dict) or set(row) != ({"pipeline"} if open_band else {"below", "pipeline"}):
+                raise RoutingFileError(f"{path.name}: a band names its pipeline and, but for the last, its bound")
+            pipeline, below = row["pipeline"], row.get("below")
+            if not isinstance(pipeline, str) or pipeline not in _PIPELINES:
+                raise RoutingFileError(f"{path.name}: a band goes to one of {', '.join(sorted(_PIPELINES))}")
+            if not open_band:
+                if isinstance(below, bool) or not isinstance(below, (int, float)) or not last < below <= 1:
+                    raise RoutingFileError(f"{path.name}: band bounds rise within (0.5, 1]")
+                last = float(below)
+            bands.append((None if open_band else float(below), pipeline))
+        if bands[-1][1] != table[query_class]:
+            raise RoutingFileError(f"{path.name}: the table names the open band's pipeline")
+        found[query_class] = tuple(bands)
+    return found
 
 
 def parse_classifier(data: dict[str, Any]) -> QuestionClassifier:

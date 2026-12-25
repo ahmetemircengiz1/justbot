@@ -74,18 +74,26 @@ MIN_CONFIDENCE = 0.5
 @dataclass(frozen=True)
 class RoutingPolicy:
     """i -> j, versioned. Until the offline LP result exists (Spec 06 section 9) the default table
-    of RAG-081 holds. A missing or unsure class takes j2, the safe side (RAG-082)."""
+    of RAG-081 holds. A missing or unsure class takes j2, the safe side (RAG-082).
+
+    The LP may split a class between pipelines; `bands` turns the split into a rule on the
+    classifier's confidence (EVL-070): `((0.62, "j3"), (None, "j2"))` sends i3 questions below
+    0.62 to j3 and the rest to j2. Thresholds rise; the last band has none."""
 
     version: str = "default-v1"
     table: Mapping[str, str] = field(
         default_factory=lambda: {"i1": "j1", "i2": "j2", "i3": "j2", "i4": "j3", "i5": "j5", "i6": "j5"}
     )
+    bands: Mapping[str, tuple[tuple[float | None, str], ...]] = field(default_factory=dict)
 
     def choose(self, query_class: str | None, confidence: float | None) -> str:
         if query_class == ATTACK_CLASS:
             return self.table.get(ATTACK_CLASS, "j5")  # the input guard's verdict needs no confidence
         if query_class is None or confidence is None or not confidence >= MIN_CONFIDENCE:
             return DEFAULT_PIPELINE
+        for below, pipeline in self.bands.get(query_class, ()):
+            if below is None or confidence < below:
+                return pipeline
         return self.table.get(query_class, DEFAULT_PIPELINE)
 
 

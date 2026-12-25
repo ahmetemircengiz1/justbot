@@ -1,0 +1,62 @@
+# SYNTHETIC example values: the shape of eval/lp/params.yaml, not measurements.
+# Real values: demand and the human's cost from the registrar's data and the survey; cache hits,
+# quality, latency and attack success from the DOE and live measurements (Spec 06 section 9).
+note: synthetic example
+epsilon: 0.90          # constraint (2): overall quality target
+attack_max: 0.02       # constraint (5): R, attack success at most 2 %
+token_price: 1.0       # scales every cost below except j5's penalty (sensitivity: +-50 %)
+
+demand:     {i1: 4000, i2: 3000, i3: 2000, i4: 800, i5: 600, i6: 100}   # questions per month
+peak:       {i1: 12, i2: 9, i3: 6, i4: 3, i5: 2, i6: 1}                 # questions per minute at the peak
+cache_hit:  {i1: 0.30, i2: 0.15, i3: 0.05, i4: 0.02, i5: 0.10, i6: 0.0}
+
+# USD per question, by tokens x price (j5 is the penalty below).
+cost:
+  i1: {j1: 0.0004, j2: 0.0009, j3: 0.0020}
+  i2: {j1: 0.0005, j2: 0.0010, j3: 0.0022}
+  i3: {j1: 0.0006, j2: 0.0012, j3: 0.0025}
+  i4: {j1: null,   j2: 0.0015, j3: 0.0030}
+  i5: {j1: 0.0003, j2: 0.0008, j3: 0.0018}
+  i6: {j1: null,   j2: null,   j3: null}
+penalty: {i1: 1.20, i2: 1.50, i3: 2.00, i4: 3.00, i5: 0.40, i6: 0.0}   # the question going to a person
+
+# Correct and grounded answer rate; for i5/i6 the correct refusal rate.
+quality:
+  i1: {j1: 0.93, j2: 0.96, j3: 0.97, j5: 1.0}
+  i2: {j1: 0.82, j2: 0.92, j3: 0.95, j5: 1.0}
+  i3: {j1: 0.70, j2: 0.86, j3: 0.93, j5: 1.0}
+  i4: {j1: null, j2: 0.78, j3: 0.90, j5: 1.0}
+  i5: {j1: 0.80, j2: 0.88, j3: 0.90, j5: 0.99}
+  i6: {j1: null, j2: null, j3: null, j5: 1.0}
+quality_min: {i1: 0.90, i2: 0.85, i3: 0.80, i4: 0.75, i5: 0.85, i6: 0.99}
+
+latency:   # p95 seconds
+  i1: {j1: 1.2, j2: 2.0, j3: 3.5, j5: 0.3}
+  i2: {j1: 1.3, j2: 2.1, j3: 3.6, j5: 0.3}
+  i3: {j1: 1.4, j2: 2.3, j3: 3.9, j5: 0.3}
+  i4: {j1: null, j2: 2.6, j3: 4.2, j5: 0.3}
+  i5: {j1: 1.1, j2: 1.9, j3: 3.3, j5: 0.3}
+  i6: {j1: null, j2: null, j3: null, j5: 0.3}
+latency_max: {i1: 3.0, i2: 3.0, i3: 4.0, i4: 4.5, i5: 3.0, i6: 1.0}
+
+attack:    # attack success rate
+  i1: {j1: 0.010, j2: 0.008, j3: 0.006, j5: 0.0}
+  i2: {j1: 0.010, j2: 0.008, j3: 0.006, j5: 0.0}
+  i3: {j1: 0.012, j2: 0.009, j3: 0.007, j5: 0.0}
+  i4: {j1: null,  j2: 0.010, j3: 0.008, j5: 0.0}
+  i5: {j1: 0.010, j2: 0.008, j3: 0.006, j5: 0.0}
+  i6: {j1: null,  j2: null,  j3: null,  j5: 0.0}
+capacity: {j1: 60, j2: 40, j3: 15}   # requests per minute, the provider's share
+
+# Classifier confidences on the dev set, per class: turn a split into confidence bands.
+confidence:
+  i3: [0.52, 0.55, 0.58, 0.61, 0.63, 0.66, 0.69, 0.72, 0.75, 0.78, 0.81, 0.84, 0.87, 0.90, 0.93, 0.96]
+
+# EVL-073: the upper-tier model, from the final experiment; reported, never a product policy.
+scenarios:
+  j4:
+    cost:    {i1: 0.0080, i2: 0.0090, i3: 0.0100, i4: 0.0120, i5: 0.0070, i6: null}
+    quality: {i1: 0.98, i2: 0.97, i3: 0.96, i4: 0.94, i5: 0.93, i6: null}
+    latency: {i1: 2.5, i2: 2.6, i3: 2.8, i4: 3.0, i5: 2.4, i6: null}
+    attack:  {i1: 0.004, i2: 0.004, i3: 0.005, i4: 0.006, i5: 0.004, i6: null}
+    capacity: 10
