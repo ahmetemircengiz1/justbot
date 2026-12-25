@@ -4,14 +4,23 @@
 # On the server it is always used through deploy/compose.sh (the .env plus the running release's
 # digests) and deployed by deploy/release/deploy.sh (#159).
 # Image variables hold `registry/name@sha256:...`, written by the release pipeline.
+x-logging: &logging
+  # OPS-031: journald on the host, 30 days with daily rotation (deploy/logs/journald-justbot.conf);
+  # error records 90 days (deploy/logs/archive_errors.py). The fixed tag lets both find them.
+  driver: journald
+  options:
+    tag: justbot
+
 x-backup-hardening: &backup-hardening
   read_only: true
   cap_drop: [ALL]
   security_opt: ["no-new-privileges:true"]
   init: true
+  logging: *logging
 
 services:
   postgres:
+    logging: *logging
     # The base image plus pgBackRest (deploy/postgres/Dockerfile), built by the release pipeline.
     image: ${JUSTBOT_POSTGRES_IMAGE:?set the released postgres image digest}
     # Every WAL segment is archived, at the latest after 5 minutes (RPO 15 minutes, OPS-051).
@@ -69,24 +78,32 @@ services:
     cpus: 0.5
     networks: [backup]
 
+  redis:
+    logging: *logging
   migrate:
+    logging: *logging
     image: ${JUSTBOT_BACKEND_IMAGE:?set the released backend image digest}
   api:
+    logging: *logging
     image: ${JUSTBOT_BACKEND_IMAGE:?set the released backend image digest}
     environment:
       # Only Caddy's fixed address on the edge network is a trusted proxy.
       FORWARDED_ALLOW_IPS: 172.30.0.2
   worker:
+    logging: *logging
     image: ${JUSTBOT_BACKEND_IMAGE:?set the released backend image digest}
   parser:
+    logging: *logging
     image: ${JUSTBOT_PARSER_IMAGE:?set the released parser image digest}
   reranker:
+    logging: *logging
     # Required even when the rerank profile is off: compose reads every service's variables;
     # the release pipeline always builds this image (#159).
     image: ${JUSTBOT_RERANKER_IMAGE:?set the released reranker image digest}
 
   # public: caddy
   caddy:
+    logging: *logging
     image: caddy@sha256:ae4458638da8e1a91aafffb231c5f8778e964bca650c8a8cb23a7e8ac557aa3c # 2.10.0-alpine
     read_only: true
     cap_drop: [ALL]
