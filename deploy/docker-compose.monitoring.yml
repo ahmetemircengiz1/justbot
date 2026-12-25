@@ -8,6 +8,11 @@ x-monitoring-hardening: &monitoring-hardening
   security_opt: ["no-new-privileges:true"]
   restart: unless-stopped
   init: true
+  logging:
+    # OPS-031, same as deploy/docker-compose.prod.yml
+    driver: journald
+    options:
+      tag: justbot
 
 services:
   api:

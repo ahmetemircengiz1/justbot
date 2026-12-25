@@ -29,6 +29,7 @@ EXTERNAL = {
     "justbot_wal_last_archived_timestamp_seconds",
     "justbot_wal_last_failed_timestamp_seconds",
     "justbot_wal_checked_timestamp_seconds",
+    "justbot_log_archive_last_ok_timestamp_seconds",
 }
 
 
