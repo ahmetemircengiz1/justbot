@@ -135,4 +135,4 @@ async def test_a_refused_call_reserves_and_bills_no_budget() -> None:
     with pytest.raises(ProviderError):
         await llm.generate(LLMRequest(system="s", messages=(LLMMessage(role="user", text="q"),)))
     assert booked == []
-    assert "SwitchedLLM(MeteredLLM(llm, meter)" in inspect.getsource(tasks.gate_handlers)
+    assert "SwitchedLLM(MeteredLLM(limited, meter)" in inspect.getsource(tasks.gate_handlers)  # the rate limit sits inside the meter
