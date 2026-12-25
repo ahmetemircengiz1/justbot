@@ -34,3 +34,10 @@ def test_a_wrong_number_of_runs_is_a_design_error(observations) -> None:
         return
     with pytest.raises(doe.DesignError):
         doe.analyse(RUNS, observations)
+
+
+@given(st.lists(st.lists(response, min_size=1, max_size=1), min_size=16, max_size=16))
+def test_every_plot_draws_from_any_responses(observations) -> None:
+    found = doe.analyse(RUNS, observations)
+    for svg in (doe.pareto_svg(found), doe.half_normal_svg(found), doe.main_effects_svg(found), doe.interaction_svg(found)):
+        assert svg.startswith("<svg") and svg.rstrip().endswith("</svg>") and "nan" not in svg.lower()
