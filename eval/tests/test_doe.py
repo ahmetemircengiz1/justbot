@@ -124,6 +124,20 @@ def test_the_cli_writes_the_design_configs_and_analysis(tmp_path) -> None:
     assert "| A = BCE = DEF = ABCDF | 3.0000 |" in text
     svg = (tmp_path / "a" / "Y2-pareto.svg").read_text(encoding="utf-8")
     assert svg.startswith("<svg") and "<title>Pareto of effects: Y2</title>" in svg
+    plot = (tmp_path / "a" / "Y2-interactions.svg").read_text(encoding="utf-8")
+    assert "<title>Interactions: Y2</title>" in plot and plot.count("× ") == 15  # every pair of six factors
+
+
+def test_an_interaction_shows_as_lines_that_are_not_parallel() -> None:
+    runs = doe.full()
+    # y = 2 A B: the A lines cross between the two levels of B; C and D move nothing.
+    observations = [[2.0 * r["A"] * r["B"]] for r in runs]
+    found = doe.analyse(runs, observations)
+    mm, pm, mp, pp = found.interaction_means["AB"]
+    assert (pm - mm) == pytest.approx(-(pp - mp)) and pm - mm != 0
+    assert found.interaction_means["CD"][0] == pytest.approx(found.interaction_means["CD"][3])
+    svg = doe.interaction_svg(found)
+    assert "A × B" in svg and 'stroke-dasharray="5 3"' in svg and "B+" in svg and "B-" in svg
 
 
 @pytest.mark.parametrize("rows", [
