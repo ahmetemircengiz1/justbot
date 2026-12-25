@@ -239,3 +239,32 @@ tests:
               summary: The synthetic checks have not run for two hours.
               runbook: docs/runbooks/alarmlar.md#syntheticstale
 
+  - interval: 1h
+    input_series:
+      # The archive ran at hour 0 and then stopped.
+      - series: 'justbot_log_archive_last_ok_timestamp_seconds{instance="node-exporter:9100",job="node"}'
+        values: "0x30"
+    alert_rule_test:
+      - eval_time: 25h
+        alertname: LogArchiveStale
+        exp_alerts: []
+      - eval_time: 28h
+        alertname: LogArchiveStale
+        exp_alerts:
+          - exp_labels: {severity: P3}
+            exp_annotations:
+              summary: The daily error-log archive has not run for 26 hours.
+              runbook: docs/runbooks/alarmlar.md#logarchivestale
+  - interval: 1h
+    input_series:
+      # Monitoring is up, the archive never ran: the absent branch.
+      - series: 'up{job="node"}'
+        values: "1x3"
+    alert_rule_test:
+      - eval_time: 1h
+        alertname: LogArchiveStale
+        exp_alerts:
+          - exp_labels: {severity: P3}
+            exp_annotations:
+              summary: The daily error-log archive has not run for 26 hours.
+              runbook: docs/runbooks/alarmlar.md#logarchivestale

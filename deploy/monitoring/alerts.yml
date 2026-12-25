@@ -159,6 +159,16 @@ groups:
           summary: A scheduled job has run out of its budget with work left for a day.
           runbook: docs/runbooks/alarmlar.md#scheduledjobbacklog
 
+      - alert: LogArchiveStale
+        expr: |
+          time() - max(justbot_log_archive_last_ok_timestamp_seconds) > 26 * 3600
+          or absent(justbot_log_archive_last_ok_timestamp_seconds)
+        for: 15m
+        labels: {severity: P3}
+        annotations:
+          summary: The daily error-log archive has not run for 26 hours.
+          runbook: docs/runbooks/alarmlar.md#logarchivestale
+
       - alert: DiskFilling
         expr: |
           1 - node_filesystem_avail_bytes{fstype!~"tmpfs|overlay|squashfs"}

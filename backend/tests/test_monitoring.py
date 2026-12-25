@@ -31,6 +31,7 @@ EXTERNAL = {
     "justbot_wal_checked_timestamp_seconds",
     "justbot_synthetic_check_ok",
     "justbot_synthetic_last_run_timestamp_seconds",
+    "justbot_log_archive_last_ok_timestamp_seconds",
 }
 
 

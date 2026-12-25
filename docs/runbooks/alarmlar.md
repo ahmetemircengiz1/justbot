@@ -90,6 +90,12 @@ P2. Postgres WAL'ı yedek deposuna gönderemiyor: RPO (15 dk) kaçıyor, `pg_wal
 P2. Arşiv durumu 30 dk'dır okunmuyor: `justbot-wal-status.timer` çalışmıyor ya da node-exporter dizini yanlış.
 - `systemctl status justbot-wal-status.timer`, `journalctl -u justbot-wal-status --since -1h`.
 
+## LogArchiveStale
+
+P3. Günlük hata log arşivi 26 saattir çalışmadı (`justbot-log-archive.timer`, `loglar.md`). Hata satırları journald'da 30 gün durduğu için kayıp yok; o süre içinde düzeltin.
+- `systemctl status justbot-log-archive.timer`, `journalctl -u justbot-log-archive --since -2d`.
+- Kaçan gün elle: `python3 deploy/logs/archive_errors.py --day YYYY-MM-DD`.
+
 ## ScheduledJobStale
 
 P2. Bir zamanlanmış işçi işi (etiket `name`) üç aralığı boyunca başarıyla bitmedi; etiketsizse hiçbir iş kaydı okunamıyor (işçi hiç başlamadı ya da veritabanı okunamıyor).
