@@ -37,6 +37,7 @@ from app.services.guard.attacks import AttackCorpus
 from app.services.guard.output_guard import GUARD_VERSION, LEAK_ALARMS
 from app.services.observability import metrics
 from app.services.guard.sanitizer import LinkAllowlist, sanitize
+from app.services.limits.provider_rate import ProviderRateLimited
 from app.services.privacy import pii
 from app.services.rag import cache as answer_cache
 from app.services.rag.answerability import SEARCH_ONLY, Refusal, gate_settings, judge, refusal, safe_url
@@ -679,7 +680,9 @@ class Orchestrator:
             except ProviderError as error:
                 quota = error.kind == ProviderErrorKind.QUOTA  # our own budget refused it: nothing went out
                 trace.charge(error.usage if isinstance(error.usage, TokenUsage) else None, not quota)
-                if quota:
+                if isinstance(error, ProviderRateLimited):
+                    failure = "llm_rate_limited"  # the provider's shared minute is full (OPS-042): no retry
+                elif quota:
                     failure = "token_budget"  # no provider fault, no retry
                 elif error.kind == ProviderErrorKind.BLOCKED:
                     self.breaker.record(True)  # the provider answered: a safety stop, no outage

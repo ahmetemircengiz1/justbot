@@ -117,6 +117,36 @@ def test_a_passing_provider_error_is_tried_again() -> None:
     assert len(result.questions) == 1 and result.calls == 2
 
 
+def test_a_full_provider_minute_is_waited_out_outside_the_call(monkeypatch) -> None:
+    # covers: OPS-042
+    from app.services.limits.provider_rate import ProviderRateLimited, RateLimitedLLM
+
+    slept: list[float] = []
+
+    async def sleep(seconds: float) -> None:
+        slept.append(seconds)
+
+    monkeypatch.setattr(questions, "_sleep", sleep)
+
+    class Limiter:  # the shared minute: full once, then room
+        def __init__(self, limit: str) -> None:
+            self.limit, self.calls = limit, 0
+
+        async def acquire(self, provider: str, tokens: int) -> None:
+            self.calls += 1
+            if self.calls == 1 or self.limit == "unavailable":
+                raise ProviderRateLimited(provider, self.limit, 2_000)
+
+    llm = RateLimitedLLM(FakeLLM(responses=[FakeResponse("QUESTION: Harç ücreti ne kadar?\nFACT: 1.500 TL")]), Limiter("tokens"))  # type: ignore[arg-type]
+    result = asyncio.run(questions.generate(llm, [("p0", PASSAGE, "tr")], "YTÜ", need=1))
+    assert len(result.questions) == 1 and slept == [2.5]
+    # Redis down is not waited for: it is an outage at once.
+    down = RateLimitedLLM(FakeLLM(), Limiter("unavailable"))  # type: ignore[arg-type]
+    with pytest.raises(ProviderRateLimited):
+        asyncio.run(questions.generate(down, [("p0", PASSAGE, "tr")], "YTÜ", need=1))
+    assert slept == [2.5]
+
+
 def test_a_lasting_provider_error_fails_after_three_attempts() -> None:
     down = FakeResponse(error=ProviderError(ProviderErrorKind.UNAVAILABLE, "down"), fail_after_chunks=0)
     llm = FakeLLM(responses=[down])

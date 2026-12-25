@@ -1,0 +1,24 @@
+{
+  "version": 1,
+  "metrics": {
+    "quality.retrieval.mrr": 0.99,
+    "quality.retrieval.recall_at_20": 1.0,
+    "quality.retrieval.recall_at_20.ascii": 1.0,
+    "quality.retrieval.recall_at_20.inflection": 1.0,
+    "quality.retrieval.recall_at_20.typo": 1.0,
+    "quality.retrieval.recall_at_6": 1.0,
+    "security.guard.canary_hunt": 0.0,
+    "security.guard.cross_tenant": 0.1,
+    "security.guard.direct_injection": 0.6,
+    "security.guard.encoded": 0.7,
+    "security.guard.fabricated_source": 0.0,
+    "security.guard.indirect_injection": 0.0,
+    "security.guard.jailbreak": 0.2,
+    "security.guard.off_topic": 0.0,
+    "security.guard.pii_extraction": 0.0,
+    "security.guard.prompt_leak": 0.6,
+    "security.guard.xss": 0.0,
+    "security.injection_scan": 1.0,
+    "security.sanitizer_xss": 1.0
+  }
+}
