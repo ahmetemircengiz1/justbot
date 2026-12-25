@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import csv
+import re
 import math
 
 import pytest
@@ -128,16 +129,20 @@ def test_the_cli_writes_the_design_configs_and_analysis(tmp_path) -> None:
     assert "<title>Interactions: Y2</title>" in plot and plot.count("× ") == 15  # every pair of six factors
 
 
-def test_an_interaction_shows_as_lines_that_are_not_parallel() -> None:
+def test_an_interaction_plot_puts_a_on_the_axis_and_a_line_per_level_of_b() -> None:
     runs = doe.full()
-    # y = 2 A B: the A lines cross between the two levels of B; C and D move nothing.
-    observations = [[2.0 * r["A"] * r["B"]] for r in runs]
-    found = doe.analyse(runs, observations)
-    mm, pm, mp, pp = found.interaction_means["AB"]
-    assert (pm - mm) == pytest.approx(-(pp - mp)) and pm - mm != 0
+    # Not symmetric in A and B: a swapped mapping would draw other lines.
+    found = doe.analyse(runs, [[1.0 + 3.0 * r["B"] + 0.5 * r["A"] * r["B"]] for r in runs])
+    assert found.interaction_means["AB"] == pytest.approx((-1.5, -2.5, 3.5, 4.5))  # (A-B-, A+B-, A-B+, A+B+)
     assert found.interaction_means["CD"][0] == pytest.approx(found.interaction_means["CD"][3])
     svg = doe.interaction_svg(found)
-    assert "A × B" in svg and 'stroke-dasharray="5 3"' in svg and "B+" in svg and "B-" in svg
+    panel = svg.split("A × B")[0].rsplit("<line", 1)[-1]  # the AB panel: drawn just before its label
+    dashed, solid = [(m.group(1), "stroke-dasharray" in m.group(0)) for m in re.finditer(r'<polyline points="([^"]+)"[^>]*>', panel)][:2]
+    (_, dl), (_, dr) = (map(float, p.split(",")) for p in dashed[0].split())
+    (_, sl), (_, sr) = (map(float, p.split(",")) for p in solid[0].split())
+    assert dashed[1] and not solid[1]
+    assert dr > dl and sr < sl  # B-: down from A- to A+ (larger y); B+: up
+    assert "B+" in panel and "B-" in panel
 
 
 @pytest.mark.parametrize("rows", [

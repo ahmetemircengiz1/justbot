@@ -538,12 +538,16 @@ def interaction_svg(analysis: Analysis) -> str:
             return base - (v - low) / span * (cell_h - 70)
 
         body.append(f'<line x1="{x0}" y1="{base}" x2="{x0 + 120}" y2="{base}" stroke="{MUTED}"/>')
+        # End labels at least 12 px apart: lines that meet at A+ would print one over the other.
+        gap = y(pm) - y(pp)
+        nudge = (12 - abs(gap)) / 2 if abs(gap) < 12 else 0.0
+        shift = {"-": nudge if gap >= 0 else -nudge, "+": -nudge if gap >= 0 else nudge}
         for (minus, plus), dash, stroke, tag in (((mm, pm), ' stroke-dasharray="5 3"', MUTED, "-"), ((mp, pp), "", MARK, "+")):
             body.append(f'<polyline points="{x0 + 15},{y(minus):.1f} {x0 + 95},{y(plus):.1f}" fill="none" '
                         f'stroke="{stroke}" stroke-width="2"{dash}/>')
             for x, v in ((x0 + 15, minus), (x0 + 95, plus)):
                 body.append(f'<circle cx="{x}" cy="{y(v):.1f}" r="4" fill="{stroke}" stroke="{SURFACE}" stroke-width="2"/>')
-            body.append(f'<text x="{x0 + 101}" y="{y(plus) + 4:.1f}" font-size="10" fill="{INK}">{_escape(second)}{tag}</text>')
+            body.append(f'<text x="{x0 + 101}" y="{y(plus) + 4 + shift[tag]:.1f}" font-size="10" fill="{INK}">{_escape(second)}{tag}</text>')
         body.append(f'<text x="{x0 + 15}" y="{base + 14}" font-size="11" fill="{MUTED}" text-anchor="middle">-</text>')
         body.append(f'<text x="{x0 + 95}" y="{base + 14}" font-size="11" fill="{MUTED}" text-anchor="middle">+</text>')
         body.append(f'<text x="{x0 + 55}" y="{base + 30}" font-size="12" fill="{INK}" text-anchor="middle">'
