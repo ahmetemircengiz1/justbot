@@ -5,3 +5,8 @@ ff3e95c1f324f8dd0238cd2baa919c815c9c92a4:reranker/convert/convert.py:generic-api
 fce67238ed6ac27b1d5eb757411cb927cb229541:backend/tests/test_chat_messages.py:generic-api-key:202
 # widget/test/session.test.ts: a made-up publishable key ("pk_abcdefgh123") for the address parser test, not a key.
 6dd7277b24953b58bda9f6b7692ac8cbde0ed7da:widget/test/session.test.ts:generic-api-key:69
+# backend/tests/test_synthetic_probe.py: a made-up probe key ("sk_live_" + letters) in the test environment, never a real key; the file now builds it so later commits carry no literal.
+3925bb58bb8b882ec33bf9b2ac859660a2349db6:backend/tests/test_synthetic_probe.py:stripe-access-token:193
+a6bf8c75ff10f684604d583585aa6ac496ffc52b:backend/tests/test_synthetic_probe.py:stripe-access-token:33
+a6bf8c75ff10f684604d583585aa6ac496ffc52b:backend/tests/test_synthetic_probe.py:stripe-access-token:75
+a6bf8c75ff10f684604d583585aa6ac496ffc52b:backend/tests/test_synthetic_probe.py:stripe-access-token:139

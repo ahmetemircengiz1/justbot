@@ -172,6 +172,73 @@ tests:
             exp_annotations:
               summary: A scheduled job has run out of its budget with work left for a day.
               runbook: docs/runbooks/alarmlar.md#scheduledjobbacklog
+  - interval: 5m
+    input_series:
+      # Every check passes, then the isolation probe fails at 30m and the chat at 1h.
+      - series: 'justbot_synthetic_check_ok{job="node",check="isolation"}'
+        values: "1x5 0x20"
+      - series: 'justbot_synthetic_check_ok{job="node",check="chat"}'
+        values: "1x11 0x20"
+      - series: 'justbot_synthetic_check_ok{job="node",check="headers"}'
+        values: "1x30"
+      # The isolation probe cannot reach a verdict from 1h40m (a rotated key): P2, never P1.
+      - series: 'justbot_synthetic_check_ok{job="node",check="isolation_reach"}'
+        values: "1x19 0x20"
+      - series: 'justbot_synthetic_last_run_timestamp_seconds{job="node"}'
+        values: "0x40"
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: SyntheticIsolationFailed
+        exp_alerts: []
+      - eval_time: 35m
+        alertname: SyntheticIsolationFailed
+        exp_alerts:
+          - exp_labels: {severity: P1}
+            exp_annotations:
+              summary: The hourly tenant isolation probe failed.
+              runbook: docs/runbooks/alarmlar.md#syntheticisolationfailed
+      - eval_time: 35m
+        alertname: SyntheticCheckFailed
+        exp_alerts: []
+      - eval_time: 70m
+        alertname: SyntheticCheckFailed
+        exp_alerts:
+          - exp_labels: {severity: P2, check: chat}
+            exp_annotations:
+              summary: 'The hourly synthetic check "chat" failed.'
+              runbook: docs/runbooks/alarmlar.md#syntheticcheckfailed
+      - eval_time: 115m
+        alertname: SyntheticCheckFailed
+        exp_alerts:
+          - exp_labels: {severity: P2, check: chat}
+            exp_annotations:
+              summary: 'The hourly synthetic check "chat" failed.'
+              runbook: docs/runbooks/alarmlar.md#syntheticcheckfailed
+          - exp_labels: {severity: P2, check: isolation_reach}
+            exp_annotations:
+              summary: 'The hourly synthetic check "isolation_reach" failed.'
+              runbook: docs/runbooks/alarmlar.md#syntheticcheckfailed
+      - eval_time: 1h
+        alertname: SyntheticStale
+        exp_alerts: []
+      - eval_time: 150m
+        alertname: SyntheticStale
+        exp_alerts:
+          - exp_labels: {severity: P3}
+            exp_annotations:
+              summary: The synthetic checks have not run for two hours.
+              runbook: docs/runbooks/alarmlar.md#syntheticstale
+  - interval: 5m
+    input_series: []
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: SyntheticStale
+        exp_alerts:
+          - exp_labels: {severity: P3}
+            exp_annotations:
+              summary: The synthetic checks have not run for two hours.
+              runbook: docs/runbooks/alarmlar.md#syntheticstale
+
   - interval: 1h
     input_series:
       # The archive ran at hour 0 and then stopped.
