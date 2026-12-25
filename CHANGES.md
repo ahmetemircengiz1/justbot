@@ -5,6 +5,7 @@ Kullanıcıya dönük her değişiklik `## Yayımlanmamış` altına tek satır 
 ## Yayımlanmamış
 
 - Yük testi araçları: sahte LLM'li Locust senaryoları (sabit 50 soru/sn, sıçrama, 2.000 eşzamanlı akış, kötüye kullanım), deneme verisi komutu ve EVL-081 geçme kuralını hesaplayan araç; tam koşu sonuçları açık (#170).
+- Log saklama: sunucuda bütün loglar 30 gün, hata kayıtları 90 gün tutulur; günlük hata arşivi durursa alarm verir (#173).
 - Deney tasarımı koşuları: altı faktörün düzeyleri (chunking, arama, reranker, top_k, Türkçe toleransı, prompt) değerlendirme hattında uygulanır; kısa kurallı cevap prompt'u v2 ve 512 token'lık ikiz botu işaretleyen komut eklendi (#168).
 - Deney tasarımı: altı faktörlü kesirli ve tam faktöriyel tasarım, karışma yapısı, etki ve ANOVA analizi, Pareto, yarı-normal ve ana etki grafikleri üreten araç (#137).
 - Sorgu yönlendirme modeli: soru türü başına hangi hattın kullanılacağı maliyet, kalite, gecikme ve güvenlik kısıtlarıyla çevrimdışı hesaplanır; Pareto ve duyarlılık raporu üretilir, bir türü güvene göre iki hatta bölen politika dosyası desteklenir (#138).
