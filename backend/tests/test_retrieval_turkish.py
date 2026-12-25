@@ -1,4 +1,4 @@
-# covers: RAG-010, RAG-011, RAG-030, RAG-031, RAG-032, RAG-033, RAG-120
+# covers: RAG-010, RAG-011, RAG-030, RAG-031, RAG-032, RAG-033, RAG-120, EVL-064
 """Hybrid search on Turkish questions (Spec 03 §4). Acceptance: on 50 questions with suffixes,
 missing Turkish letters and one-letter typos, the expected chunk is in the first 20 with the fake
 embedding: recall@20 >= 95 %."""
@@ -685,3 +685,21 @@ def test_the_per_bot_budgets_stay_bounded_and_forget_the_idlest(monkeypatch) -> 
     assert searcher._bot_budget(a) is first_a  # used again: now the most recent
     searcher._bot_budget(c)  # evicts b, the idlest
     assert list(searcher._bot_budgets) == [a, c]
+
+
+async def test_a_doe_run_can_turn_the_text_arms_off(app_db, corpus_bot) -> None:
+    """Factor B at -1 is the vector arm alone; E at -1 drops the folded arm and its typo
+    corrections (Spec 06 section 8). The product keeps both on."""
+    iid, bot, _ = corpus_bot
+    assert SearchSettings().text_arm and SearchSettings().folded_arm
+    question = prepare_query("bütünlme sınavı")
+    cases = [((False, False), {"vector"}), ((True, False), {"vector", "text"}), ((True, True), {"vector", "text", "folded"})]
+    for (text_arm, folded_arm), allowed in cases:
+        searcher = HybridSearcher(app_db, EMBEDDING, SearchSettings(text_arm=text_arm, folded_arm=folded_arm))
+        result = await searcher.search(iid, bot, question)
+        arms = {arm for c in result.candidates for arm in c.ranks}
+        assert result.candidates and arms <= allowed, (text_arm, folded_arm, arms)
+        assert bool(result.corrections) is folded_arm
+        assert not [f for f in result.flags if f.endswith("_unavailable")]
+    with pytest.raises(ProblemError):  # the vector arm alone, and no embedding: nothing answers
+        await HybridSearcher(app_db, None, SearchSettings(text_arm=False, folded_arm=False)).search(iid, bot, question)

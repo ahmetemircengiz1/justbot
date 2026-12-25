@@ -52,8 +52,18 @@ Platform yönetimi (personel) ayrı önek `/platform/api/*`, ayrı rol, IP allow
 | `POST …/{id}/bots/{bot}/delete` | Owner + son 10 dk TOTP; gövdede `confirm_name` (API-061) | Bot silme; kaynakları, belgeleri, chunk'ları, işleri ve depodaki dosyalarıyla |
 | `POST …/{id}/bots/{bot}/sources/files` | Owner, Editor | Dosya yükleme: ham gövde akışla (rol ve kota kontrolünden sonra okunur), ad `X-Filename` başlığında (yüzde kodlu); tür baytlardan (PDF, DOCX, TXT, MD, HTML); 25 MB/dosya → 413, kurum kotası → 409 `storage_quota_exceeded`, aynı dosya → 409 `duplicate_document`, tür → 415, arşiv bombası/boş → 422; T.C. kimlik no/IBAN deseninde `warnings` (karar: `docs/kararlar/2026-12-10-yukleme-ve-notlar.md`) |
 | `POST …/{id}/bots/{bot}/sources/notes` | Owner, Editor | Kurum notu (kademe 1): `title`, `body_markdown` (≤ 20.000 karakter; ham HTML, görsel ve http(s)/mailto/tel dışı bağlantı yok), `pinned` |
+| `POST …/{id}/bots/{bot}/sources/{src}/approve` | Owner, Editor | API ile itilen ilk kaynağı yayına al (ING-101): indekslenmiş parçaları hemen, sonraki sürümleri kendiliğinden aranır; işaretli parçalar yine inceleme bekler. Tekrarı bir şey değiştirmez |
+| `GET …/{id}/api-keys` | Owner | Gizli anahtarlar (imleçli): ad, önek, kapsamlar, botlar, izinli adresler, sınır, son kullanım, bitiş. Düz anahtar dönmez |
+| `POST …/{id}/api-keys` | Owner + son 10 dk TOTP | `{name, scopes, bot_ids?, ip_allowlist?, expires_in_days? (365, en çok 730), rate_limit_per_min?}`; düz `sk_` anahtarı **bir kez** döner. En çok 20 etkin anahtar |
+| `POST …/{id}/api-keys/{key}/rotate` | Owner + son 10 dk TOTP | Yeni anahtar; eskisi `overlap_hours` (0–24) daha çalışır |
+| `POST …/{id}/api-keys/{key}/revoke` | Owner | İptal, bir sonraki istekten itibaren geçerli. TOTP istemez: sızan anahtar hemen durdurulabilsin |
+| `GET/POST …/{id}/domains`, `DELETE …/domains/{dom}` | Owner | Alan adları (en çok 20) ve yayınlanacak kayıt (TXT değeri ya da meta etiketi) |
+| `POST …/{id}/domains/{dom}/check` | Owner | Denetimi ister (202), isteğe bağlı `{method}`; bakan worker'dır, sonuç listeden okunur |
 | `GET …/{id}/bots/{bot}/documents`, `GET …/{id}/bots/{bot}/documents/{doc}` | her üye | Belge listesi (imleçli) ve ayrıntısı: kaynak durumu, geçerli ve en son sürüm, sürümler, aranabilir ve incelemede bekleyen parça sayısı, kalite raporu (ING-025: sayfa/OCR/tablo sayıları, uyarılar çağıranın dilinde, yeniden yapılandırma önerisi, kişisel veri uyarısı), başarısız sürümde hata kodu |
 | `POST …/{id}/bots/{bot}/documents/{doc}/versions` | Owner, Editor | Yeni sürüm yükleme (dosya yüklemeyle aynı kurallar). Tür belgeninkiyle aynı olmalı, notlar dosyayla güncellenemez → 409 `version_type_mismatch`. Yeni sürüm, işi indekslenince geçerli olur; o zamana dek eski sürüm aranır |
+| `GET/POST …/{id}/bots/{bot}/crawl-targets`, `PATCH/DELETE …/crawl-targets/{target}`, `POST …/crawl-targets/{target}/run` | okuma herkes; diğerleri Owner, Editor | Tarama hedefleri (ING-081, ING-090, ING-094): oluşturunca ilk tarama başlar, bulunan içerik hedefin kaynağı onaylanınca (`…/sources/{source}/approve`) aramaya girer. Değişebilen: ad, hariç tutma (yalnız ekleme), açık/kapalı. Silme hedefi ve getirdiği her şeyi kaldırır. Son taramanın özeti: eklenen, değişen, kaldırılan, hata, robots yasağı, JS kabuğu (karar: `docs/kararlar/2026-12-20-tarayici.md`) |
+| `GET …/{id}/bots/{bot}/collections`, `PUT …/collections/{collection}` | okuma herkes; açma/kapatma Owner, Editor | Ortak mevzuat koleksiyonları (ING-110, ING-111): platformun etkin koleksiyonları, resmî kaynak bağlantısı, yürürlük tarihi, bot açtıysa belge sayısı ve `enabled`. `{"enabled": bool}` botun içerik sürümünü artırır, denetim kaydına yazılır; aynı durumu yeniden istemek bir şey değiştirmez (204) |
+| `GET …/{id}/bots/{bot}/conflicts`, `POST …/conflicts/{conflict}` | okuma herkes; karar Owner, Editor | Çelişki uyarıları (ING-061): iki kaynak yan yana (belge, tarih, değer, alıntı), `status` = `open/resolved/dismissed`, imleçli; karar `{"status": …}`, geri açılabilir, denetim kaydına yazılır. Yalnız iki parçası da aramadayken listelenir |
 | `POST …/{id}/bots/{bot}/documents/{doc}/delete` | Owner, Editor | Belge silme: satırlar tek işlemde (aramadan hemen çıkar, `content_version` artar), depodaki dosyalar işlemden sonra; silinemeyen dosyayı yetim taraması kaldırır (karar: `docs/kararlar/2026-12-12-belge-silme-ve-depo-temizligi.md`) |
 | `GET …/{id}/bots/{bot}/documents/{doc}/original` | her üye | Orijinal belge yalnız ek olarak (`attachment`, `nosniff`, `sandbox` CSP); HTML asla `text/html` dönmez (SEC-072) |
 | `GET …/{id}/bots/{bot}/review-queue`, `POST …/{id}/bots/{bot}/review-queue/{document}/versions/{n}/chunks/{ordinal}` | Owner, Editor | İnceleme kuyruğu (ING-041): enjeksiyon taramasının işaretlediği chunk'lar (`status` = `pending`/`approved`/`rejected`, imleçli). Karar `{"decision": "approve"\|"reject"}`; karar sonradan değiştirilebilir, her karar denetim kaydına yazılır. Onaylanan chunk yalnız embed edilmiş, belgenin güncel sürümünde ve süresi dolmamışsa aramaya girer (karar: `docs/kararlar/2026-12-12-icerik-enjeksiyon-taramasi.md`) |
@@ -119,14 +129,16 @@ Platform yönetimi (personel) ayrı önek `/platform/api/*`, ayrı rol, IP allow
 
 | Uç | Kapsam |
 |---|---|
-| `POST /v1/bots/{bot_id}/messages` | `chat` — `stream=true` ise SSE (§3.1), değilse tek JSON `{answer, citations, refusal}`; `end_user_ref` (kurumun opak kullanıcı kimliği, hash'lenir) ile son kullanıcı limiti uygulanır |
+| `POST /v1/bots/{bot_id}/messages` | `chat` — `{message, end_user_ref, conversation_id?, language?, stream?}`. `stream=true` ise SSE (§3.1), değilse tek JSON `{conversation_id, message_id, answer, citations, refusal, pii_masked, usage}`; `end_user_ref` (kurumun opak kullanıcı kimliği, zorunlu; yalnız HMAC'i tutulur) ile son kullanıcı limiti uygulanır. Sunucunun IP'si kişiyi göstermediği için IP tavanı burada yok |
 | `POST /v1/bots/{bot_id}/sources/notes` | `sources:write` — `{external_id, title, body_markdown, pinned?}` |
 | `PUT/DELETE /v1/bots/{bot_id}/sources/notes/{external_id}` | `sources:write` |
-| `POST /v1/bots/{bot_id}/sources/files` | `sources:write` — multipart, akışla |
-| `POST /v1/bots/{bot_id}/sources/pages` | `sources:write` — `{external_id, url, title, html | text, published_at?}` (CMS duyuru itme) |
+| `POST /v1/bots/{bot_id}/sources/files` | `sources:write` — ham gövde akışla (panel yüklemesi gibi), ad `X-Filename` ve isteğe bağlı başlık `X-Title` (yüzde kodlu), kimlik `X-External-Id` |
+| `POST /v1/bots/{bot_id}/sources/pages` | `sources:write` — `{external_id, url, title, html \| text, published_at?, pinned?}` (CMS duyuru itme; en çok 500.000 karakter) |
 | `DELETE /v1/bots/{bot_id}/sources/{external_id}` | `sources:write` |
-| `POST /v1/bots/{bot_id}/crawl` | `sources:write` — taramayı tetikle (ING-090 sınırı) |
-| `GET /v1/jobs/{job_id}` | herhangi bir kapsam — iş durumu |
+| `POST /v1/bots/{bot_id}/crawl` | `sources:write` — botun açık bütün hedeflerini tara (ING-090 sınırı: bot başına saatte 3); yanıt `{"job_ids": [...]}`, süren tarama yeniden başlatılmaz |
+| `GET /v1/jobs/{job_id}` | herhangi bir kapsam — iş durumu; anahtarın erişemediği botun işi 404 |
+
+İtme uçları 202 ile `{source_id, external_id, document_id, version_no, outcome: created\|updated\|unchanged, awaiting_approval, job_id, warnings}` döner; gönderilen zaten en son sürümse 200 ve `unchanged`. `external_id`: harf ya da rakamla başlar, `A-Z a-z 0-9 . _ : ~ -`, en çok 200 karakter. `Idempotency-Key` tekrarı ilk cevabı `Idempotency-Replayed: true` ile verir; aynı anahtar başka istekle gelirse 422 `idempotency_key_reused`, ilki sürüyorsa 409 `request_in_progress`. Karar: `docs/kararlar/2026-12-20-kurum-api.md`.
 
 - **API-020 (MUST)** API kullanımı aynı kota ve token bütçesine sayılır (kullanıcı onaylı).
 - **API-021 (MUST)** Bot oluşturma/silme, üye ve anahtar yönetimi API'de **yoktur** (yalnız panel).

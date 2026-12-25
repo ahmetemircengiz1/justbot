@@ -23,7 +23,6 @@ the query (RAG-031), so the cost is a wasted alternative, not a wrong answer.
 
 from __future__ import annotations
 
-import asyncio
 import logging
 import uuid
 from datetime import timedelta
@@ -31,6 +30,7 @@ from datetime import timedelta
 from sqlalchemy import select, text, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.ids import PLATFORM_INSTITUTION_ID
 from app.db import Database, tenant_session, unscoped_session
 from app.models import Bot
 from app.models.chat import MAX_TERM_CHARS
@@ -48,7 +48,12 @@ _REBUILD = text(
     INSERT INTO bot_vocabulary (institution_id, bot_id, term_folded, frequency)
     SELECT :institution, :bot, term, count(*)
       FROM chunks c, LATERAL unnest(tsvector_to_array(c.tsv_folded)) AS term
-     WHERE c.institution_id = :institution AND c.bot_id = :bot AND c.is_active
+     WHERE ((c.institution_id = :institution AND c.bot_id = :bot)
+            -- and the platform collections the bot turned on (ING-111)
+            OR (c.institution_id = '{PLATFORM_INSTITUTION_ID}'::uuid AND c.collection_id IN (
+                SELECT bc.collection_id FROM bot_collections bc JOIN collections col ON col.id = bc.collection_id
+                 WHERE bc.institution_id = :institution AND bc.bot_id = :bot AND col.status = 'active')))
+       AND c.is_active
        AND (c.pinned OR c.expires_at IS NULL OR c.expires_at > now())
        AND char_length(term) BETWEEN {MIN_TERM_CHARS} AND {MAX_TERM_CHARS}
        AND term !~ '^[0-9]+$'
@@ -112,14 +117,3 @@ async def rebuild_stale(db: Database, *, limit: int = REBUILD_BATCH) -> int:
         except Exception:  # one bot must not stop the others
             logger.exception("vocabulary_rebuild_failed")
     return rebuilt
-
-
-async def vocabulary_loop(db: Database, *, every: timedelta = REBUILD_EVERY) -> None:
-    while True:
-        try:
-            await rebuild_stale(db)
-        except asyncio.CancelledError:
-            raise
-        except Exception:
-            logger.exception("vocabulary_loop_failed")
-        await asyncio.sleep(every.total_seconds())

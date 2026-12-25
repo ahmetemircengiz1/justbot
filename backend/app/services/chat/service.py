@@ -30,6 +30,8 @@ from app.errors import ProblemError
 from app.ids import is_public_id, public_id, uuid7
 from app.models import Bot, Institution, Widget, WidgetBot
 from app.models.chat import GAP_REFUSAL_REASONS, REFUSAL_REASONS, Conversation, Message
+from app.security.api_key_auth import key_scope
+from app.services.api_keys.service import KeyPrincipal
 from app.services.content.bots import BotSettings
 from app.services.guard import input_guard
 from app.services.guard.cooldown import GuardCooldown
@@ -47,6 +49,7 @@ from app.services.limits.tiers import (
     refund_question,
     require_question,
     spend_question,
+    subject_key,
 )
 from app.services.privacy import pii
 from app.services.rag.answerability import Refusal
@@ -79,16 +82,25 @@ COOLDOWN_REFUSAL = "input_guard"
 RATE_WINDOW = timedelta(minutes=1)
 DEGRADED = "search_only"
 INTERRUPTED = "interrupted"
+API_SUBJECT_PURPOSE = "justbot/api-subject/v1"
 ROUTE_BUCKET = "route"  # a day budget of the widget's own for routing embeddings
+
+
+@dataclass(frozen=True)
+class ApiCaller:
+    """The person behind an institution API question, as far as we know them (SEC-061)."""
+
+    institution_id: uuid.UUID
+    subject_hex: str  # HMAC of the institution's own id of the person
 
 
 @dataclass(frozen=True)
 class Question:
     """What a question needs after the checks: the raw text never leaves `prepare`."""
 
-    claims: SessionClaims
-    widget_public_id: str
-    widget_id: uuid.UUID
+    claims: SessionClaims | ApiCaller
+    widget_public_id: str  # what the allowance is counted on: the widget, or the institution's API
+    widget_id: uuid.UUID | None
     bot: BotProfile
     bot_public_id: str
     bot_settings: Mapping[str, Any]
@@ -98,11 +110,12 @@ class Question:
     language: Literal["tr", "en"]
     masked: pii.Masked
     guard_level: Literal["none", "medium", "high"]
-    ip: str
+    ip: str | None  # None: asked through an institution's server
     question_allowance: tuple[int, timedelta]  # spent once the conversation lock is held
     cooling: bool = False  # refused by the cooldown: nothing is spent or stored
     route: Route | None = None  # the bot was chosen by routing (RAG-111)
     vector: list[float] | None = None  # the question's embedding, when routing made one
+    channel: Literal["widget", "api"] = "widget"
     suggests: bool = False  # the widget routes: another bot may be suggested (RAG-112, RAG-114)
 
 
@@ -217,6 +230,7 @@ class ChatService:
         lock: ConversationLock,
         orchestrator: Orchestrator | None,
         rules: ChatRules,
+        api_subject_key: bytes,
     ) -> None:
         self._db = db
         self._clock = clock
@@ -226,6 +240,7 @@ class ChatService:
         self._lock = lock
         self.orchestrator = orchestrator
         self._rules = rules
+        self._api_subject_key = api_subject_key
         self._pending: set[asyncio.Task[None]] = set()
 
     async def drain(self) -> None:
@@ -285,9 +300,102 @@ class ChatService:
         bot_tier = await self._limiter.hit([Tier("bot", str(bot.id), self._rules.rates.bot_per_minute, RATE_WINDOW)])
         if not bot_tier.allowed:
             raise ProblemError(429, "rate_limited", bot_tier.headers())
+        conversation = await self._conversation(claims, widget.id, bot.id, conversation_id)
+        return await self._question(
+            claims,
+            bot,
+            institution,
+            conversation,
+            widget_public_id=widget.public_id,
+            widget_id=widget.id,
+            allowance=self._rules.allowance.for_bot(widget.usage_limit or {}),
+            ip=ip,
+            message=message,
+            language=language,
+            route=route,
+            vector=vector,
+            suggests=widget.auto_routing,
+        )
+
+    async def prepare_for_key(
+        self,
+        key: KeyPrincipal,
+        bot_id: str,
+        *,
+        ip: str,
+        message: str,
+        end_user_ref: str,
+        conversation_id: str | None,
+        language: Literal["tr", "en"] | None,
+    ) -> Question:
+        """A question from an institution's own system, already authenticated by its key (API-020).
+        The key, its institution and the bot are rate limited, and the person by the platform's
+        question allowance; the server's address is the institution's, so it limits nobody."""
+        if self.orchestrator is None:
+            logger.error("chat_without_providers")
+            raise ProblemError(503, "service_degraded")
+        rates = dataclasses.replace(self._rules.rates, api_key_per_minute=key.rate_per_minute)
+        await check_rate(self._limiter, key_scope(key, ip), rates)
+        async with tenant_session(self._db, key.institution_id) as s:
+            institution = (
+                await s.execute(
+                    select(
+                        Institution.name, Institution.student_number_format, Institution.monthly_token_budget
+                    ).where(Institution.id == key.institution_id)
+                )
+            ).one_or_none()
+            bot = (
+                await s.execute(
+                    select(Bot.id, Bot.public_id, Bot.name, Bot.settings, Bot.content_version, Bot.languages).where(
+                        Bot.public_id == bot_id, Bot.institution_id == key.institution_id, Bot.status == "published"
+                    )
+                )
+            ).one_or_none()
+        if institution is None or bot is None or not key.allows_bot(bot.id):
+            raise ProblemError(404, "not_found")
+        bot_tier = await self._limiter.hit([Tier("bot", str(bot.id), self._rules.rates.bot_per_minute, RATE_WINDOW)])
+        if not bot_tier.allowed:
+            raise ProblemError(429, "rate_limited", bot_tier.headers())
+        bucket = f"api:{key.institution_id}"
+        caller = ApiCaller(key.institution_id, subject_key(self._api_subject_key, bucket, end_user_ref))
+        conversation = await self._conversation(caller, None, bot.id, conversation_id)
+        return await self._question(
+            caller,
+            bot,
+            institution,
+            conversation,
+            widget_public_id=bucket,
+            widget_id=None,
+            allowance=self._rules.allowance.for_bot({}),
+            ip=None,
+            message=message,
+            language=language,
+            channel="api",
+        )
+
+    async def _question(
+        self,
+        claims: SessionClaims | ApiCaller,
+        bot: Any,
+        institution: Any,
+        conversation: Any,
+        *,
+        widget_public_id: str,
+        widget_id: uuid.UUID | None,
+        allowance: tuple[int, timedelta],
+        ip: str | None,
+        message: str,
+        language: Literal["tr", "en"] | None,
+        route: Route | None = None,
+        vector: list[float] | None = None,
+        suggests: bool = False,
+        channel: Literal["widget", "api"] = "widget",
+    ) -> Question:
+        """The checks every question takes, whichever way it came: the input guard, the masking,
+        the cooldown and the allowance."""
+        subject = claims.subject_hex
         settings = bot.settings if isinstance(bot.settings, Mapping) else {}
         student_format = parse_student_format(institution.student_number_format)
-        conversation = await self._conversation(claims, widget.id, bot.id, conversation_id)
         # The bot's own languages decide: an asked language it does not offer is ignored.
         offered = [code for code in (bot.languages or []) if code in ("tr", "en")] or ["tr"]
         if language in offered:
@@ -316,8 +424,8 @@ class ChatService:
         now_s = self._clock().timestamp()
         common = dict(
             claims=claims,
-            widget_public_id=widget.public_id,
-            widget_id=widget.id,
+            widget_public_id=widget_public_id,
+            widget_id=widget_id,
             bot=profile,
             bot_public_id=bot.public_id,
             bot_settings=settings,
@@ -327,10 +435,11 @@ class ChatService:
             language=lang,
             masked=masked,
             ip=ip,
-            question_allowance=self._rules.allowance.for_bot(widget.usage_limit or {}),
+            question_allowance=allowance,
             route=route,
             vector=vector,
-            suggests=widget.auto_routing,
+            suggests=suggests,
+            channel=channel,
         )
         # Logged before the cooldown check: attempts made while cooling are on record too.
         input_guard.log_decision(verdict, student_format=student_format)
@@ -348,9 +457,9 @@ class ChatService:
             self._clock,
             subject=subject,
             ip=ip,
-            widget_id=widget.public_id,
+            widget_id=widget_public_id,
             bot_id=str(bot.id),
-            allowance=common["question_allowance"],  # type: ignore[arg-type]
+            allowance=allowance,
             zone=self._rules.zone,
             ip_factor=self._rules.allowance.ip_factor,
         )
@@ -495,7 +604,9 @@ class ChatService:
             raise ProblemError(400, "invalid_request")
         return widget, bots[0], institution
 
-    async def _conversation(self, claims: SessionClaims, widget_id: uuid.UUID, bot_id: uuid.UUID, public: str | None):
+    async def _conversation(
+        self, claims: SessionClaims | ApiCaller, widget_id: uuid.UUID | None, bot_id: uuid.UUID, public: str | None
+    ):
         """The session's own open conversation with this bot; 404 for anything else (another
         subject's, another widget's or bot's, closed, unknown)."""
         if public is None:
@@ -514,7 +625,8 @@ class ChatService:
                     ).where(
                         Conversation.public_id == public,
                         Conversation.institution_id == claims.institution_id,
-                        Conversation.widget_id == widget_id,
+                        # An API conversation has no widget, so no widget session ever reaches it.
+                        Conversation.widget_id == widget_id if widget_id is not None else Conversation.channel == "api",
                         Conversation.bot_id == bot_id,
                         Conversation.anon_subject_hash == claims.subject_hex,
                     )
@@ -707,7 +819,7 @@ class ChatService:
         """Another bot this question clearly suits better (RAG-112); the conversation's bot never
         changes by itself. The answer is stored by now: a failure here only drops the suggestion.
         A refusal for another reason than want of an answer (the guards, an outage) suggests none."""
-        if not q.suggests or trace.question_vector is None or self.orchestrator is None:
+        if not q.suggests or q.widget_id is None or trace.question_vector is None or self.orchestrator is None:
             return None
         if outcome.refused and outcome.refusal_reason not in GAP_REFUSAL_REASONS:
             return None
@@ -789,7 +901,7 @@ class ChatService:
                         institution_id=q.claims.institution_id,
                         bot_id=q.bot.bot_id,
                         widget_id=q.widget_id,
-                        channel="widget",
+                        channel=q.channel,
                         anon_subject_hash=q.claims.subject_hex,
                         language=q.language,
                         started_at=now,

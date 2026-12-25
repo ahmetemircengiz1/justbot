@@ -33,6 +33,8 @@ export class Upload {
   ) {}
 }
 
+type Method = "GET" | "POST" | "PATCH" | "PUT" | "DELETE";
+
 const problemSchema = z.object({
   code: z.string().max(64),
   title: z.string().max(300).optional(),
@@ -122,6 +124,16 @@ export class Api {
     return this.call("POST", path, null, body, signal) as Promise<void>;
   }
 
+  /** PUT with a 204 answer (a switch). */
+  put(path: string, body: unknown, signal?: AbortSignal): Promise<void> {
+    return this.call("PUT", path, null, body, signal) as Promise<void>;
+  }
+
+  /** DELETE with a 204 answer. */
+  remove(path: string, signal?: AbortSignal): Promise<void> {
+    return this.call("DELETE", path, null, undefined, signal) as Promise<void>;
+  }
+
   /** A file the server sends (an original document), fetched with the session's renewal like any
    * call: a plain link would save a 401 problem in place of the file once the access cookie ends. */
   async blob(path: string, signal?: AbortSignal): Promise<Download> {
@@ -145,7 +157,7 @@ export class Api {
   }
 
   private async call<T>(
-    method: "GET" | "POST" | "PATCH",
+    method: Method,
     path: string,
     schema: z.ZodType<T> | null,
     body: unknown,
@@ -165,7 +177,7 @@ export class Api {
   }
 
   /** A call that succeeded, renewing the session once on a 401; anything else throws. */
-  private async answered(method: "GET" | "POST" | "PATCH", path: string, body: unknown, signal: AbortSignal | undefined): Promise<Response> {
+  private async answered(method: Method, path: string, body: unknown, signal: AbortSignal | undefined): Promise<Response> {
     if (body instanceof Upload) await this.answered("GET", this.options.probePath ?? PROBE_PATH, undefined, signal);
     let response = await this.raw(method, path, body, signal);
     if (path === "/auth/login" && response.ok) this.ended = false;

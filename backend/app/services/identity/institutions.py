@@ -190,6 +190,46 @@ class InstitutionService:
             )
         return _view(row)
 
+    async def set_monthly_budget(
+        self, staff: Actor, institution_id: uuid.UUID, tokens: int, *, ip_hash: str | None
+    ) -> int:
+        """The institution's monthly token budget (SEC-063; 0: the platform default). A cost
+        incident's lever (runbook maliyet-patlamasi): audited with the old and new figure."""
+        now = self._clock()
+        async with user_session(self._db, staff.user_id) as s:
+            before = (
+                await s.execute(
+                    select(Institution.monthly_token_budget, Institution.public_id)
+                    .where(Institution.id == institution_id)
+                    .with_for_update()
+                )
+            ).first()
+            if before is None:
+                raise ProblemError(404, "not_found")
+            row = (
+                await s.execute(
+                    update(Institution)
+                    .where(Institution.id == institution_id)
+                    .values(monthly_token_budget=tokens, updated_at=now)
+                    .returning(Institution.monthly_token_budget)
+                )
+            ).first()
+            if row is None:
+                raise ProblemError(404, "not_found")
+            if before.monthly_token_budget != tokens:
+                await scope_to_institution(s, institution_id)
+                await audit_record(
+                    s,
+                    institution_id=institution_id,
+                    actor_type="staff",
+                    actor_id=staff.public_id,
+                    action="institution.budget_changed",
+                    target=before.public_id,
+                    metadata={"before": int(before.monthly_token_budget), "after": tokens},
+                    ip_hash=ip_hash,
+                )
+        return int(row.monthly_token_budget)
+
     async def set_domains(
         self, staff: Actor, institution_id: uuid.UUID, allowed_email_domains: list[str], *, ip_hash: str | None
     ) -> InstitutionView:

@@ -328,6 +328,40 @@ async def test_a_run_goes_through_the_real_pipeline(app_db, superuser_conn, sett
     assert row["tokens_in"] > 0
 
 
+async def test_a_run_stops_at_once_when_the_platform_turns_search_only(app_db, superuser_conn, settings, clock) -> None:
+    """OPS-073: switched on mid-run, the next question fails the run as an outage; it is not asked
+    again as degraded, and nothing more is searched or embedded."""
+    iid, bot, run, job = await gate_bot(superuser_conn)
+    embedding = FakeEmbedding()
+    llm = FakeLLM(responder=writer)
+    corpus = await AttackCorpus.build(embedding, threshold=settings.guard_attack_threshold, near=settings.guard_attack_near)
+    built = len(embedding.calls)
+
+    async def switched_on() -> bool:
+        return True
+
+    def asker() -> PipelineAsker:
+        return PipelineAsker(
+            db=app_db,
+            settings=settings,
+            searcher=HybridSearcher(app_db, embedding, search_settings(settings)),
+            llm=llm,
+            embedding=embedding,
+            reranker=FakeReranker(),
+            attack_corpus=corpus,
+            clock=clock,
+            search_only=switched_on,
+        )
+
+    with pytest.raises(JobFailure) as failed:
+        await GateEvaluator(app_db, llm, asker, clock)(context(iid, bot, job))
+    assert failed.value.code == "provider_failed"
+    assert len(embedding.calls) == built  # no question was searched
+    # The questions were written before the switch; no answer was asked of the model.
+    assert {call.prompt_version for call in llm.calls} == {"gate_questions.v1"}
+    assert (await stored(superuser_conn, run))["outcome"] is None
+
+
 async def test_the_worker_builds_the_attack_corpus_again_after_a_failed_build(app_db, settings, monkeypatch) -> None:
     """A provider outage while the worker starts must not fail every later run as degraded."""
     from app.workers import tasks

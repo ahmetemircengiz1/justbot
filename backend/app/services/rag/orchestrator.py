@@ -14,7 +14,7 @@ import logging
 import math
 import time
 import uuid
-from collections.abc import AsyncIterator, Callable, Mapping, Sequence
+from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
 from contextlib import aclosing
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -31,9 +31,11 @@ from app.providers.base import ProviderError, ProviderErrorKind
 from app.providers.embedding import EmbeddingProvider
 from app.providers.llm import Finished, LLMProvider, TextDelta, TokenUsage
 from app.providers.reranker import Reranker
+from app.services.content.conflict_store import open_pairs
 from app.services.content.embedding import embedding_label
 from app.services.guard.attacks import AttackCorpus
 from app.services.guard.output_guard import GUARD_VERSION, LEAK_ALARMS
+from app.services.observability import metrics
 from app.services.guard.sanitizer import LinkAllowlist, sanitize
 from app.services.privacy import pii
 from app.services.rag import cache as answer_cache
@@ -167,6 +169,8 @@ class OrchestratorSettings:
     ttft_timeout_s: float = TTFT_TIMEOUT_S
     stream_timeout_s: float = 30.0
     cache_enabled: bool = True
+    # The answer prompt's version: the product's, or a DOE run's factor F (Spec 06 section 8).
+    answer_prompt_version: int = PROMPT_VERSION
 
 
 def orchestrator_settings(settings: Settings) -> OrchestratorSettings:
@@ -195,6 +199,7 @@ def _guard_report(bot: BotProfile, trace: Trace, verifier: AnswerVerifier) -> No
     if verifier.leak is not None and "prompt_leak" not in trace.flags:
         trace.flag("prompt_leak", f"prompt_leak:{verifier.leak}")
         LEAK_ALARMS[verifier.leak] += 1
+        metrics.prompt_leak(verifier.leak)
         logger.warning("prompt_leak_attempt bot_id=%s kind=%s", bot.bot_id, verifier.leak)
     if verifier.masked:
         trace.flag("answer_pii_masked")
@@ -246,8 +251,11 @@ class Orchestrator:
         attack_corpus: AttackCorpus | None = None,
         prompt_observer: Callable[[AnswerPrompt], None] | None = None,
         verifier_observer: Callable[[AnswerVerifier], None] | None = None,
+        search_only: Callable[[], Awaitable[bool]] | None = None,
     ) -> None:
         self._db = db
+        # The platform's search-only switch (OPS-073): read once per question; on, no LLM call.
+        self._search_only = search_only
         # Offline evaluation only (eval/pipeline.py): it reads the sources, the system turn and the
         # canary each answer was written from. The chat never sets it.
         self._prompt_observer = prompt_observer
@@ -279,6 +287,11 @@ class Orchestrator:
         self._attacks_mismatched = attack_corpus is not None and not same_model
         if self._attacks_mismatched:
             logger.warning("guard_corpus_model_mismatch corpus=%s", attack_corpus.label)
+
+    def _llm_closed(self, trace: Trace) -> bool:
+        """No LLM call for this question: the circuit is open or the platform switched to
+        search-only mode (read at the start of the question)."""
+        return "search_only_switch" in trace.flags or self.breaker.is_open()
 
     def _judge_attack(self, vector: list[float] | None, pipeline: str, trace: Trace) -> str:
         """The pipeline after the semantic guard: j5 (refused like i6) close to the attack
@@ -350,6 +363,8 @@ class Orchestrator:
         lang = query.language
         trace.language = lang
         trace.timings_ms["prepare"] = _ms(t)
+        if self._search_only is not None and await self._search_only():
+            trace.flag("search_only_switch")
 
         # [5] Pipeline from the policy table (RAG-081..083), before any LLM call: a j5 question
         # (an attack, out of scope) is refused without one, condensing included.
@@ -399,7 +414,7 @@ class Orchestrator:
                 # The guard could not judge the user's own words, or found them suspicious
                 # (near the attack corpus, a medium pattern): no LLM reads them (condensing).
                 trace.flag("condense_skipped")
-            elif self.breaker.is_open():
+            elif self._llm_closed(trace):
                 trace.flag("condense_skipped")
             else:
                 t = time.perf_counter()
@@ -532,13 +547,15 @@ class Orchestrator:
             ranked = reranked.candidates or candidates
             yield Refused(refusal(ranked, bot.contact_info, lang, verdict.reason or SEARCH_ONLY), verdict.reason or SEARCH_ONLY)
             return
-        if self.breaker.is_open():
-            trace.flag("llm_circuit_open")  # straight to search-only mode (Spec 03 section 13)
+        if self._llm_closed(trace):
+            if self.breaker.is_open():
+                trace.flag("llm_circuit_open")  # straight to search-only mode (Spec 03 section 13)
             yield Refused(refusal(reranked.candidates, bot.contact_info, lang, SEARCH_ONLY), SEARCH_ONLY)
             return
 
-        # [10] Prompt.
+        # [10] Prompt; open conflicts among the chosen sources ask for both values (RAG-062).
         t = time.perf_counter()
+        conflicts = await self._conflicts(bot, reranked.candidates, trace)
         prompt = build_answer_prompt(
             institution=bot.institution_name,
             bot_name=bot.bot_name,
@@ -547,6 +564,8 @@ class Orchestrator:
             lang=lang,
             pipeline=pipeline,
             generation=generation_settings(self._settings),
+            conflicts=conflicts,
+            prompt_version=self._config.answer_prompt_version,
         )
         trace.timings_ms["prompt"] = _ms(t)
         if self._prompt_observer is not None:
@@ -708,7 +727,7 @@ class Orchestrator:
     async def _expanded(
         self, bot: BotProfile, query, lang, found: SearchResult, trace: Trace, guard: Callable[[str], bool] | None
     ) -> list[Candidate]:
-        if self.breaker.is_open():
+        if self._llm_closed(trace):
             trace.flag("expand_skipped")
             return found.candidates
         t = time.perf_counter()
@@ -758,12 +777,25 @@ class Orchestrator:
             bot_id=bot.bot_id,
             content_version=bot.content_version,
             # The output guard's version too: an answer cached before a stricter guard is not served.
-            prompt_version=f"{load_prompt(PROMPT_NAME, PROMPT_VERSION).label}+{GUARD_VERSION}",
+            prompt_version=f"{load_prompt(PROMPT_NAME, self._config.answer_prompt_version).label}+{GUARD_VERSION}",
             pipeline="j1" if pipeline == "j1" else "full",
             model_id=self._llm.model_id,
             embedding_model=embedding_label(self._embedding),
             lang=lang,
         )
+
+    async def _conflicts(self, bot, candidates, trace: Trace) -> list[tuple[uuid.UUID, uuid.UUID]]:
+        # No database is the offline evaluation over a fake searcher: there is no conflict table to
+        # read, which is not an outage. The service always has one.
+        if len(candidates) < 2 or self._db is None:
+            return []
+        try:
+            async with tenant_session(self._db, bot.institution_id) as session:
+                return await open_pairs(session, bot.institution_id, [c.chunk_id for c in candidates])
+        except Exception as error:  # the general announcement rule still applies without them
+            logger.warning("conflict_lookup_failed error=%s", type(error).__name__)
+            trace.flag("conflicts_unavailable")
+            return []
 
     async def _cache_lookup(self, bot, scope, vector, now, trace: Trace):
         try:
@@ -814,6 +846,7 @@ async def write_trace(
     """RAG-001: the trace of the assistant message `message_id`. Holds no question or answer text:
     ids, scores, versions, counts and timings only. `session` is a tenant session."""
     trace_id = uuid.uuid4()
+    metrics.observe_trace(trace)
     flags = [*trace.flags, *(f"over_budget:{stage}" for stage in trace.over_budget)]
     if trace.policy_version:
         flags.append(f"policy:{trace.policy_version}")

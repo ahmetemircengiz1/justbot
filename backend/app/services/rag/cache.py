@@ -18,7 +18,6 @@ similarity is at least the threshold (0.95, calibrated in Spec 06).
 
 from __future__ import annotations
 
-import asyncio
 import hashlib
 import json
 import logging
@@ -231,15 +230,3 @@ async def purge_expired(db: Database, *, limit: int = PURGE_BATCH) -> int:
     """Delete one batch of expired rows of every tenant (RAG-072); returns how many."""
     async with unscoped_session(db) as s:
         return int((await s.execute(text("SELECT purge_answer_cache(:limit)"), {"limit": limit})).scalar_one())
-
-
-async def purge_loop(db: Database, *, every: timedelta = PURGE_EVERY) -> None:
-    while True:
-        try:
-            while await purge_expired(db) >= PURGE_BATCH:
-                pass  # a backlog: keep going in batches
-        except asyncio.CancelledError:
-            raise
-        except Exception:
-            logger.exception("answer_cache_purge_failed")
-        await asyncio.sleep(every.total_seconds())

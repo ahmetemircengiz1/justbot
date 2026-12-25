@@ -225,7 +225,7 @@ services:
       - objects:/var/lib/justbot/objects
     mem_limit: 768m
     cpus: 1.0
-    # `egress` is for provider calls (Gemini) once real adapters land; the crawler gets its own network (SEC-081).
+    # `egress` is for provider calls (Gemini) and for the crawler, whose client refuses every address that is not public (SEC-081).
     # `sandbox` reaches only the parser (ARC-010).
     # rerank: the publish gate (#131) asks through the reranker as the chat does.
     networks: [backend, egress, sandbox, rerank]

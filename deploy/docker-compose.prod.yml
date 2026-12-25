@@ -1,0 +1,147 @@
+# Production layer (OPS-001, OPS-021, SEC-110): the same services as the base file, run from
+# released images pinned by digest, behind Caddy, the only published service. Staging and prod
+# use this same file; only .env differs (JUSTBOT_ENV=staging|prod, hosts, secrets).
+# On the server it is always used through deploy/compose.sh (the .env plus the running release's
+# digests) and deployed by deploy/release/deploy.sh (#159).
+# Image variables hold `registry/name@sha256:...`, written by the release pipeline.
+x-logging: &logging
+  # OPS-031: journald on the host, 30 days with daily rotation (deploy/logs/journald-justbot.conf);
+  # error records 90 days (deploy/logs/archive_errors.py). The fixed tag lets both find them.
+  driver: journald
+  options:
+    tag: justbot
+
+x-backup-hardening: &backup-hardening
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  init: true
+  logging: *logging
+
+services:
+  postgres:
+    logging: *logging
+    # The base image plus pgBackRest (deploy/postgres/Dockerfile), built by the release pipeline.
+    image: ${JUSTBOT_POSTGRES_IMAGE:?set the released postgres image digest}
+    # Every WAL segment is archived, at the latest after 5 minutes (RPO 15 minutes, OPS-051).
+    command:
+      - postgres
+      - -c
+      - wal_level=replica
+      - -c
+      - archive_mode=on
+      - -c
+      - archive_command=pgbackrest archive-push %p
+      - -c
+      - archive_timeout=300
+    environment:
+      # Encrypted on this host before upload (aes-256-cbc); the passphrase is kept off the
+      # server too (runbook). Retention: 4 weekly full + 7 daily differential backups.
+      PGBACKREST_REPO1_TYPE: s3
+      PGBACKREST_REPO1_PATH: /justbot/postgres
+      PGBACKREST_REPO1_S3_BUCKET: ${BACKUP_S3_BUCKET:?set the backup bucket}
+      PGBACKREST_REPO1_S3_ENDPOINT: ${BACKUP_S3_ENDPOINT:?set the backup endpoint host}
+      PGBACKREST_REPO1_S3_REGION: ${BACKUP_S3_REGION:?set the backup region}
+      PGBACKREST_REPO1_S3_URI_STYLE: ${BACKUP_S3_URI_STYLE:-host}
+      PGBACKREST_REPO1_S3_KEY: ${BACKUP_S3_ACCESS_KEY_ID:?set the backup access key id}
+      PGBACKREST_REPO1_S3_KEY_SECRET: ${BACKUP_S3_SECRET_ACCESS_KEY:?set the backup secret key}
+      PGBACKREST_REPO1_CIPHER_PASS: ${BACKUP_POSTGRES_PASSPHRASE:?set the postgres backup passphrase}
+    # `backup` gives Postgres outbound access for its WAL archive: nothing is published and no
+    # other service is on it, but it is not limited to the store's host. Limit it with the
+    # server's firewall (runbook: outbound 443 to the store only for this bridge).
+    networks: [backend, backup]
+
+  # Uploaded files (OPS-050): restic, encrypted before upload; 7 daily + 4 weekly snapshots.
+  # Run by deploy/backup/backup.sh, never kept running.
+  backup-files:
+    <<: *backup-hardening
+    image: restic/restic@sha256:39d9072fb5651c80d75c7a811612eb60b4c06b32ffe87c2e9f3c7222e1797e76 # 0.18.1
+    profiles: [backup]
+    user: "10001:10001" # the api's user: the files are its own
+    entrypoint: ["sh", "-c"]
+    command:
+      - >-
+        restic cat config >/dev/null 2>&1 || restic init;
+        restic backup --no-scan --host justbot /data/objects &&
+        restic forget --host justbot --keep-daily 7 --keep-weekly 4 --prune
+    environment:
+      RESTIC_REPOSITORY: s3:https://${BACKUP_S3_ENDPOINT:?set the backup endpoint host}/${BACKUP_S3_BUCKET:?set the backup bucket}/justbot/objects
+      RESTIC_PASSWORD: ${BACKUP_FILES_PASSPHRASE:?set the files backup passphrase}
+      AWS_ACCESS_KEY_ID: ${BACKUP_S3_ACCESS_KEY_ID:?set the backup access key id}
+      AWS_SECRET_ACCESS_KEY: ${BACKUP_S3_SECRET_ACCESS_KEY:?set the backup secret key}
+      AWS_DEFAULT_REGION: ${BACKUP_S3_REGION:?set the backup region}
+      RESTIC_CACHE_DIR: /tmp/restic
+    volumes:
+      - objects:/data/objects:ro
+    tmpfs: ["/tmp:size=256m,uid=10001,gid=10001"]
+    mem_limit: 512m
+    cpus: 0.5
+    networks: [backup]
+
+  redis:
+    logging: *logging
+  migrate:
+    logging: *logging
+    image: ${JUSTBOT_BACKEND_IMAGE:?set the released backend image digest}
+  api:
+    logging: *logging
+    image: ${JUSTBOT_BACKEND_IMAGE:?set the released backend image digest}
+    environment:
+      # Only Caddy's fixed address on the edge network is a trusted proxy.
+      FORWARDED_ALLOW_IPS: 172.30.0.2
+  worker:
+    logging: *logging
+    image: ${JUSTBOT_BACKEND_IMAGE:?set the released backend image digest}
+  parser:
+    logging: *logging
+    image: ${JUSTBOT_PARSER_IMAGE:?set the released parser image digest}
+  reranker:
+    logging: *logging
+    # Required even when the rerank profile is off: compose reads every service's variables;
+    # the release pipeline always builds this image (#159).
+    image: ${JUSTBOT_RERANKER_IMAGE:?set the released reranker image digest}
+
+  # public: caddy
+  caddy:
+    logging: *logging
+    image: caddy@sha256:ae4458638da8e1a91aafffb231c5f8778e964bca650c8a8cb23a7e8ac557aa3c # 2.10.0-alpine
+    read_only: true
+    cap_drop: [ALL]
+    # 80 and 443 inside the container; nothing else is granted.
+    cap_add: [NET_BIND_SERVICE]
+    security_opt: ["no-new-privileges:true"]
+    restart: unless-stopped
+    init: true
+    # Paths are relative to the project directory, the repo root (the first -f file).
+    env_file: [./deploy/caddy/cloudflare-ranges.env]
+    environment:
+      API_HOST: ${API_HOST:?set the api host name}
+      CHAT_HOST: ${CHAT_HOST:?set the chat host name}
+      PANEL_HOST: ${PANEL_HOST:?set the panel host name}
+    volumes:
+      - ./deploy/caddy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - ${CADDY_ORIGIN_CERT_DIR:?set the directory of the Cloudflare origin certificate}:/certs:ro
+    tmpfs: ["/data:size=16m", "/config:size=16m"]
+    mem_limit: 256m
+    cpus: 0.5
+    ports:
+      - "80:80" # public: caddy
+      - "443:443" # public: caddy
+    networks:
+      edge:
+        ipv4_address: 172.30.0.2
+    depends_on:
+      api:
+        condition: service_healthy
+
+networks:
+  backup: # outbound for the backup store; the host firewall narrows it (docs/runbooks/yedekleme.md)
+    driver_opts:
+      com.docker.network.bridge.name: jb-backup
+  edge:
+    ipam:
+      config:
+        - subnet: 172.30.0.0/24
+          # Docker hands out dynamic addresses only from the upper half, so the api never takes
+          # Caddy's fixed one.
+          ip_range: 172.30.0.128/25

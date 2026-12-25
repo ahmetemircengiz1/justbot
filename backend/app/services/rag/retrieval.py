@@ -51,7 +51,8 @@ from sqlalchemy.exc import DataError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db import Database, tenant_session
-from app.models import Chunk, Document, DocumentVersion
+from app.ids import PLATFORM_INSTITUTION_ID
+from app.models import BotCollection, Chunk, Collection, Document, DocumentVersion
 from app.providers.base import ProviderError
 from app.providers.embedding import EmbeddingProvider, EmbeddingTask
 from app.services.content.embedding import TokenBucket, embedding_label
@@ -86,6 +87,11 @@ class SearchSettings:
     # one flooded bot cannot drain the reserve the others answer from (RAG-050 search-only).
     query_embeddings_per_bot_per_minute: int = 30
     embedding_timeout_ms: int = 1000
+    # The text arms, both on in the product. A DOE run (Spec 06 section 8, EVL-064) turns them
+    # off: factor B's low level is the vector arm alone, factor E's the plain text arm without
+    # folding and typo tolerance.
+    text_arm: bool = True
+    folded_arm: bool = True
 
 
 def search_settings(settings) -> SearchSettings:
@@ -135,11 +141,27 @@ class SearchResult:
     timings_ms: dict[str, int] = field(default_factory=dict)
 
 
+def bot_chunks(institution_id: uuid.UUID, bot_id: uuid.UUID):
+    """The bot's own chunks and those of the platform collections it turned on (ING-111)."""
+    turned_on = (
+        select(BotCollection.collection_id)
+        .join(Collection, Collection.id == BotCollection.collection_id)
+        .where(
+            BotCollection.institution_id == institution_id,
+            BotCollection.bot_id == bot_id,
+            Collection.status == "active",
+        )
+    )
+    return or_(
+        and_(Chunk.institution_id == institution_id, Chunk.bot_id == bot_id),
+        and_(Chunk.institution_id == PLATFORM_INSTITUTION_ID, Chunk.collection_id.in_(turned_on)),
+    )
+
+
 def _searchable(institution_id: uuid.UUID, bot_id: uuid.UUID):
     """Searchable now: active, not an expired unpinned announcement, of this bot (RAG-033)."""
     return and_(
-        Chunk.institution_id == institution_id,
-        Chunk.bot_id == bot_id,
+        bot_chunks(institution_id, bot_id),
         Chunk.is_active.is_(True),
         or_(Chunk.pinned.is_(True), Chunk.expires_at.is_(None), Chunk.expires_at > func.now()),
     )
@@ -260,30 +282,37 @@ class HybridSearcher:
                 return
             arms["vector"] = [row[0] for row in rows]
 
+        text_on = [arm for arm, on in (("text", config.text_arm), ("folded", config.folded_arm)) if on]
+
         async def text_arms() -> None:
             # Both text arms on one connection, each behind a savepoint: a search holds at most
             # two pooled connections at a time.
+            if not text_on:
+                return
             try:
                 async with tenant_session(self._db, institution_id) as s:
-                    try:
-                        async with s.begin_nested():
-                            arms["text"] = await self._text(s, institution_id, bot_id, query)
-                    except Exception as error:
-                        failed("text", error)
-                    try:
-                        async with s.begin_nested():
-                            arms["folded"], result.corrections = await self._folded(s, institution_id, bot_id, query)
-                    except Exception as error:
-                        failed("folded", error)
+                    if config.text_arm:
+                        try:
+                            async with s.begin_nested():
+                                arms["text"] = await self._text(s, institution_id, bot_id, query)
+                        except Exception as error:
+                            failed("text", error)
+                    if config.folded_arm:
+                        try:
+                            async with s.begin_nested():
+                                arms["folded"], result.corrections = await self._folded(s, institution_id, bot_id, query)
+                        except Exception as error:
+                            failed("folded", error)
             except Exception as error:  # the connection itself (pool timeout, lost connection, commit)
-                for arm in ("text", "folded"):
+                for arm in text_on:
                     if f"{arm}_unavailable" not in result.flags:
                         arms.pop(arm, None)
                         failed(arm, error)
 
         await asyncio.gather(text_arms(), vector_arm())
         if not arms:  # nothing answered: an outage, not an empty result (Spec 03 section 13)
-            raise ProblemError(503, "search_unavailable") from failures[0]
+            # With the text arms off (a DOE run), a missing embedding leaves no arm and no error.
+            raise ProblemError(503, "search_unavailable") from (failures[0] if failures else None)
         result.timings_ms["search"] = _ms(started)
 
         fused = rrf(arms, k=config.rrf_k)[: config.fused_limit]

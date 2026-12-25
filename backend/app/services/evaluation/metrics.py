@@ -193,6 +193,9 @@ class CitedSource:
     header: str | None = None
     article_no: str | None = None  # the article number the prompt showed, not the ref's key
     published_at: datetime | None = None
+    # Every source it is matched by when one chunk holds several (a DOE run's fixed window,
+    # one per article); empty: `ref` alone.
+    refs: tuple[SourceRef, ...] = ()
 
     def view(self) -> SourceView:
         return SourceView(self.text, self.title, self.header, self.article_no, self.published_at)
@@ -365,7 +368,7 @@ def _cited_refs(item: ItemResult) -> list[SourceRef]:
     """The sources the answer's sentences cite: the prompt's sources, `cited`, picked by the
     sentences' S numbers; a source shown but never cited does not count (Spec 06 section 3)."""
     numbers = {c for s in item.sentences for c in s.citations if 1 <= c <= len(item.cited)}
-    return [item.cited[c - 1].ref for c in sorted(numbers)]
+    return [ref for c in sorted(numbers) for ref in (item.cited[c - 1].refs or (item.cited[c - 1].ref,))]
 
 
 def correct_refusal(items: Sequence[ItemResult]) -> float | None:

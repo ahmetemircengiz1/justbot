@@ -45,7 +45,7 @@ Hedef: aramanın birimi **anlamca bütün** olsun; mevzuatta bu birim **maddedir
 - **ING-035 (MUST)** SSS biçimi (soru + cevap çiftleri) tespit edilirse her çift tek chunk'tır.
 - **ING-036 (MUST)** Her chunk'ın aranabilir metni başına **bağlam başlığı** eklenir: `Belge adı › Bölüm › MADDE n – Başlık`. Bu başlık embedding'e ve tam metin indeksine girer; kullanıcıya gösterilen alıntıda ayrı alan olarak tutulur.
 - **ING-037 (MUST)** Chunk metninin iki sürümü saklanır: `text` (orijinal) ve `text_folded` (küçük harf + Türkçe karakter katlama: ç→c, ğ→g, ı→i, ö→o, ş→s, ü→u, â→a, î→i, û→u). İkincisi Türkçe karakter kullanmadan yazan kullanıcılar içindir (Spec 03 §3). `text_folded` bağlam başlığını da içerir (katlanmış `başlık + \n + metin`); böylece katlanmış kol `tsv` ile aynı metni arar (karar kaydı 2026-12-13-hibrit-arama).
-- **ING-038 (SHOULD)** Chunking stratejisi DOE faktörüdür (madde bazlı vs. sabit 512 token) — Spec 06 §8.
+- **ING-038 (SHOULD)** Chunking stratejisi DOE faktörüdür (madde bazlı vs. sabit 512 token) — Spec 06 §8. Sabit pencere, metninin geldiği maddeleri (yapısal stratejinin bulduğu madde başlangıçlarına göre, okuma sırasıyla) `attrs.articles` alanına yazar (EVL-064).
 - **Kabul:** `test_chunking_regulation.py` — örnek yönetmelikte madde sayısı = beklenen; her chunk tek `article_no`; property testler: (a) tüm chunk metinlerinin birleşimi kaynak metnin tamamını kapsar (kayıp yok), (b) hiçbir chunk üst sınırı aşmaz, (c) chunker hiçbir girdi için istisna kaçırmaz.
 
 ## 5. Enjeksiyon taraması (içerik)

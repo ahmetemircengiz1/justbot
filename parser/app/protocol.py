@@ -9,7 +9,7 @@ Request:  a JSON header line, then the body.
     {"v": 1, "op": "ping"}\\n
 Response: a JSON header line, then the body when there is one.
     {"v": 1, "ok": true, "size": <bytes>}\\n  + <size> bytes of UTF-8 JSON
-        ({"blocks": [...], "meta": {...}}, see app.blocks)
+        ({"blocks": [...], "meta": {...}}, see app.blocks; for `page`, {"page": {...}}, see app.page)
     {"v": 1, "ok": false, "code": "<error code>"}\\n
     {"v": 1, "ok": true, "pong": true}\\n
 
@@ -24,7 +24,7 @@ from typing import Any
 
 VERSION = 1
 MAX_HEADER_BYTES = 4096
-KINDS = ("pdf", "docx", "txt", "md", "html", "note")
+KINDS = ("pdf", "docx", "txt", "md", "html", "note", "page")
 # User-facing job codes the sandbox may answer with (Spec 02 §12).
 ERROR_CODES = (
     "unsupported_type",

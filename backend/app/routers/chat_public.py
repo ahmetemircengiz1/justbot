@@ -13,13 +13,14 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Awaitable
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, Header, Path, Request, Response
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field
 
+from app.errors import ProblemError
 from app.security.panel_auth import client_ip
 from app.models.chat import FEEDBACK_REASONS, MAX_FEEDBACK_COMMENT_CHARS
 from app.services.chat.helpers import ChatHelpers, FeedbackIn
@@ -110,6 +111,16 @@ async def pumped(
                 raise
         except Exception:  # the producer reports its own failures as an `error` event
             pass
+
+
+async def timed[T](answer: Awaitable[T], total_s: float) -> T:
+    """The whole answer within the stream's time limit, for a caller that does not stream."""
+    try:
+        async with asyncio.timeout(total_s):
+            return await answer
+    except TimeoutError:
+        logger.warning("chat_answer_timeout")
+        raise ProblemError(504, "request_timeout") from None
 
 
 @router.post("/messages", status_code=200, responses=ERRORS)

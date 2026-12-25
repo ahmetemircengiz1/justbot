@@ -13,6 +13,7 @@ from hypothesis import given
 from hypothesis import strategies as st
 
 from app.services.content import parsed, parser_client
+from app.services.crawl import page
 from app.services.content.job_states import FAILURE_CODES
 
 PARSER_APP = Path(__file__).resolve().parents[2] / "parser" / "app"
@@ -29,6 +30,7 @@ def _load(name: str) -> ModuleType:
 
 sandbox_protocol = _load("protocol")
 sandbox_blocks = _load("blocks")
+sandbox_page = _load("page")
 
 
 def test_protocol_constants_match():
@@ -49,6 +51,46 @@ def test_every_sandbox_code_is_a_job_failure_code():
 )
 def test_schema_constants_match(name):
     assert getattr(parsed, name) == getattr(sandbox_blocks, name)
+
+
+@pytest.mark.parametrize(
+    "name", ["PAGE_KEYS", "DATE_PLACES", "MAX_LINKS", "MAX_LINK_CHARS", "MAX_PAGE_TITLE", "MAX_COUNT"]
+)
+def test_page_schema_constants_match(name):
+    assert getattr(page, name) == getattr(sandbox_page, name)
+
+
+def test_page_patterns_match():
+    assert page.ISO_DATE.pattern == sandbox_page.ISO_DATE.pattern
+    assert page._UNPRINTABLE.pattern == sandbox_page._UNPRINTABLE.pattern
+
+
+_page_values = st.fixed_dictionaries(
+    {
+        "title": st.one_of(st.text(max_size=5), st.just("x" * 301), st.integers()),
+        "links": st.one_of(st.lists(st.one_of(st.text(max_size=8), st.just("base https://a.b/")), max_size=3), st.text(max_size=2)),
+        "dates": st.dictionaries(
+            st.sampled_from(["structured", "time", "text", "other"]),
+            st.one_of(st.sampled_from(["2026-11-01", "2026-13-01", "1899-01-01", ""]), st.integers()),
+            max_size=3,
+        ),
+        "noindex": st.one_of(st.booleans(), st.integers(min_value=0, max_value=1)),
+        "scripts": st.one_of(st.integers(min_value=-1, max_value=3), st.booleans()),
+        "chars": st.integers(min_value=-1, max_value=3),
+        "sha256": st.one_of(st.none(), st.just("a" * 64), st.just("A" * 64), st.text(max_size=3)),
+    },
+    optional={"extra": st.integers()},
+)
+
+
+@given(_page_values)
+def test_a_page_description_is_accepted_or_refused_never_crashes(value):
+    try:
+        info = page.check_page({"page": value})
+    except ValueError:
+        return
+    assert (info.sha256 is None) == (info.chars == 0)
+    assert all(not link.startswith("base ") for link in info.links)
 
 
 _names = st.one_of(st.sampled_from(["article", "ocr", "row_count", "x" * 32, "x" * 33, "", "bad key", "ş", "a_b"]), st.text(max_size=4))

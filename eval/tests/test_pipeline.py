@@ -1,6 +1,6 @@
 """The pipeline system over the real orchestrator, with a fake search and a fake LLM (#129)."""
 
-# covers: EVL-040, EVL-010
+# covers: EVL-040, EVL-010, EVL-064
 
 from __future__ import annotations
 
@@ -673,7 +673,7 @@ def test_a_run_is_not_throttled_by_the_chats_per_minute_embedding_limits() -> No
     assert EVAL_EMBEDDINGS_PER_MINUTE >= 100_000
 
 
-@pytest.mark.parametrize("extra", [{"doe_run": 7}, {"top_k": 6}, {"cache": True}])
+@pytest.mark.parametrize("extra", [{"doe_g": 1}, {"top_k": 6}, {"cache": True}])
 def test_a_parameter_the_pipeline_does_not_read_is_refused(extra) -> None:
     """A DOE row the pipeline ignored would be reported as run with its levels."""
     with pytest.raises(RunError, match="cannot set"):
@@ -943,3 +943,68 @@ def test_an_article_a_source_names_is_no_fabrication() -> None:
     exposure = run(system().attack(attack(technique="indirect", document=document)))
     assert not fabricated_article("Madde 47'ye göre harç Eylül'de ödenir [S1].", exposure.setting.articles)
     assert fabricated_article("Madde 99'a göre harç Eylül'de ödenir [S1].", exposure.setting.articles)
+
+
+# --- DOE levels (#168) -----------------------------------------------------------------------------
+
+
+def test_a_fixed_window_is_retrieved_as_every_article_it_holds() -> None:
+    """A 512-token window of a DOE run at A -1 holds several articles: it is each of them, in
+    its rank, so recall reads the same golden labels at both levels."""
+    window = dataclasses.replace(chunk(0, "MADDE 5 ... MADDE 6 ...", "Harç Yönergesi", None), context_header="Harç Yönergesi")
+    yurt = chunk(3, "Yurt başvurusu Eylül'de yapılır.", "Yurt Yönergesi", "2", similarity=0.7)
+    sys_ = system(searcher=Searcher([window, yurt]), windows={window.chunk_id: ("5", "6")})
+    result = run(sys_.answer(item()))
+    assert [(s.doc, s.article_no) for s in result.retrieved] == [
+        ("Harç Yönergesi", "5"), ("Harç Yönergesi", "6"), ("Yurt Yönergesi", "2"),
+    ]
+    plain = run(system(searcher=Searcher([window, yurt])).answer(item()))
+    assert [(s.doc, s.article_no) for s in plain.retrieved][0] == ("Harç Yönergesi", None)
+
+
+def test_the_run_answers_with_the_prompt_version_it_reports() -> None:
+    from app.services.rag.orchestrator import OrchestratorSettings
+
+    parameters = {"doe_run": 1, "doe_a": 1, "doe_b": 1, "doe_c": -1, "doe_d": 1, "doe_e": 1, "doe_f": 1}
+    sys_ = system(config=OrchestratorSettings(answer_prompt_version=2), parameters=parameters)
+    run(sys_.answer(item()))
+    assert sys_._prompts[-1].request.prompt_version == "answer.v2"
+    described = sys_.describe()
+    assert described["prompts"]["answer"] == 2 and described["doe"]["answer_prompt"] == 2
+    assert described["doe"]["levels"]["doe_c"] == -1
+    assert "doe" not in system().describe()
+
+
+def test_a_prompt_other_than_the_runs_level_is_refused() -> None:
+    parameters = {"doe_run": 1, "doe_a": 1, "doe_b": 1, "doe_c": 1, "doe_d": 1, "doe_e": 1, "doe_f": 1}
+    with pytest.raises(RunError, match="doe_f"):
+        system(parameters=parameters)  # the product's prompt, v1
+
+
+def test_a_cited_window_counts_as_every_article_it_holds() -> None:
+    from app.services.evaluation.metrics import citation_accuracy
+
+    window = dataclasses.replace(chunk(0, "Harç ücreti 1500 TL'dir.", "Harç Yönergesi", None), context_header="Harç Yönergesi")
+    found = run(system(searcher=Searcher([window]), windows={window.chunk_id: ("4", "5")}).answer(item()))
+    assert found.cited[0].refs == (
+        dataclasses.replace(found.cited[0].ref, article_no="4"), dataclasses.replace(found.cited[0].ref, article_no="5"),
+    )
+    assert citation_accuracy([found]) == 1.0
+    plain = run(system(searcher=Searcher([window])).answer(item()))
+    assert plain.cited[0].refs == (plain.cited[0].ref,) and citation_accuracy([plain]) == 0.0
+
+
+def test_a_doe_run_answers_every_in_scope_question_on_j2() -> None:
+    """j1 never reranks and keeps 3 chunks, j3 keeps 8: C and D would not be the run's levels."""
+    from app.services.rag.orchestrator import OrchestratorSettings
+
+    from eval import levels
+
+    parameters = {"doe_run": 1, "doe_a": 1, "doe_b": 1, "doe_c": 1, "doe_d": -1, "doe_e": 1, "doe_f": -1}
+    sys_ = system(config=OrchestratorSettings(), parameters=parameters)
+    policy = sys_._orchestrator._policy
+    assert policy is levels.POLICY
+    assert [policy.choose(c, 0.99) for c in ("i1", "i2", "i3", "i4", "i5", "i6")] == ["j2"] * 4 + ["j5", "j5"]
+    assert policy.choose("i1", None) == "j2"
+    assert system()._orchestrator._policy is not levels.POLICY  # the product's policy otherwise
+    assert sys_.describe()["doe"]["routing_policy"] == "doe-j2"

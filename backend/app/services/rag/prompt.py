@@ -35,7 +35,10 @@ from app.services.rag.answerability import Refusal, refusal, safe_url
 from app.services.rag.retrieval import Candidate
 
 PROMPT_NAME = "answer"
-PROMPT_VERSION = 1
+PROMPT_VERSION = 1  # the product's answer prompt
+# Every answer prompt a run may choose: v2 is the short rules, factor F of the DOE (Spec 06
+# section 8). The product stays on PROMPT_VERSION.
+ANSWER_PROMPT_VERSIONS = (1, 2)
 CONFLICT_PROMPT_NAME = "answer_conflict"
 CONFLICT_PROMPT_VERSION = 1
 UPDATE_PROMPT_NAME = "answer_update"
@@ -254,8 +257,11 @@ def build_answer_prompt(
     generation: GenerationSettings,
     conflicts: Iterable[tuple[uuid.UUID, uuid.UUID]] = (),
     canary: str | None = None,
+    prompt_version: int = PROMPT_VERSION,
 ) -> AnswerPrompt:
     """The question must already be masked (SEC-030); the caller owns that step."""
+    if prompt_version not in ANSWER_PROMPT_VERSIONS:
+        raise ValueError("unknown answer prompt version")
     if not candidates:
         raise ValueError("an answer prompt needs at least one source")
     short = pipeline == SHORT_PIPELINE
@@ -264,14 +270,14 @@ def build_answer_prompt(
         raise ValueError("a canary is 16 letters and digits")
     numbered = tuple(PromptSource(f"S{n}", c) for n, c in enumerate(order_sources(candidates), 1))
     pairs = _conflicts(numbered, conflicts)
-    system = load_prompt(PROMPT_NAME, PROMPT_VERSION).render(
+    system = load_prompt(PROMPT_NAME, prompt_version).render(
         institution=_one_line(institution),
         bot_name=_one_line(bot_name),
         max_words=str(MAX_WORDS_SHORT if short else MAX_WORDS),
         answer_language=LANGUAGE_NAMES[lang],
         canary=canary,
     )
-    version = load_prompt(PROMPT_NAME, PROMPT_VERSION).label
+    version = load_prompt(PROMPT_NAME, prompt_version).label
     notices: list[str] = []
     if pairs:
         conflict = load_prompt(CONFLICT_PROMPT_NAME, CONFLICT_PROMPT_VERSION)

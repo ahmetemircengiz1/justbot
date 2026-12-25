@@ -1,0 +1,203 @@
+# promtool test rules deploy/monitoring/alerts.test.yml (run by backend/tests/test_monitoring.py
+# when Docker is there): each alert fires on its condition and stays quiet below it.
+rule_files: [alerts.yml]
+evaluation_interval: 1m
+tests:
+  - interval: 1m
+    input_series:
+      - series: 'up{job="api"}'
+        values: "1 1 0 0 0 0"
+      - series: 'justbot_http_requests_total{status_class="2xx",route="/x",method="GET"}'
+        values: "0+100x20"
+      - series: 'justbot_http_requests_total{status_class="5xx",route="/x",method="GET"}'
+        values: "0+5x20"
+      - series: 'justbot_prompt_leaks_total{kind="canary"}'
+        values: "0 0 1 1"
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: ApiDown
+        exp_alerts:
+          - exp_labels: {severity: P1, job: api}
+            exp_annotations:
+              summary: The api does not answer its scrape.
+              runbook: docs/runbooks/alarmlar.md#apidown
+      - eval_time: 12m
+        alertname: HighErrorRate
+        exp_alerts:
+          - exp_labels: {severity: P1}
+            exp_annotations:
+              summary: Visitor requests end in server errors (over 2%, or five in 5 minutes at low traffic).
+              runbook: docs/runbooks/alarmlar.md#higherrorrate
+      - eval_time: 3m
+        alertname: PromptLeak
+        exp_alerts:
+          - exp_labels: {severity: P1, kind: canary}
+            exp_annotations:
+              summary: The output guard caught a canary or prompt leak.
+              runbook: docs/runbooks/alarmlar.md#promptleak
+  - interval: 1h
+    input_series:
+      # Last backup at hour 0 (time 0); the next ones fail.
+      - series: 'justbot_backup_last_success_timestamp_seconds{instance="node-exporter:9100",job="node"}'
+        values: "0x30"
+    alert_rule_test:
+      - eval_time: 20h
+        alertname: BackupStale
+        exp_alerts: []
+      - eval_time: 28h
+        alertname: BackupStale
+        exp_alerts:
+          - exp_labels: {severity: P2}
+            exp_annotations:
+              summary: No backup has finished in the last 26 hours.
+              runbook: docs/runbooks/alarmlar.md#backupstale
+  - interval: 5m
+    input_series:
+      # Archived at 600, then failing from 900 on (the store's key was rotated).
+      - series: 'justbot_wal_last_archived_timestamp_seconds{job="node"}'
+        values: "600x20"
+      - series: 'justbot_wal_last_failed_timestamp_seconds{job="node"}'
+        values: "0 0 0 900 1200 1500 1800 2100 2400 2700 3000 3300 3600 3900 4200 4500 4800 5100 5400 5700 6000"
+      - series: 'justbot_wal_checked_timestamp_seconds{job="node"}'
+        values: "0+300x20"
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: WalArchiveFailing
+        exp_alerts: []
+      - eval_time: 40m
+        alertname: WalArchiveFailing
+        exp_alerts:
+          - exp_labels: {severity: P2}
+            exp_annotations:
+              summary: WAL archiving to the backup store is failing.
+              runbook: docs/runbooks/alarmlar.md#walarchivefailing
+      - eval_time: 90m
+        alertname: WalArchiveUnchecked
+        exp_alerts: []
+  - interval: 1m
+    input_series:
+      # Night: only scrapes and a single failed request at minute 8. A plain ratio would page.
+      - series: 'justbot_http_requests_total{status_class="2xx",route="/metrics",method="GET"}'
+        values: "0+2x20"
+      - series: 'justbot_http_requests_total{status_class="2xx",route="/x",method="GET"}'
+        values: "0+1x20"
+      - series: 'justbot_http_requests_total{status_class="5xx",route="/x",method="GET"}'
+        values: "0 0 0 0 0 0 0 0 1 1 1 1 1 1 1 1 1 1 1 1 1"
+    alert_rule_test:
+      - eval_time: 13m
+        alertname: HighErrorRate
+        exp_alerts: []
+  - interval: 1m
+    input_series:
+      # A quiet outage: every one of six requests a minute fails. Under 50 requests, still a page.
+      - series: 'justbot_http_requests_total{status_class="5xx",route="/x",method="GET"}'
+        values: "0+6x20"
+    alert_rule_test:
+      - eval_time: 12m
+        alertname: HighErrorRate
+        exp_alerts:
+          - exp_labels: {severity: P1}
+            exp_annotations:
+              summary: Visitor requests end in server errors (over 2%, or five in 5 minutes at low traffic).
+              runbook: docs/runbooks/alarmlar.md#higherrorrate
+  - interval: 1m
+    input_series:
+      # 100 answers an hour, 3 replaced: under 5%, quiet.
+      - series: 'justbot_rag_answers_total{pipeline="j2",outcome="answered"}'
+        values: "0+2x120"
+      - series: 'justbot_rag_refusals_total{reason="grounding_failed"}'
+        values: "0+0.05x120"
+      - series: 'justbot_http_requests_total{status_class="2xx",route="/x",method="GET"}'
+        values: "0+100x120"
+      - series: 'justbot_http_requests_total{status_class="5xx",route="/x",method="GET"}'
+        values: "0+1x120"
+    alert_rule_test:
+      - eval_time: 90m
+        alertname: GroundingReplaceRate
+        exp_alerts: []
+      - eval_time: 90m
+        alertname: HighErrorRate
+        exp_alerts: []
+  - interval: 1m
+    input_series:
+      - series: 'justbot_rag_answers_total{pipeline="j2",outcome="answered"}'
+        values: "0+2x120"
+      - series: 'justbot_rag_refusals_total{reason="grounding_failed"}'
+        values: "0+0.2x120"
+    alert_rule_test:
+      - eval_time: 90m
+        alertname: GroundingReplaceRate
+        exp_alerts:
+          - exp_labels: {severity: P2}
+            exp_annotations:
+              summary: More than 5% of answers were replaced for missing grounding in the last hour.
+              runbook: docs/runbooks/alarmlar.md#groundingreplacerate
+  - interval: 1m
+    input_series:
+      - series: 'justbot_scheduled_job_last_ok_timestamp_seconds{name="ok"}'
+        values: "0+60x60"
+      - series: 'justbot_scheduled_job_interval_seconds{name="ok"}'
+        values: "60x60"
+      - series: 'justbot_scheduled_job_last_ok_timestamp_seconds{name="stuck"}'
+        values: "0x60"
+      - series: 'justbot_scheduled_job_interval_seconds{name="stuck"}'
+        values: "60x60"
+    alert_rule_test:
+      - eval_time: 45m
+        alertname: ScheduledJobStale
+        exp_alerts:
+          - exp_labels: {severity: P2, name: stuck}
+            exp_annotations:
+              summary: A scheduled worker job has not succeeded for three of its intervals.
+              runbook: docs/runbooks/alarmlar.md#scheduledjobstale
+  - interval: 1m
+    input_series:
+      - series: 'justbot_scheduled_job_backlog_since_timestamp_seconds{name="behind"}'
+        values: "1x1600"
+      - series: 'justbot_scheduled_job_backlog_since_timestamp_seconds{name="clear"}'
+        values: "0x1600"
+      - series: 'justbot_scheduled_job_interval_seconds{name="behind"}'
+        values: "3600x1600"
+      - series: 'justbot_scheduled_job_interval_seconds{name="clear"}'
+        values: "3600x1600"
+      - series: 'justbot_scheduled_job_backlog_since_timestamp_seconds{name="daily"}'
+        values: "1x1600"
+      - series: 'justbot_scheduled_job_interval_seconds{name="daily"}'
+        values: "86400x1600"
+    alert_rule_test:
+      - eval_time: 1560m
+        alertname: ScheduledJobBacklog
+        exp_alerts:
+          - exp_labels: {severity: P2, name: behind}
+            exp_annotations:
+              summary: A scheduled job has run out of its budget with work left for a day.
+              runbook: docs/runbooks/alarmlar.md#scheduledjobbacklog
+  - interval: 1h
+    input_series:
+      # The archive ran at hour 0 and then stopped.
+      - series: 'justbot_log_archive_last_ok_timestamp_seconds{instance="node-exporter:9100",job="node"}'
+        values: "0x30"
+    alert_rule_test:
+      - eval_time: 25h
+        alertname: LogArchiveStale
+        exp_alerts: []
+      - eval_time: 28h
+        alertname: LogArchiveStale
+        exp_alerts:
+          - exp_labels: {severity: P3}
+            exp_annotations:
+              summary: The daily error-log archive has not run for 26 hours.
+              runbook: docs/runbooks/alarmlar.md#logarchivestale
+  - interval: 1h
+    input_series:
+      # Monitoring is up, the archive never ran: the absent branch.
+      - series: 'up{job="node"}'
+        values: "1x3"
+    alert_rule_test:
+      - eval_time: 1h
+        alertname: LogArchiveStale
+        exp_alerts:
+          - exp_labels: {severity: P3}
+            exp_annotations:
+              summary: The daily error-log archive has not run for 26 hours.
+              runbook: docs/runbooks/alarmlar.md#logarchivestale

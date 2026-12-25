@@ -32,6 +32,7 @@ PARSERS: dict[str, Parser] = {
     "pdf": _lazy("app.parsers.pdf", "parse_pdf"),
     "docx": _lazy("app.parsers.docx", "parse_docx"),
     "html": _lazy("app.parsers.html", "parse_html"),
+    "page": _lazy("app.parsers.webpage", "parse_page"),
     "txt": _lazy("app.parsers.text", "parse_plain_text"),
     "md": _lazy("app.parsers.text", "parse_markdown"),
     "note": _lazy("app.parsers.text", "parse_markdown"),

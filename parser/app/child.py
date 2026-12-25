@@ -14,6 +14,7 @@ from typing import Any
 
 from app.blocks import check_document
 from app.errors import ParseError
+from app.page import check_page
 from app.parsers import PARSERS, Parser
 
 
@@ -23,7 +24,7 @@ def run(kind: str, data: bytes, parsers: Mapping[str, Parser]) -> dict[str, Any]
         return {"ok": False, "code": "internal"}
     try:
         document = parser(data)
-        check_document(document)
+        (check_page if kind == "page" else check_document)(document)
     except ParseError as error:
         return {"ok": False, "code": error.code}
     except MemoryError:

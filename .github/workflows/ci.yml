@@ -6,6 +6,8 @@ on:
   pull_request:
   push:
     branches: [main]
+  # The release pipeline runs this whole suite first: red, no image (OPS-021).
+  workflow_call:
   workflow_dispatch: # a full run by hand
 
 permissions:

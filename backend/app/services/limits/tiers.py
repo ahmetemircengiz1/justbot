@@ -386,11 +386,14 @@ class AllowanceExhausted(ProblemError):
 
 
 def _allowance_tiers(
-    subject: str, ip: str, widget_id: str, bot_id: str, allowance: tuple[int, timedelta], ip_factor: int
+    subject: str, ip: str | None, widget_id: str, bot_id: str, allowance: tuple[int, timedelta], ip_factor: int
 ) -> list[Tier]:
     questions, window = allowance
+    own = Tier("subject", f"{widget_id}:{subject}", questions, window)
+    if ip is None:  # asked through an institution's server: its address says nothing of the asker
+        return [own]
     return [
-        Tier("subject", f"{widget_id}:{subject}", questions, window),
+        own,
         # Per bot, across its widgets: an id cleared to start over meets one ceiling (SEC-061).
         Tier("subject_ip", f"{bot_id}:{address_key(ip)}", questions * ip_factor, window),
     ]
@@ -413,7 +416,7 @@ async def require_question(
     clock: Clock,
     *,
     subject: str,
-    ip: str,
+    ip: str | None,
     widget_id: str,
     bot_id: str,
     allowance: tuple[int, timedelta],
@@ -433,7 +436,7 @@ async def refund_question(
     limiter: TieredLimiter,
     *,
     subject: str,
-    ip: str,
+    ip: str | None,
     widget_id: str,
     bot_id: str,
     allowance: tuple[int, timedelta],
@@ -449,7 +452,7 @@ async def spend_question(
     clock: Clock,
     *,
     subject: str,
-    ip: str,
+    ip: str | None,
     widget_id: str,
     bot_id: str,
     allowance: tuple[int, timedelta],

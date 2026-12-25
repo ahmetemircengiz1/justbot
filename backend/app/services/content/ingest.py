@@ -39,14 +39,15 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Protocol
 
-from sqlalchemy import delete, func, insert, select, update
+from sqlalchemy import delete, func, insert, select, text, update
 
 from app.clock import Clock
 from app.db import Database, tenant_session
-from app.ids import uuid7
-from app.models import Bot, Chunk, Document, DocumentVersion, Institution, Job, Source
+from app.ids import PLATFORM_INSTITUTION_ID, uuid7
+from app.models import Bot, Chunk, Collection, Document, DocumentVersion, Institution, Job, Source
 from app.providers.object_store import ObjectStore, ObjectStoreError
 from app.services.content.chunking import STRATEGIES, chunk_document
+from app.services.content.conflict_store import find_conflicts
 from app.services.content.vocabulary import content_changed, lock_bot
 from app.services.limits.quota import QuotaScope, metered
 from app.services.content.embedding import EmbeddingPipeline, EmbedItem, stored_embeddings
@@ -82,7 +83,7 @@ class Target:
     status: str
     document_id: uuid.UUID
     source_id: uuid.UUID
-    bot_id: uuid.UUID
+    bot_id: uuid.UUID | None  # None: a platform collection's document (ARC-024)
     storage_key: str
     content_type: str
     title: str
@@ -92,11 +93,18 @@ class Target:
     expires_at: datetime | None
     strategy: str
     quality: dict[str, Any]
+    collection_id: uuid.UUID | None = None
 
 
 def strategy_of(settings: Mapping[str, Any] | None) -> str:
     value = (settings or {}).get(STRATEGY_SETTING)
     return value if isinstance(value, str) and value in STRATEGIES else "structured"
+
+
+def needs_approval(kind: str, external_id: str | None) -> bool:
+    """Whether a source waits for an editor before anything of it is found (ING-093, ING-101):
+    what an API key pushed or the crawler brought, not what a member added in the panel."""
+    return kind in ("push", "crawl_section") or external_id is not None
 
 
 def searchable(*, review_status: str, source_status: str, current: bool, pinned: bool,
@@ -231,7 +239,8 @@ class IngestPipeline:
         vectors = ctx.data["vectors"]
         now = self._clock()
         async with tenant_session(self._db, ctx.institution_id) as s:
-            await lock_bot(s, ctx.institution_id, target.bot_id)  # the bot row first (see vocabulary.py)
+            if target.bot_id is not None:
+                await lock_bot(s, ctx.institution_id, target.bot_id)  # the bot row first (see vocabulary.py)
             document = (
                 await s.execute(
                     select(Document.current_version_id)
@@ -241,7 +250,7 @@ class IngestPipeline:
             ).one_or_none()
             source = (
                 await s.execute(
-                    select(Source.status)
+                    select(Source.status, Source.kind, Source.external_id, Source.approved_at)
                     .where(Source.id == target.source_id, Source.institution_id == ctx.institution_id)
                     .with_for_update()
                 )
@@ -276,7 +285,8 @@ class IngestPipeline:
                 logger.info("ingest_already_indexed")
                 return
             current = await self._becomes_current(s, document.current_version_id, target, ctx.institution_id)
-            source_status = "active" if source.status == "pending" else source.status
+            waits = source.approved_at is None and needs_approval(source.kind, source.external_id)
+            source_status = "active" if source.status == "pending" and not waits else source.status
             if source_status != source.status:
                 await s.execute(
                     update(Source)
@@ -300,6 +310,7 @@ class IngestPipeline:
                         "id": uuid7(),
                         "institution_id": ctx.institution_id,
                         "bot_id": target.bot_id,
+                        "collection_id": target.collection_id,
                         "document_version_id": target.version_id,
                         "ordinal": chunk.ordinal,
                         "heading_path": list(chunk.heading_path),
@@ -320,7 +331,12 @@ class IngestPipeline:
                         "flags": review["flags"],
                         "review_status": review["review_status"],
                         "is_active": active,
-                        "attrs": {"kind": chunk.kind, "overlap_chars": chunk.overlap_chars},
+                        "attrs": {
+                            "kind": chunk.kind,
+                            "overlap_chars": chunk.overlap_chars,
+                            # A fixed window's articles (Spec 06 section 8): a DOE run's recall.
+                            **({"articles": list(chunk.articles)} if chunk.articles else {}),
+                        },
                         "created_at": now,
                     }
                 )
@@ -355,8 +371,17 @@ class IngestPipeline:
                 .where(DocumentVersion.id == target.version_id, DocumentVersion.institution_id == ctx.institution_id)
                 .values(status="ready", error_code=None)
             )
-            await content_changed(s, ctx.institution_id, target.bot_id)
+            if target.bot_id is not None:
+                await content_changed(s, ctx.institution_id, target.bot_id)
+            elif target.collection_id is not None:
+                # Every bot reading the collection, in whichever institution (ING-112).
+                await s.execute(text("SELECT collection_changed(:collection)"), {"collection": target.collection_id})
         await ctx.report(indexed=len(rows), searchable=sum(1 for row in rows if row["is_active"]))
+        if current and target.bot_id is not None:
+            try:  # advice for the editor (ING-061): never fails the job, search goes on without it
+                await find_conflicts(self._db, ctx.institution_id, target.bot_id, target.document_id, target.version_id)
+            except Exception as error:  # noqa: BLE001
+                logger.warning("conflict_check_failed error=%s", type(error).__name__)
 
     # --- failure hook ---------------------------------------------------------------------
 
@@ -367,23 +392,25 @@ class IngestPipeline:
 
     @staticmethod
     async def _quota_scope(s, ctx: StageContext) -> QuotaScope:
+        """The bot's, or for a platform collection the platform tenant's (no bot of its own)."""
         row = (
             await s.execute(
                 select(Bot.id, Bot.settings, Institution.monthly_token_budget)
-                .join(Document, Document.bot_id == Bot.id)
-                .join(DocumentVersion, DocumentVersion.document_id == Document.id)
-                .join(Institution, Institution.id == Bot.institution_id)
+                .select_from(DocumentVersion)
+                .join(Document, Document.id == DocumentVersion.document_id)
+                .join(Institution, Institution.id == Document.institution_id)
+                .outerjoin(Bot, Bot.id == Document.bot_id)
                 .where(
                     DocumentVersion.id == ctx.document_version_id,
                     DocumentVersion.institution_id == ctx.institution_id,
                 )
             )
         ).one_or_none()
-        if row is None:
+        if row is None or (row.id is None and ctx.institution_id != PLATFORM_INSTITUTION_ID):
             raise JobFailure("internal")
         return QuotaScope(
             institution_id=str(ctx.institution_id),
-            bot_id=str(row.id),
+            bot_id=str(row.id) if row.id is not None else "platform",
             institution_monthly=int(row.monthly_token_budget or 0),
             bot_settings=dict(row.settings or {}),
         )
@@ -410,10 +437,12 @@ class IngestPipeline:
                         Source.tier,
                         Bot.id.label("bot_id"),
                         Bot.settings,
+                        Collection.id.label("collection_id"),
                     )
                     .join(Document, Document.id == DocumentVersion.document_id)
                     .join(Source, Source.id == Document.source_id)
-                    .join(Bot, Bot.id == Document.bot_id)
+                    .outerjoin(Bot, Bot.id == Document.bot_id)
+                    .outerjoin(Collection, Collection.source_id == Source.id)
                     .where(
                         DocumentVersion.id == ctx.document_version_id,
                         DocumentVersion.institution_id == ctx.institution_id,
@@ -422,6 +451,9 @@ class IngestPipeline:
             ).one_or_none()
         if row is None or row.storage_key is None:
             raise JobFailure("internal")
+        platform = row.collection_id is not None and ctx.institution_id == PLATFORM_INSTITUTION_ID
+        if row.bot_id is None and not platform:
+            raise JobFailure("internal")  # a document without a bot is a platform collection's only
         return Target(
             version_id=row.id,
             version_no=row.version_no,
@@ -438,6 +470,7 @@ class IngestPipeline:
             expires_at=row.expires_at,
             strategy=strategy_of(row.settings),
             quality=dict(row.quality or {}),
+            collection_id=row.collection_id if platform else None,
         )
 
     async def _read(self, institution_id: uuid.UUID, key: str) -> bytes:

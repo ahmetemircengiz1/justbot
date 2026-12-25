@@ -32,6 +32,7 @@ from pathlib import Path
 from typing import Any
 
 from app.blocks import check_document
+from app.page import check_page
 from app.config import Limits
 from app.protocol import ERROR_CODES
 
@@ -199,7 +200,7 @@ def _interpret(output: bytes) -> Outcome:
         return failed("internal")
     document = {k: v for k, v in result.items() if k != "ok"}
     try:
-        check_document(document)
+        (check_page if set(document) == {"page"} else check_document)(document)
     except (ValueError, RecursionError):
         return failed("internal")
     return Outcome(document, None)
