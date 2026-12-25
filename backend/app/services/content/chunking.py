@@ -30,7 +30,10 @@ structured (the default)
 
 fixed
 - The whole text in consecutive windows of at most 512 tokens, cut at word
-  boundaries; no structure, no overlap.
+  boundaries; no structure, no overlap. A window records the articles its text
+  comes from (`articles`), the regulation's article starts as the structured
+  strategy finds them: a DOE run's recall (Spec 06 section 8) names its sources
+  by article.
 
 Every chunk carries a context header `Document > Section > MADDE n - Title`
 (ING-036) kept apart from its text: the embedding and the full-text index get
@@ -125,6 +128,7 @@ class Chunk:
     token_count: int
     overlap_chars: int  # leading characters repeated from the chunk before (sentence or table header)
     content_sha: str  # sha256 of the context header and the text (ING-053)
+    articles: tuple[str, ...] = ()  # a fixed window's articles, in reading order
 
     @property
     def searchable_text(self) -> str:
@@ -149,6 +153,7 @@ class _Draft:
     article_no: str | None = None
     pages: list[int] = field(default_factory=list)
     overlap_chars: int = 0
+    articles: tuple[str, ...] = ()
 
 
 def chunk_document(blocks: Iterable[dict[str, Any]], *, title: str, strategy: str = "structured") -> list[Chunk]:
@@ -276,24 +281,45 @@ def _table_pieces(text: str, limit: int) -> list[tuple[str, int]]:
 # -- strategies ---------------------------------------------------------------------------
 
 
+def _item_articles(items: list[_Block]) -> list[str | None]:
+    """The article each block belongs to, as the structured strategy would chunk it: none
+    before the first article, after an annex heading, or in a text with fewer than two."""
+    starts = _article_starts(items)
+    if len(starts) < 2:
+        return [None] * len(items)
+    opening = set(starts)
+    found: list[str | None] = []
+    current: str | None = None
+    for index, item in enumerate(items):
+        if index in opening:
+            current = _article_label(item)[0]
+        elif current is not None and _is_annex(item):
+            current = None
+        found.append(current)
+    return found
+
+
 def _fixed(items: list[_Block]) -> Iterator[_Draft]:
-    units: list[tuple[str, int | None]] = []
-    for item in items:
-        units.extend((piece, item.page) for piece in _words(item.text, FIXED_TOKENS))
+    units: list[tuple[str, int | None, str | None]] = []
+    for item, article in zip(items, _item_articles(items), strict=True):
+        units.extend((piece, item.page, article) for piece in _words(item.text, FIXED_TOKENS))
     current: list[str] = []
     pages: list[int] = []
+    articles: dict[str, None] = {}  # ordered, once each
     tokens = 0
-    for word, page in units:
+    for word, page, article in units:
         cost = _word_tokens(word)
         if current and tokens + cost > FIXED_TOKENS:
-            yield _Draft("window", " ".join(current), (), pages=pages)
-            current, pages, tokens = [], [], 0
+            yield _Draft("window", " ".join(current), (), pages=pages, articles=tuple(articles))
+            current, pages, articles, tokens = [], [], {}, 0
         current.append(word)
         tokens += cost
         if page is not None:
             pages.append(page)
+        if article is not None:
+            articles[article] = None
     if current:
-        yield _Draft("window", " ".join(current), (), pages=pages)
+        yield _Draft("window", " ".join(current), (), pages=pages, articles=tuple(articles))
 
 
 def _is_article_start(item: _Block) -> bool:
@@ -604,4 +630,5 @@ def _finish(ordinal: int, draft: _Draft, document_title: str) -> Chunk:
         token_count=count_tokens(draft.text),
         overlap_chars=draft.overlap_chars,
         content_sha=digest,
+        articles=draft.articles,
     )

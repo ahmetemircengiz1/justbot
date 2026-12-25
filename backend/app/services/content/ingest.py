@@ -331,7 +331,12 @@ class IngestPipeline:
                         "flags": review["flags"],
                         "review_status": review["review_status"],
                         "is_active": active,
-                        "attrs": {"kind": chunk.kind, "overlap_chars": chunk.overlap_chars},
+                        "attrs": {
+                            "kind": chunk.kind,
+                            "overlap_chars": chunk.overlap_chars,
+                            # A fixed window's articles (Spec 06 section 8): a DOE run's recall.
+                            **({"articles": list(chunk.articles)} if chunk.articles else {}),
+                        },
                         "created_at": now,
                     }
                 )

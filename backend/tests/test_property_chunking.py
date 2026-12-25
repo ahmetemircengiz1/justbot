@@ -71,3 +71,14 @@ def test_fixed_chunking_keeps_all_text_within_limits(blocks: list[dict]) -> None
 def test_any_checked_blocks_and_title_never_raise(blocks: list[dict], title: str) -> None:
     for strategy in ("structured", "fixed"):
         chunk_document(blocks, title=title, strategy=strategy)
+
+
+@given(DOCUMENTS)
+def test_fixed_windows_name_the_articles_the_structured_chunks_have(blocks: list[dict]) -> None:
+    """EVL-064: a window's articles are the structured strategy's, so both levels of the DOE's
+    chunking factor are scored against the same golden labels."""
+    structured = chunk_document(blocks, title="Belge")
+    fixed = chunk_document(blocks, title="Belge", strategy="fixed")
+    assert {a for chunk in fixed for a in chunk.articles} == {c.article_no for c in structured if c.article_no}
+    assert all(len(set(chunk.articles)) == len(chunk.articles) for chunk in fixed)
+    assert all(chunk.articles == () for chunk in structured)

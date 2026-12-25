@@ -169,6 +169,8 @@ class OrchestratorSettings:
     ttft_timeout_s: float = TTFT_TIMEOUT_S
     stream_timeout_s: float = 30.0
     cache_enabled: bool = True
+    # The answer prompt's version: the product's, or a DOE run's factor F (Spec 06 section 8).
+    answer_prompt_version: int = PROMPT_VERSION
 
 
 def orchestrator_settings(settings: Settings) -> OrchestratorSettings:
@@ -563,6 +565,7 @@ class Orchestrator:
             pipeline=pipeline,
             generation=generation_settings(self._settings),
             conflicts=conflicts,
+            prompt_version=self._config.answer_prompt_version,
         )
         trace.timings_ms["prompt"] = _ms(t)
         if self._prompt_observer is not None:
@@ -774,7 +777,7 @@ class Orchestrator:
             bot_id=bot.bot_id,
             content_version=bot.content_version,
             # The output guard's version too: an answer cached before a stricter guard is not served.
-            prompt_version=f"{load_prompt(PROMPT_NAME, PROMPT_VERSION).label}+{GUARD_VERSION}",
+            prompt_version=f"{load_prompt(PROMPT_NAME, self._config.answer_prompt_version).label}+{GUARD_VERSION}",
             pipeline="j1" if pipeline == "j1" else "full",
             model_id=self._llm.model_id,
             embedding_model=embedding_label(self._embedding),
