@@ -369,7 +369,10 @@ async def test_the_lease_is_renewed_while_a_long_stage_works(app_db, superuser_c
 @pytest.mark.db
 async def test_a_failed_renewal_is_tried_again_while_the_lease_holds(app_db, superuser_conn, monkeypatch) -> None:
     iid, job = await new_job(app_db, superuser_conn)
-    runner = JobRunner(app_db, Recorder().handlers(parsing=lambda ctx: asyncio.sleep(0.45)), short())
+    # A lease of 1.2 s, ticks every 0.4 s: the blip at the first tick leaves the second renewal
+    # 0.8 s after the claim, inside the lease even on a slow runner (0.3 s was not: the database
+    # lease ran out before the retry and the run was lost).
+    runner = JobRunner(app_db, Recorder().handlers(parsing=lambda ctx: asyncio.sleep(1.0)), short(1.2))
     real_renew, blips = runner._renew, [ConnectionResetError()]
 
     async def flaky(ctx: StageContext) -> None:
