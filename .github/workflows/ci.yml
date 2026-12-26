@@ -83,11 +83,13 @@ jobs:
   backend:
     needs: rules
     if: needs.rules.outputs.backend == 'true'
-    name: Backend tests (incl. Postgres, no live)
+    name: Backend tests (incl. Postgres, no live) + eval regression gate
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0 # the regression gate reads the base branch's baseline and gate
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
@@ -118,7 +120,34 @@ jobs:
           POSTGRES_PORT: "5432"
           REDIS_HOST: 127.0.0.1
           REDIS_PORT: "6379"
+          JUSTBOT_EVAL_CI_RANKS: ${{ runner.temp }}/eval-ranks.json
         run: python -m pytest -q -m "not live"
+      - name: Eval regression gate against the base branch (EVL-030)
+        env:
+          BASE_REF: ${{ github.base_ref }}
+          EVENT_NAME: ${{ github.event_name }}
+          PYTHONPATH: backend
+        run: |
+          # The baseline is read from the commit the measured tree is built on: a pull request's
+          # merge commit has its base as the first parent (not the base branch's tip now, which a
+          # rerun may see moved), and a push to main has main before it.
+          base="HEAD^1"
+          if [ "$EVENT_NAME" = "pull_request" ] && [ "$(git rev-list --parents -n 1 HEAD | wc -w)" != 3 ]; then
+            echo "::error::the pull request checkout is not a merge commit"; exit 1
+          fi
+          echo "eval regression gate: base $BASE_REF at $(git rev-parse --short HEAD^1)"
+          python -m eval.ci --retrieval "$RUNNER_TEMP/eval-ranks.json" --out "$RUNNER_TEMP/eval-ci.json"
+          # The gate's rules come from the base branch (or main, for a base cut before the gate);
+          # the change's own copy runs only while main has none (the change that adds it).
+          gate="$RUNNER_TEMP/eval_regression.py"
+          if git show "$base:scripts/eval_regression.py" > "$gate" 2>/dev/null; then :
+          elif git show "origin/main:scripts/eval_regression.py" > "$gate" 2>/dev/null; then
+            echo "::notice::the base branch has no regression gate; main's runs"
+          else
+            echo "::notice::main has no regression gate yet; this change's own gate runs"
+            cp scripts/eval_regression.py "$gate"
+          fi
+          python "$gate" --current "$RUNNER_TEMP/eval-ci.json" --base-ref "$base" --fallback-ref origin/main --committed eval/baselines/ci.json
 
   eval:
     needs: rules

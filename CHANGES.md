@@ -5,6 +5,12 @@ Kullanıcıya dönük her değişiklik `## Yayımlanmamış` altına tek satır 
 ## Yayımlanmamış
 
 - Sözleşme sonu: platform yöneticisi bir kurumun sözleşmesini sonlandırabilir; API anahtarları hemen iptal olur, Owner'lar 28 gün boyunca konuşmaları (maskeli) ve belgeleri dışa aktarabilir, ardından kurumun tüm verisi ve dosyaları silinir, Owner'lara onay e-postası gider (#174).
+- Eksik geliştirme skill'leri eklendi: sürüm, kod kataloğu, proje belleği, tarayıcı doğrulaması ve planlayıcı (#177).
+- Herkese açık API dokümanı: kurum API'sinin (`/v1`) şeması ve widget gömme kılavuzu betiksiz statik siteye dönüşür; panel uçları hiç girmez (#176).
+- Saatlik sentetik kontroller: kenardan uçtan uca sohbet, kiracı izolasyonu sondası ve güvenlik başlıkları; başarısız izolasyon P1 alarm (#172).
+- DOE analizi etkileşim grafiklerini de çizer: her faktör çifti için bir panel (EVL-062).
+- LLM hız sınırı: sağlayıcının dakikalık istek ve token sınırı bütün sunucularda ortak uygulanır; sınır dolunca sohbet beklemeden yalnız arama cevabı verir; yönlendirme modeli aynı sınırı ortak kapasite olarak hesaba katar (#175).
+- CI değerlendirmesi ve regresyon kapısı (Spec 06 §5): her PR'da sahte sağlayıcılarla retrieval (recall@6/20, MRR) ve modelsiz güvenlik ölçümleri; taban dalın `eval/baselines/ci.json` tabanına göre kalitede 2 puandan fazla ya da güvenlikte herhangi bir düşüş CI'ı kırmızı yapar (#130).
 - Log saklama: sunucuda bütün loglar 30 gün, hata kayıtları 90 gün tutulur; günlük hata arşivi durursa alarm verir (#173).
 - Deney tasarımı koşuları: altı faktörün düzeyleri (chunking, arama, reranker, top_k, Türkçe toleransı, prompt) değerlendirme hattında uygulanır; kısa kurallı cevap prompt'u v2 ve 512 token'lık ikiz botu işaretleyen komut eklendi (#168).
 - Deney tasarımı: altı faktörlü kesirli ve tam faktöriyel tasarım, karışma yapısı, etki ve ANOVA analizi, Pareto, yarı-normal ve ana etki grafikleri üreten araç (#137).

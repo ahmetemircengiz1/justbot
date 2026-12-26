@@ -116,7 +116,9 @@ def stage_handlers(
     return {**STAGE_HANDLERS, **pipeline.handlers()}, on_failed
 
 
-async def gate_handlers(settings: Settings, db: Database, meter: QuotaMeter | None, resources: list) -> dict:
+async def gate_handlers(
+    settings: Settings, db: Database, meter: QuotaMeter | None, resources: list, redis: Redis | None = None
+) -> dict:
     """The publish gate's stage (#131): the chat's pipeline as the API builds it, every call
     booked by `meter`. Without an LLM, an embedding or a meter the gate's jobs fail with
     `internal` (the stage is missing) instead of the worker refusing to start. Clients this opens
@@ -125,14 +127,18 @@ async def gate_handlers(settings: Settings, db: Database, meter: QuotaMeter | No
     from app.services.evaluation.asking import PipelineAsker
     from app.services.gate.runner import BudgetWatch, GateEvaluator
     from app.services.guard.attacks import AttackCorpus
+    from app.services.limits.provider_rate import ProviderLimits, ProviderRateLimiter, RateLimitedLLM
     from app.services.limits.quota import MeteredLLM
     from app.services.platform.switches import PlatformSwitches, SwitchedLLM
     from app.services.rag.retrieval import HybridSearcher, search_settings
 
     providers = build_providers(settings)
     llm, embedding = build_llm(settings, providers), build_embedding(settings, providers)
-    if llm is None or embedding is None or meter is None:
-        logger.warning("gate_unavailable llm=%s embedding=%s ledger=%s", llm is not None, embedding is not None, meter is not None)
+    if llm is None or embedding is None or meter is None or redis is None:
+        logger.warning(
+            "gate_unavailable llm=%s embedding=%s ledger=%s redis=%s",
+            llm is not None, embedding is not None, meter is not None, redis is not None,
+        )
         return {}
     reranker = build_reranker(settings, providers)
     if hasattr(reranker, "aclose"):
@@ -155,7 +161,11 @@ async def gate_handlers(settings: Settings, db: Database, meter: QuotaMeter | No
     # The platform's search-only switch (OPS-073) holds here too: no gate call reaches the LLM,
     # and it refuses outside the meter, so a refused call reserves and bills nothing.
     switches = PlatformSwitches(db, system_clock)
-    metered_llm = BudgetWatch(SwitchedLLM(MeteredLLM(llm, meter), switches.search_only))
+    # The provider's per-minute limits are the chat's too (OPS-042): the gate takes its place in
+    # the same shared minute, after its budget; it waits for the next minute between its own
+    # attempts (services/gate), never inside a call.
+    limited = RateLimitedLLM(llm, ProviderRateLimiter(redis, ProviderLimits.llm(settings)))
+    metered_llm = BudgetWatch(SwitchedLLM(MeteredLLM(limited, meter), switches.search_only))
     metered_embedding = BudgetWatch(MeteredEmbedding(embedding, meter))
 
     async def asker() -> PipelineAsker:
@@ -230,7 +240,7 @@ async def _start_jobs(state: TaskiqState) -> None:
     state.quota_meter = quota_meter(settings, db, state.job_redis)
     handlers, on_failed = stage_handlers(settings, db, state.quota_meter)
     state.gate_resources = []
-    handlers = {**handlers, **await gate_handlers(settings, db, state.quota_meter, state.gate_resources)}
+    handlers = {**handlers, **await gate_handlers(settings, db, state.quota_meter, state.gate_resources, state.job_redis)}
     state.crawl_fetcher = Fetcher(http.build_crawl_client())  # the crawler's own guarded client (SEC-081)
     crawl_store = build_object_store(settings)
     if crawl_store is not None:

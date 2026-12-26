@@ -301,6 +301,7 @@ async def _build_chat(app: FastAPI, settings: Settings, resources: AsyncExitStac
     from app.services.chat.service import API_SUBJECT_PURPOSE, ChatRules, ChatService
     from app.services.guard.attacks import AttackCorpus
     from app.services.guard.cooldown import GuardCooldown
+    from app.services.limits.provider_rate import ProviderLimits, ProviderRateLimiter, RateLimitedLLM
     from app.services.limits.quota import MeteredEmbedding, MeteredLLM, QuotaMeter, QuotaSettings, TokenLedger
     from app.services.limits.quota_notice import OwnerBudgetNotifier
     from app.services.limits.tiers import RateSettings
@@ -341,7 +342,7 @@ async def _build_chat(app: FastAPI, settings: Settings, resources: AsyncExitStac
             db=app.state.db,
             settings=settings,
             searcher=HybridSearcher(app.state.db, embedding, search_settings(settings)),
-            llm=MeteredLLM(providers.llm, meter),
+            llm=MeteredLLM(RateLimitedLLM(providers.llm, ProviderRateLimiter(app.state.redis, ProviderLimits.llm(settings))), meter),
             embedding=embedding,
             reranker=app.state.reranker,
             attack_corpus=corpus or AttackCorpus("unavailable", (), threshold, near),
