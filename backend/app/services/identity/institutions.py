@@ -22,6 +22,7 @@ from app.db import Database, scope_to_institution, user_session
 from app.errors import ProblemError
 from app.ids import PLATFORM_INSTITUTION_ID, is_public_id, public_id, uuid7
 from app.models import Institution
+from app.models.api_key import ApiKey
 from app.security.cursor import CursorCodec, Position
 from app.services.audit.chain import record as audit_record
 from app.services.identity.domains import normalize_domains
@@ -62,6 +63,9 @@ _COLUMNS = (
 _TRANSITIONS = {
     "activate": (("pending", "suspended"), "active", "institution.activated"),
     "suspend": (("active",), "suspended", "institution.suspended"),
+    # SEC-135: final. Keys are revoked at once; the data goes after the export window
+    # (services/privacy/contract_end.py).
+    "end": (("active", "suspended"), "ended", "institution.ended"),
 }
 
 
@@ -169,15 +173,27 @@ class InstitutionService:
                 raise ProblemError(404, "not_found")
             if before not in sources:
                 raise ProblemError(409, "conflict")
+            values: dict = {"status": target_status, "updated_at": now}
+            if target_status == "ended":
+                values["ended_at"] = now
             row = (
                 await s.execute(
-                    update(Institution)
-                    .where(Institution.id == institution_id)
-                    .values(status=target_status, updated_at=now)
-                    .returning(*_COLUMNS)
+                    update(Institution).where(Institution.id == institution_id).values(**values).returning(*_COLUMNS)
                 )
             ).one()
             await scope_to_institution(s, institution_id)
+            revoked = 0
+            if target_status == "ended":
+                revoked = len(
+                    (
+                        await s.execute(
+                            update(ApiKey)
+                            .where(ApiKey.institution_id == institution_id, ApiKey.revoked_at.is_(None))
+                            .values(revoked_at=now, previous_key_hash=None, previous_valid_until=None)
+                            .returning(ApiKey.id)
+                        )
+                    ).all()
+                )
             await audit_record(
                 s,
                 institution_id=institution_id,
@@ -185,7 +201,7 @@ class InstitutionService:
                 actor_id=staff.public_id,
                 action=action,
                 target=row.public_id,
-                metadata={"from": before, "to": target_status},
+                metadata={"from": before, "to": target_status, **({"keys_revoked": revoked} if target_status == "ended" else {})},
                 ip_hash=ip_hash,
             )
         return _view(row)

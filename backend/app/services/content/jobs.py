@@ -40,7 +40,7 @@ from app.clock import Clock
 from app.db import Database, tenant_session, unscoped_session
 from app.errors import ProblemError
 from app.ids import is_public_id, public_id, uuid7
-from app.models import Bot, Document, DocumentVersion, Job
+from app.models import Bot, Document, DocumentVersion, Institution, Job
 from app.models.content import JOB_KINDS, JOB_STATES
 from app.security.cursor import CursorCodec, Position
 from app.services.content.job_states import FINAL, PATHS, WARNING_CODES, JobFailure, LeaseLost, can_move, stages
@@ -246,6 +246,10 @@ class JobRunner:
                 )
             ).one_or_none()
             if row is None or row.state in FINAL or row.leased:
+                return None
+            # An ended institution's queued work never runs (SEC-135): it waits for the purge.
+            if await s.scalar(select(Institution.status).where(Institution.id == institution_id)) == "ended":
+                logger.info("job_skipped kind=%s reason=institution_ended", row.kind)
                 return None
             exhausted = row.attempts >= self._policy.max_attempts
             if exhausted:

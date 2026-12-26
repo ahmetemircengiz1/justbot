@@ -11,7 +11,7 @@ from sqlalchemy.orm import Mapped, mapped_column
 
 from app.models.base import Base
 
-INSTITUTION_STATUSES = ("pending", "active", "suspended")
+INSTITUTION_STATUSES = ("pending", "active", "suspended", "ended")
 
 
 class Institution(Base):
@@ -26,6 +26,11 @@ class Institution(Base):
             name="student_number_format",
         ),
         CheckConstraint("conversation_retention_days BETWEEN 1 AND 90", name="conversation_retention_days"),
+        CheckConstraint(
+            "(status = 'ended') = (ended_at IS NOT NULL) AND (data_deleted_at IS NULL OR status = 'ended')"
+            " AND (owners_notified_at IS NULL OR data_deleted_at IS NOT NULL)",
+            name="ended",
+        ),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True)
@@ -40,5 +45,10 @@ class Institution(Base):
     student_number_format: Mapped[str | None] = mapped_column(Text, nullable=True)
     # SEC-132: masked conversations are deleted this many days after they start (at most 90).
     conversation_retention_days: Mapped[int] = mapped_column(SmallInteger, server_default=text("90"))
+    # SEC-135: the contract ended (keys revoked, nothing answers); the data goes after the
+    # export window, then `data_deleted_at` is stamped. The row stays for the audit chain.
+    ended_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    data_deleted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    owners_notified_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())

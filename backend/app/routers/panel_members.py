@@ -33,7 +33,7 @@ Cursor = Annotated[str | None, Query(max_length=128)]
 class MyInstitutionOut(BaseModel):
     id: str
     name: str
-    status: Literal["pending", "active", "suspended"]
+    status: Literal["pending", "active", "suspended", "ended"]
     role: Role
 
 

@@ -66,7 +66,7 @@ class InstitutionOut(BaseModel):
     id: str
     name: str
     slug: str
-    status: Literal["pending", "active", "suspended"]
+    status: Literal["pending", "active", "suspended", "ended"]
     allowed_email_domains: list[str]
     created_at: datetime
 
@@ -133,6 +133,13 @@ async def activate_institution(request: Request, institution_id: InstitutionId, 
 @router.post("/institutions/{institution_id}/suspend", responses=ERRORS)
 async def suspend_institution(request: Request, institution_id: InstitutionId, staff: PlatformAdmin) -> InstitutionOut:
     return await _transition(request, staff, institution_id, "suspend")
+
+
+@router.post("/institutions/{institution_id}/end", responses=ERRORS)
+async def end_institution(request: Request, institution_id: InstitutionId, staff: PlatformAdmin) -> InstitutionOut:
+    """The contract ended (SEC-135): final; keys are revoked at once, nothing answers, the owners
+    may export until the data is deleted after the window."""
+    return await _transition(request, staff, institution_id, "end")
 
 
 @router.put("/institutions/{institution_id}/domains", responses=ERRORS)

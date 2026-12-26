@@ -29,6 +29,7 @@ from app.routers import (
     health,
     panel_api_keys,
     panel_audit,
+    panel_export,
     panel_bots,
     panel_console,
     panel_conversations,
@@ -89,6 +90,7 @@ from app.services.identity.institutions import InstitutionService
 from app.services.identity.invites import InviteService
 from app.services.identity.members import MemberService
 from app.services.audit.log import AuditLogService
+from app.services.privacy.contract_end import ContractExport
 from app.services.content.bots import BotService
 from app.services.api_keys.keys import SecretKeys
 from app.services.api_keys.idempotency import IdempotentRequests
@@ -255,6 +257,7 @@ def create_app(settings: Settings | None = None, providers: Providers | None = N
     app.include_router(panel_gaps.router)
     app.include_router(panel_support.router)
     app.include_router(panel_audit.router)
+    app.include_router(panel_export.router)
     app.include_router(panel_bots.router)
     app.include_router(panel_gate.router)
     app.include_router(panel_widgets.router)
@@ -483,6 +486,7 @@ def _build_auth(app: FastAPI, settings: Settings, resources: AsyncExitStack) -> 
     app.state.members = MemberService(app.state.db, list_cursors, clock)
     app.state.institution_settings = SettingsService(app.state.db, clock)
     app.state.audit = AuditLogService(app.state.db, list_cursors, clock)
+    app.state.contract_export = ContractExport(app.state.db)
     app.state.bots = BotService(app.state.db, list_cursors, clock, app.state.object_store)
     widget_secret = resolve_secret(settings, "widget_token_secret")
     # One instance: an unset KEY_PEPPER resolves to a random one per call in local/test, and the
