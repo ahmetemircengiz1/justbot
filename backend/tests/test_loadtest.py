@@ -135,6 +135,25 @@ def test_the_load_profile_needs_fake_mode(panel_app) -> None:
     assert not isinstance(build_providers(settings).llm, LoadLLM)
 
 
+
+def test_every_load_profile_value_is_a_valid_setting(panel_app) -> None:
+    """loadtest/load.env is read only by a real run: a value past a setting's bounds would surface
+    there, not here. Every key must name a setting and validate; the provider limits (#175) sit at
+    their caps so the fake LLM's calls are never queued and read as platform latency."""
+    settings = panel_app.state.settings
+    pairs = {}
+    for line in (ROOT / "loadtest" / "load.env").read_text(encoding="utf-8").splitlines():
+        line = line.split("#", 1)[0].strip()
+        if line:
+            key, _, value = line.partition("=")
+            pairs[key.strip().lower()] = value.strip()
+    fields = type(settings).model_fields
+    assert set(pairs) <= set(fields), sorted(set(pairs) - set(fields))
+    loaded = type(settings).model_validate({**settings.model_dump(), **pairs})
+    for name in ("llm_requests_per_minute", "llm_tokens_per_minute"):
+        ceiling = next(m.le for m in fields[name].metadata if getattr(m, "le", None) is not None)
+        assert getattr(loaded, name) == ceiling
+
 # --- the pass rule ----------------------------------------------------------------------------
 
 
