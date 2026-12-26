@@ -4,6 +4,7 @@ Kullanıcıya dönük her değişiklik `## Yayımlanmamış` altına tek satır 
 
 ## Yayımlanmamış
 
+- Yük testi araçları: sahte LLM'li Locust senaryoları (sabit 50 soru/sn, sıçrama, 2.000 eşzamanlı akış, kötüye kullanım), deneme verisi komutu ve EVL-081 geçme kuralını hesaplayan araç; tam koşu sonuçları açık (#170).
 - Sözleşme sonu: platform yöneticisi bir kurumun sözleşmesini sonlandırabilir; API anahtarları hemen iptal olur, Owner'lar 28 gün boyunca konuşmaları (maskeli) ve belgeleri dışa aktarabilir, ardından kurumun tüm verisi ve dosyaları silinir, Owner'lara onay e-postası gider (#174).
 - Eksik geliştirme skill'leri eklendi: sürüm, kod kataloğu, proje belleği, tarayıcı doğrulaması ve planlayıcı (#177).
 - Herkese açık API dokümanı: kurum API'sinin (`/v1`) şeması ve widget gömme kılavuzu betiksiz statik siteye dönüşür; panel uçları hiç girmez (#176).

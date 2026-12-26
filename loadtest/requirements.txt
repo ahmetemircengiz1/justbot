@@ -1,0 +1,2 @@
+# The load client only (EVL-080); not part of the backend image. MIT licence.
+locust==2.48.0

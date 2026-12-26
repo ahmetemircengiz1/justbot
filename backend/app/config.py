@@ -322,6 +322,8 @@ class Settings(BaseSettings):
 
     # Providers (ARC-001). `fake` is for local/test only; staging/prod must use real adapters.
     provider_mode: Literal["fake", "real"] = "fake"
+    # `load`: the fakes for the load test (EVL-080): a paced LLM, no per-call history. Fake mode only.
+    fake_profile: Literal["scripted", "load"] = "scripted"
     llm_model_id: str = ""
     embedding_model_id: str = "gemini-embedding-001"
     gemini_api_key: SecretStr = SecretStr("")
@@ -433,6 +435,8 @@ class Settings(BaseSettings):
     def _providers_match_environment(self) -> Settings:
         if self.provider_mode == "fake" and self.justbot_env not in (Environment.LOCAL, Environment.TEST):
             raise ValueError("PROVIDER_MODE=fake is only allowed in local/test")
+        if self.fake_profile != "scripted" and self.provider_mode != "fake":
+            raise ValueError("FAKE_PROFILE applies to PROVIDER_MODE=fake only")
         if self.provider_mode == "real":
             from app.providers.base import check_model_id
 

@@ -7,6 +7,7 @@
     python manage.py revoke-staff --email you@example.org
     python manage.py audit-verify --anchors /anchors/audit-anchors.jsonl [--institution slug] [--init]
     python manage.py collection-import --key kvkk --name "KVKK" --url https://... [--effective 2026-01-01] FILE
+    python manage.py loadtest-seed [--embed-origin https://loadtest.localhost]   (local/test, FAKE_PROFILE=load)
 
 `collection-import` adds a document (or its new version) to a shared legislation collection of
 the platform tenant (ING-110, ING-112). It runs as the maintenance role, stores the file under
@@ -100,6 +101,8 @@ async def _operator(settings: DatabaseAdminSettings, args: argparse.Namespace) -
             return await _audit_verify(db, args, now)
         elif args.command == "collection-import":
             return await _collection_import(db, args, now)
+        elif args.command == "loadtest-seed":
+            return await _loadtest_seed(db, args)
         elif args.command == "revoke-staff":
             removed = await operator.revoke_staff(db, args.email)
             logger.info("staff_revoked removed=%s", removed)
@@ -207,6 +210,27 @@ async def _collection_import(db, args: argparse.Namespace, now) -> int:
     return 0
 
 
+async def _loadtest_seed(db, args: argparse.Namespace) -> int:
+    from dataclasses import asdict
+
+    from pydantic import ValidationError
+
+    from app.config import Settings
+    from app.services.ops.loadtest_seed import check_allowed, seed
+
+    try:
+        settings = Settings(_env_file=args.env_file) if args.env_file else Settings()
+        check_allowed(settings)
+    except (ValidationError, RuntimeError) as exc:
+        print(f"error: {exc}", file=sys.stderr)  # noqa: T201 - operator terminal
+        return 2
+    seeded = await seed(db, settings, args.embed_origin)
+    logger.info("loadtest_seeded institution=%s bot=%s", seeded.institution, seeded.bot)
+    # stdout, not the log: the load client reads the key from here (a local test key).
+    print(json.dumps(asdict(seeded)))  # noqa: T201 - operator terminal
+    return 0
+
+
 def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(prog="manage.py")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -233,7 +257,9 @@ def main(argv: list[str]) -> int:
     collection.add_argument("--url", required=True, help="the official source (https)")
     collection.add_argument("--effective", default=None, help="effective date, YYYY-MM-DD")
     collection.add_argument("file")
-    for command in (domains, invite, grant, revoke, verify, collection):
+    load = sub.add_parser("loadtest-seed", help="local/test only: the load test's institution, bot and widget")
+    load.add_argument("--embed-origin", default="https://loadtest.localhost", help="the page the widget is embedded in")
+    for command in (domains, invite, grant, revoke, verify, collection, load):
         command.add_argument("--env-file", default=None, help="read settings from this dotenv file (local only)")
     args = parser.parse_args(argv)
     configure_logging()
