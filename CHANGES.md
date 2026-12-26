@@ -4,6 +4,7 @@ Kullanıcıya dönük her değişiklik `## Yayımlanmamış` altına tek satır 
 
 ## Yayımlanmamış
 
+- Herkese açık API dokümanı: kurum API'sinin (`/v1`) şeması ve widget gömme kılavuzu betiksiz statik siteye dönüşür; panel uçları hiç girmez (#176).
 - Saatlik sentetik kontroller: kenardan uçtan uca sohbet, kiracı izolasyonu sondası ve güvenlik başlıkları; başarısız izolasyon P1 alarm (#172).
 - DOE analizi etkileşim grafiklerini de çizer: her faktör çifti için bir panel (EVL-062).
 - LLM hız sınırı: sağlayıcının dakikalık istek ve token sınırı bütün sunucularda ortak uygulanır; sınır dolunca sohbet beklemeden yalnız arama cevabı verir; yönlendirme modeli aynı sınırı ortak kapasite olarak hesaba katar (#175).

@@ -1,0 +1,1634 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "justbot kurum API'si",
+    "version": "0.0.0",
+    "description": "Kurumun kendi sistemlerinden botlarına soru sorması ve kaynak eklemesi için API. Her istek panelden alınan kurum API anahtarıyla (`Authorization: Bearer sk_...`) yapılır; anahtarın kapsamı (`chat`, `sources:write`) hangi uçların kullanılabileceğini belirler. Başka bir kurumun kaynağı her zaman 404 döner. Hatalar `application/problem+json`."
+  },
+  "paths": {
+    "/v1/bots/{bot_id}/crawl": {
+      "post": {
+        "tags": [
+          "institution-api"
+        ],
+        "summary": "Start Crawl",
+        "operationId": "start_crawl_v1_bots__bot_id__crawl_post",
+        "parameters": [
+          {
+            "name": "bot_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 40,
+              "title": "Bot Id"
+            }
+          }
+        ],
+        "responses": {
+          "202": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CrawlOut"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Problem details (RFC 9457)"
+          },
+          "401": {
+            "description": "Problem details (RFC 9457)"
+          },
+          "403": {
+            "description": "Problem details (RFC 9457)"
+          },
+          "404": {
+            "description": "Problem details (RFC 9457)"
+          },
+          "408": {
+            "description": "Problem details (RFC 9457)"
+          },
+          "409": {
+            "description": "Problem details (RFC 9457)"
+          },
+          "413": {
+            "description": "Problem details (RFC 9457)"
+          },
+          "415": {
+            "description": "Problem details (RFC 9457)"
+          },
+          "422": {
+            "description": "Problem details (RFC 9457)"
+          },
+          "429": {
+            "description": "Problem details (RFC 9457)"
+          },
+          "503": {
+            "description": "Problem details (RFC 9457)"
+          }
+        },
+        "security": [
+          {
+            "institutionKey": []
+          }
+        ]
+      }
+    },
+    "/v1/bots/{bot_id}/messages": {
+      "post": {
+        "tags": [
+          "institution-api"
+        ],
+        "summary": "Ask",
+        "operationId": "ask_v1_bots__bot_id__messages_post",
+        "parameters": [
+          {
+            "name": "bot_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 40,
+              "title": "Bot Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AskIn"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "One JSON answer; with `stream: true` the widget's event stream instead (`meta`, `delta`, `replace`, `citations`, `notice`, `error`, `done`; a refusal arrives as `replace`, the masking notice as `notice`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AnswerOut"
+                }
+              },
+              "text/event-stream": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Problem details (RFC 9457)"
+          },
+          "401": {
+            "description": "Problem details (RFC 9457)"
+          },
+          "403": {
+            "description": "Problem details (RFC 9457)"
+          },
+          "404": {
+            "description": "Problem details (RFC 9457)"
+          },
+          "409": {
+            "description": "Problem details (RFC 9457)"
+          },
+          "422": {
+            "description": "Problem details (RFC 9457)"
+          },
+          "429": {
+            "description": "Problem details (RFC 9457)"
+          },
+          "503": {
+            "description": "Problem details (RFC 9457)"
+          },
+          "504": {
+            "description": "Problem details (RFC 9457)"
+          }
+        },
+        "security": [
+          {
+            "institutionKey": []
+          }
+        ]
+      }
+    },
+    "/v1/bots/{bot_id}/sources/files": {
+      "post": {
+        "tags": [
+          "institution-api"
+        ],
+        "summary": "Push File",
+        "operationId": "push_file_v1_bots__bot_id__sources_files_post",
+        "parameters": [
+          {
+            "name": "bot_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 40,
+              "title": "Bot Id"
+            }
+          },
+          {
+            "name": "X-Filename",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 3060,
+              "title": "X-Filename"
+            }
+          },
+          {
+            "name": "X-External-Id",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200,
+              "title": "X-External-Id"
+            }
+          },
+          {
+            "name": "X-Title",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 3600
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Title"
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "maxLength": 255
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Idempotency-Key"
+            }
+          }
+        ],
+        "responses": {
+          "202": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PushedOut"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Problem details (RFC 9457)"
+          },
+          "401": {
+            "description": "Problem details (RFC 9457)"
+          },
+          "403": {
+            "description": "Problem details (RFC 9457)"
+          },
+          "404": {
+            "description": "Problem details (RFC 9457)"
+          },
+          "408": {
+            "description": "Problem details (RFC 9457)"
+          },
+          "409": {
+            "description": "Problem details (RFC 9457)"
+          },
+          "413": {
+            "description": "Problem details (RFC 9457)"
+          },
+          "415": {
+            "description": "Problem details (RFC 9457)"
+          },
+          "422": {
+            "description": "Problem details (RFC 9457)"
+          },
+          "429": {
+            "description": "Problem details (RFC 9457)"
+          },
+          "503": {
+            "description": "Problem details (RFC 9457)"
+          },
+          "200": {
+            "description": "Already the latest version",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PushedOut"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/octet-stream": {
+              "schema": {
+                "type": "string",
+                "format": "binary"
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "institutionKey": []
+          }
+        ]
+      }
+    },
+    "/v1/bots/{bot_id}/sources/notes": {
+      "post": {
+        "tags": [
+          "institution-api"
+        ],
+        "summary": "Push Note",
+        "operationId": "push_note_v1_bots__bot_id__sources_notes_post",
+        "parameters": [
+          {
+            "name": "bot_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 40,
+              "title": "Bot Id"
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "maxLength": 255
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Idempotency-Key"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NoteIn"
+              }
+            }
+          }
+        },
+        "responses": {
+          "202": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PushedOut"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Problem details (RFC 9457)"
+          },
+          "401": {
+            "description": "Problem details (RFC 9457)"
+          },
+          "403": {
+            "description": "Problem details (RFC 9457)"
+          },
+          "404": {
+            "description": "Problem details (RFC 9457)"
+          },
+          "408": {
+            "description": "Problem details (RFC 9457)"
+          },
+          "409": {
+            "description": "Problem details (RFC 9457)"
+          },
+          "413": {
+            "description": "Problem details (RFC 9457)"
+          },
+          "415": {
+            "description": "Problem details (RFC 9457)"
+          },
+          "422": {
+            "description": "Problem details (RFC 9457)"
+          },
+          "429": {
+            "description": "Problem details (RFC 9457)"
+          },
+          "503": {
+            "description": "Problem details (RFC 9457)"
+          },
+          "200": {
+            "description": "Already the latest version",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PushedOut"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "institutionKey": []
+          }
+        ]
+      }
+    },
+    "/v1/bots/{bot_id}/sources/notes/{external_id}": {
+      "put": {
+        "tags": [
+          "institution-api"
+        ],
+        "summary": "Put Note",
+        "operationId": "put_note_v1_bots__bot_id__sources_notes__external_id__put",
+        "parameters": [
+          {
+            "name": "bot_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 40,
+              "title": "Bot Id"
+            }
+          },
+          {
+            "name": "external_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200,
+              "title": "External Id"
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "maxLength": 255
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Idempotency-Key"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NoteBody"
+              }
+            }
+          }
+        },
+        "responses": {
+          "202": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PushedOut"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Problem details (RFC 9457)"
+          },
+          "401": {
+            "description": "Problem details (RFC 9457)"
+          },
+          "403": {
+            "description": "Problem details (RFC 9457)"
+          },
+          "404": {
+            "description": "Problem details (RFC 9457)"
+          },
+          "408": {
+            "description": "Problem details (RFC 9457)"
+          },
+          "409": {
+            "description": "Problem details (RFC 9457)"
+          },
+          "413": {
+            "description": "Problem details (RFC 9457)"
+          },
+          "415": {
+            "description": "Problem details (RFC 9457)"
+          },
+          "422": {
+            "description": "Problem details (RFC 9457)"
+          },
+          "429": {
+            "description": "Problem details (RFC 9457)"
+          },
+          "503": {
+            "description": "Problem details (RFC 9457)"
+          },
+          "200": {
+            "description": "Already the latest version",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PushedOut"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "institutionKey": []
+          }
+        ]
+      },
+      "delete": {
+        "tags": [
+          "institution-api"
+        ],
+        "summary": "Delete Note",
+        "operationId": "delete_note_v1_bots__bot_id__sources_notes__external_id__delete",
+        "parameters": [
+          {
+            "name": "bot_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 40,
+              "title": "Bot Id"
+            }
+          },
+          {
+            "name": "external_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200,
+              "title": "External Id"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "400": {
+            "description": "Problem details (RFC 9457)"
+          },
+          "401": {
+            "description": "Problem details (RFC 9457)"
+          },
+          "403": {
+            "description": "Problem details (RFC 9457)"
+          },
+          "404": {
+            "description": "Problem details (RFC 9457)"
+          },
+          "408": {
+            "description": "Problem details (RFC 9457)"
+          },
+          "409": {
+            "description": "Problem details (RFC 9457)"
+          },
+          "413": {
+            "description": "Problem details (RFC 9457)"
+          },
+          "415": {
+            "description": "Problem details (RFC 9457)"
+          },
+          "422": {
+            "description": "Problem details (RFC 9457)"
+          },
+          "429": {
+            "description": "Problem details (RFC 9457)"
+          },
+          "503": {
+            "description": "Problem details (RFC 9457)"
+          }
+        },
+        "security": [
+          {
+            "institutionKey": []
+          }
+        ]
+      }
+    },
+    "/v1/bots/{bot_id}/sources/pages": {
+      "post": {
+        "tags": [
+          "institution-api"
+        ],
+        "summary": "Push Page",
+        "operationId": "push_page_v1_bots__bot_id__sources_pages_post",
+        "parameters": [
+          {
+            "name": "bot_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 40,
+              "title": "Bot Id"
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "maxLength": 255
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Idempotency-Key"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PageIn"
+              }
+            }
+          }
+        },
+        "responses": {
+          "202": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PushedOut"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Problem details (RFC 9457)"
+          },
+          "401": {
+            "description": "Problem details (RFC 9457)"
+          },
+          "403": {
+            "description": "Problem details (RFC 9457)"
+          },
+          "404": {
+            "description": "Problem details (RFC 9457)"
+          },
+          "408": {
+            "description": "Problem details (RFC 9457)"
+          },
+          "409": {
+            "description": "Problem details (RFC 9457)"
+          },
+          "413": {
+            "description": "Problem details (RFC 9457)"
+          },
+          "415": {
+            "description": "Problem details (RFC 9457)"
+          },
+          "422": {
+            "description": "Problem details (RFC 9457)"
+          },
+          "429": {
+            "description": "Problem details (RFC 9457)"
+          },
+          "503": {
+            "description": "Problem details (RFC 9457)"
+          },
+          "200": {
+            "description": "Already the latest version",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PushedOut"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "institutionKey": []
+          }
+        ]
+      }
+    },
+    "/v1/bots/{bot_id}/sources/{external_id}": {
+      "delete": {
+        "tags": [
+          "institution-api"
+        ],
+        "summary": "Delete Source",
+        "operationId": "delete_source_v1_bots__bot_id__sources__external_id__delete",
+        "parameters": [
+          {
+            "name": "bot_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 40,
+              "title": "Bot Id"
+            }
+          },
+          {
+            "name": "external_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200,
+              "title": "External Id"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "400": {
+            "description": "Problem details (RFC 9457)"
+          },
+          "401": {
+            "description": "Problem details (RFC 9457)"
+          },
+          "403": {
+            "description": "Problem details (RFC 9457)"
+          },
+          "404": {
+            "description": "Problem details (RFC 9457)"
+          },
+          "408": {
+            "description": "Problem details (RFC 9457)"
+          },
+          "409": {
+            "description": "Problem details (RFC 9457)"
+          },
+          "413": {
+            "description": "Problem details (RFC 9457)"
+          },
+          "415": {
+            "description": "Problem details (RFC 9457)"
+          },
+          "422": {
+            "description": "Problem details (RFC 9457)"
+          },
+          "429": {
+            "description": "Problem details (RFC 9457)"
+          },
+          "503": {
+            "description": "Problem details (RFC 9457)"
+          }
+        },
+        "security": [
+          {
+            "institutionKey": []
+          }
+        ]
+      }
+    },
+    "/v1/jobs/{job_id}": {
+      "get": {
+        "tags": [
+          "institution-api"
+        ],
+        "summary": "Get Job",
+        "operationId": "get_job_v1_jobs__job_id__get",
+        "parameters": [
+          {
+            "name": "job_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 40,
+              "title": "Job Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JobOut"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Problem details (RFC 9457)"
+          },
+          "401": {
+            "description": "Problem details (RFC 9457)"
+          },
+          "403": {
+            "description": "Problem details (RFC 9457)"
+          },
+          "404": {
+            "description": "Problem details (RFC 9457)"
+          },
+          "408": {
+            "description": "Problem details (RFC 9457)"
+          },
+          "409": {
+            "description": "Problem details (RFC 9457)"
+          },
+          "413": {
+            "description": "Problem details (RFC 9457)"
+          },
+          "415": {
+            "description": "Problem details (RFC 9457)"
+          },
+          "422": {
+            "description": "Problem details (RFC 9457)"
+          },
+          "429": {
+            "description": "Problem details (RFC 9457)"
+          },
+          "503": {
+            "description": "Problem details (RFC 9457)"
+          }
+        },
+        "security": [
+          {
+            "institutionKey": []
+          }
+        ]
+      }
+    }
+  },
+  "components": {
+    "schemas": {
+      "AnswerOut": {
+        "properties": {
+          "conversation_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Conversation Id"
+          },
+          "message_id": {
+            "type": "string",
+            "title": "Message Id"
+          },
+          "answer": {
+            "type": "string",
+            "title": "Answer"
+          },
+          "citations": {
+            "items": {
+              "$ref": "#/components/schemas/CitationOut"
+            },
+            "type": "array",
+            "title": "Citations"
+          },
+          "refusal": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RefusalOut"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "pii_masked": {
+            "type": "boolean",
+            "title": "Pii Masked"
+          },
+          "usage": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/UsageOut"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "type": "object",
+        "required": [
+          "conversation_id",
+          "message_id",
+          "answer",
+          "citations",
+          "refusal",
+          "pii_masked",
+          "usage"
+        ],
+        "title": "AnswerOut"
+      },
+      "AskIn": {
+        "properties": {
+          "message": {
+            "type": "string",
+            "maxLength": 1000,
+            "minLength": 1,
+            "title": "Message"
+          },
+          "end_user_ref": {
+            "type": "string",
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "End User Ref"
+          },
+          "conversation_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 40
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Conversation Id"
+          },
+          "language": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "tr",
+                  "en"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Language"
+          },
+          "stream": {
+            "type": "boolean",
+            "title": "Stream",
+            "default": false
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "message",
+          "end_user_ref"
+        ],
+        "title": "AskIn"
+      },
+      "CitationOut": {
+        "properties": {
+          "id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Id"
+          },
+          "n": {
+            "type": "integer",
+            "title": "N"
+          },
+          "title": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Title"
+          },
+          "article_no": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Article No"
+          },
+          "page": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Page"
+          },
+          "date": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Date"
+          },
+          "url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Url"
+          },
+          "snippet": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Snippet"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "n",
+          "title",
+          "article_no",
+          "page",
+          "date",
+          "url",
+          "snippet"
+        ],
+        "title": "CitationOut"
+      },
+      "CrawlOut": {
+        "properties": {
+          "job_ids": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Job Ids"
+          }
+        },
+        "type": "object",
+        "required": [
+          "job_ids"
+        ],
+        "title": "CrawlOut"
+      },
+      "JobErrorOut": {
+        "properties": {
+          "code": {
+            "type": "string",
+            "title": "Code"
+          },
+          "message": {
+            "type": "string",
+            "title": "Message"
+          },
+          "warning": {
+            "type": "boolean",
+            "title": "Warning"
+          }
+        },
+        "type": "object",
+        "required": [
+          "code",
+          "message",
+          "warning"
+        ],
+        "title": "JobErrorOut"
+      },
+      "JobOut": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "title": "Id"
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "ingest",
+              "reembed",
+              "delete",
+              "crawl"
+            ],
+            "title": "Kind"
+          },
+          "state": {
+            "type": "string",
+            "enum": [
+              "queued",
+              "sniffing",
+              "parsing",
+              "chunking",
+              "scanning",
+              "embedding",
+              "indexing",
+              "done",
+              "failed",
+              "crawling"
+            ],
+            "title": "State"
+          },
+          "error": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/JobErrorOut"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "bot_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Bot Id"
+          },
+          "document_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Document Id"
+          },
+          "progress": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "type": "object",
+            "title": "Progress"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Created At"
+          },
+          "updated_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Updated At"
+          },
+          "finished_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Finished At"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "kind",
+          "state",
+          "error",
+          "bot_id",
+          "document_id",
+          "progress",
+          "created_at",
+          "updated_at",
+          "finished_at"
+        ],
+        "title": "JobOut"
+      },
+      "NoteBody": {
+        "properties": {
+          "title": {
+            "type": "string",
+            "maxLength": 300,
+            "minLength": 1,
+            "title": "Title"
+          },
+          "body_markdown": {
+            "type": "string",
+            "maxLength": 22000,
+            "minLength": 1,
+            "title": "Body Markdown"
+          },
+          "pinned": {
+            "type": "boolean",
+            "title": "Pinned",
+            "default": false
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "title",
+          "body_markdown"
+        ],
+        "title": "NoteBody"
+      },
+      "NoteIn": {
+        "properties": {
+          "title": {
+            "type": "string",
+            "maxLength": 300,
+            "minLength": 1,
+            "title": "Title"
+          },
+          "body_markdown": {
+            "type": "string",
+            "maxLength": 22000,
+            "minLength": 1,
+            "title": "Body Markdown"
+          },
+          "pinned": {
+            "type": "boolean",
+            "title": "Pinned",
+            "default": false
+          },
+          "external_id": {
+            "type": "string",
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "External Id"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "title",
+          "body_markdown",
+          "external_id"
+        ],
+        "title": "NoteIn"
+      },
+      "PageIn": {
+        "properties": {
+          "external_id": {
+            "type": "string",
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "External Id"
+          },
+          "url": {
+            "type": "string",
+            "maxLength": 2000,
+            "minLength": 1,
+            "title": "Url"
+          },
+          "title": {
+            "type": "string",
+            "maxLength": 300,
+            "minLength": 1,
+            "title": "Title"
+          },
+          "html": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 500000,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Html"
+          },
+          "text": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 500000,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Text"
+          },
+          "published_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Published At"
+          },
+          "pinned": {
+            "type": "boolean",
+            "title": "Pinned",
+            "default": false
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "external_id",
+          "url",
+          "title"
+        ],
+        "title": "PageIn"
+      },
+      "PushedOut": {
+        "properties": {
+          "source_id": {
+            "type": "string",
+            "title": "Source Id"
+          },
+          "external_id": {
+            "type": "string",
+            "title": "External Id"
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "file",
+              "note",
+              "push"
+            ],
+            "title": "Kind"
+          },
+          "title": {
+            "type": "string",
+            "title": "Title"
+          },
+          "document_id": {
+            "type": "string",
+            "title": "Document Id"
+          },
+          "content_type": {
+            "type": "string",
+            "enum": [
+              "pdf",
+              "docx",
+              "txt",
+              "md",
+              "html",
+              "note"
+            ],
+            "title": "Content Type"
+          },
+          "version_no": {
+            "type": "integer",
+            "title": "Version No"
+          },
+          "byte_size": {
+            "type": "integer",
+            "title": "Byte Size"
+          },
+          "outcome": {
+            "type": "string",
+            "enum": [
+              "created",
+              "updated",
+              "unchanged"
+            ],
+            "title": "Outcome"
+          },
+          "awaiting_approval": {
+            "type": "boolean",
+            "title": "Awaiting Approval"
+          },
+          "job_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Job Id"
+          },
+          "warnings": {
+            "items": {
+              "$ref": "#/components/schemas/SourceWarningOut"
+            },
+            "type": "array",
+            "title": "Warnings"
+          }
+        },
+        "type": "object",
+        "required": [
+          "source_id",
+          "external_id",
+          "kind",
+          "title",
+          "document_id",
+          "content_type",
+          "version_no",
+          "byte_size",
+          "outcome",
+          "awaiting_approval",
+          "job_id",
+          "warnings"
+        ],
+        "title": "PushedOut"
+      },
+      "RefusalOut": {
+        "properties": {
+          "reason": {
+            "type": "string",
+            "title": "Reason"
+          },
+          "message": {
+            "type": "string",
+            "title": "Message"
+          },
+          "contact_heading": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Contact Heading"
+          },
+          "contact_info": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Contact Info"
+          },
+          "suggestions_heading": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Suggestions Heading"
+          },
+          "suggestions": {
+            "items": {
+              "$ref": "#/components/schemas/SuggestionOut"
+            },
+            "type": "array",
+            "title": "Suggestions"
+          }
+        },
+        "type": "object",
+        "required": [
+          "reason",
+          "message",
+          "contact_heading",
+          "contact_info",
+          "suggestions_heading",
+          "suggestions"
+        ],
+        "title": "RefusalOut"
+      },
+      "SourceWarningOut": {
+        "properties": {
+          "code": {
+            "type": "string",
+            "const": "personal_data",
+            "title": "Code"
+          },
+          "kinds": {
+            "items": {
+              "type": "string",
+              "enum": [
+                "iban",
+                "tckn"
+              ]
+            },
+            "type": "array",
+            "title": "Kinds"
+          },
+          "message": {
+            "type": "string",
+            "title": "Message"
+          }
+        },
+        "type": "object",
+        "required": [
+          "code",
+          "kinds",
+          "message"
+        ],
+        "title": "SourceWarningOut"
+      },
+      "SuggestionOut": {
+        "properties": {
+          "title": {
+            "type": "string",
+            "title": "Title"
+          },
+          "document_id": {
+            "type": "string",
+            "title": "Document Id"
+          },
+          "url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Url"
+          },
+          "excerpt": {
+            "type": "string",
+            "title": "Excerpt"
+          }
+        },
+        "type": "object",
+        "required": [
+          "title",
+          "document_id",
+          "url",
+          "excerpt"
+        ],
+        "title": "SuggestionOut"
+      },
+      "UsageOut": {
+        "properties": {
+          "remaining": {
+            "type": "integer",
+            "title": "Remaining"
+          },
+          "resets_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Resets At"
+          }
+        },
+        "type": "object",
+        "required": [
+          "remaining",
+          "resets_at"
+        ],
+        "title": "UsageOut"
+      }
+    },
+    "securitySchemes": {
+      "institutionKey": {
+        "type": "http",
+        "scheme": "bearer",
+        "description": "Kurum API anahtarı (sk_...)"
+      }
+    }
+  }
+}
