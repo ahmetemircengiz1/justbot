@@ -1,6 +1,10 @@
 # Widget'ı bir siteye gömme
 
+<!-- Herkese açık dokümantasyon sitesine bu dosyadan yayımlanır (scripts/public_api_docs.py); internal işaretli bloklar çıkarılır. -->
+
+<!-- internal -->
 Bu kılavuz kurumun web ekibi içindir. Ayrıntılar ve gerekçeler: `docs/kararlar/2026-12-15-widget-yukleyici.md`.
+<!-- /internal -->
 
 ## 1. Panelden alınacaklar
 
@@ -17,8 +21,13 @@ Sayfanın `</body>` etiketinden hemen önce:
         data-widget="wdg_…" data-key="pk_live_…" async></script>
 ```
 
-- `integrity` değeri panelde gösterilir (kaynak: `backend/app/static/loader/manifest.json`). Değeri değiştirmeyin; tarayıcı uyuşmayan dosyayı çalıştırmaz.
+- `integrity` değeri panelde gösterilir. Değeri değiştirmeyin; tarayıcı uyuşmayan dosyayı çalıştırmaz.
+<!-- internal -->
+- Kaynağı: `backend/app/static/loader/manifest.json`.
+<!-- /internal -->
+<!-- internal -->
 - Platform ekibi için: bir sürümün snippet'i ilk kez bir kuruma verilmeden önce o sürüm `widget/loader-release.json` → `released` altına özetiyle yazılır. Üretim ortamı sabitlenmemiş sürümle açılmaz; sabitlenmiş sürüm bir daha değişmez, değişiklik yeni sürümle gelir.
+<!-- /internal -->
 - İsteğe bağlı öznitelikler:
   - `data-bot="bot_…"` sohbeti belirli bir asistanla açar.
   - `data-lang="tr"` ya da `"en"` arayüz dilini sabitler. Verilmezse sayfanın `lang`'ı, o da yoksa ziyaretçinin tarayıcı dili, en son widget'ın varsayılan dili kullanılır.

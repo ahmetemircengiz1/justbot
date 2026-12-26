@@ -228,3 +228,60 @@ def test_no_question_reaching_a_pipeline_is_refused() -> None:
 def test_the_out_of_scope_class_without_confidences_is_refused() -> None:
     rule = to_rule(split({**example(), "confidence": {}}, i5={"j5": 0.95, "j2": 0.05}))
     assert rule.table["i5"] == "j5" and "i5" in rule.rounded
+
+
+# --- the provider's shared per-minute limits (OPS-042) -------------------------------------------
+
+
+def _with_provider(rpm: float, tpm: float) -> dict:
+    return {**tiny(), "provider": {"requests_per_minute": rpm, "tokens_per_minute": tpm, "tokens_per_call": {"j1": 10, "j2": 40, "j3": 1}}}
+
+
+def test_without_provider_limits_the_model_is_unchanged() -> None:
+    plain, loose = solve(parse(tiny())), solve(parse(_with_provider(1000, 10**6)))
+    assert loose.cost == pytest.approx(plain.cost) and loose.share["i1"] == pytest.approx(plain.share["i1"])
+
+
+def test_the_shared_token_limit_binds_across_pipelines() -> None:
+    # Unbound: half j1, half j2 = 25 tokens a minute. At 20 the mix must move work to a person.
+    params = parse(_with_provider(1000, 20))
+    found = solve(params)
+    tokens = 10 * found.share["i1"]["j1"] + 40 * found.share["i1"]["j2"]
+    assert tokens <= 20 + 1e-6 and found.cost > 200
+    assert violations(params, found.share) == []
+    assert "(6t) provider tokens per minute" in violations(params, solve(parse(tiny())).share)
+
+
+def test_the_shared_request_limit_binds() -> None:
+    params = parse(_with_provider(0.5, 10**6))
+    found = solve(params)
+    assert found.share["i1"]["j1"] + found.share["i1"]["j2"] <= 0.5 + 1e-6
+    assert "(6r) provider requests per minute" in violations(params, solve(parse(tiny())).share)
+
+
+@pytest.mark.parametrize("provider", [
+    {"requests_per_minute": 10, "tokens_per_minute": 10},
+    {"requests_per_minute": 10, "tokens_per_minute": 10, "tokens_per_call": {"j1": 1}},
+    {"requests_per_minute": 0, "tokens_per_minute": 10, "tokens_per_call": {"j1": 1, "j2": 1, "j3": 1}},
+    {"requests_per_minute": 10, "tokens_per_minute": 10, "tokens_per_call": {"j1": 1, "j2": 1, "j3": True}},
+    [],
+])
+def test_a_broken_provider_block_is_refused(provider) -> None:
+    with pytest.raises(ParamsError):
+        parse({**tiny(), "provider": provider})
+
+
+def test_the_cli_takes_the_limits_the_chat_enforces(tmp_path, monkeypatch) -> None:
+    params = tmp_path / "params.yaml"
+    params.write_text(yaml.safe_dump(_with_provider(1000, 10**6)), encoding="utf-8")
+    monkeypatch.setenv("LLM_REQUESTS_PER_MINUTE", "1000")
+    monkeypatch.setenv("LLM_TOKENS_PER_MINUTE", "20")
+    report = tmp_path / "report.md"
+    assert cli.main(["--params", str(params), "--version", "lp-t", "--provider-from-settings", "--report", str(report)], directory=tmp_path) == 0
+    text = report.read_text(encoding="utf-8")
+    assert "of 20 tokens per minute" in text and "| 90 | 200.00 |" not in text
+    plain = tmp_path / "plain.yaml"
+    plain.write_text(yaml.safe_dump(tiny()), encoding="utf-8")
+    assert cli.main(["--params", str(plain), "--version", "lp-t", "--provider-from-settings"], directory=tmp_path) == 2
+    monkeypatch.setenv("LLM_TOKENS_PER_MINUTE", "0")  # outside the backend's own rule (ge=1)
+    assert cli.main(["--params", str(params), "--version", "lp-t", "--provider-from-settings"], directory=tmp_path) == 2
