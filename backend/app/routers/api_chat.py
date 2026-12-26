@@ -106,7 +106,17 @@ async def collected(events: AsyncIterator[StreamEvent]) -> AnswerOut:
     return AnswerOut(answer=text, **answer)
 
 
-@router.post("/bots/{bot_id}/messages", response_model=AnswerOut, responses=ERRORS)
+STREAMED: dict[int | str, dict[str, Any]] = {
+    200: {
+        "description": "One JSON answer; with `stream: true` the widget's event stream instead "
+        "(`meta`, `delta`, `replace`, `citations`, `notice`, `error`, `done`; a refusal arrives "
+        "as `replace`, the masking notice as `notice`).",
+        "content": {"text/event-stream": {"schema": {"type": "string"}}},
+    }
+}
+
+
+@router.post("/bots/{bot_id}/messages", response_model=AnswerOut, responses={**ERRORS, **STREAMED})
 async def ask(
     request: Request,
     response: Response,

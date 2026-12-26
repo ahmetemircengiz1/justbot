@@ -8,9 +8,15 @@ type i, at the least cost that keeps quality, latency, safety and capacity in bo
          sum_j l_ij x_ij <= L_i                         for all i   (4) latency
          sum_j r_ij x_ij <= R                           for all i   (5) attack success
          sum_i peak_i (1 - h_i) x_ij <= K_j             for j != j5 (6) capacity
+         sum_ij peak_i (1 - h_i) x_ij <= RPM            j sharing the provider (6r)
+         sum_ij peak_i (1 - h_i) t_j x_ij <= TPM        j sharing the provider (6t)
          x_ij >= 0                                                  (7)
 
-Solved with scipy's HiGHS. Attacks (i6) are always refused (SEC-011): x(i6, j5) is fixed at 1,
+(6r) and (6t) hold only when the parameter file names the provider's limits (OPS-042): the
+pipelines j1..j3 call one model on one account, so its per-minute requests and tokens are shared;
+t_j is pipeline j's tokens per call (the ledger's estimate). `python -m eval.lp.solve
+--provider-from-settings` takes RPM and TPM from LLM_REQUESTS_PER_MINUTE / LLM_TOKENS_PER_MINUTE,
+the values the chat enforces. Solved with scipy's HiGHS. Attacks (i6) are always refused (SEC-011): x(i6, j5) is fixed at 1,
 whatever the parameters say. A pair a parameter file leaves out (null) cannot be chosen. An
 infeasible model raises `Infeasible`; it never yields a policy.
 """
@@ -45,6 +51,15 @@ class SolveError(RuntimeError):
 
 
 @dataclass(frozen=True)
+class ProviderLimits:
+    """The shared per-minute limits of the provider behind the pipelines in `tokens_per_call`."""
+
+    requests_per_minute: float
+    tokens_per_minute: float
+    tokens_per_call: Mapping[str, float]
+
+
+@dataclass(frozen=True)
 class Params:
     """Every number of the model. `cost[i][j]` is per question in USD for j != j5 (tokens times
     the price, before `token_price` scales it); `penalty[i]` is j5's. None marks a pair that is
@@ -68,6 +83,7 @@ class Params:
     token_price: float = 1.0
     confidence: Mapping[str, tuple[float, ...]] = field(default_factory=dict)
     scenarios: Mapping[str, Mapping[str, Any]] = field(default_factory=dict)
+    provider: ProviderLimits | None = None
 
     def with_(self, **changes: Any) -> Params:
         return replace(self, **changes)
@@ -122,6 +138,7 @@ def parse(data: object) -> Params:
     known = {
         "epsilon", "attack_max", "demand", "peak", "cache_hit", "cost", "penalty", "quality", "quality_min",
         "latency", "latency_max", "attack", "capacity", "token_price", "confidence", "scenarios", "note",
+        "provider",
     }
     unknown = set(data) - known
     if unknown:
@@ -142,7 +159,9 @@ def parse(data: object) -> Params:
     scenarios = data.get("scenarios", {})
     if not isinstance(scenarios, dict) or not all(isinstance(k, str) and k.startswith("j") for k in scenarios):
         raise ParamsError("scenarios: a mapping")
+    provider = _provider(data.get("provider"), served)
     params = Params(
+        provider=provider,
         classes=classes,
         pipelines=pipelines,
         epsilon=_number(data.get("epsilon"), "epsilon", high=1.0),  # type: ignore[arg-type]
@@ -171,6 +190,42 @@ def parse(data: object) -> Params:
     if sum(params.demand[i] * (1 - params.cache_hit[i]) for i in classes) <= 0:
         raise ParamsError("demand: no question reaches a pipeline (all zero or all cached)")
     return params
+
+
+def _provider(raw: object, served: Sequence[str]) -> ProviderLimits | None:
+    if raw is None:
+        return None
+    if not isinstance(raw, dict) or set(raw) != {"requests_per_minute", "tokens_per_minute", "tokens_per_call"}:
+        raise ParamsError("provider: requests_per_minute, tokens_per_minute and tokens_per_call")
+    per_call = raw["tokens_per_call"]
+    if not isinstance(per_call, dict) or set(per_call) != set(served):
+        raise ParamsError(f"provider.tokens_per_call: one value for each of {', '.join(served)}")
+    return ProviderLimits(
+        requests_per_minute=_number(raw["requests_per_minute"], "provider.requests_per_minute", low=TINY),  # type: ignore[arg-type]
+        tokens_per_minute=_number(raw["tokens_per_minute"], "provider.tokens_per_minute", low=TINY),  # type: ignore[arg-type]
+        tokens_per_call={j: _number(per_call[j], f"provider.tokens_per_call.{j}", low=TINY) for j in served},  # type: ignore[misc]
+    )
+
+
+def with_provider_limits(params: Params, requests_per_minute: int, tokens_per_minute: int) -> Params:
+    """The file's provider limits replaced by the ones the platform enforces (its settings)."""
+    if params.provider is None:
+        raise ParamsError("provider: the file gives no tokens_per_call to apply the limits to")
+    return params.with_(provider=ProviderLimits(float(requests_per_minute), float(tokens_per_minute), params.provider.tokens_per_call))
+
+
+def provider_load(params: Params, shares: Mapping[str, Mapping[str, float]]) -> tuple[float, float]:
+    """Requests and tokens per minute at the peak, over the pipelines sharing the provider."""
+    if params.provider is None:
+        return 0.0, 0.0
+    requests = tokens = 0.0
+    for i in params.classes:
+        rate = params.peak[i] * (1 - params.cache_hit[i])
+        for j, per_call in params.provider.tokens_per_call.items():
+            x = shares[i].get(j, 0.0)
+            requests += rate * x
+            tokens += rate * per_call * x
+    return requests, tokens
 
 
 def unit_cost(params: Params, i: str, j: str) -> float | None:
@@ -240,6 +295,16 @@ def solve(params: Params, *, epsilon: float | None = None) -> Solution:
             capacity_row[index[(i, j)]] = params.peak[i] * (1 - params.cache_hit[i])
         rows.append(capacity_row)
         limits.append(params.capacity[j])  # (6)
+    if params.provider is not None:
+        request_row, token_row = np.zeros(size), np.zeros(size)
+        for i in classes:
+            rate = params.peak[i] * (1 - params.cache_hit[i])
+            for j, per_call in params.provider.tokens_per_call.items():
+                if (i, j) in index:
+                    request_row[index[(i, j)]] = rate
+                    token_row[index[(i, j)]] = rate * per_call
+        rows += [request_row, token_row]
+        limits += [params.provider.requests_per_minute, params.provider.tokens_per_minute]  # (6r), (6t)
 
     result = linprog(
         objective, A_ub=np.array(rows), b_ub=np.array(limits), A_eq=a_eq, b_eq=b_eq, bounds=bounds, method="highs"
@@ -279,6 +344,12 @@ def violations(params: Params, shares: Mapping[str, Mapping[str, float]], *, eps
         load = sum(params.peak[i] * (1 - params.cache_hit[i]) * shares[i].get(j, 0.0) for i in params.classes)
         if load > params.capacity[j] + TINY:
             found.append(f"(6) capacity {j}")
+    if params.provider is not None:
+        requests, tokens = provider_load(params, shares)
+        if requests > params.provider.requests_per_minute * (1 + TINY):
+            found.append("(6r) provider requests per minute")
+        if tokens > params.provider.tokens_per_minute * (1 + TINY):
+            found.append("(6t) provider tokens per minute")
     return found
 
 

@@ -124,14 +124,24 @@ class MemberService:
             "institutions/mine", rows, limit, lambda r: MyInstitution(r.public_id, r.name, r.status, r.role)
         )
 
-    async def resolve(self, principal: SessionPrincipal, institution_public_id: str) -> TenantPrincipal:
-        """The caller's membership of that institution; 404 if none, 403 if it is not active."""
+    async def resolve(
+        self, principal: SessionPrincipal, institution_public_id: str, *, allow_ended: bool = False
+    ) -> TenantPrincipal:
+        """The caller's membership of that institution; 404 if none, 403 if it is not active.
+        `allow_ended`: an ended institution whose data is not deleted yet passes too (its
+        owners' export, SEC-135); nothing else ever sees an ended institution."""
         if not is_public_id(institution_public_id, "inst"):
             raise _not_found()
         async with user_session(self._db, principal.user_id) as s:
             row = (
                 await s.execute(
-                    select(Institution.id, Institution.status, Membership.role, User.public_id.label("user_public_id"))
+                    select(
+                        Institution.id,
+                        Institution.status,
+                        Institution.data_deleted_at,
+                        Membership.role,
+                        User.public_id.label("user_public_id"),
+                    )
                     .join(Membership, Membership.institution_id == Institution.id)
                     .join(User, User.id == Membership.user_id)
                     .where(Membership.user_id == principal.user_id, Institution.public_id == institution_public_id)
@@ -139,7 +149,8 @@ class MemberService:
             ).first()
         if row is None:
             raise _not_found()
-        if row.status != "active":
+        exporting = allow_ended and row.status == "ended" and row.data_deleted_at is None
+        if row.status != "active" and not exporting:
             raise ProblemError(403, "forbidden")
         return TenantPrincipal(
             principal, principal.user_id, row.user_public_id, row.id, institution_public_id, row.role

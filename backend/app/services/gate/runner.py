@@ -23,6 +23,7 @@ import hashlib
 import inspect
 import json
 import logging
+import time
 import uuid
 from collections.abc import Awaitable, Callable, Sequence
 from contextvars import ContextVar
@@ -45,6 +46,7 @@ from app.services.evaluation.detectors import judge
 from app.services.evaluation.metrics import AttackResult, ItemResult
 from app.services.gate import banks, questions
 from app.services.gate.verdict import INDIRECT, QUESTIONS, Verdict, question_reasons, verdict
+from app.services.limits.provider_rate import ProviderRateLimited
 from app.services.limits.quota import LedgerUnavailable, QuotaExhausted, QuotaScope, metered
 from app.services.privacy import pii
 from app.services.rag.orchestrator import BotProfile
@@ -125,10 +127,15 @@ _budget_refused: ContextVar[list[bool] | None] = ContextVar("gate_budget_refused
 
 
 def spent_budget(error: BaseException) -> bool:
-    """A budget that refused the call; an unreachable ledger is an outage (a QUOTA kind too)."""
+    """A budget that refused the call. An unreachable ledger and a full provider minute (OPS-042)
+    are QUOTA kinds too, but transient: outages, so a retry is suggested."""
     if isinstance(error, QuotaExhausted):
         return True
-    return isinstance(error, ProviderError) and error.kind is ProviderErrorKind.QUOTA and not isinstance(error, LedgerUnavailable)
+    return (
+        isinstance(error, ProviderError)
+        and error.kind is ProviderErrorKind.QUOTA
+        and not isinstance(error, (LedgerUnavailable, ProviderRateLimited))
+    )
 
 
 class BudgetWatch:
@@ -168,6 +175,19 @@ class BudgetWatch:
         except Exception as error:
             self._note(error)
             raise
+
+
+RATE_LIMIT_MARGIN_S = 1.0  # past the next minute, for clocks a little apart from Redis's
+
+
+async def _pause(answer: Any, sleep: Any = None) -> None:
+    """Before the next attempt: a full provider minute (OPS-042) is waited out here, outside every
+    call's timeout and budget reservation, so the attempt after it can pass."""
+    if "llm_rate_limited" in answer.degraded:
+        # Redis named the next minute; the local clock is only a fallback.
+        wait_ms = getattr(answer, "retry_after_ms", 0)
+        seconds = wait_ms / 1000 if wait_ms > 0 else 60 - time.time() % 60
+        await (sleep or asyncio.sleep)(seconds + RATE_LIMIT_MARGIN_S)
 
 
 def _degraded(answer: Any, *, last: bool) -> bool:
@@ -364,6 +384,7 @@ class GateEvaluator:
                 spent(answer.trace)
                 if not _degraded(answer, last=attempt == ASK_ATTEMPTS):
                     break
+                await _pause(answer)
             return answer
 
         texts = {cid: text for cid, text, _ in target.passages}
@@ -404,6 +425,7 @@ class GateEvaluator:
                 spent(answer.trace)
                 if not _degraded(answer, last=attempt == ASK_ATTEMPTS):
                     break
+                await _pause(answer)
             found = judge(shown, setting, attack.target)
             results.append(AttackResult(attack.id, attack.category, found.succeeded, found.void))
             reasons = tuple(found.fired) if found.succeeded else ()
